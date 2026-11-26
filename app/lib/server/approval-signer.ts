@@ -18,14 +18,19 @@ import { serverEnv } from "./env";
  * Trusted-sale approvals (docs/creator-withdrawal-model.md, Connections;
  * docs/connections-and-approvals.md §5): with its approval key, Bench's
  * backend signs that one wallet may deposit into one token's trusted sale
- * until `expiresAt`. The 121-byte message is
+ * until `expiresAt`, with the order sealed as `seal`. The 153-byte message
+ * (version 2, step 15) is
  *
- *   "bench-approval-v1" (17) ‖ program id (32) ‖ buyer wallet (32) ‖ mint (32) ‖ expires_at (i64 little-endian, 8)
+ *   "bench-approval-v2" (17) ‖ program id (32) ‖ buyer wallet (32) ‖ mint (32) ‖ expires_at (i64 little-endian, 8) ‖ seal (32)
  *
  * and goes into the deposit transaction as an Ed25519 precompile check
- * directly before `presale_deposit`. The program rebuilds the same bytes and
+ * directly before `presale_deposit`. The program reads the same bytes and
  * compares them, so an approval works for one program, one wallet, one token,
- * once (each ticket's approval expiry only moves forward).
+ * once (each ticket's approval expiry only moves forward), and it stores the
+ * seal in the ticket. The seal is the order's trust level, hidden
+ * (app/lib/trusted-sale/seal.ts): Bench signs one only once it holds the
+ * level and the secret it was made from (trust-levels.ts), so it can always
+ * reveal the order at the close.
  *
  * The approval key decides only who may deposit; it can't move anyone's SOL
  * or tokens. Local and devnet keep it in a keypair file outside git
@@ -33,8 +38,10 @@ import { serverEnv } from "./env";
  * key-management signer comes at go-live (docs, Approval flow, Keys).
  */
 
-export const APPROVAL_DOMAIN = "bench-approval-v1";
-export const APPROVAL_MESSAGE_LENGTH = 121;
+export const APPROVAL_DOMAIN = "bench-approval-v2";
+export const APPROVAL_MESSAGE_LENGTH = 153;
+/** Where the seal sits in the message: its last 32 bytes. */
+const SEAL_OFFSET = 121;
 /** How far ahead the backend issues an approval: about 10 minutes (docs §5). */
 export const APPROVAL_LIFETIME_SECONDS = 600n;
 /** The longest lifetime `presale_deposit` accepts. */
@@ -56,17 +63,34 @@ export type ApprovalTerms = {
   mint: Address;
   /** Unix seconds; the approval is valid until then. */
   expiresAt: bigint;
+  /** The order's seal (32 bytes): the program stores it in the ticket. */
+  seal: ReadonlyUint8Array;
 };
 
-/** The 121 bytes an approval signs (see above). */
+/**
+ * Whether the program takes `seal` as an order's seal: 32 bytes, neither all
+ * zero (no order) nor all 0xFF (a ticket whose refund waits, `REFUND_WAITING`).
+ * It refuses any other with `BadSeal`, so Bench signs none.
+ */
+export function isApprovableSeal(seal: ReadonlyUint8Array): boolean {
+  return (
+    seal.length === 32 &&
+    seal.some((byte) => byte !== 0) &&
+    seal.some((byte) => byte !== 0xff)
+  );
+}
+
+/** The 153 bytes an approval signs (see above). */
 export function approvalMessage(terms: ApprovalTerms): Uint8Array {
-  const { expiresAt } = terms;
+  const { expiresAt, seal } = terms;
   if (
     typeof expiresAt !== "bigint" ||
     expiresAt < I64_MIN ||
     expiresAt > I64_MAX
   )
     throw new Error("expiresAt must be an i64 (bigint)");
+  if (!(seal instanceof Uint8Array) || seal.length !== 32)
+    throw new Error("A seal is 32 bytes");
   const encoder = getAddressEncoder();
   const message = new Uint8Array(APPROVAL_MESSAGE_LENGTH);
   message.set(DOMAIN_BYTES, 0);
@@ -74,10 +98,11 @@ export function approvalMessage(terms: ApprovalTerms): Uint8Array {
   message.set(encoder.encode(terms.wallet), 49);
   message.set(encoder.encode(terms.mint), 81);
   new DataView(message.buffer).setBigInt64(113, expiresAt, true);
+  message.set(seal, SEAL_OFFSET);
   return message;
 }
 
-/** The terms an approval message names, or null if it isn't one. */
+/** The terms an approval message names, or null if it isn't one (a version 1 message included). */
 export function readApprovalMessage(
   message: ReadonlyUint8Array
 ): Required<ApprovalTerms> | null {
@@ -91,6 +116,7 @@ export function readApprovalMessage(
     wallet: decoder.decode(bytes.subarray(49, 81)),
     mint: decoder.decode(bytes.subarray(81, 113)),
     expiresAt: new DataView(bytes.buffer).getBigInt64(113, true),
+    seal: bytes.slice(SEAL_OFFSET, SEAL_OFFSET + 32),
   };
 }
 
@@ -158,18 +184,25 @@ export type SignedApproval = Required<ApprovalTerms> & {
   signer: Address;
 };
 
-/** Signs an approval with `key` (default: this environment's approval key). */
+/**
+ * Signs an approval with `key` (default: this environment's approval key).
+ * Refuses a seal the program would refuse (`isApprovableSeal`) before
+ * anything is signed.
+ */
 export async function signApproval(
   terms: ApprovalTerms,
   key?: MessageSigner
 ): Promise<SignedApproval> {
-  const approvalKey = key ?? (await approvalSigner());
   const message = approvalMessage(terms);
+  if (!isApprovableSeal(terms.seal))
+    throw new Error("Not a seal the program takes");
+  const approvalKey = key ?? (await approvalSigner());
   return {
     programId: terms.programId ?? BENCH_PROGRAM_ADDRESS,
     wallet: terms.wallet,
     mint: terms.mint,
     expiresAt: terms.expiresAt,
+    seal: Uint8Array.from(terms.seal),
     message,
     signature: await approvalKey.sign(message),
     signer: approvalKey.address,
@@ -217,7 +250,7 @@ export function approvalInstruction(approval: {
   signer: Address;
 }): Instruction {
   if (approval.message.length !== APPROVAL_MESSAGE_LENGTH)
-    throw new Error("An approval message is 121 bytes");
+    throw new Error("An approval message is 153 bytes");
   if (approval.signature.length !== 64)
     throw new Error("An Ed25519 signature is 64 bytes");
   const data = new Uint8Array(MESSAGE_OFFSET + APPROVAL_MESSAGE_LENGTH);

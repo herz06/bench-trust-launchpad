@@ -9,6 +9,7 @@ import {
   getAddressEncoder,
   getBase58Decoder,
   getBase58Encoder,
+  getI64Encoder,
   getProgramDerivedAddress,
   getU128Encoder,
   getU32Encoder,
@@ -20,6 +21,8 @@ import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   CLOSE_SALE_DISCRIMINATOR,
+  FILL_BOOK_SEED,
+  FILL_ORDERS_SEED,
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
@@ -127,22 +130,35 @@ describe("the close, launch and payout instructions", () => {
     ]);
   });
 
-  test("payout: the fixed accounts, then a writable ticket and destination per depositor", async () => {
+  test("payout: the fixed accounts with the close's fill book and orders, then a writable ticket, wallet and destination per depositor", async () => {
     const pairs = [
       {
         ticket: address("AXPd3qn2DegELmqkPdxYG39y9jdqXLzQt4mLiHMyZrzR"),
+        wallet: address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"),
         destination: address("3VSpPQdfwvN7327XVGqaS7BweLSMGrgYzvA4MBDEiKgP"),
       },
       {
         ticket: address("35LxExJA4czEoewZfyq7pSuoP8m7rLjzvgFkWDJvd4kf"),
+        wallet: address("8szGkuLTAux9XMgZ2vtY39jVSowEcpBfFfD8hXSEqdGC"),
         destination: address("2iN99soW5woN5qH1p11v2ZfwAkJKqiqCNXvS637nJ52j"),
       },
     ];
+    const closedAt = 1_800_000_000n;
     const instruction = await buildPayoutInstruction({
       benchPayer: PAYER,
       owner: OWNER,
       mint: MINT,
-      pairs,
+      closedAt,
+      entries: pairs,
+    });
+    const closeSeed = getI64Encoder().encode(closedAt);
+    const [fillBook] = await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [FILL_BOOK_SEED, getAddressEncoder().encode(MINT), closeSeed],
+    });
+    const [fillOrders] = await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [FILL_ORDERS_SEED, getAddressEncoder().encode(MINT), closeSeed],
     });
     // Of the token's own accounts a payout names three, each from the mint
     // alone: its launch record, its payout vault and its token vault.
@@ -165,9 +181,13 @@ describe("the close, launch and payout instructions", () => {
       [payoutVault, W],
       [tokenVault, W],
       [TOKEN_PROGRAM_ADDRESS, R],
+      [fillBook, W],
+      [fillOrders, W],
       [pairs[0].ticket, W],
+      [pairs[0].wallet, W],
       [pairs[0].destination, W],
       [pairs[1].ticket, W],
+      [pairs[1].wallet, W],
       [pairs[1].destination, W],
     ]);
     expect(startsWith(instruction.data ?? [], PAYOUT_DISCRIMINATOR)).toBe(true);
@@ -225,7 +245,7 @@ function ticketData(fields: {
       amount: fields.amount,
       lastApprovalExpiresAt: fields.lastApprovalExpiresAt ?? 1_800_000_000n,
       bump: 255,
-      reserved: new Uint8Array(32),
+      seal: new Uint8Array(32),
     })
   );
 }
@@ -255,7 +275,8 @@ function launchRecordData(fields: {
       pulls: fields.restartPending ? 1 : 0,
       lastPullAt: fields.restartPending ? 1_800_001_000n : 0n,
       amm: fields.amm ?? AMM_DLMM_PRO,
-      reserved: new Uint8Array(50),
+      filledTotal: 0n,
+      reserved: new Uint8Array(42),
     })
   );
 }
@@ -1036,8 +1057,18 @@ describe("what the catch-up job lists", () => {
     ]);
     try {
       expect(await listUnpaidTickets(stub.url, MINT)).toEqual([
-        { address: addressOf(7), depositor: addressOf(63), amount: 5_000_000n },
-        { address: addressOf(9), depositor: addressOf(61), amount: 7_000_000n },
+        {
+          address: addressOf(7),
+          depositor: addressOf(63),
+          amount: 5_000_000n,
+          seal: new Uint8Array(32),
+        },
+        {
+          address: addressOf(9),
+          depositor: addressOf(61),
+          amount: 7_000_000n,
+          seal: new Uint8Array(32),
+        },
       ]);
     } finally {
       stub.close();

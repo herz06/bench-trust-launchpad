@@ -1,8 +1,8 @@
 /**
- * launch-steps.ts against both builds' launch steps: today's order is the
- * generated client's (its parsers name the accounts in order), the
- * previous build's is written out below from its interface file. No
- * network:
+ * launch-steps.ts against three builds' launch steps: today's order is the
+ * generated client's (its parsers name the accounts in order), the last
+ * build's is today's without the fill book, and the oldest build's is
+ * written out below from its interface file. No network:
  *   bun test --conditions=react-server app/lib/dlmm/launch-steps.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -15,18 +15,21 @@ import {
   parseDlmmLaunchInstruction,
 } from "../../generated/bench";
 import {
+  LAUNCH_ACCOUNTS,
+  LAUNCH_FILL_BOOK_AT,
   LAUNCH_STEP_ACCOUNTS,
   launchStepAccount,
-  PREVIOUS_LAUNCH_STEP_ACCOUNTS,
+  OLDEST_LAUNCH_STEP_ACCOUNTS,
+  type LaunchStep,
 } from "./launch-steps";
 
 /**
- * The previous build's two steps, as its interface file named their
- * accounts (the program's IDL as devnet ran it from 2026-11-24 until the
+ * The oldest build's two steps, as its interface file named their accounts
+ * (the program's IDL as devnet ran it from 2026-11-24 until release B's
  * upgrade; TT 35 and TT 36 launched with it), in the generated client's
  * spelling.
  */
-const PREVIOUS = {
+const OLDEST = {
   createPool: [
     "payer",
     "global",
@@ -98,9 +101,10 @@ function todaysNames(
     accounts: { address: ReturnType<typeof address>; role: AccountRole }[];
     data: ReadonlyUint8Array;
   }) => { accounts: Record<string, unknown> },
-  data: ReadonlyUint8Array
+  data: ReadonlyUint8Array,
+  count: number
 ): string[] {
-  const accounts = Array.from({ length: LAUNCH_STEP_ACCOUNTS }, () => ({
+  const accounts = Array.from({ length: count }, () => ({
     address: address("11111111111111111111111111111111"),
     role: AccountRole.READONLY,
   }));
@@ -113,76 +117,127 @@ const TODAY = {
   // The first step's data: its tag and the rent budget (a u64).
   createPool: todaysNames(
     parseDlmmCreatePoolInstruction,
-    Uint8Array.from([...DLMM_CREATE_POOL_DISCRIMINATOR, ...new Uint8Array(8)])
+    Uint8Array.from([...DLMM_CREATE_POOL_DISCRIMINATOR, ...new Uint8Array(8)]),
+    LAUNCH_STEP_ACCOUNTS
   ),
   launch: todaysNames(
     parseDlmmLaunchInstruction,
-    Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR)
+    Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR),
+    LAUNCH_ACCOUNTS
   ),
 };
 
-const STEPS = ["createPool", "launch"] as const;
+/** The last build's (release B's) two steps: today's, the launch without the close's fill book. */
+const LAST = {
+  createPool: TODAY.createPool,
+  launch: TODAY.launch.filter((name) => name !== "fillBook"),
+};
 
-describe("the two builds' launch steps", () => {
-  test("today's name 28 accounts each, in the generated client's order, and no global settings", () => {
-    for (const step of STEPS) {
-      expect(TODAY[step]).toHaveLength(LAUNCH_STEP_ACCOUNTS);
-      expect(TODAY[step]).not.toContain("global");
-    }
+const STEPS = ["createPool", "launch"] as const;
+const STEP: Record<(typeof STEPS)[number], LaunchStep> = {
+  createPool: "create-pool",
+  launch: "launch",
+};
+const isSystemProgram = (name: string) => name === "systemProgram";
+const placeIn = (names: string[], at: number, step: (typeof STEPS)[number]) =>
+  launchStepAccount(names, at, STEP[step], isSystemProgram);
+
+describe("the three builds' launch steps", () => {
+  test("today's pool's creation names 28 accounts, its launch 29: the close's fill book at 26, right after the System Program; no global settings", () => {
+    expect(TODAY.createPool).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+    expect(TODAY.launch).toHaveLength(LAUNCH_ACCOUNTS);
+    expect(TODAY.launch[LAUNCH_FILL_BOOK_AT]).toBe("fillBook");
+    expect(TODAY.launch[LAUNCH_FILL_BOOK_AT - 1]).toBe("systemProgram");
+    expect(TODAY.createPool).not.toContain("fillBook");
+    for (const step of STEPS) expect(TODAY[step]).not.toContain("global");
   });
 
-  test("the previous build's named 29: the payer, the global settings at 1, then today's in today's order", () => {
+  test("the last build's named 28 each, and the oldest build's 29: the payer, the global settings at 1, then the last build's in its order, the System Program at 26", () => {
     for (const step of STEPS) {
-      expect(PREVIOUS[step]).toHaveLength(PREVIOUS_LAUNCH_STEP_ACCOUNTS);
-      expect(PREVIOUS[step]).toEqual([
-        TODAY[step][0],
+      expect(LAST[step]).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+      expect(OLDEST[step]).toHaveLength(OLDEST_LAUNCH_STEP_ACCOUNTS);
+      expect(OLDEST[step]).toEqual([
+        LAST[step][0],
         "global",
-        ...TODAY[step].slice(1),
+        ...LAST[step].slice(1),
       ]);
+      expect(OLDEST[step][26]).toBe("systemProgram");
     }
   });
 });
 
 describe("an account at today's place (launchStepAccount)", () => {
-  test("from a step of either build, every place: the same account, never the global settings", () => {
+  test("from a step of any build, every place: the same account; the fill book only in today's launch, and never the global settings", () => {
     for (const step of STEPS)
-      for (let at = 0; at < LAUNCH_STEP_ACCOUNTS; at++) {
-        expect([step, at, launchStepAccount(TODAY[step], at)]).toEqual([
+      for (let at = 0; at < TODAY[step].length; at++) {
+        const expected = TODAY[step][at];
+        const before = expected === "fillBook" ? null : expected;
+        expect([step, at, placeIn(TODAY[step], at, step)]).toEqual([
           step,
           at,
-          TODAY[step][at],
+          expected,
         ]);
-        expect([step, at, launchStepAccount(PREVIOUS[step], at)]).toEqual([
+        expect([step, at, placeIn(LAST[step], at, step)]).toEqual([
           step,
           at,
-          TODAY[step][at],
+          before,
+        ]);
+        expect([step, at, placeIn(OLDEST[step], at, step)]).toEqual([
+          step,
+          at,
+          before,
         ]);
       }
   });
 
-  test("the places today's readers take, in both builds: the launch record, the launch payer, the mint", () => {
+  test("the places today's readers take, in every build: the launch record, the launch payer, the mint", () => {
     // app/lib/server/token-events.ts: DLMM_LAUNCH_RECORD_AT;
     // app/lib/chain/dlmm-swaps.ts: the launch payer; scripts/lib/
     // dlmm-devnet.ts: the mint in either step.
-    for (const names of [TODAY.launch, PREVIOUS.launch])
-      expect([3, 9, 4].map((at) => launchStepAccount(names, at))).toEqual([
+    for (const names of [TODAY.launch, LAST.launch, OLDEST.launch])
+      expect([3, 9, 4].map((at) => placeIn(names, at, "launch"))).toEqual([
         "launchRecord",
         "launchPayer",
         "mint",
       ]);
-    for (const names of [TODAY.createPool, PREVIOUS.createPool])
-      expect(launchStepAccount(names, 4)).toBe("mint");
+    for (const names of [TODAY.createPool, LAST.createPool, OLDEST.createPool])
+      expect(placeIn(names, 4, "createPool")).toBe("mint");
   });
 
-  test("a list of another length is no launch step of either build, and a place past its end is nothing", () => {
+  test("addresses: the System Program at 26 marks the oldest build, which a fill book there never is", () => {
+    const named = (names: string[]) =>
+      names.map((name) =>
+        name === "systemProgram" ? "11111111111111111111111111111111" : name
+      );
+    expect(launchStepAccount(named(OLDEST.launch), 3, "launch")).toBe(
+      "launchRecord"
+    );
+    expect(launchStepAccount(named(TODAY.launch), 3, "launch")).toBe(
+      "launchRecord"
+    );
+    expect(
+      launchStepAccount(named(TODAY.launch), LAUNCH_FILL_BOOK_AT, "launch")
+    ).toBe("fillBook");
+    expect(launchStepAccount(named(OLDEST.createPool), 4, "create-pool")).toBe(
+      "mint"
+    );
+  });
+
+  test("a list of another length is no launch step of any build, a launch's list read as a pool's creation is none, and a place past its end is nothing", () => {
     for (const length of [0, 1, 27, 30, 36])
-      expect(
-        launchStepAccount(
-          Array.from({ length }, (_, at) => at),
-          3
-        )
-      ).toBeNull();
-    expect(launchStepAccount(TODAY.launch, LAUNCH_STEP_ACCOUNTS)).toBeNull();
-    expect(launchStepAccount(PREVIOUS.launch, LAUNCH_STEP_ACCOUNTS)).toBeNull();
+      for (const step of ["create-pool", "launch"] as const)
+        expect(
+          launchStepAccount(
+            Array.from({ length }, (_, at) => at),
+            3,
+            step
+          )
+        ).toBeNull();
+    expect(placeIn(TODAY.launch, 4, "createPool")).toBeNull();
+    for (const step of STEPS) {
+      expect(placeIn(TODAY[step], TODAY[step].length, step)).toBeNull();
+      expect(placeIn(LAST[step], TODAY[step].length, step)).toBeNull();
+      expect(placeIn(OLDEST[step], TODAY[step].length, step)).toBeNull();
+    }
   });
 });

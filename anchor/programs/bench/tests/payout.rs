@@ -1,15 +1,19 @@
-//! The payout: after the launch, each depositor gets their share of the tokens
-//! the presale swap bought, in permissionless batches
-//! (`docs/creator-withdrawal-model.md`, Presale and launch 4 and Launch
-//! reliability 5).
+//! The payout: after the launch, each depositor gets their tokens and, in
+//! SOL, the part of their order the fill didn't take, in permissionless
+//! batches (`docs/creator-withdrawal-model.md`, Presale and launch 4 and
+//! Launch reliability 5).
 //!
 //! Every payout here goes out as a version 1 transaction, as Bench's backend
-//! sends it. The shares are computed independently of the program, in `share`.
+//! sends it. What each depositor is owed comes from the model of the fill
+//! written apart from the program (`common/fill.rs`, `expected_payouts`).
+//! Refunds and orders nobody revealed are in `tests/fill.rs`; here every
+//! order has no limit, so it fills whole.
 
 mod common;
 
 use anchor_lang::error::ErrorCode;
 use bench::{BenchError, PaidOut, PayoutCompleted, SalePhase};
+use std::collections::HashMap;
 use common::dlmm::send_dlmm_launch;
 use common::launchpad::*;
 use common::payouts::*;
@@ -45,7 +49,7 @@ struct Snapshot {
     tickets: Vec<u64>,
 }
 
-fn snapshot(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Snapshot {
+fn snapshot(pad: &Launchpad, pairs: &[Three]) -> Snapshot {
     let a = pad.dlmm_addresses();
     Snapshot {
         payout_vault: pad.exists(&a.payout_vault).then(|| pad.token_amount(&a.payout_vault)),
@@ -54,7 +58,7 @@ fn snapshot(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Snapshot {
         unpaid: pad.record().unwrap().unpaid_tickets,
         destinations: pairs
             .iter()
-            .map(|(_, destination)| {
+            .map(|(_, _, destination)| {
                 let account = pad.env.svm.get_account(destination);
                 match account {
                     Some(account) if account.owner == TOKEN_PROGRAM_ID && account.data.len() == TOKEN_ACCOUNT_LEN => {
@@ -64,8 +68,29 @@ fn snapshot(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Snapshot {
                 }
             })
             .collect(),
-        tickets: pairs.iter().map(|(ticket, _)| pad.env.balance(ticket)).collect(),
+        tickets: pairs.iter().map(|(ticket, _, _)| pad.env.balance(ticket)).collect(),
     }
+}
+
+/// What the fill owes each wallet in tokens, read before the payouts (the
+/// fill book closes with the last one).
+fn owed_tokens(pad: &Launchpad) -> HashMap<Pubkey, u64> {
+    pad.expected_payouts().into_iter().map(|(wallet, (tokens, refund))| {
+        // No limits: every order fills whole.
+        assert_eq!(refund, 0);
+        (wallet, tokens)
+    }).collect()
+}
+
+/// A `PaidOut` of an order without a limit: it filled whole.
+fn paid_out(pad: &Launchpad, depositor: Pubkey, deposit: u64, tokens: u64) -> PaidOut {
+    PaidOut { mint: pad.mint, depositor, deposit, tokens, filled: deposit, refund: 0 }
+}
+
+/// The rent the fill book and its orders hold: Bench's payer gets it back
+/// with the last payout.
+fn book_rent(pad: &Launchpad) -> u64 {
+    pad.env.balance(&pad.fill_book_address()) + pad.env.balance(&pad.fill_orders_address())
 }
 
 // ------------------------------------------------------------------ shares
@@ -82,7 +107,9 @@ fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
     assert_eq!(pad.state().presale_total, total);
     assert_eq!(pad.token_amount(&a.payout_vault), bought);
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
-    let shares: Vec<u64> = deposits.iter().map(|deposit| share(*deposit, bought, total)).collect();
+    let owed = owed_tokens(&pad);
+    let shares: Vec<u64> = wallets.iter().map(|wallet| owed[&wallet.pubkey()]).collect();
+    let fill_rent = book_rent(&pad);
 
     // Anyone can send it; Bench's payer only receives.
     let sender = stranger(&mut pad);
@@ -99,10 +126,7 @@ fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
         assert_eq!(pad.token_amount(&accounts[i]), shares[i]);
         assert!(pad.ticket(&wallets[i].pubkey()).is_none());
         assert!(!pad.exists(&pairs[i].0));
-        logged(
-            &meta.logs,
-            &PaidOut { mint: pad.mint, depositor: wallets[i].pubkey(), deposit: deposits[i], tokens: shares[i] },
-        );
+        logged(&meta.logs, &paid_out(&pad, wallets[i].pubkey(), deposits[i], shares[i]));
     }
     assert_eq!(events(&meta.logs), 2);
     assert_eq!(pad.env.balance(&bench_payer), payer_before + 2 * ticket_rent);
@@ -121,10 +145,7 @@ fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
     for i in 2..4 {
         assert_eq!(pad.token_amount(&accounts[i]), shares[i]);
         assert!(pad.ticket(&wallets[i].pubkey()).is_none());
-        logged(
-            &meta.logs,
-            &PaidOut { mint: pad.mint, depositor: wallets[i].pubkey(), deposit: deposits[i], tokens: shares[i] },
-        );
+        logged(&meta.logs, &paid_out(&pad, wallets[i].pubkey(), deposits[i], shares[i]));
     }
     // Every share is rounded down, so the payouts never exceed what the swap
     // bought, and less than one base unit per depositor is left over.
@@ -136,7 +157,8 @@ fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
     logged(&meta.logs, &PayoutCompleted { mint: pad.mint, dust });
     assert_eq!(events(&meta.logs), 3);
     assert_eq!(pad.record().unwrap().unpaid_tickets, 0);
-    assert_eq!(pad.env.balance(&bench_payer), payer_before + 4 * ticket_rent + vault_rent);
+    assert_eq!(pad.env.balance(&bench_payer), payer_before + 4 * ticket_rent + vault_rent + fill_rent);
+    assert!(!pad.exists(&pad.fill_book_address()) && !pad.exists(&pad.fill_orders_address()));
     // The frozen sale stays as the record of what was deposited.
     assert_eq!(pad.state().presale_total, total);
     assert_eq!(pad.state().depositors, 4);
@@ -166,9 +188,10 @@ fn many_depositors_are_paid_in_several_batches_in_any_order() {
     let deposits: Vec<u64> = (0..23u64).map(|i| MIN_DEPOSIT + i * 37_000_003 + (i * i) % 11).collect();
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
-    let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let owed = owed_tokens(&pad);
+    let fill_rent = book_rent(&pad);
     let sender = stranger(&mut pad);
     let bench_payer = pad.env.payer.pubkey();
     let ticket_rent = pad.env.balance(&pairs[0].0);
@@ -181,7 +204,7 @@ fn many_depositors_are_paid_in_several_batches_in_any_order() {
     let mut completed = 0;
     let mut start = 0;
     for size in [5, 1, 9, 8] {
-        let batch: Vec<(Pubkey, Pubkey)> = order[start..start + size].iter().map(|i| pairs[*i]).collect();
+        let batch: Vec<Three> = order[start..start + size].iter().map(|i| pairs[*i]).collect();
         let meta = ok(payout(&mut pad, &sender, &batch));
         start += size;
         assert_eq!(pad.record().unwrap().unpaid_tickets as usize, 23 - start);
@@ -192,8 +215,8 @@ fn many_depositors_are_paid_in_several_batches_in_any_order() {
     assert_eq!(completed, 1);
 
     let mut paid = 0;
-    for (i, deposit) in deposits.iter().enumerate() {
-        let expected = share(*deposit, bought, total);
+    for (i, wallet) in wallets.iter().enumerate() {
+        let expected = owed[&wallet.pubkey()];
         assert_eq!(pad.token_amount(&accounts[i]), expected, "depositor {i}");
         assert!(!pad.exists(&pairs[i].0));
         paid += expected;
@@ -202,7 +225,7 @@ fn many_depositors_are_paid_in_several_batches_in_any_order() {
     assert!(dust < 23, "dust {dust}");
     assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), token_vault_before + dust);
     assert!(!pad.exists(&a.payout_vault));
-    assert_eq!(pad.env.balance(&bench_payer), payer_before + 23 * ticket_rent + vault_rent);
+    assert_eq!(pad.env.balance(&bench_payer), payer_before + 23 * ticket_rent + vault_rent + fill_rent);
     println!("23 depositors: bought {bought}, paid {paid}, dust {dust}");
 }
 
@@ -243,26 +266,20 @@ fn a_batch_skips_a_paid_ticket_and_pays_the_rest() {
     let deposits = [LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 3];
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
-    let total: u64 = deposits.iter().sum();
-    let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let owed = owed_tokens(&pad);
     let sender = stranger(&mut pad);
 
     ok(payout(&mut pad, &sender, &pairs[..1]));
     let first = pad.token_amount(&accounts[0]);
-    assert_eq!(first, share(deposits[0], bought, total));
+    assert_eq!(first, owed[&wallets[0].pubkey()]);
 
     // All three: the first is skipped, the other two are paid.
     let meta = ok(payout(&mut pad, &sender, &pairs));
     assert_eq!(pad.token_amount(&accounts[0]), first);
-    assert_eq!(pad.token_amount(&accounts[1]), share(deposits[1], bought, total));
-    assert_eq!(pad.token_amount(&accounts[2]), share(deposits[2], bought, total));
-    assert_eq!(times_logged(&meta.logs, &PaidOut {
-        mint: pad.mint,
-        depositor: wallets[0].pubkey(),
-        deposit: deposits[0],
-        tokens: first,
-    }), 0);
+    assert_eq!(pad.token_amount(&accounts[1]), owed[&wallets[1].pubkey()]);
+    assert_eq!(pad.token_amount(&accounts[2]), owed[&wallets[2].pubkey()]);
+    assert_eq!(times_logged(&meta.logs, &paid_out(&pad, wallets[0].pubkey(), deposits[0], first)), 0);
     assert_eq!(pad.record().unwrap().unpaid_tickets, 0);
     assert!(!pad.exists(&a.payout_vault));
 }
@@ -271,9 +288,8 @@ fn a_batch_skips_a_paid_ticket_and_pays_the_rest() {
 fn a_ticket_named_twice_is_paid_once() {
     let deposits = [LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 3];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let total: u64 = deposits.iter().sum();
-    let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let owed = owed_tokens(&pad);
     let sender = stranger(&mut pad);
     let bench_payer = pad.env.payer.pubkey();
     let ticket_rent = pad.env.balance(&pairs[0].0);
@@ -282,14 +298,9 @@ fn a_ticket_named_twice_is_paid_once() {
     // The first ticket three times, around the second.
     let batch = [pairs[0], pairs[0], pairs[1], pairs[0]];
     let meta = ok(payout(&mut pad, &sender, &batch));
-    assert_eq!(pad.token_amount(&accounts[0]), share(deposits[0], bought, total));
-    assert_eq!(pad.token_amount(&accounts[1]), share(deposits[1], bought, total));
-    logged(&meta.logs, &PaidOut {
-        mint: pad.mint,
-        depositor: wallets[0].pubkey(),
-        deposit: deposits[0],
-        tokens: share(deposits[0], bought, total),
-    });
+    assert_eq!(pad.token_amount(&accounts[0]), owed[&wallets[0].pubkey()]);
+    assert_eq!(pad.token_amount(&accounts[1]), owed[&wallets[1].pubkey()]);
+    logged(&meta.logs, &paid_out(&pad, wallets[0].pubkey(), deposits[0], owed[&wallets[0].pubkey()]));
     assert_eq!(events(&meta.logs), 2);
     assert_eq!(pad.record().unwrap().unpaid_tickets, 1);
     assert_eq!(pad.env.balance(&bench_payer), payer_before + 2 * ticket_rent);
@@ -342,10 +353,10 @@ fn payout_accounts_come_in_pairs() {
     let sender = stranger(&mut pad);
     let before = snapshot(&pad, &pairs);
 
-    // A ticket without its token account; and a whole pair plus a ticket.
-    for cut in [1, 3] {
+    // A ticket alone; a ticket and its wallet; a whole three plus a ticket.
+    for cut in [1, 2, 4] {
         let mut ix = payout_ix(&pad, &pairs);
-        ix.accounts.truncate(7 + cut);
+        ix.accounts.truncate(9 + cut);
         fails_bench(send_v1(&mut pad, &sender, &[ix]), PAYOUT, BenchError::OddPayoutAccounts);
     }
     assert_eq!(snapshot(&pad, &pairs), before);
@@ -448,7 +459,7 @@ fn the_ticket_must_be_a_ticket_of_this_token_s_sale() {
         ("the mint", pad.mint),
     ];
     for (name, ticket) in wrong_tickets {
-        let result = payout(&mut pad, &sender, &[(ticket, accounts[0])]);
+        let result = payout(&mut pad, &sender, &[(ticket, wallets[0].pubkey(), accounts[0])]);
         match &result {
             Err(failed) => assert_eq!(
                 failed.err,
@@ -463,7 +474,7 @@ fn the_ticket_must_be_a_ticket_of_this_token_s_sale() {
         }
         // Also behind a pair that is right.
         fails_bench(
-            payout(&mut pad, &sender, &[pairs[1], (ticket, accounts[0])]),
+            payout(&mut pad, &sender, &[pairs[1], (ticket, wallets[0].pubkey(), accounts[0])]),
             PAYOUT,
             BenchError::WrongPayoutTicket,
         );
@@ -479,7 +490,7 @@ fn the_ticket_must_be_a_ticket_of_this_token_s_sale() {
     // An account without data that the System Program owns can't be told from
     // a ticket that was paid and closed: it's skipped, like one.
     let wallet = stranger(&mut pad).pubkey();
-    let meta = ok(payout(&mut pad, &sender, &[(wallet, accounts[0])]));
+    let meta = ok(payout(&mut pad, &sender, &[(wallet, wallet, accounts[0])]));
     assert_eq!(events(&meta.logs), 0);
     assert_eq!(snapshot(&pad, &pairs).destinations, before.destinations);
 }
@@ -490,8 +501,8 @@ fn a_paid_pair_must_be_writable() {
     let (_, pairs) = pairs_for(&mut pad, &wallets);
     let sender = stranger(&mut pad);
     let before = snapshot(&pad, &pairs);
-    // The ticket (account 7) or its token account (account 8) read-only.
-    for index in [7, 8] {
+    // The ticket (account 9), its wallet (10) or its token account (11) read-only.
+    for index in [9, 10, 11] {
         let mut ix = payout_ix(&pad, &pairs[..1]);
         ix.accounts[index].is_writable = false;
         fails_with(send_v1(&mut pad, &sender, &[ix]), PAYOUT, anchor_code(ErrorCode::ConstraintMut));
@@ -624,8 +635,7 @@ fn before_the_launch_there_is_nothing_to_pay() {
 fn bench_s_payer_can_send_it_too_into_the_associated_token_account_only() {
     let deposits = [LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 4];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let total: u64 = deposits.iter().sum();
-    let bought = pad.record().unwrap().tokens_bought;
+    let owed = owed_tokens(&pad);
     let mint = pad.mint;
     let payer = pad.env.payer.insecure_clone();
 
@@ -640,7 +650,7 @@ fn bench_s_payer_can_send_it_too_into_the_associated_token_account_only() {
     // The associated token accounts, created in the same transaction, as
     // Bench's backend does.
     let accounts: Vec<Pubkey> = wallets.iter().map(|wallet| associated(&wallet.pubkey(), &mint)).collect();
-    let pairs: Vec<(Pubkey, Pubkey)> =
+    let pairs: Vec<Three> =
         wallets.iter().zip(&accounts).map(|(wallet, account)| pair(&pad, &wallet.pubkey(), account)).collect();
     let mut ixs: Vec<Instruction> = wallets
         .iter()
@@ -649,7 +659,7 @@ fn bench_s_payer_can_send_it_too_into_the_associated_token_account_only() {
     ixs.push(payout_ix(&pad, &pairs));
     ok(send_v1(&mut pad, &payer, &ixs));
     for (index, account) in accounts.iter().enumerate() {
-        assert_eq!(pad.token_amount(account), share(deposits[index], bought, total));
+        assert_eq!(pad.token_amount(account), owed[&wallets[index].pubkey()]);
         assert_eq!(pad.token_owner(account), wallets[index].pubkey());
     }
     assert_eq!(pad.token_amount(&other_account), 0);
@@ -695,7 +705,7 @@ fn a_ticket_s_data_under_another_program_is_refused() {
     pad.env.svm.set_account(fake, copy).unwrap();
     let destination = associated_account(&mut pad, &depositor);
     let sender = stranger(&mut pad);
-    fails_bench(payout(&mut pad, &sender, &[(fake, destination)]), PAYOUT, BenchError::WrongPayoutTicket);
+    fails_bench(payout(&mut pad, &sender, &[(fake, depositor, destination)]), PAYOUT, BenchError::WrongPayoutTicket);
     assert_eq!(pad.ticket(&depositor).unwrap().amount, LAMPORTS_PER_SOL);
     assert_eq!(pad.token_amount(&destination), 0);
 }
@@ -781,7 +791,7 @@ fn launched_with(paid: usize) -> (Launchpad, Vec<Keypair>) {
 fn creating_payout(pad: &Launchpad, wallets: &[Keypair]) -> (Vec<Pubkey>, Vec<Instruction>) {
     let payer = pad.env.payer.pubkey();
     let destinations: Vec<Pubkey> = wallets.iter().map(|wallet| associated(&wallet.pubkey(), &pad.mint)).collect();
-    let pairs: Vec<(Pubkey, Pubkey)> =
+    let pairs: Vec<Three> =
         wallets.iter().zip(&destinations).map(|(wallet, account)| pair(pad, &wallet.pubkey(), account)).collect();
     let mut ixs: Vec<Instruction> =
         wallets.iter().map(|wallet| create_associated_ix(&payer, &wallet.pubkey(), &pad.mint)).collect();
@@ -791,8 +801,8 @@ fn creating_payout(pad: &Launchpad, wallets: &[Keypair]) -> (Vec<Pubkey>, Vec<In
 
 #[test]
 fn what_a_payout_costs_and_how_many_depositors_fit() {
-    println!("--- payout into existing token accounts, sent by a stranger (9 fixed accounts) ---");
-    for n in [1, 5, 27] {
+    println!("--- payout into existing token accounts, sent by a stranger (11 fixed accounts) ---");
+    for n in [1, 5, 17] {
         let (mut pad, wallets) = launched_with(n);
         let (accounts, pairs) = pairs_for(&mut pad, &wallets);
         let sender = stranger(&mut pad);
@@ -800,13 +810,13 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
         let m = measure(&mut pad, &sender, &[ix]);
         print("existing accounts, stranger pays", n, &m);
         assert!(m.accounts <= MAX_ACCOUNTS && m.bytes <= MAX_V1_BYTES);
-        assert_eq!(m.accounts, 9 + 2 * n);
+        assert_eq!(m.accounts, 11 + 3 * n);
         assert!(accounts.iter().all(|account| pad.token_amount(account) > 0));
         assert_eq!(pad.record().unwrap().unpaid_tickets, 1);
     }
 
-    println!("--- the same, sent by Bench's payer (8 fixed accounts) ---");
-    for n in [1, 28] {
+    println!("--- the same, sent by Bench's payer (10 fixed accounts) ---");
+    for n in [1, 18] {
         let (mut pad, wallets) = launched_with(n);
         let (accounts, pairs) = pairs_for(&mut pad, &wallets);
         let payer = pad.env.payer.insecure_clone();
@@ -814,14 +824,14 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
         let m = measure(&mut pad, &payer, &[ix]);
         print("existing accounts, Bench pays   ", n, &m);
         assert!(m.accounts <= MAX_ACCOUNTS && m.bytes <= MAX_V1_BYTES);
-        assert_eq!(m.accounts, 8 + 2 * n);
+        assert_eq!(m.accounts, 10 + 3 * n);
         assert!(accounts.iter().all(|account| pad.token_amount(account) > 0));
     }
 
     // Creating an associated token account takes 5 of the transaction's 64
     // trace entries (the instruction and its 4 CPIs), and the payout's
     // transfer a sixth: 10 depositors fit (61 entries with the payout itself).
-    println!("--- with an associated token account created per depositor, sent by Bench's payer (11 fixed accounts) ---");
+    println!("--- with an associated token account created per depositor, sent by Bench's payer (13 fixed accounts) ---");
     for n in [1, 5, 6, 7, 10] {
         let (mut pad, wallets) = launched_with(n);
         let payer = pad.env.payer.insecure_clone();
@@ -829,7 +839,7 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
         let m = measure(&mut pad, &payer, &ixs);
         print("creating associated accounts    ", n, &m);
         assert!(m.accounts <= MAX_ACCOUNTS && m.bytes <= MAX_V1_BYTES);
-        assert_eq!(m.accounts, 11 + 3 * n);
+        assert_eq!(m.accounts, 13 + 3 * n);
         assert_eq!(m.trace, 6 * n + 1);
         assert!(destinations.iter().all(|account| pad.token_amount(account) > 0));
         assert_eq!(pad.record().unwrap().unpaid_tickets, 1);
@@ -849,7 +859,7 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
 
     // The accounts exist already (created by an earlier transaction), and the
     // idempotent creations are still in front: 2 trace entries per depositor,
-    // so the 64 accounts are the limit again, at 17 depositors.
+    // so the 64 accounts are the limit again, at 17 depositors (13 + 3 each).
     println!("--- associated token accounts that exist already, their idempotent creations still in front ---");
     for n in [1, 17] {
         let (mut pad, wallets) = launched_with(n);
@@ -883,7 +893,7 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
     }
 
     println!("--- the last batch also completes the payout ---");
-    for n in [1, 28] {
+    for n in [1, 18] {
         let deposits: Vec<u64> = (0..n as u64).map(|i| MIN_DEPOSIT * 100 + i * 1_000_003).collect();
         let (mut pad, wallets) = Launchpad::live(&deposits);
         let (_, pairs) = pairs_for(&mut pad, &wallets);
@@ -899,23 +909,23 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
 
 #[test]
 fn a_transaction_names_at_most_64_accounts() {
-    // 29 pairs with Bench's payer sending: 8 fixed accounts + 58 = 66. A
+    // 19 depositors with Bench's payer sending: 10 fixed accounts + 57 = 67. A
     // version 1 transaction with more than 64 accounts isn't even valid.
-    let (mut pad, wallets) = launched_with(29);
+    let (mut pad, wallets) = launched_with(19);
     let (_, pairs) = pairs_for(&mut pad, &wallets);
     let payer = pad.env.payer.insecure_clone();
-    let failed = payout(&mut pad, &payer, &pairs).expect_err("66 accounts fit");
-    println!("29 pairs (66 accounts): {:?}", failed.err);
+    let failed = payout(&mut pad, &payer, &pairs).expect_err("67 accounts fit");
+    println!("19 depositors (67 accounts): {:?}", failed.err);
     assert_eq!(failed.err, TransactionError::SanitizeFailure);
-    assert_eq!(pad.record().unwrap().unpaid_tickets, 30);
+    assert_eq!(pad.record().unwrap().unpaid_tickets, 20);
 
-    // 28 pairs with a stranger sending: 9 fixed accounts + 56 = 65.
+    // 18 with a stranger sending: 11 fixed accounts + 54 = 65.
     let sender = stranger(&mut pad);
-    let failed = payout(&mut pad, &sender, &pairs[..28]).expect_err("65 accounts fit");
-    println!("28 pairs sent by a stranger (65 accounts): {:?}", failed.err);
+    let failed = payout(&mut pad, &sender, &pairs[..18]).expect_err("65 accounts fit");
+    println!("18 depositors sent by a stranger (65 accounts): {:?}", failed.err);
     assert_eq!(failed.err, TransactionError::SanitizeFailure);
-    // 27 do.
-    ok(payout(&mut pad, &sender, &pairs[..27]));
+    // 17 do.
+    ok(payout(&mut pad, &sender, &pairs[..17]));
     assert_eq!(pad.record().unwrap().unpaid_tickets, 3);
 }
 
@@ -926,20 +936,19 @@ fn bench_s_payer_s_own_key_can_t_block_a_payout() {
     let deposits = [300_000_000, 700_000_000];
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
-    let total: u64 = deposits.iter().sum();
-    let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let owed = owed_tokens(&pad);
     // Bench's payer hands its account to another program; anyone else sends
     // the payout.
     let payer = pad.env.payer.insecure_clone();
     let sender = stranger(&mut pad);
     assign_away(&mut pad.env, &sender, &payer);
-    let refunds = 2 * pad.env.rent_exempt(121) + pad.env.balance(&a.payout_vault);
+    let refunds = 2 * pad.env.rent_exempt(121) + pad.env.balance(&a.payout_vault) + book_rent(&pad);
     let payer_before = pad.env.balance(&payer.pubkey());
 
     ok(payout(&mut pad, &sender, &pairs));
-    for (i, deposit) in deposits.iter().enumerate() {
-        assert_eq!(pad.token_amount(&accounts[i]), share(*deposit, bought, total));
+    for (i, wallet) in wallets.iter().enumerate() {
+        assert_eq!(pad.token_amount(&accounts[i]), owed[&wallet.pubkey()]);
         assert!(!pad.exists(&pairs[i].0), "the ticket closed");
     }
     assert!(!pad.exists(&a.payout_vault), "the payout vault closed");
@@ -954,9 +963,8 @@ fn the_admin_can_t_name_a_payer_that_would_block_payouts() {
     let deposits = [300_000_000, 700_000_000];
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
-    let total: u64 = deposits.iter().sum();
-    let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let owed = owed_tokens(&pad);
     let admin = pad.env.admin.insecure_clone();
     for named in [a.payout_vault, RENT_SYSVAR_ID, MPL_ID] {
         ok(pad.env.send(&[set_bench_payer_ix(&admin.pubkey(), &named)], &[&admin]));
@@ -964,8 +972,8 @@ fn the_admin_can_t_name_a_payer_that_would_block_payouts() {
     }
     let sender = stranger(&mut pad);
     ok(payout(&mut pad, &sender, &pairs));
-    for (i, deposit) in deposits.iter().enumerate() {
-        assert_eq!(pad.token_amount(&accounts[i]), share(*deposit, bought, total));
+    for (i, wallet) in wallets.iter().enumerate() {
+        assert_eq!(pad.token_amount(&accounts[i]), owed[&wallet.pubkey()]);
         assert!(!pad.exists(&pairs[i].0), "the ticket closed");
     }
     assert!(!pad.exists(&a.payout_vault), "the payout vault closed");

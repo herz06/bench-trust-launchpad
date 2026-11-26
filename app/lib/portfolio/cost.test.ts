@@ -387,6 +387,39 @@ describe("a trusted sale's payout", () => {
     });
   });
 
+  test("a payout of the bottom-up fill (step 15): the tokens cost what the fill took, and the SOL that came back costs nothing", () => {
+    const chain = new TestChain();
+    // Example A's small order: 10 SOL in, 8 SOL filled, 2 SOL back.
+    const signature = chain.payout([
+      {
+        ...TICKET,
+        deposit: 10_000_000_000n,
+        filled: 8_000_000_000n,
+        tokens: 1_186_939_000_000n,
+      },
+    ]);
+    expect(effect(chain, signature)!.steps).toEqual([
+      {
+        kind: "payout",
+        tokens: 1_186_939_000_000n,
+        lamports: 8_000_000_000n,
+      },
+    ]);
+    expect(costNow(chain)).toEqual({
+      invested: 8_000_000_000n,
+      received: false,
+    });
+  });
+
+  test("a payout logged before the fill (devnet's older events, without filled and refund): the tokens cost the whole deposit", () => {
+    const chain = new TestChain();
+    chain.payout([{ ...TICKET, beforeTheFill: true }]);
+    expect(costNow(chain)).toEqual({
+      invested: 2_000_000_000n,
+      received: false,
+    });
+  });
+
   test("a payout, then a buy and a part sold", () => {
     const chain = new TestChain();
     chain.payout([{ ...TICKET, deposit: 1_000n, tokens: 1_000n }]);

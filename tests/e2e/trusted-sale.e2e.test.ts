@@ -116,6 +116,8 @@ import {
   type FetchLike,
 } from "@/app/lib/trusted-sale/client";
 import { closeExpiredTicket } from "@/app/lib/server/trusted-sale-tickets";
+import { createMemoryTrustLevels } from "@/app/lib/server/trust-levels";
+import { fromHex, NO_LIMIT, sealOf } from "@/app/lib/trusted-sale/seal";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
 import { surfnetCall, writeProgram } from "../../scripts/lib/surfnet";
 
@@ -301,10 +303,11 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       sender: { rpc: createSenderRpc(RPC!), benchPayer: payer },
     });
 
-  /** What the trusted-sale code runs on here: injected members and connections, the real RPC. */
+  /** What the trusted-sale code runs on here: injected members and connections, the real RPC, the orders' levels in memory. */
   let saleDeps: TrustedSaleDependencies | undefined;
   const sale = (): TrustedSaleDependencies =>
     (saleDeps ??= {
+      trustLevels: createMemoryTrustLevels(),
       accounts: createAccountReader(RPC!),
       memberIdForWallet: async (wallet) =>
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
@@ -400,6 +403,11 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
                     action: "deposit",
                     mint: body.mint,
                     lamports: BigInt(body.lamports),
+                    // The order's level and secret, as the handler reads them.
+                    level:
+                      body.level === "none" ? NO_LIMIT : BigInt(body.level),
+                    secret: fromHex(body.secret, 32),
+                    typed: body.typed ?? null,
                   }
                 : { action: "withdraw", mint: body.mint },
               sale()
@@ -426,7 +434,12 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       wallet: walletOf(id),
     };
     if (request.action === "deposit")
-      await depositIntoTrustedSale(request.mint, request.lamports, deps);
+      // An order without a limit; its secret signed by the member's wallet.
+      await depositIntoTrustedSale(request.mint, request.lamports, {
+        ...deps,
+        level: NO_LIMIT,
+        typed: null,
+      });
     else await withdrawFromTrustedSale(request.mint, deps);
     return relayed!;
   }
@@ -440,8 +453,16 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
   ): Promise<SendOutcome> {
     const mint = mints.get(ownerId)!;
     const depositor = signerOf(depositorId);
+    // A seal of an order without a limit: straight to the program, nothing
+    // is stored for it.
+    const seal = await sealOf(
+      mint,
+      depositor.address,
+      NO_LIMIT,
+      new Uint8Array(32).fill(7)
+    );
     const approval = await signApproval(
-      { wallet: depositor.address, mint, expiresAt },
+      { wallet: depositor.address, mint, expiresAt, seal },
       approvalKey
     );
     const [tokenState] = await findTokenStatePda({ owner: walletOf(ownerId) });
@@ -717,7 +738,14 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       const deposit = (id: string, amount: bigint) =>
         prepareTrustedSaleTransaction(
           requester(id),
-          { action: "deposit", mint, lamports: amount },
+          {
+            action: "deposit",
+            mint,
+            lamports: amount,
+            level: NO_LIMIT,
+            secret: new Uint8Array(32).fill(1),
+            typed: null,
+          },
           sale()
         );
       await expect(deposit(ids.owner, MIN_DEPOSIT)).rejects.toMatchObject({

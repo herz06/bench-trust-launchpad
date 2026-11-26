@@ -7,5 +7,6 @@
  */
 
 export * from "./clientData";
+export * from "./fillPhase";
 export * from "./passkeyApproval";
 export * from "./salePhase";

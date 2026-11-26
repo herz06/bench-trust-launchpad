@@ -622,7 +622,8 @@ function MyTokenSection({
               </b>
             </div>
             <div className="stat">
-              <small>Projected opening market cap</small>
+              {/* At most: every order fills only if no trust level stops it. */}
+              <small>Opening market cap, at most</small>
               <b className="num">
                 {marketSale?.projected
                   ? money(marketSale.projected.marketCap)
@@ -630,7 +631,7 @@ function MyTokenSection({
               </b>
             </div>
             <div className="stat">
-              <small>The sale would hold</small>
+              <small>The sale would hold at most</small>
               <b className="num">
                 {marketSale?.projected
                   ? `${supplyShareLabel(marketSale.projected.tokens)} of supply`

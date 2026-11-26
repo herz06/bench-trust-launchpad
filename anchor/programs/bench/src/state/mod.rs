@@ -3,6 +3,7 @@
 
 mod dlmm_pool;
 mod dlmm_settings;
+mod fill_book;
 mod global;
 mod launch_record;
 mod pull_keys;
@@ -12,6 +13,7 @@ mod token_state;
 
 pub use dlmm_pool::DlmmPool;
 pub use dlmm_settings::DlmmSettings;
+pub use fill_book::{FillBook, FillPhase};
 pub use global::Global;
 pub use launch_record::LaunchRecord;
 pub use pull_keys::PullKeys;

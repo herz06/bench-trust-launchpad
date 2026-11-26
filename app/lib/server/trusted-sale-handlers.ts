@@ -1,5 +1,7 @@
 import "server-only";
 import { z } from "zod";
+import { fromHex, NO_LIMIT } from "../trusted-sale/seal";
+import { TYPED_TEXT_MAX } from "./trust-level-crypto";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
   prepareTrustedSaleTransaction,
@@ -15,9 +17,14 @@ import {
  *
  * - The member is the signed-in one (Bench's session). Same-origin requests
  *   only.
- * - prepare: `{ action: "deposit", mint, lamports }` (lamports as a decimal
- *   string) or `{ action: "withdraw", mint }`; answers `{ transaction }`, the
- *   unsigned v1 transaction for the member to sign with their Turnkey wallet.
+ * - prepare: `{ action: "deposit", mint, lamports, level, secret, typed }` or
+ *   `{ action: "withdraw", mint }`; answers `{ transaction }`, the unsigned v1
+ *   transaction for the member to sign with their Turnkey wallet. A deposit's
+ *   `lamports` is a decimal string, "0" for a new level of an order that
+ *   holds SOL; `level` is "none" (no limit) or lamports as a decimal string;
+ *   `secret` the 32 bytes the browser sealed the level with, as 64 lower-case
+ *   hex digits; `typed` what the member typed in the level field,
+ *   `{ text, unit: "usd" | "sol" }`, or null.
  * - relay: `{ transaction }`, signed by the member; answers `{ signature }`
  *   once it is confirmed.
  *
@@ -32,18 +39,42 @@ export type TrustedSaleHandlerDependencies = {
   dependencies(): Promise<TrustedSaleDependencies>;
 };
 
-/** A lamport amount: a positive integer, as a decimal string, within u64. */
-const lamportsSchema = z
+/** A u64 of lamports as a decimal string: 0, or digits without a leading zero. */
+const u64Schema = z
   .string()
-  .regex(/^[1-9][0-9]{0,19}$/)
+  .regex(/^(?:0|[1-9][0-9]{0,19})$/)
   .transform((value) => BigInt(value))
-  .refine((value) => value <= 2n ** 64n - 1n);
+  .refine((value) => value <= NO_LIMIT);
+
+/** An order's trust level: "none" for no limit, else lamports (trusted-sale-access.ts holds the minimum). */
+const levelSchema = z.union([
+  z.literal("none").transform(() => NO_LIMIT),
+  u64Schema,
+]);
+
+/** The order's secret: 32 bytes as 64 lower-case hex digits. */
+const secretSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .transform((value) => fromHex(value, 32));
+
+/** What the member typed in the level field; trust-level-crypto.ts holds what it may be. */
+const typedSchema = z
+  .object({
+    text: z.string().max(TYPED_TEXT_MAX),
+    unit: z.enum(["usd", "sol"]),
+  })
+  .nullish()
+  .transform((value) => value ?? null);
 
 const prepareSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("deposit"),
     mint: z.string().min(32).max(44),
-    lamports: lamportsSchema,
+    lamports: u64Schema,
+    level: levelSchema,
+    secret: secretSchema,
+    typed: typedSchema,
   }),
   z.object({
     action: z.literal("withdraw"),
@@ -124,7 +155,7 @@ export function handlePrepareRequest(
         return errorResponse(
           400,
           "bad_request",
-          'Expected { action: "deposit", mint, lamports } or { action: "withdraw", mint }'
+          'Expected { action: "deposit", mint, lamports, level, secret, typed } or { action: "withdraw", mint }'
         );
       const result = await prepareTrustedSaleTransaction(
         member,

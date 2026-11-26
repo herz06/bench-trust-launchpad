@@ -30,6 +30,10 @@ import {
   DLMM_SETTINGS_DISCRIMINATOR,
   DLMM_WITHDRAW_ALL_DISCRIMINATOR,
   BENCH_PROGRAM_ADDRESS,
+  FILL_ORDERS_DISCRIMINATOR,
+  FillPhase,
+  OPEN_FILL_BOOK_DISCRIMINATOR,
+  REVEAL_ORDERS_DISCRIMINATOR,
   SalePhase,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
@@ -51,12 +55,14 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "../../app/lib/launch-addresses";
 import { presaleFee, TOTAL_SUPPLY } from "../../app/lib/launch-template";
+import { fillOrders } from "../../app/lib/trusted-sale/fill";
 import { failedNames } from "./dlmm-devnet";
 import {
   callsOf,
   dlmmBetweenStepsChecks,
   dlmmFirstStepChecks,
   dlmmLaunchCallsLine,
+  dlmmFillChecks,
   dlmmLaunchChecks,
   dlmmLaunchCostChecks,
   dlmmLaunchEventChecks,
@@ -176,6 +182,8 @@ async function launchInput(index: number): Promise<DlmmLaunchInput> {
     tokenState,
     positionNftMint,
     presale,
+    // The recorded launches are from before the fill: each bought with the whole sale.
+    buy: presale,
     state: {
       mint,
       phase: SalePhase.Live,
@@ -817,12 +825,43 @@ describe("which way the launch went", () => {
   const launch = bench(Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR));
   const pull = bench(Uint8Array.from(DLMM_WITHDRAW_ALL_DISCRIMINATOR));
   const other = { programAddress: OTHER, data: new Uint8Array(8) };
+  const open = bench(Uint8Array.from(OPEN_FILL_BOOK_DISCRIMINATOR));
+  const reveal = bench(Uint8Array.from(REVEAL_ORDERS_DISCRIMINATOR));
+  const fill = bench(Uint8Array.from(FILL_ORDERS_DISCRIMINATOR));
 
   test("one transaction, two, or the second step alone", () => {
     expect(dlmmLaunchPathOf([[create, launch]])).toBe("one-transaction");
     expect(dlmmLaunchPathOf([[other, create, launch]])).toBe("one-transaction");
     expect(dlmmLaunchPathOf([[create], [launch]])).toBe("two-transactions");
     expect(dlmmLaunchPathOf([[launch]])).toBe("second-step-alone");
+  });
+
+  test("the fill's transactions and the fill inside the launch's are no step of it", () => {
+    expect(
+      dlmmLaunchPathOf([
+        [open, open],
+        [reveal],
+        [reveal],
+        [create, fill, launch],
+      ])
+    ).toBe("one-transaction");
+    expect(
+      dlmmLaunchPathOf([[open], [reveal], [create], [fill], [fill], [launch]])
+    ).toBe("two-transactions");
+    expect(dlmmLaunchPathOf([[reveal], [fill, launch]])).toBe(
+      "second-step-alone"
+    );
+    // Only the fill's: nothing launched.
+    expect(dlmmLaunchPathOf([[open], [reveal]])).toBeNull();
+    // Another program's instruction with a fill's bytes is no fill.
+    expect(
+      dlmmLaunchPathOf([
+        [{ programAddress: OTHER, data: fill.data }, create, launch],
+      ])
+    ).toBe("one-transaction");
+    expect(
+      dlmmLaunchPathOf([[{ programAddress: OTHER, data: fill.data }]])
+    ).toBeNull();
   });
 
   test("anything else is no path", () => {
@@ -860,16 +899,26 @@ const MINT = address(vectors.tokens[0].mint);
  * accounts, the mint the fifth; `previous` for the previous build's, 29
  * with the global settings at 1, the mint the sixth.
  */
+/**
+ * A launch step for `mint`: today's (the pool's creation 28 accounts, the
+ * launch 29, the close's fill book at 26), or the oldest build's (29 each,
+ * the global settings at 1 and the System Program at 26: app/lib/dlmm/
+ * launch-steps.ts).
+ */
 const step = (
   discriminator: Uint8Array,
   mint: Address = MINT,
   previous = false
 ) => {
+  const launch = discriminator.every(
+    (byte, at) => byte === DLMM_LAUNCH_DISCRIMINATOR[at]
+  );
   const accounts = Array.from(
-    { length: previous ? 29 : 28 },
+    { length: previous || launch ? 29 : 28 },
     (): Address => OTHER
   );
   accounts[previous ? 5 : 4] = mint;
+  if (previous) accounts[26] = address("11111111111111111111111111111111");
   return ran(BENCH_PROGRAM_ADDRESS, accounts, [...discriminator]);
 };
 
@@ -1165,7 +1214,7 @@ describe("what the launch cost Bench's payer", () => {
 describe("what the launch wrote of itself", () => {
   /** DLMM Pro's event of a launch's buy as a launch pool without a partner writes it: a fifth of the pool's fee Meteora's, the rest the position's. */
   function buyOf(input: DlmmLaunchInput): DlmmSwapEvent {
-    const fee = presaleFee(input.presale);
+    const fee = presaleFee(input.buy);
     const meteora = fee / 5n;
     return {
       pool: input.record!.pool,
@@ -1174,7 +1223,7 @@ describe("what the launch wrote of itself", () => {
       preSqrtPrice: T.floorSqrtPrice,
       postSqrtPrice: T.floorSqrtPrice,
       swapForY: false,
-      amountIn: input.presale,
+      amountIn: input.buy,
       amountLeft: 0n,
       amountOut: input.launchRecord!.tokensBought,
       transferFeeIn: 0n,
@@ -1209,19 +1258,20 @@ describe("what the launch wrote of itself", () => {
         mint: input.mint,
         pool: record.pool,
         position: record.position,
-        presaleTotal: input.presale,
+        presaleTotal: input.buy,
         tokensBought: input.launchRecord!.tokensBought,
         liquidity: T.launchLiquidity,
         anchorLiquidity: 0n,
+        refunds: input.presale - input.buy,
       },
     };
   }
   const CREATED_EVENT =
     "the pool's creation wrote its event, from the program's call to itself: the record's pool, position, range and floor price";
   const LAUNCHED_EVENT =
-    "the launch wrote its event, from the program's call to itself: the frozen amount, the tokens bought, the launch liquidity, no anchor";
+    "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, the launch liquidity, no anchor";
   const BUY_EVENT =
-    "DLMM Pro's event of the trusted sale's buy: the whole frozen amount in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's";
+    "DLMM Pro's event of the trusted sale's buy: what the launch bought with in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's";
   const eventChecks = (
     { input, created, launched, swaps }: Awaited<ReturnType<typeof events>>,
     createdNow = true
@@ -1229,6 +1279,7 @@ describe("what the launch wrote of itself", () => {
     dlmmLaunchEventChecks({
       mint: input.mint,
       presale: input.presale,
+      buy: input.buy,
       createdNow,
       record: input.record,
       launchRecord: input.launchRecord,
@@ -1341,6 +1392,8 @@ describe("what the launch wrote of itself", () => {
     ).toEqual([CREATED_EVENT]);
     for (const change of [
       { anchorLiquidity: 1n },
+      // Refunds where the fill took the whole sale.
+      { refunds: 1n },
       { presaleTotal: read.launched.presaleTotal - 1n },
       { tokensBought: read.launched.tokensBought + 1n },
       { liquidity: T.launchLiquidity - 1n },
@@ -1354,5 +1407,82 @@ describe("what the launch wrote of itself", () => {
     expect(
       failedNames(eventChecks({ ...read, launched: null as never }))
     ).toEqual([LAUNCHED_EVENT]);
+  });
+});
+
+describe("the fill's read-back (step 15)", () => {
+  const RENT = 2_227_200n;
+  // Two orders: the second's level is reached when the sale holds 0.25 SOL.
+  const orders = [
+    { amount: SOL / 2n, level: (1n << 64n) - 1n },
+    { amount: SOL / 4n, level: SOL / 4n },
+  ];
+  const presale = orders[0].amount + orders[1].amount;
+  const model = fillOrders(orders, T.floorSqrtPrice);
+  const input = () => ({
+    presale,
+    depositors: 2,
+    filledTotal: model.total,
+    floorSqrtPrice: T.floorSqrtPrice,
+    book: {
+      phase: FillPhase.Launched,
+      capacity: 2,
+      count: 2,
+      total: model.total,
+      totalWeight: model.totalWeight,
+      refunds: presale - model.total,
+    },
+    orders: orders.map((order, i) => ({
+      ticket: i === 0 ? MINT : OTHER,
+      ...order,
+      fill: model.fills[i],
+      weight: model.weights[i],
+    })),
+    bookLamports: RENT + (presale - model.total),
+    bookRent: RENT,
+    unrevealedAllowed: false,
+  });
+  const BOOK =
+    "the fill's book: launched, with every order of the sale (or what was revealed by the deadline), its total what the launch bought with, the rest of the sale in it for the refunds";
+  const MODEL =
+    "the program's fill is the app's model of it, order by order: each order's fill and its share of the tokens";
+
+  test("a launched book holding the fill's total, the refunds and the model's fill: both checks hold", () => {
+    expect(model.total).toBe(SOL / 2n + SOL / 8n);
+    expect(failedNames(dlmmFillChecks(input()))).toEqual([]);
+  });
+
+  test("the book's checks fail on a book not launched, an order missing before the deadline, another total, other refunds or other lamports; one order missing after the deadline is allowed", () => {
+    const failing = (change: (value: ReturnType<typeof input>) => void) => {
+      const value = input();
+      change(value);
+      return failedNames(dlmmFillChecks(value));
+    };
+    expect(failing((v) => (v.book.phase = FillPhase.Filled))).toEqual([BOOK]);
+    expect(failing((v) => (v.book.count = 1))).toEqual([BOOK]);
+    expect(failing((v) => (v.filledTotal += 1n))).toEqual([BOOK]);
+    expect(failing((v) => (v.book.refunds -= 1n))).toEqual([BOOK]);
+    expect(failing((v) => (v.bookLamports += 1n))).toEqual([BOOK]);
+    expect(failing((v) => (v.depositors = 3))).toEqual([BOOK]);
+    expect(failing((v) => (v.book = null as never))).toEqual([BOOK, MODEL]);
+    // After the deadline the fill ran with fewer orders: the book holds.
+    expect(
+      failing((v) => {
+        v.book.count = 1;
+        v.unrevealedAllowed = true;
+      })
+    ).toEqual([]);
+  });
+
+  test("the model's check fails on an order's fill or weight one off, another total weight, or no floor to work it out from", () => {
+    const failing = (change: (value: ReturnType<typeof input>) => void) => {
+      const value = input();
+      change(value);
+      return failedNames(dlmmFillChecks(value));
+    };
+    expect(failing((v) => (v.orders[1].fill -= 1n))).toEqual([MODEL]);
+    expect(failing((v) => (v.orders[0].weight += 1n))).toEqual([MODEL]);
+    expect(failing((v) => (v.book.totalWeight += 1n))).toEqual([MODEL]);
+    expect(failing((v) => (v.floorSqrtPrice = null as never))).toEqual([MODEL]);
   });
 });

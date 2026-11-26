@@ -4,7 +4,18 @@ import { address } from "@solana/kit";
 import { useCallback } from "react";
 import useSWR from "swr";
 import { fetchSaleParticipants, MarketRequestError } from "../market/client";
-import { loadOwnPosition, type OwnPosition } from "../trusted-sale/ticket";
+import {
+  fetchOwnLevel,
+  ownLevelState,
+  type OwnLevel,
+  type OwnLevelState,
+} from "../trusted-sale/own-level";
+import { toHex } from "../trusted-sale/seal";
+import {
+  loadOwnPosition,
+  sealKind,
+  type OwnPosition,
+} from "../trusted-sale/ticket";
 import { retryWithNextPoll } from "./use-market";
 import { useTradeSetup } from "./use-trade";
 
@@ -46,10 +57,11 @@ export function useSaleParticipants(number: number) {
 
 /**
  * A signed-in member's own side of a trusted sale, kept up to date: the SOL
- * in their wallet, what they have deposited, and whether the chain keeps the
- * sale's mint under its token's number, read by their own browser in one
- * request (app/lib/trusted-sale/ticket.ts). Bench's server is asked for
- * nothing but where the chain is reached.
+ * in their wallet, what they have deposited and the seal of its trust
+ * level, and whether the chain keeps the sale's mint under its token's
+ * number, read by their own browser in one request
+ * (app/lib/trusted-sale/ticket.ts). Bench's server is asked for nothing but
+ * where the chain is reached.
  *
  * - Nothing is read without a member, or while `mint` isn't an address.
  * - `position` is null until the first read. `failed` says the last read
@@ -92,6 +104,43 @@ export function useOwnPosition(
     position: data ?? null,
     walletMinimum: setup?.rents.wallet ?? null,
     failed: setupFailed || Boolean(error),
+    refresh,
+  };
+}
+
+/**
+ * A signed-in member's own trust level in a sale (app/lib/trusted-sale/
+ * own-level.ts), for the seal their ticket holds (`useOwnPosition`): asked
+ * of Bench once per seal, so again after each deposit or level change that
+ * sealed the order anew, and never where there is nothing to ask (no
+ * order, or a ticket from before levels existed: no limit). Nobody else's
+ * level is ever asked for.
+ *
+ * `state` says where it stands (`OwnLevelState`). A failed answer is asked
+ * again with the next poll; `refresh()` asks again now.
+ */
+export function useOwnLevel(
+  mint: string | null,
+  seal: Uint8Array | null
+): { state: OwnLevelState; refresh: () => Promise<void> } {
+  const hex = seal && sealKind(seal) === "sealed" ? toHex(seal) : null;
+  const { data, error, mutate } = useSWR<OwnLevel | null>(
+    mint && hex && seal ? ["own-level", mint, hex] : null,
+    () => {
+      if (!mint || !seal) throw new Error("No seal to ask about");
+      return fetchOwnLevel(mint, seal);
+    },
+    {
+      revalidateOnFocus: false,
+      revalidateIfStale: false,
+      onErrorRetry: retryWithNextPoll,
+    }
+  );
+  const refresh = useCallback(async () => {
+    await mutate();
+  }, [mutate]);
+  return {
+    state: ownLevelState(seal, { answer: data, failed: Boolean(error) }),
     refresh,
   };
 }

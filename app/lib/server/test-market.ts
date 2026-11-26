@@ -187,7 +187,7 @@ export async function writeTicket(
       amount: fields.amount,
       lastApprovalExpiresAt: 1_800_000_400n,
       bump,
-      reserved: new Uint8Array(32),
+      seal: new Uint8Array(32),
     })
   );
   chain.set({

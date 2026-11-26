@@ -134,7 +134,7 @@ pub enum BenchError {
     #[msg("Launches aren't open yet")]
     LaunchesNotOpen,
     // The payout.
-    #[msg("Payout accounts come in pairs: a ticket and a token account")]
+    #[msg("Payout accounts come in threes: a ticket, its depositor's wallet and token account")]
     OddPayoutAccounts,
     #[msg("Not a ticket of this token's trusted sale")]
     WrongPayoutTicket,
@@ -190,4 +190,35 @@ pub enum BenchError {
     DlmmNotOnFloor,
     #[msg("A fee claim moved the DLMM Pro pool's price or liquidity")]
     DlmmPoolMoved,
+    // The bottom-up fill (step 15).
+    #[msg("A deposit's seal can't be all zero or the mark of a waiting refund")]
+    BadSeal,
+    #[msg("The level and the secret don't match the order's seal")]
+    WrongSeal,
+    #[msg("Not the orders account of this token's close, or it isn't at its full size yet")]
+    WrongFillOrders,
+    #[msg("The fill book is at its full size already")]
+    FillBookFull,
+    #[msg("More orders than the fill book has room for")]
+    TooManyOrders,
+    #[msg("The fill has started: no more orders can be revealed")]
+    RevealClosed,
+    #[msg("Orders are still unrevealed, and the reveal deadline hasn't passed")]
+    RevealPending,
+    #[msg("No order has been revealed")]
+    NothingRevealed,
+    #[msg("The sale's orders aren't filled yet")]
+    NotFilled,
+    #[msg("The sale's orders are filled already")]
+    AlreadyFilled,
+    #[msg("One level and one secret for each ticket")]
+    BadRevealData,
+    #[msg("Not the wallet of the ticket's depositor")]
+    WrongPayoutWallet,
+    #[msg("No refund waits in this ticket")]
+    RefundNotWaiting,
+    #[msg("The wallet would hold less than its rent minimum: it needs some SOL first")]
+    WalletBelowRent,
+    #[msg("This fill book belongs to the token's current close")]
+    FillBookInUse,
 }

@@ -476,6 +476,15 @@ fn launch(world: &mut World, t: usize) -> String {
     let phase = world.effective_phase(t);
     let payer = world.pad.env.payer.insecure_clone();
     let created = world.on(t, |pad| pad.dlmm_record().is_some());
+    // Bench's backend opens the fill book and reveals every order right after
+    // the close, and fills them once the pool exists: done here, before the
+    // step whose cost is checked, so it is that one transaction's alone.
+    world.on(t, |pad| {
+        pad.prepare_fill();
+        if created && pad.fill_book().is_some_and(|book| book.count == book.capacity) && !pad.is_filled() {
+            pad.fill_all();
+        }
+    });
     let (what, due, result) = match world.rng.below(3) {
         0 => (
             "the launch's first step",
@@ -518,21 +527,18 @@ fn payout_batch(world: &mut World, t: usize) -> String {
         };
         pairs.push(world.on(t, |pad| pair(pad, &wallet.pubkey(), &destination)));
     }
-    // Each depositor gets exactly their share: their deposit's part of what
-    // the launch bought, rounded down.
-    let (state, record) = world.on(t, |pad| (pad.state(), pad.record().unwrap()));
-    let owed: Vec<u64> = unpaid[..count]
-        .iter()
-        .map(|wallet| world.on(t, |pad| pad.ticket(&wallet.pubkey())).map_or(0, |ticket| ticket.amount))
-        .map(|deposit| share(deposit, record.tokens_bought, state.presale_total))
-        .collect();
-    let before: Vec<u64> = pairs.iter().map(|(_, to)| world.pad.token_amount(to)).collect();
+    // Each depositor gets exactly what the fill owes them: their weight's part
+    // of what the launch bought, rounded down (the model of `common/fill.rs`,
+    // written apart from the program).
+    let expected = world.on(t, |pad| pad.expected_payouts());
+    let owed: Vec<u64> = unpaid[..count].iter().map(|wallet| expected.get(&wallet.pubkey()).map_or(0, |owed| owed.0)).collect();
+    let before: Vec<u64> = pairs.iter().map(|(_, _, to)| world.pad.token_amount(to)).collect();
     let payer = world.pad.env.payer.insecure_clone();
     let result = world.sent(|w| w.on(t, |pad| payout(pad, &payer, &pairs)));
     if let Err(failed) = &result {
         world.fail(format!("token {t}: a payout of {count} depositors who are owed one was refused: {:?}", failed.err));
     }
-    let after: Vec<u64> = pairs.iter().map(|(_, to)| world.pad.token_amount(to)).collect();
+    let after: Vec<u64> = pairs.iter().map(|(_, _, to)| world.pad.token_amount(to)).collect();
     for i in 0..pairs.len() {
         let got = after[i] - before[i];
         if got != owed[i] {
@@ -820,7 +826,7 @@ fn attack(world: &mut World, t: usize) -> String {
         ];
         if pad.record().is_some() {
             // A depositor's payout, to the attacker's own token account.
-            let pairs: Vec<(Pubkey, Pubkey)> = depositors.iter().take(3).map(|depositor| (ticket_pda(&mint, depositor), attacker_tokens)).collect();
+            let pairs: Vec<common::payouts::Three> = depositors.iter().take(3).map(|depositor| (ticket_pda(&mint, depositor), *depositor, attacker_tokens)).collect();
             candidates.push(("payout", vec![payout_ix(pad, &pairs)]));
             if pad.env.pull_keys(&owner).is_some() {
                 // The pull behind the owner's own passkey approval of it,

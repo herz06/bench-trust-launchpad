@@ -134,6 +134,8 @@ pub struct Launchpad {
     /// The token's owner.
     pub owner: Keypair,
     pub mint: Pubkey,
+    /// The orders placed, with their levels (`fill.rs`).
+    pub orders: super::fill::PlacedOrders,
 }
 
 impl Launchpad {
@@ -157,7 +159,7 @@ impl Launchpad {
         let owner = Keypair::new();
         let (mint, result) = env.create_token(&owner.pubkey(), number);
         ok(result);
-        Self { env, approver, owner, mint: mint.pubkey() }
+        Self { env, approver, owner, mint: mint.pubkey(), orders: Default::default() }
     }
 
     /// DLMM Pro is loaded; the admin sets the planned template (M0 = 100 SOL
@@ -230,12 +232,15 @@ impl Launchpad {
         wallet
     }
 
-    /// `wallet` deposits `amount` with a fresh approval (10 minutes).
+    /// `wallet` deposits `amount` with a fresh approval (10 minutes), its
+    /// order sealed at its level (`set_level`; no limit unless set).
     pub fn deposit_from(&mut self, wallet: &Keypair, amount: u64) -> TxResult {
         let expires_at = self.env.now() + 600;
+        let seal = self.seal_of(&wallet.pubkey());
+        self.orders.wallets.push((self.mint, wallet.pubkey()));
         let approval = signed_ed25519_ix(
             &self.approver,
-            &approval_preimage(&PROGRAM_ID, &wallet.pubkey(), &self.mint, expires_at),
+            &approval_preimage_sealed(&PROGRAM_ID, &wallet.pubkey(), &self.mint, expires_at, &seal),
         );
         let deposit = deposit_ix(&self.env.payer.pubkey(), &wallet.pubkey(), &self.owner.pubkey(), &self.mint, amount);
         self.env.send(&[approval, deposit], &[wallet])

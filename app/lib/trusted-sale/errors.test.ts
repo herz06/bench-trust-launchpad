@@ -123,6 +123,7 @@ describe("how a failed action ended", () => {
       "not_connected",
       "not_own_wallet",
       "below_minimum",
+      "level_below_minimum",
       "bad_transaction",
       "no_ticket",
       "simulation_failed",
@@ -132,6 +133,26 @@ describe("how a failed action ended", () => {
       expect(
         saleFailureOf(failed("deposit", "confirming", answered(code)))
       ).toEqual({ kind: "refused", code });
+  });
+
+  test("while preparing a deposit: the wallet not signing the order's secret is the wallet not signing; a level is said in its own words", () => {
+    expect(
+      saleFailureOf(failed("deposit", "preparing", answered("not_signed", 0)))
+    ).toEqual({ kind: "not_signed" });
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("level_below_minimum", 400))
+      )
+    ).toBe("A trust level is at least 0.001 SOL. Nothing was deposited.");
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("level_unconfirmed", 0))
+      )
+    ).toBe(
+      "Your trust level couldn't be confirmed. Set it again with Change level. Nothing was deposited."
+    );
   });
 
   test("at the relay: anything else leaves open whether it was sent", () => {

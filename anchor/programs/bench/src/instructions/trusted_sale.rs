@@ -17,7 +17,8 @@ use crate::events::{Deposited, SaleReopened, TicketClosed, Withdrawn};
 use crate::passkey::{require_top_level, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, SalePhase, Ticket, TokenState};
 use crate::{
-    GLOBAL_SEED, MIN_DEPOSIT_LAMPORTS, SALE_VAULT_SEED, TICKET_SEED, TOKEN_STATE_SEED,
+    GLOBAL_SEED, MIN_DEPOSIT_LAMPORTS, REFUND_WAITING, SALE_VAULT_SEED, TICKET_SEED,
+    TOKEN_STATE_SEED,
 };
 
 pub fn handle_presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Result<()> {
@@ -34,10 +35,12 @@ pub fn handle_presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Resu
         BenchError::WrongApprovalSigner
     );
     // For this program, this wallet and this token; current, short-lived,
-    // and newer than the last approval the ticket used.
+    // and newer than the last approval the ticket used. It names the seal of
+    // the order's trust level, which Bench signs only once it can reveal it.
     let depositor = ctx.accounts.depositor.key();
     let mint = ctx.accounts.token_state.mint;
-    let expires_at = check_approval_message(&message, &depositor, &mint)?;
+    let (expires_at, seal) = check_approval_message(&message, &depositor, &mint)?;
+    require!(seal != [0u8; 32] && seal != REFUND_WAITING, BenchError::BadSeal);
     let now = Clock::get()?.unix_timestamp;
     check_deposit_approval_expiry(expires_at, now)?;
     let ticket = &mut ctx.accounts.ticket;
@@ -48,7 +51,7 @@ pub fn handle_presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Resu
         ticket.amount = 0;
         ticket.last_approval_expires_at = 0;
         ticket.bump = ctx.bumps.ticket;
-        ticket.reserved = [0u8; 32];
+        ticket.seal = [0u8; 32];
     } else {
         require!(
             ticket.depositor == depositor && ticket.mint == mint,
@@ -60,31 +63,38 @@ pub fn handle_presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Resu
         BenchError::ApprovalAlreadyUsed
     );
     // An open sale (a lapsed close counts as open again), not the owner's
-    // own, and at least the technical minimum.
+    // own, and at least the technical minimum; or 0, to seal an order that
+    // holds SOL anew (a new trust level, nothing added).
     let state = &mut ctx.accounts.token_state;
     if state.settle_lapse(now) {
         emit!(SaleReopened { mint });
     }
     require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
     require!(depositor != state.owner, BenchError::OwnerCantDeposit);
-    require!(amount >= MIN_DEPOSIT_LAMPORTS, BenchError::DepositTooSmall);
+    require!(
+        amount >= MIN_DEPOSIT_LAMPORTS || (amount == 0 && ticket.amount > 0),
+        BenchError::DepositTooSmall
+    );
 
-    system_program::transfer(
-        CpiContext::new(
-            ctx.accounts.system_program.key(),
-            system_program::Transfer {
-                from: ctx.accounts.depositor.to_account_info(),
-                to: ctx.accounts.sale_vault.to_account_info(),
-            },
-        ),
-        amount,
-    )?;
+    if amount > 0 {
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                system_program::Transfer {
+                    from: ctx.accounts.depositor.to_account_info(),
+                    to: ctx.accounts.sale_vault.to_account_info(),
+                },
+            ),
+            amount,
+        )?;
+    }
 
     if ticket.amount == 0 {
         state.depositors = state.depositors.checked_add(1).ok_or(BenchError::Overflow)?;
     }
     ticket.amount = ticket.amount.checked_add(amount).ok_or(BenchError::Overflow)?;
     ticket.last_approval_expires_at = expires_at;
+    ticket.seal = seal;
     state.presale_total = state
         .presale_total
         .checked_add(amount)
@@ -135,6 +145,9 @@ pub fn handle_presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
     let depositor = ctx.accounts.depositor.key();
     let ticket = &mut ctx.accounts.ticket;
     ticket.amount = 0;
+    // An empty ticket is no order: its seal goes with the SOL, and a new
+    // deposit seals it anew.
+    ticket.seal = [0u8; 32];
     let ticket_closed = now > ticket.last_approval_expires_at;
     if ticket_closed {
         ctx.accounts

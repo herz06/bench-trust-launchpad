@@ -144,7 +144,9 @@ pub struct SaleReopened {
     pub mint: Pubkey,
 }
 
-/// A depositor got their tokens and their ticket closed.
+/// A depositor was paid: their tokens, and the part of their order the fill
+/// didn't take, back in SOL. Their ticket closed, unless the refund waits
+/// in it (`RefundWaiting`).
 #[event]
 pub struct PaidOut {
     pub mint: Pubkey,
@@ -153,6 +155,59 @@ pub struct PaidOut {
     pub deposit: u64,
     /// Tokens they received.
     pub tokens: u64,
+    /// Lamports of the deposit the launch bought with: what the tokens cost.
+    pub filled: u64,
+    /// Lamports of the deposit refunded (`deposit - filled`).
+    pub refund: u64,
+}
+
+/// A trusted sale's order was revealed into its close's fill book.
+#[event]
+pub struct OrderRevealed {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    /// The order's lamports.
+    pub amount: u64,
+    /// Its trust level: the biggest the sale may grow while it buys
+    /// (`fill::NO_LIMIT` for none).
+    pub level: u64,
+}
+
+/// A trusted sale's orders are filled: `total` is what the launch buys with.
+#[event]
+pub struct SaleFilled {
+    pub mint: Pubkey,
+    /// Lamports the fill took: the launch's buy.
+    pub total: u64,
+    /// Lamports refunded at the payouts: the rest of the trusted sale.
+    pub refunds: u64,
+    /// Orders revealed, and orders nobody revealed (refunded in full).
+    pub orders: u32,
+    pub unrevealed: u32,
+}
+
+/// The payout paid a depositor's tokens, but their wallet couldn't take the
+/// refund yet: it waits in their ticket for `claim_refund`.
+#[event]
+pub struct RefundWaiting {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub refund: u64,
+}
+
+/// A refund that waited in a ticket was paid, and the ticket closed.
+#[event]
+pub struct RefundPaid {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub refund: u64,
+}
+
+/// The fill book of a close that lapsed or was replaced was closed.
+#[event]
+pub struct FillBookClosed {
+    pub mint: Pubkey,
+    pub closed_at: i64,
 }
 
 /// Every depositor is paid: the rounding dust went to the token vault and the
@@ -170,7 +225,8 @@ pub struct Launched {
     pub mint: Pubkey,
     pub pool: Pubkey,
     pub position: Pubkey,
-    /// Lamports the presale swap spent (the frozen trusted sale).
+    /// Lamports the presale swap spent: the fill's total, the part of the
+    /// trusted sale its orders bought with.
     pub presale_total: u64,
     /// Tokens it bought, for the depositors.
     pub tokens_bought: u64,
@@ -180,6 +236,9 @@ pub struct Launched {
     /// time the program also launched on Meteora DAMM v2, and stays so that
     /// the event's bytes are what its readers know.
     pub anchor_liquidity: u128,
+    /// Lamports of the trusted sale the fill didn't take, moved into the fill
+    /// book for the payouts' refunds.
+    pub refunds: u64,
 }
 
 /// The admin set the treasury.

@@ -11,7 +11,7 @@ import type { ReadonlyUint8Array } from "@solana/kit";
 export const AMM_DLMM_PRO: number = 1;
 
 export const APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
-  98, 101, 110, 99, 104, 45, 97, 112, 112, 114, 111, 118, 97, 108, 45, 118, 49,
+  98, 101, 110, 99, 104, 45, 97, 112, 112, 114, 111, 118, 97, 108, 45, 118, 50,
 ]);
 
 export const BENCH_FEES_SEED: ReadonlyUint8Array = new Uint8Array([
@@ -41,6 +41,14 @@ export const DLMM_SETTINGS_SEED: ReadonlyUint8Array = new Uint8Array([
 export const DROP_DIVISOR: bigint = 2n;
 
 export const FEE_FLOOR_MARKET_CAP: bigint = 98240000000000n;
+
+export const FILL_BOOK_SEED: ReadonlyUint8Array = new Uint8Array([
+  102, 105, 108, 108, 95, 98, 111, 111, 107,
+]);
+
+export const FILL_ORDERS_SEED: ReadonlyUint8Array = new Uint8Array([
+  102, 105, 108, 108, 95, 111, 114, 100, 101, 114, 115,
+]);
 
 export const GLOBAL_SEED: ReadonlyUint8Array = new Uint8Array([
   103, 108, 111, 98, 97, 108,
@@ -114,8 +122,15 @@ export const RECOVERY_DELAY: bigint = 604800n;
 
 export const REOPEN_WAIT: bigint = 86400n;
 
+export const REVEAL_DEADLINE: bigint = 86400n;
+
 export const SALE_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
   115, 97, 108, 101, 95, 118, 97, 117, 108, 116,
+]);
+
+export const SEAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
+  98, 101, 110, 99, 104, 45, 116, 114, 117, 115, 116, 45, 108, 101, 118, 101,
+  108, 45, 118, 49,
 ]);
 
 export const TICKET_SEED: ReadonlyUint8Array = new Uint8Array([

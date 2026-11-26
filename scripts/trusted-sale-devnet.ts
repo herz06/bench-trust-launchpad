@@ -82,6 +82,11 @@ import {
 import { createTrustedSaleDependencies } from "../app/lib/server/trusted-sale-runtime";
 import { closeExpiredTicket } from "../app/lib/server/trusted-sale-tickets";
 import { memberWallet } from "../app/lib/server/wallets";
+import {
+  NO_LIMIT,
+  secretFromSigned,
+  secretTransaction,
+} from "../app/lib/trusted-sale/seal";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -275,11 +280,49 @@ async function signAsMember(member: GeneratedMember, wire: string) {
 let deps: TrustedSaleDependencies;
 const done = { deposits: 0, withdrawals: 0, refusals: 0, failures: 0 };
 
+/** A step's request: a deposit's order has no limit unless it names a level. */
+type Request =
+  | { action: "deposit"; mint: Address; lamports: bigint; level?: bigint }
+  | { action: "withdraw"; mint: Address };
+
+/** The prepare request for `request`: a deposit with the secret `member`'s wallet seals its level with. */
+async function prepareRequestOf(
+  member: GeneratedMember,
+  request: Request
+): Promise<PrepareRequest> {
+  if (request.action === "withdraw") return request;
+  const wallet = await memberWallet(member.id);
+  if (!wallet) throw new Error("The member has no wallet");
+  return {
+    ...request,
+    level: request.level ?? NO_LIMIT,
+    secret: await memberSecret(member, request.mint, wallet),
+    typed: null,
+  };
+}
+
+/**
+ * The secret the member's wallet seals its levels with in `mint`'s sale, as
+ * their browser derives it (app/lib/trusted-sale/seal.ts): the same every
+ * time, since Ed25519 signs deterministically.
+ */
+async function memberSecret(
+  member: GeneratedMember,
+  mint: Address,
+  wallet: Address
+): Promise<Uint8Array> {
+  const signed = await signAsMember(
+    member,
+    getBase64Decoder().decode(secretTransaction(mint, wallet))
+  );
+  return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+}
+
 /** Prepare, sign as the member, relay; prints the outcome. */
 async function step(
   member: GeneratedMember,
   owner: GeneratedMember,
-  request: PrepareRequest
+  request: Request
 ) {
   const what =
     request.action === "deposit"
@@ -288,7 +331,7 @@ async function step(
   try {
     const { transaction } = await prepareTrustedSaleTransaction(
       member,
-      request,
+      await prepareRequestOf(member, request),
       deps
     );
     const result = await relayTrustedSaleTransaction(
@@ -404,7 +447,7 @@ try {
     { action: "deposit", mint: first.mint, lamports: solToLamports("0.002") },
     { action: "withdraw", mint: first.mint },
     { action: "deposit", mint: first.mint, lamports: solToLamports("0.003") },
-  ] satisfies PrepareRequest[])
+  ] satisfies Request[])
     await step(first.depositor, first.owner, request);
 
   // 2. Deposit and take it back: the ticket stays empty until its approval expires.
@@ -435,7 +478,11 @@ try {
       try {
         await prepareTrustedSaleTransaction(
           depositor,
-          { action: "deposit", mint, lamports: solToLamports("0.001") },
+          await prepareRequestOf(depositor, {
+            action: "deposit",
+            mint,
+            lamports: solToLamports("0.001"),
+          }),
           deps
         );
         say(

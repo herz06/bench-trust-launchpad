@@ -4,14 +4,17 @@
  * figures are read by their own browser; Bench's server works nothing out
  * from a member's wallet).
  *
- * The program keeps each depositor's amount in a ticket account at
+ * The program keeps each depositor's order in a ticket account at
  * `["ticket", mint, depositor]` (docs/creator-withdrawal-model.md, Presale
- * and launch 1). A deposit adds to it, taking it back empties it, and the
- * launch pays it out.
+ * and launch 1): its lamports, and since step 15 the seal of its trust
+ * level (seal.ts). A deposit adds to it and seals it anew, taking it back
+ * empties it, and the launch pays it out.
  *
  *   findTicketAddress(mint, depositor)  → where the ticket lives
+ *   orderOf(account, expected)          → its lamports and its seal, null
+ *                                         without an order
  *   depositOf(account, expected)        → the lamports it holds, 0 without one
- *   loadOwnPosition(reader, …)          → the wallet's SOL and the deposit,
+ *   loadOwnPosition(reader, …)          → the wallet's SOL and the order,
  *                                         as they were at one moment, and
  *                                         whether the chain keeps this mint
  *                                         under the token's number
@@ -54,16 +57,32 @@ export async function findTicketAddress(
 /** An account as a chain reader gives it: the program that owns it, and what it holds. */
 export type TicketAccount = { owner: Address; data: Uint8Array };
 
+const isAll = (seal: Uint8Array, byte: number) =>
+  seal.every((each) => each === byte);
+
+/** An order in a trusted sale, as its ticket holds it. */
+export type TicketOrder = {
+  /** Lamports deposited and not taken back. */
+  amount: bigint;
+  /**
+   * The seal of its trust level, from the last deposit's approval; all
+   * zero in a ticket from before levels existed, whose order has no limit.
+   */
+  seal: Uint8Array;
+};
+
 /**
- * The lamports `depositor` has in `mint`'s trusted sale, from the account
- * at their ticket's address. 0 where nothing lives there, and where what
- * lives there isn't the program's ticket of this depositor for this mint:
- * nothing else is taken for a deposit.
+ * `depositor`'s order in `mint`'s trusted sale, from the account at their
+ * ticket's address; null where nothing lives there, where what lives there
+ * isn't the program's ticket of this depositor for this mint (nothing else
+ * is taken for one), where it holds nothing, and where it holds a refund
+ * that waits after the payout (its seal all 0xFF, the program's
+ * `REFUND_WAITING`): that is no order any more.
  */
-export function depositOf(
+export function orderOf(
   account: TicketAccount | null,
   expected: { mint: Address; depositor: Address; programAddress?: Address }
-): bigint {
+): TicketOrder | null {
   const programAddress = expected.programAddress ?? BENCH_PROGRAM_ADDRESS;
   if (
     !account ||
@@ -71,17 +90,45 @@ export function depositOf(
     account.data.length !== getTicketSize() ||
     !TICKET_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
   )
-    return 0n;
+    return null;
   let ticket;
   try {
     ticket = getTicketDecoder().decode(account.data);
   } catch {
-    return 0n;
+    return null;
   }
-  return ticket.mint === expected.mint &&
-    ticket.depositor === expected.depositor
-    ? ticket.amount
-    : 0n;
+  if (
+    ticket.mint !== expected.mint ||
+    ticket.depositor !== expected.depositor ||
+    ticket.amount === 0n
+  )
+    return null;
+  const seal = Uint8Array.from(ticket.seal);
+  if (isAll(seal, 0xff)) return null;
+  return { amount: ticket.amount, seal };
+}
+
+/**
+ * The lamports `depositor` has in `mint`'s trusted sale, from the account
+ * at their ticket's address: 0 where `orderOf` finds no order.
+ */
+export function depositOf(
+  account: TicketAccount | null,
+  expected: { mint: Address; depositor: Address; programAddress?: Address }
+): bigint {
+  return orderOf(account, expected)?.amount ?? 0n;
+}
+
+/**
+ * What a ticket's seal says of its level: `none` without an order,
+ * `unsealed` for a ticket from before levels existed (no limit, nothing to
+ * look up), `sealed` for one whose level only its seal names.
+ */
+export function sealKind(
+  seal: Uint8Array | null
+): "none" | "unsealed" | "sealed" {
+  if (seal === null || isAll(seal, 0xff)) return "none";
+  return isAll(seal, 0) ? "unsealed" : "sealed";
 }
 
 /** What reads the chain for a member's own position: several accounts as they were at one moment. */
@@ -97,6 +144,12 @@ export type OwnPosition = {
   walletLamports: bigint;
   /** What they have deposited and not taken back. */
   deposit: bigint;
+  /**
+   * The seal of their order's trust level (`TicketOrder`); null without an
+   * order. Their level itself is only theirs and Bench's to read
+   * (app/lib/trusted-sale/own-level.ts).
+   */
+  seal: Uint8Array | null;
   /**
    * Whether the program keeps this mint under the token's number
    * (`["token_number", n]`): the page's own check that the sale it shows,
@@ -156,13 +209,15 @@ export async function loadOwnPosition(
   if (accounts.length !== 3)
     throw new Error("The accounts read don't match the ones asked for");
   const [wallet, held, numbered] = accounts;
+  const order = orderOf(held, {
+    mint: input.mint,
+    depositor: input.wallet,
+    programAddress: input.programId,
+  });
   return {
     walletLamports: wallet?.lamports ?? 0n,
-    deposit: depositOf(held, {
-      mint: input.mint,
-      depositor: input.wallet,
-      programAddress: input.programId,
-    }),
+    deposit: order?.amount ?? 0n,
+    seal: order?.seal ?? null,
     mintConfirmed: numberedMint(numbered, input.programId) === input.mint,
   };
 }

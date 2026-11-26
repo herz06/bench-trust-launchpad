@@ -65,6 +65,7 @@ import {
   type LaunchOutcome,
 } from "./close-sale-relay";
 import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
+import { fillPreparationLamports } from "./launcher";
 import { effectivePhase } from "./launch-chain";
 import {
   createRpcPullSubmitter,
@@ -731,28 +732,41 @@ describe("prepare", () => {
   test("refuses while Bench's payer can't pay for the launch that follows", async () => {
     // What the launcher asks for before it sends a launch, and the close's
     // own fee: a close that passes doesn't leave its launch waiting for SOL.
+    // Since step 15 the fill's preparation too, for the sale's orders.
     expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(
       DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n
     );
-    setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE - 1n);
+    const needed =
+      MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE +
+      (await fillPreparationLamports(
+        (await saleOf(owner.address)).depositors,
+        chain.reader
+      ));
+    setBalance(payer.address, needed - 1n);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
     chain.accounts.delete(payer.address);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
-    setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE);
+    setBalance(payer.address, needed);
     await prepareCloseSale(ownerMember(), deps());
   });
 
-  test("while new launches go to DLMM Pro, Bench's payer must hold what a DLMM Pro launch asks for, and the close's fee", async () => {
+  test("while new launches go to DLMM Pro, Bench's payer must hold what a DLMM Pro launch asks for, its fill's preparation and the close's fee", async () => {
     const dlmmMinimum = DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n;
     expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(dlmmMinimum);
     expect(dlmmMinimum).toBe(85_010_000n);
+    const needed =
+      dlmmMinimum +
+      (await fillPreparationLamports(
+        (await saleOf(owner.address)).depositors,
+        chain.reader
+      ));
 
-    setBalance(payer.address, dlmmMinimum - 1n);
+    setBalance(payer.address, needed - 1n);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
-    setBalance(payer.address, dlmmMinimum);
+    setBalance(payer.address, needed);
     const signed = await signedClose();
     // The relay asks again before it signs anything.
-    setBalance(payer.address, dlmmMinimum - 1n);
+    setBalance(payer.address, needed - 1n);
     await refused(relayCloseSale(ownerMember(), signed, deps()), "payer_low");
     expectNothingSent();
   });

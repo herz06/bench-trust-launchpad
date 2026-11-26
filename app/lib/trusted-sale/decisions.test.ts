@@ -10,16 +10,26 @@ import {
   depositBoxOf,
   depositPlan,
   depositRefusal,
+  depositWords,
   figuresTooOld,
+  levelLabel,
+  levelPhrase,
+  levelPlan,
   mayTakeBack,
   MIN_DEPOSIT_LAMPORTS,
   notOpenedOf,
+  orderPlan,
+  orderSentence,
   SALE_FIGURES_ACT_ON_SECONDS,
   saleViewerOf,
   shareLabel,
   type AmountWords,
+  type LevelForm,
+  type OrderAction,
   type SaleViewer,
 } from "./decisions";
+import type { OwnLevelState } from "./own-level";
+import { MIN_LEVEL_LAMPORTS, NO_LIMIT } from "./seal";
 
 const person = (tokenNumber: number, relation: Relation): KnownPerson => ({
   tokenNumber,
@@ -587,5 +597,358 @@ describe("a participant's share of what is committed", () => {
     expect(shareLabel(5n, 0n)).toBe("0%");
     // More than everything can't be: read late, a list's total can trail a row.
     expect(shareLabel(101n, 100n)).toBe("100%");
+  });
+});
+
+describe("the trust level the box works out (step 15)", () => {
+  const plan = (form: LevelForm, solUsd: number | null = 100) =>
+    levelPlan({ form, solUsd, words: exact });
+
+  test("no limit is the largest u64, with nothing typed", () => {
+    expect(plan({ kind: "none" })).toEqual({
+      level: NO_LIMIT,
+      typed: null,
+      refusal: null,
+    });
+  });
+
+  test("dollars at the rate, as the amount is: fixed in lamports now, and kept as typed", () => {
+    // $5,000 at $100 a SOL is 50 SOL.
+    expect(plan({ kind: "typed", text: " 5000 ", unit: "usd" })).toEqual({
+      level: 50_000_000_000n,
+      typed: { text: "5000", unit: "usd" },
+      refusal: null,
+    });
+    // At another rate, the same dollars are another level.
+    expect(plan({ kind: "typed", text: "5000", unit: "usd" }, 125).level).toBe(
+      40_000_000_000n
+    );
+    expect(plan({ kind: "typed", text: "32.1", unit: "sol" }, null)).toEqual({
+      level: 32_100_000_000n,
+      typed: { text: "32.1", unit: "sol" },
+      refusal: null,
+    });
+  });
+
+  test("nothing typed, what is no amount, dollars without a rate, a level below 0.001 SOL and one past any sale: refused, each said", () => {
+    const code = (form: LevelForm, solUsd: number | null = 100) =>
+      plan(form, solUsd).refusal;
+    expect(code({ kind: "typed", text: " ", unit: "usd" })).toEqual({
+      code: "no_level",
+      message: "Enter a trust level, or choose No limit.",
+    });
+    expect(code({ kind: "typed", text: "lots", unit: "usd" })).toEqual({
+      code: "not_a_level",
+      message: "That isn't an amount.",
+    });
+    expect(code({ kind: "typed", text: "1,000", unit: "usd" })).toEqual({
+      code: "not_a_level",
+      message:
+        "Type the amount without commas, with a dot before the cents, like 1679.20.",
+    });
+    expect(code({ kind: "typed", text: "10", unit: "usd" }, null)?.code).toBe(
+      "not_a_level"
+    );
+    // $0.09 at $100 a SOL is 0.0009 SOL.
+    expect(code({ kind: "typed", text: "0.09", unit: "usd" })).toEqual({
+      code: "level_below_minimum",
+      message: `A trust level is at least ${MIN_LEVEL_LAMPORTS} lamports.`,
+    });
+    expect(
+      code({ kind: "typed", text: "18446744073.709551615", unit: "sol" }, null)
+    ).toEqual({
+      code: "level_too_high",
+      message: "That is more than any sale can hold: choose No limit.",
+    });
+    expect(
+      code({ kind: "typed", text: `1.${"0".repeat(31)}1`, unit: "sol" }, null)
+        ?.code
+    ).toBe("not_a_level");
+    // The least level, as the page says it, typed back, is a level.
+    const words = depositWords(163.42);
+    const least = words.atLeast(MIN_LEVEL_LAMPORTS).replace("$", "");
+    expect(
+      levelPlan({
+        form: { kind: "typed", text: least, unit: "usd" },
+        solUsd: 163.42,
+        words,
+      }).refusal
+    ).toBeNull();
+  });
+});
+
+describe("a member's own level, as their view writes it", () => {
+  test("as typed, with the SOL it is fixed at beside dollars; in SOL as typed; the SOL alone without what was typed; No limit", () => {
+    expect(
+      levelLabel({
+        level: 32_100_000_000n,
+        typed: { text: "5000", unit: "usd" },
+      })
+    ).toBe("$5,000 (32.1 SOL)");
+    expect(
+      levelLabel({
+        level: 32_103_000_000n,
+        typed: { text: "5000.5", unit: "usd" },
+      })
+    ).toBe("$5,000.50 (32.103 SOL)");
+    expect(
+      levelLabel({
+        level: 1_000_000n,
+        typed: { text: ".15", unit: "usd" },
+      })
+    ).toBe("$0.15 (0.001 SOL)");
+    expect(
+      levelLabel({
+        level: 1_234_500_000_000n,
+        typed: { text: "1234.5", unit: "sol" },
+      })
+    ).toBe("1,234.5 SOL");
+    expect(levelLabel({ level: 32_100_000_000n, typed: null })).toBe(
+      "32.1 SOL"
+    );
+    expect(levelLabel({ level: NO_LIMIT, typed: null })).toBe("No limit");
+    expect(levelPhrase({ level: NO_LIMIT, typed: null })).toBe("no limit");
+    expect(levelPhrase({ level: 32_100_000_000n, typed: null })).toBe(
+      "a trust level of 32.1 SOL"
+    );
+  });
+});
+
+describe("what the deposit box's button does (step 15)", () => {
+  const SEAL = new Uint8Array(32).fill(7);
+  const known = (level: bigint, sealed = true): OwnLevelState => ({
+    kind: "known",
+    level: { level, typed: null },
+    sealed,
+  });
+  const amount = (lamports: bigint | null) =>
+    lamports === null
+      ? {
+          lamports: null,
+          refusal: { code: "no_amount" as const, message: "Enter an amount." },
+        }
+      : { lamports, refusal: null };
+  const plan = (input: Partial<Parameters<typeof orderPlan>[0]>) =>
+    orderPlan({
+      amount: amount(1_000_000_000n),
+      deposit: 0n,
+      seal: null,
+      own: { kind: "none" },
+      form: null,
+      solUsd: 100,
+      words: exact,
+      ...input,
+    });
+
+  test("a new order deposits with the level part's level: no limit to start with", () => {
+    expect(plan({})).toEqual({
+      action: {
+        kind: "deposit",
+        lamports: 1_000_000_000n,
+        order: { level: NO_LIMIT, typed: null },
+        level: "new",
+      },
+      refusal: null,
+      note: null,
+    });
+    expect(
+      plan({ form: { kind: "typed", text: "5000", unit: "usd" } }).action
+    ).toEqual({
+      kind: "deposit",
+      lamports: 1_000_000_000n,
+      order: { level: 50_000_000_000n, typed: { text: "5000", unit: "usd" } },
+      level: "new",
+    });
+  });
+
+  test("an order that holds SOL keeps its level and its seal while the level isn't edited", () => {
+    expect(
+      plan({ deposit: 2_000_000_000n, seal: SEAL, own: known(5_000_000_000n) })
+        .action
+    ).toEqual({
+      kind: "deposit",
+      lamports: 1_000_000_000n,
+      order: { level: 5_000_000_000n, typed: null, keeps: SEAL },
+      level: "kept",
+    });
+    // A ticket from before levels existed: no limit, and no seal to keep.
+    expect(
+      plan({
+        deposit: 2_000_000_000n,
+        seal: new Uint8Array(32),
+        own: known(NO_LIMIT, false),
+      }).action
+    ).toEqual({
+      kind: "deposit",
+      lamports: 1_000_000_000n,
+      order: { level: NO_LIMIT, typed: null },
+      level: "kept",
+    });
+  });
+
+  test("until its level is read, adding to an order waits; one Bench can't find is set again", () => {
+    const order = { deposit: 2_000_000_000n, seal: SEAL };
+    expect(plan({ ...order, own: { kind: "reading" } }).refusal?.code).toBe(
+      "level_reading"
+    );
+    expect(plan({ ...order, own: { kind: "failed" } }).refusal?.code).toBe(
+      "level_unreadable"
+    );
+    expect(plan({ ...order, own: { kind: "missing" } }).refusal).toEqual({
+      code: "level_missing",
+      message:
+        "Bench can't find your trust level. Set it again with Change level to add to your order.",
+    });
+    for (const own of [
+      { kind: "reading" },
+      { kind: "failed" },
+      { kind: "missing" },
+    ] as const)
+      expect(plan({ ...order, own }).action).toBeNull();
+    // Edited, it needs no level read: it gets a new one.
+    expect(
+      plan({ ...order, own: { kind: "missing" }, form: { kind: "none" } })
+        .action
+    ).toMatchObject({ kind: "deposit", level: "changed" });
+  });
+
+  test("the level edited: a deposit gets the new level, converted now; with no amount, a level change of 0 SOL", () => {
+    const order = {
+      deposit: 2_000_000_000n,
+      seal: SEAL,
+      own: known(5_000_000_000n),
+    };
+    const form: LevelForm = { kind: "typed", text: "6000", unit: "usd" };
+    expect(plan({ ...order, form }).action).toEqual({
+      kind: "deposit",
+      lamports: 1_000_000_000n,
+      order: { level: 60_000_000_000n, typed: { text: "6000", unit: "usd" } },
+      level: "changed",
+    });
+    expect(plan({ ...order, form, amount: amount(null) })).toEqual({
+      action: {
+        kind: "level",
+        order: {
+          level: 60_000_000_000n,
+          typed: { text: "6000", unit: "usd" },
+        },
+      },
+      refusal: null,
+      note: null,
+    });
+    // The same level again changes nothing.
+    expect(
+      plan({
+        ...order,
+        form: { kind: "typed", text: "500", unit: "usd" },
+        amount: amount(null),
+      }).refusal
+    ).toEqual({
+      code: "same_level",
+      message: "That is your trust level already.",
+    });
+    // A level that is none: said, and nothing is done.
+    expect(
+      plan({
+        ...order,
+        form: { kind: "typed", text: "", unit: "usd" },
+        amount: amount(null),
+      })
+    ).toMatchObject({ action: null, refusal: { code: "no_level" } });
+  });
+
+  test("without an amount and without an edited level there is nothing to do; the amount's refusal comes first", () => {
+    expect(plan({ amount: amount(null) })).toMatchObject({
+      action: null,
+      refusal: { code: "no_amount" },
+    });
+    expect(
+      plan({
+        amount: amount(null),
+        deposit: 2_000_000_000n,
+        seal: SEAL,
+        own: known(5_000_000_000n),
+      })
+    ).toMatchObject({ action: null, refusal: { code: "no_amount" } });
+    const tooMuch = {
+      lamports: 9_000_000_000n,
+      refusal: {
+        code: "more_than_wallet" as const,
+        message: "Not enough SOL.",
+      },
+    };
+    expect(
+      plan({
+        amount: tooMuch,
+        form: { kind: "typed", text: "0.01", unit: "usd" },
+      }).refusal?.code
+    ).toBe("more_than_wallet");
+    expect(
+      plan({ form: { kind: "typed", text: "0.01", unit: "usd" } }).refusal?.code
+    ).toBe("level_below_minimum");
+    // A closed sale refuses before anything else.
+    const closed = {
+      lamports: null,
+      refusal: { code: "sale_closed" as const, message: "Closed." },
+    };
+    expect(
+      plan({
+        amount: closed,
+        deposit: 2_000_000_000n,
+        seal: SEAL,
+        own: known(5_000_000_000n),
+        form: { kind: "none" },
+      }).refusal?.code
+    ).toBe("sale_closed");
+  });
+
+  test("a level below the whole order is said: not all of it can buy", () => {
+    const below = plan({
+      deposit: 2_000_000_000n,
+      seal: SEAL,
+      own: known(2_500_000_000n),
+    });
+    expect(below.note).toBe(
+      "Your trust level is below your order: at most 2500000000 lamports of it can buy, as your order stops once the sale reaches your level."
+    );
+    expect(
+      plan({ deposit: 2_000_000_000n, seal: SEAL, own: known(3_000_000_000n) })
+        .note
+    ).toBeNull();
+    expect(
+      plan({
+        deposit: 2_000_000_000n,
+        seal: SEAL,
+        own: known(5_000_000_000n),
+        form: { kind: "typed", text: "100", unit: "usd" },
+        amount: amount(null),
+      }).note
+    ).toContain("at most 1000000000 lamports");
+  });
+
+  test("what the box says the button does", () => {
+    const moved = (lamports: bigint) => `${lamports} lamports`;
+    const order = { level: 32_100_000_000n, typed: null };
+    const deposit = (level: "new" | "kept" | "changed"): OrderAction => ({
+      kind: "deposit",
+      lamports: 5n,
+      order,
+      level,
+    });
+    expect(orderSentence(deposit("new"), moved)).toBe(
+      "You deposit 5 lamports, with a trust level of 32.1 SOL."
+    );
+    expect(orderSentence(deposit("kept"), moved)).toBe(
+      "You deposit 5 lamports. Your order keeps a trust level of 32.1 SOL."
+    );
+    expect(orderSentence(deposit("changed"), moved)).toBe(
+      "You deposit 5 lamports, and your order gets a trust level of 32.1 SOL."
+    );
+    expect(
+      orderSentence(
+        { kind: "level", order: { level: NO_LIMIT, typed: null } },
+        moved
+      )
+    ).toBe("Your order gets no limit. No SOL moves.");
   });
 });

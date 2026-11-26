@@ -1,10 +1,15 @@
 use anchor_lang::prelude::*;
+use anchor_lang::system_program;
 
-/// A connection's deposit in one token's trusted sale (`["ticket", mint,
-/// depositor]`). Created by their first deposit (Bench's payer pays the rent),
-/// added to by later ones, emptied by `presale_withdraw`. It also remembers
-/// the last approval used, so no approval works twice; it closes (refunding
-/// the rent to Bench's payer) once it's empty and that approval has expired.
+use crate::error::BenchError;
+
+/// A connection's order in one token's trusted sale (`["ticket", mint,
+/// depositor]`): its amount, and the seal of its trust level. Created by their
+/// first deposit (Bench's payer pays the rent), added to or sealed anew by
+/// later ones, emptied by `presale_withdraw`. It also remembers the last
+/// approval used, so no approval works twice; it closes (refunding the rent
+/// to Bench's payer) once it's empty and that approval has expired, or once
+/// its payout is done.
 #[account]
 pub struct Ticket {
     /// The depositing connection's wallet.
@@ -16,13 +21,39 @@ pub struct Ticket {
     /// Expiry of the last approval a deposit used; the next must expire later.
     pub last_approval_expires_at: i64,
     pub bump: u8,
-    /// Room for the payout (step 5). All zero for now.
-    pub reserved: [u8; 32],
+    /// The seal of the order's trust level (`fill::seal_of`), from the
+    /// deposit's approval. All zero in a ticket from before levels existed,
+    /// which counts as an order without a limit; `REFUND_WAITING` once the
+    /// payout has paid its tokens and its refund waits here (`amount` is then
+    /// the refund).
+    pub seal: [u8; 32],
 }
 
 impl Ticket {
     /// 121 bytes.
     pub const SPACE: usize = 8 + 32 + 32 + 8 + 8 + 1 + 32;
+
+    /// The ticket in `info` for `mint`'s trusted sale, from an account the
+    /// instruction doesn't check itself (a remaining account). `None` if the
+    /// account is a closed one (the System Program owns it and it has no
+    /// data). Anything else that isn't this program's ticket for this mint
+    /// is refused: the owner, the size and the discriminator first, then the
+    /// contents.
+    pub fn read(info: &AccountInfo, mint: &Pubkey) -> Result<Option<Ticket>> {
+        if info.owner == &system_program::ID && info.data_is_empty() {
+            return Ok(None);
+        }
+        require!(info.owner == &crate::ID, BenchError::WrongPayoutTicket);
+        let data = info.try_borrow_data()?;
+        require!(
+            data.len() == Ticket::SPACE && data.starts_with(Ticket::DISCRIMINATOR),
+            BenchError::WrongPayoutTicket
+        );
+        let ticket = Ticket::try_deserialize(&mut &data[..])
+            .map_err(|_| error!(BenchError::WrongPayoutTicket))?;
+        require!(ticket.mint == *mint, BenchError::WrongPayoutTicket);
+        Ok(Some(ticket))
+    }
 }
 
 const _: () = assert!(Ticket::SPACE == 121);

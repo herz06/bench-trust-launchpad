@@ -1,6 +1,11 @@
 import {
+  getAddressDecoder,
   getAddressEncoder,
+  getConstantDecoder,
+  getHiddenPrefixDecoder,
   getProgramDerivedAddress,
+  getStructDecoder,
+  getU64Decoder,
   type Address,
 } from "@solana/kit";
 import {
@@ -29,13 +34,20 @@ import type { WatchInstruction } from "./transactions";
  * The payout (anchor/programs/bench/src/instructions/payout.rs) moves each
  * depositor's share out of the payout vault (`["payout_vault", mint]` of
  * Bench's program), whose authority is the token's state: only Bench's
- * program can sign for it. Per paid ticket it moves
- * `floor(deposit * tokens_bought / presale_total)` tokens with the Token
- * program's Transfer, into a token account of the mint that the depositor
- * owns, and then emits `PaidOut` (mint, depositor, deposit, tokens) as a
- * log line in its own frame. A ticket whose share floors to 0 moves nothing
- * and still emits its event. With the last batch it moves the flooring
- * dust into Bench's token vault.
+ * program can sign for it. Per paid ticket it emits `PaidOut` as a log line
+ * in its own frame, and moves the order's tokens with the Token program's
+ * Transfer, into the depositor's token account of the mint. Since step 15
+ * an order is filled from the sale's start (the bottom-up fill): its tokens
+ * are its share of the fill's one buy, `floor(weight * tokens_bought /
+ * total_weight)`, and what the fill didn't take of its deposit goes back to
+ * the wallet in SOL, straight out of the fill book (no instruction moves
+ * it). The event names both: `filled`, what the tokens cost, and `refund`.
+ * A ticket whose share floors to 0 moves no tokens and still emits its
+ * event. With the last batch it moves the flooring dust into Bench's token
+ * vault.
+ *
+ * Devnet's history holds the events of before (16 bytes shorter, without
+ * `filled` and `refund`): their tokens cost the whole deposit.
  */
 
 /** The payout vault and Bench's token vault of `mint`: pure address math. */
@@ -111,10 +123,21 @@ export function tokenTransferOf(
 
 // ---------------------------------------------------------------- the PaidOut event
 
+/**
+ * A `PaidOut` event as the program emitted it. `filled` (the lamports of
+ * the deposit the launch bought with: what the tokens cost) and `refund`
+ * (what came back in SOL) are null in an event from before the fill, whose
+ * whole deposit bought tokens.
+ */
+export type PaidOut = Omit<PaidOutEvent, "filled" | "refund"> & {
+  filled: bigint | null;
+  refund: bigint | null;
+};
+
 /** Bench's `PaidOut` events in a transaction's logs, and whether the logs could be read whole. */
 export type PaidOutEvents = {
   /** In the order the program logged them. */
-  events: PaidOutEvent[];
+  events: PaidOut[];
   /**
    * False if the logs were cut off (Solana keeps 10,000 bytes of them), or
    * their frames don't add up: then an event that isn't among `events` may
@@ -125,13 +148,27 @@ export type PaidOutEvents = {
 
 const PAID_OUT_SIZE = getPaidOutEventDecoder().fixedSize;
 
+/** The event before the fill: the same, without `filled` and `refund` at its end. */
+const getEarlierPaidOutDecoder = () =>
+  getHiddenPrefixDecoder(
+    getStructDecoder([
+      ["mint", getAddressDecoder()],
+      ["depositor", getAddressDecoder()],
+      ["deposit", getU64Decoder()],
+      ["tokens", getU64Decoder()],
+    ]),
+    [getConstantDecoder(PAID_OUT_EVENT_DISCRIMINATOR)]
+  );
+const EARLIER_PAID_OUT_SIZE = getEarlierPaidOutDecoder().fixedSize;
+
 /**
  * The `PaidOut` events Bench's program emitted in a landed transaction,
  * read from its own frames only (program-data.ts): another program can
- * print a look-alike, never in Bench's frame. A line of Bench's with the
- * event's discriminator and another length is an event of another shape
- * than this client knows: nothing after it is trusted, and the logs count
- * as not readable.
+ * print a look-alike, never in Bench's frame. An event is read in today's
+ * shape, or in the one before the fill (`filled` and `refund` null). A
+ * line of Bench's with the event's discriminator and any other length is
+ * an event of another shape than this client knows: nothing after it is
+ * trusted, and the logs count as not readable.
  */
 export function paidOutEventsOf(
   logMessages: readonly string[] | null,
@@ -141,12 +178,15 @@ export function paidOutEventsOf(
   if (!logMessages) return { events: [], readable: false };
   const { data, readable } = readProgramData(logMessages, programAddress);
   const decoder = getPaidOutEventDecoder();
-  const events: PaidOutEvent[] = [];
+  const earlier = getEarlierPaidOutDecoder();
+  const events: PaidOut[] = [];
   for (const bytes of data) {
     if (!PAID_OUT_EVENT_DISCRIMINATOR.every((byte, at) => bytes[at] === byte))
       continue;
-    if (bytes.length !== PAID_OUT_SIZE) return { events, readable: false };
-    events.push(decoder.decode(bytes));
+    if (bytes.length === PAID_OUT_SIZE) events.push(decoder.decode(bytes));
+    else if (bytes.length === EARLIER_PAID_OUT_SIZE)
+      events.push({ ...earlier.decode(bytes), filled: null, refund: null });
+    else return { events, readable: false };
   }
   return { events, readable };
 }

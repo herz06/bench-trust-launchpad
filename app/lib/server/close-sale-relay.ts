@@ -44,6 +44,7 @@ import {
 import { closableFrom } from "../market/sale";
 import type { MessageSigner } from "./bench-payer";
 import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
+import { fillPreparationLamports } from "./launcher";
 import { effectivePhase } from "./launch-chain";
 import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
 import { EXPIRY_GRACE_MS, type PullSubmitter } from "./pull-submitter";
@@ -106,9 +107,11 @@ export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
  * within seconds and can't wait for a top-up. So it is what the launcher
  * itself asks for before it sends a launch (DLMM_LAUNCH_MIN_PAYER_LAMPORTS:
  * the 0.05 SOL it lends DLMM Pro's new accounts and gets back, and what it
- * costs in the end), and the close's own fee on top. A close that passes
- * here doesn't leave its launch waiting for SOL, unless other launches
- * spend it in between.
+ * costs in the end), and the close's own fee on top. Since step 15 the
+ * launch prepares the close's fill first, which takes more with each order
+ * (launcher.ts: fillPreparationLamports): prepare asks for that too. A close
+ * that passes here doesn't leave its launch waiting for SOL, unless other
+ * launches spend it in between.
  */
 export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
   DLMM_LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
@@ -452,8 +455,12 @@ async function checkClosePreconditions(
       "no_pull_key",
       "Register your passkey first: no token goes live without one"
     );
-  // The launch that follows is on DLMM Pro.
-  if ((payer?.lamports ?? 0n) < MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE)
+  // The launch that follows is on DLMM Pro, with the close's fill first.
+  const preparation = await fillPreparationLamports(
+    token.state.depositors,
+    deps.accounts
+  );
+  if ((payer?.lamports ?? 0n) < MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE + preparation)
     throw new CloseSaleError(
       "payer_low",
       "Bench can't pay for launches right now; try again later"

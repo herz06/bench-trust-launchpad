@@ -5,6 +5,7 @@ import {
   createSolanaRpc,
   getAddressEncoder,
   getBase58Decoder,
+  getI64Encoder,
   getBase64Encoder,
   getProgramDerivedAddress,
   type Address,
@@ -18,6 +19,9 @@ import {
   CLOSE_LAPSE,
   DLMM_POOL_DISCRIMINATOR,
   DLMM_SETTINGS_DISCRIMINATOR,
+  FILL_BOOK_DISCRIMINATOR,
+  FILL_BOOK_SEED,
+  FILL_ORDERS_SEED,
   findDlmmSettingsPda,
   findGlobalPda,
   findTokenStatePda,
@@ -25,6 +29,8 @@ import {
   getDlmmPoolSize,
   getDlmmSettingsDecoder,
   getDlmmSettingsSize,
+  getFillBookDecoder,
+  getFillBookSize,
   getCloseSaleInstructionAsync,
   getGlobalDecoder,
   getGlobalSize,
@@ -45,6 +51,7 @@ import {
   TOKEN_VAULT_SEED,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
+  type FillBook,
   type LaunchRecord,
   type TokenState,
 } from "../../generated/bench";
@@ -83,23 +90,35 @@ export async function buildCloseSaleInstruction(
   );
 }
 
-/** One depositor's payout: their ticket, and a token account of theirs for this mint. */
-export type PayoutPair = { ticket: Address; destination: Address };
+/**
+ * One depositor's payout: their ticket, their wallet (which gets the
+ * refund) and their associated token account of this mint (which gets the
+ * tokens).
+ */
+export type PayoutEntry = {
+  ticket: Address;
+  wallet: Address;
+  destination: Address;
+};
 
 /**
- * `payout` for a batch of tickets of `owner`'s token `mint`. Each pair goes
- * in as two writable remaining accounts; the destinations must exist already
- * (the sender adds an idempotent associated-token-account creation each).
+ * `payout` for a batch of tickets of `owner`'s token `mint`, launched from
+ * the close at `closedAt` (its fill book holds the orders' fills and the
+ * refunds). Each entry goes in as three writable remaining accounts; a
+ * destination that gets tokens must exist already (the sender adds an
+ * idempotent associated-token-account creation for it).
  *
  * A payout names accounts of Bench's program only, which follow from the
- * owner and the mint: nothing of the token's pool or of the AMM it is on.
+ * owner, the mint and the close: nothing of the token's pool or of the AMM
+ * it is on.
  */
 export async function buildPayoutInstruction(
   input: {
     benchPayer: Address;
     owner: Address;
     mint: Address;
-    pairs: readonly PayoutPair[];
+    closedAt: bigint;
+    entries: readonly PayoutEntry[];
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<Instruction> {
@@ -117,6 +136,15 @@ export async function buildPayoutInstruction(
     });
     return found;
   };
+  // The close's fill book and orders, seeded by the mint and the close.
+  const close = getI64Encoder().encode(input.closedAt);
+  const ofClose = async (seed: ReadonlyUint8Array) => {
+    const [found] = await getProgramDerivedAddress({
+      programAddress,
+      seeds: [seed, mint, close],
+    });
+    return found;
+  };
   const instruction = getPayoutInstruction(
     {
       global,
@@ -125,6 +153,8 @@ export async function buildPayoutInstruction(
       launchRecord: await ofMint(LAUNCH_SEED),
       payoutVault: await ofMint(PAYOUT_VAULT_SEED),
       tokenVault: await ofMint(TOKEN_VAULT_SEED),
+      fillBook: await ofClose(FILL_BOOK_SEED),
+      fillOrders: await ofClose(FILL_ORDERS_SEED),
     },
     { programAddress }
   );
@@ -132,20 +162,23 @@ export async function buildPayoutInstruction(
     ...instruction,
     accounts: [
       ...instruction.accounts,
-      ...input.pairs.flatMap((pair) => [
-        { address: pair.ticket, role: AccountRole.WRITABLE },
-        { address: pair.destination, role: AccountRole.WRITABLE },
+      ...input.entries.flatMap((entry) => [
+        { address: entry.ticket, role: AccountRole.WRITABLE },
+        { address: entry.wallet, role: AccountRole.WRITABLE },
+        { address: entry.destination, role: AccountRole.WRITABLE },
       ]),
     ],
   };
 }
 
-/** A depositor's ticket as the payout needs it. */
+/** A depositor's ticket as the reveal and the payout need it. */
 export type UnpaidTicket = {
   address: Address;
   depositor: Address;
-  /** Lamports deposited. */
+  /** Lamports deposited; a waiting refund's lamports where its seal says so. */
   amount: bigint;
+  /** The seal of the order's level: all zero for a ticket from before levels, all 0xFF where a refund waits. */
+  seal: Uint8Array;
 };
 
 /**
@@ -183,6 +216,7 @@ export async function listUnpaidTickets(
       address,
       depositor: ticket.depositor,
       amount: ticket.amount,
+      seal: new Uint8Array(ticket.seal),
     }))
     .sort((a, b) => (a.address < b.address ? -1 : 1));
 }
@@ -659,6 +693,67 @@ export async function listEmptyTickets(
       depositor: ticket.depositor,
       lastApprovalExpiresAt: ticket.lastApprovalExpiresAt,
     }))
+    .sort((a, b) => (a.address < b.address ? -1 : 1));
+}
+
+/** A refund that waits in its ticket for the depositor's wallet (`claim_refund`). */
+export type WaitingRefund = {
+  address: Address;
+  mint: Address;
+  depositor: Address;
+  /** Lamports the refund is. */
+  amount: bigint;
+};
+
+/** The seal of a ticket whose refund waits in it: 32 bytes of 0xFF, as base58. */
+const REFUND_WAITING_BASE58 = getBase58Decoder().decode(
+  new Uint8Array(32).fill(0xff)
+) as Address;
+
+/**
+ * Every ticket whose refund waits in it, of any token, in address order:
+ * the payout paid its tokens, and its wallet couldn't take the refund then
+ * (it would have held less than its rent minimum). Found by the seal, at
+ * offset 89 of a ticket.
+ */
+export async function listWaitingRefunds(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<WaitingRefund[]> {
+  const tickets = await readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getTicketSize(),
+    TICKET_DISCRIMINATOR,
+    { offset: 89n, address: REFUND_WAITING_BASE58 }
+  );
+  const decoder = getTicketDecoder();
+  return tickets
+    .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
+    .filter(({ ticket }) => ticket.amount > 0n)
+    .map(({ address, ticket }) => ({
+      address,
+      mint: ticket.mint,
+      depositor: ticket.depositor,
+      amount: ticket.amount,
+    }))
+    .sort((a, b) => (a.address < b.address ? -1 : 1));
+}
+
+/** Every close's fill book, of any token (step 15): the settle job closes those of closes that lapsed. */
+export async function listFillBooks(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<{ address: Address; book: FillBook }[]> {
+  const books = await readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getFillBookSize(),
+    FILL_BOOK_DISCRIMINATOR
+  );
+  const decoder = getFillBookDecoder();
+  return books
+    .map(({ address, data }) => ({ address, book: decoder.decode(data) }))
     .sort((a, b) => (a.address < b.address ? -1 : 1));
 }
 

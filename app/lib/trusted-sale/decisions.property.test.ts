@@ -12,7 +12,8 @@
  *   that is a deposit leaves too little;
  * - "Only all of it can go" is true: what may go beside the wallet's
  *   minimum is less than a deposit;
- * - something left is never written as nothing.
+ * - something left is never written as nothing;
+ * - the least trust level a refusal names (step 15), typed back, is a level.
  * No network:
  *   bun test --conditions=react-server app/lib/trusted-sale/decisions.property.test.ts
  */
@@ -20,7 +21,13 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { propertyOptions } from "../property-testing";
 import { typedLamports } from "../trade/amounts";
-import { depositPlan, depositWords, MIN_DEPOSIT_LAMPORTS } from "./decisions";
+import {
+  depositPlan,
+  depositWords,
+  levelPlan,
+  MIN_DEPOSIT_LAMPORTS,
+} from "./decisions";
+import { MIN_LEVEL_LAMPORTS } from "./seal";
 
 const SOL = 1_000_000_000n;
 /** Lamports' worth of one cent at a rate: 10^13 over the rate in millionths of a dollar. */
@@ -260,6 +267,37 @@ describe("what a deposit's refusal names, with the page's words", () => {
         }
       }),
       propertyOptions(400)
+    );
+  });
+});
+
+describe("what a trust level's refusal names, with the page's words (step 15)", () => {
+  test("the least level it names, typed back into the same box, is a level", () => {
+    fc.assert(
+      fc.property(
+        rateArb,
+        // Below the least level at any rate Bench takes: a millionth of a
+        // dollar is at most 100,000 lamports, a ten-millionth of a SOL 100.
+        fc.constantFrom(0, 1),
+        (solUsd, pick) => {
+          const unit = solUsd === null ? "sol" : "usd";
+          const words = depositWords(solUsd);
+          const plan = (text: string) =>
+            levelPlan({ form: { kind: "typed", text, unit }, solUsd, words });
+          const tiny =
+            pick === 0 ? "0" : unit === "usd" ? "0.000001" : "0.0000001";
+          const refusal = plan(tiny).refusal;
+          expect(refusal?.code).toBe("level_below_minimum");
+          const least = /^A trust level is at least (.+)\.$/.exec(
+            refusal!.message
+          )?.[1];
+          expect(least).toBeDefined();
+          const again = plan(asTyped(least!));
+          expect(again.refusal).toBeNull();
+          expect(again.level! >= MIN_LEVEL_LAMPORTS).toBe(true);
+        }
+      ),
+      propertyOptions(600)
     );
   });
 });

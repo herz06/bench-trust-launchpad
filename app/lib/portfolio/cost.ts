@@ -21,7 +21,8 @@ import {
  *
  * **"Invested" is the average cost of the tokens held now:** what was paid
  * for them, the trading fee included, without network fees and account
- * rent. Tokens from a trusted sale cost their share of the deposit. Tokens
+ * rent. Tokens from a trusted sale cost what of the deposit bought them:
+ * since step 15 the part the fill took, not what came back. Tokens
  * sent in from elsewhere cost nothing, and the position is marked
  * (`received`). Where the history doesn't add up to what is held now,
  * "invested" stays empty (null) and isn't guessed.
@@ -51,10 +52,13 @@ import {
  *   program, which only the program can move tokens out of) into one of
  *   the wallet's accounts, with Bench's `PaidOut` event for the wallet in
  *   the same transaction, read from Bench's own frame in the logs
- *   (app/lib/chain/payouts.ts). The tokens cost the deposit. The k-th such
- *   transfer goes with the k-th event for the wallet that paid tokens (the
- *   program transfers, then emits, ticket by ticket), and the two must
- *   name the same amount. An event that can't be read (Solana keeps 10,000
+ *   (app/lib/chain/payouts.ts). The tokens cost what the fill took of the
+ *   deposit (the event's `filled`; the SOL refunded beside them is no
+ *   cost), and in an event from before the fill (devnet's older ones) the
+ *   whole deposit. The k-th such transfer goes with the k-th event for the
+ *   wallet that paid tokens (the program pays its tickets in one order:
+ *   their events, and their transfers), and the two must name the same
+ *   amount. An event that can't be read (Solana keeps 10,000
  *   bytes of logs), a transfer without its event or an event without its
  *   transfer: the history can't be told. An event that paid 0 tokens moved
  *   nothing, and nothing held cost anything from it.
@@ -126,7 +130,7 @@ export type CostSubject = {
 export type CostStep =
   /** Bought on the token's pool: the tokens cost the lamports paid, the fee included. */
   | { kind: "buy"; tokens: bigint; lamports: bigint }
-  /** Paid out by the trusted sale: the tokens cost the deposit. */
+  /** Paid out by the trusted sale: the tokens cost what the fill took of the deposit (all of it, before the fill). */
   | { kind: "payout"; tokens: bigint; lamports: bigint }
   /** Sold on the token's pool: the tokens leave at the average cost. */
   | { kind: "sale"; tokens: bigint }
@@ -264,7 +268,11 @@ export function effectOf(
     if (events[k].tokens !== tokens) return null;
     placed.push({
       at,
-      step: { kind: "payout", tokens, lamports: events[k].deposit },
+      step: {
+        kind: "payout",
+        tokens,
+        lamports: events[k].filled ?? events[k].deposit,
+      },
     });
   }
   placed.sort((a, b) => a.at - b.at);

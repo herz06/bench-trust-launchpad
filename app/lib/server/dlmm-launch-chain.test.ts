@@ -37,7 +37,8 @@ import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
 } from "../dlmm/bench-addresses";
-import { LAUNCH_STEP_ACCOUNTS } from "../dlmm/launch-steps";
+import { LAUNCH_ACCOUNTS, LAUNCH_STEP_ACCOUNTS } from "../dlmm/launch-steps";
+import { findFillBookAddress } from "./fill-chain";
 import { dlmmRangeTemplate } from "../dlmm/launch-template";
 import { positionLamports } from "../dlmm/numbers";
 import { benchPoolOf } from "../dlmm/pool";
@@ -464,10 +465,12 @@ describe("buildDlmmLaunchInstruction", () => {
     const add = recordedCall("calls", "dlmm_launch", "add_liquidity_imbalance");
     const swap = recordedCall("calls", "dlmm_launch", "swap");
     const payer = address(RECORDED.calls[1].payer);
+    const closedAt = 1_800_000_000n;
     const instruction = await buildDlmmLaunchInstruction({
       payer,
       owner: address(token.owner),
       mint,
+      closedAt,
       pool: await poolOfRecord(token),
     });
     const [saleVault] = await findSaleVaultPda({ mint });
@@ -501,10 +504,13 @@ describe("buildDlmmLaunchInstruction", () => {
       [swap.memo_program, READONLY],
       [swap.token_x_program, READONLY],
       [SYSTEM_PROGRAM, READONLY],
+      // The close's fill book: what the launch buys with, and where the
+      // refunds go.
+      [await findFillBookAddress(mint, closedAt), WRITABLE],
       [BENCH_EVENT_AUTHORITY, READONLY],
       [BENCH_PROGRAM_ADDRESS, READONLY],
     ]);
-    expect(instruction.accounts).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+    expect(instruction.accounts).toHaveLength(LAUNCH_ACCOUNTS);
     expect(add.signer).toBe(address(token.tokenState));
     expect(swap.user_token_in).toBe(add.user_token_y);
     expect([...(instruction.data ?? [])]).toEqual([
@@ -519,6 +525,7 @@ describe("buildDlmmLaunchInstruction", () => {
         payer: address(RECORDED.calls[0].payer),
         owner: address(token.owner),
         mint: address(token.mint),
+        closedAt: 1_800_000_000n,
       };
       const fromRecord = await buildDlmmLaunchInstruction({
         ...input,
@@ -554,6 +561,7 @@ describe("buildDlmmLaunchInstruction", () => {
       payer: address(RECORDED.calls[0].payer),
       owner: address(token.owner),
       mint: address(token.mint),
+      closedAt: 1_800_000_000n,
       pool: await poolOfRecord(token),
     });
     expect(instruction.accounts?.[19].address).toBe(
@@ -813,7 +821,8 @@ async function launchedChain(name: string) {
         pulls: 0,
         lastPullAt: 0n,
         amm: AMM_DLMM_PRO,
-        reserved: new Uint8Array(50),
+        filledTotal: 0n,
+        reserved: new Uint8Array(42),
       })
     )
   );

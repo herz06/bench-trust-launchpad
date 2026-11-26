@@ -45,7 +45,14 @@ import {
   SECP256R1_PROGRAM,
   type ChangeContext,
 } from "../testing/relay-mutations";
-import { addressAt, sameBytes } from "../testing/v1-wire";
+import {
+  addressAt,
+  bytesOf,
+  messageAsKitSplitsIt,
+  readMessage,
+  readOlderMessage,
+  sameBytes,
+} from "../testing/v1-wire";
 import { checkPrepared, TrustedSaleRequestError } from "./client";
 
 /**
@@ -64,6 +71,12 @@ import { checkPrepared, TrustedSaleRequestError } from "./client";
  *   settings name. In a deposit it signs and pays the ticket's rent, so it
  *   may not be the member; in a withdrawal it only gets the ticket's rent
  *   back.
+ *
+ * Since step 15 a deposit's approval names the seal of the order's trust
+ * level, which the program keeps in the ticket. So one more harm beside
+ * testing/member-harm.ts's: a deposit that would land with an approval the
+ * program takes (`sealKept`) whose seal isn't the one the member's browser
+ * made. The order would then buy with a level the member didn't choose.
  */
 
 const SYSTEM = address("11111111111111111111111111111111");
@@ -148,8 +161,17 @@ beforeAll(async () => {
 const preparedOne = fc.record({
   action: fc.constantFrom("deposit" as const, "withdraw" as const),
   mint: fc.nat({ max: 1 }),
-  lamports: fc.bigInt({ min: 1_000_000n, max: 10n ** 12n }),
-  approval: fc.uint8Array({ minLength: 121 + 64, maxLength: 121 + 64 }),
+  /** 0 is a level change. */
+  lamports: fc.oneof(
+    { weight: 1, arbitrary: fc.constant(0n) },
+    { weight: 5, arbitrary: fc.bigInt({ min: 1_000_000n, max: 10n ** 12n }) }
+  ),
+  /** The approval key and its signature: the program's to check. */
+  approvalKey: fc.uint8Array({ minLength: 32, maxLength: 32 }),
+  approvalSignature: fc.uint8Array({ minLength: 64, maxLength: 64 }),
+  expiresAt: fc.bigInt({ min: 0n, max: 2n ** 40n }),
+  /** The seal the member's browser made, and the approval names. */
+  seal: fc.uint8Array({ minLength: 32, maxLength: 32 }),
   blockhash: fc.uint8Array({ minLength: 32, maxLength: 32 }),
   pageKnowsWallet: fc.boolean(),
   /** Whom a wrong Bench names as Bench's payer in the deposit: its fee payer, the member, or someone else. */
@@ -168,9 +190,25 @@ function u64(value: bigint): Uint8Array {
   return out;
 }
 
-/** An Ed25519 check in the layout Bench writes (the browser reads none of it). */
-function approvalCheck(bytes: Uint8Array): Instruction {
-  const data = new Uint8Array(16 + 32 + 64 + 121);
+/** A deposit approval's 153 bytes (app/lib/server/approval-signer.ts). */
+function approvalMessage(
+  input: Pick<PreparedOne, "expiresAt" | "seal">,
+  mint: Address
+): Uint8Array {
+  const encoder = getAddressEncoder();
+  const message = new Uint8Array(153);
+  message.set(new TextEncoder().encode("bench-approval-v2"));
+  message.set(encoder.encode(BENCH_PROGRAM_ADDRESS), 17);
+  message.set(encoder.encode(wallet), 49);
+  message.set(encoder.encode(mint), 81);
+  new DataView(message.buffer).setBigInt64(113, input.expiresAt, true);
+  message.set(input.seal, 121);
+  return message;
+}
+
+/** The Ed25519 check of it, in the layout Bench writes. */
+function approvalCheck(input: PreparedOne, mint: Address): Instruction {
+  const data = new Uint8Array(16 + 32 + 64 + 153);
   const view = new DataView(data.buffer);
   data[0] = 1;
   view.setUint16(2, 48, true);
@@ -178,11 +216,96 @@ function approvalCheck(bytes: Uint8Array): Instruction {
   view.setUint16(6, 16, true);
   view.setUint16(8, 0xffff, true);
   view.setUint16(10, 112, true);
-  view.setUint16(12, 121, true);
+  view.setUint16(12, 153, true);
   view.setUint16(14, 0xffff, true);
-  data.set(bytes.subarray(0, 64), 48);
-  data.set(bytes.subarray(64), 112);
+  data.set(input.approvalKey, 16);
+  data.set(input.approvalSignature, 48);
+  data.set(approvalMessage(input, mint), 112);
   return { programAddress: address(ED25519_PROGRAM), data };
+}
+
+const PRESALE_DEPOSIT = anchorDiscriminator("presale_deposit");
+
+/**
+ * The seal the program would keep in the member's ticket if `wire` landed:
+ * the one in the approval of the Ed25519 instruction directly before the
+ * member's `presale_deposit`, read as the program reads it (approval.rs,
+ * precompile.rs: one signature, all of it inside the instruction, the
+ * message where its offsets say), where that approval is one it takes for
+ * the member and `mint`. Null where it would keep none: no deposit of the
+ * member's, or one the program refuses for its approval. Written from the
+ * program, not from the browser's own reader.
+ */
+function sealKept(wire: Uint8Array, mint: Address): Uint8Array | null {
+  const message = messageAsKitSplitsIt(wire);
+  if (!message) return null;
+  const v1 = readMessage(message);
+  const read = v1.ok ? v1 : readOlderMessage(message);
+  if (!read.ok) return null;
+  const { accounts, instructions } = read.tx;
+  const is = (index: number | undefined, address: Address) =>
+    index !== undefined &&
+    accounts[index] !== undefined &&
+    sameBytes(accounts[index], bytesOf(address));
+  for (const [i, ix] of instructions.entries()) {
+    if (
+      !is(ix.program, BENCH_PROGRAM_ADDRESS) ||
+      ix.data.length < 8 ||
+      !sameBytes(ix.data.subarray(0, 8), PRESALE_DEPOSIT) ||
+      !is(ix.accounts[0], wallet)
+    )
+      continue;
+    const check = instructions[i - 1];
+    if (!check || !is(check.program, address(ED25519_PROGRAM))) continue;
+    const data = check.data;
+    if (data.length < 16 || data[0] !== 1) continue;
+    const u16 = (at: number) => data[at] + 256 * data[at + 1];
+    if ([4, 8, 14].some((at) => u16(at) !== 0xffff)) continue;
+    const [signatureAt, keyAt, messageAt, length] = [
+      u16(2),
+      u16(6),
+      u16(10),
+      u16(12),
+    ];
+    if (
+      signatureAt + 64 > data.length ||
+      keyAt + 32 > data.length ||
+      messageAt + length > data.length ||
+      length !== 153
+    )
+      continue;
+    const approval = data.subarray(messageAt, messageAt + 153);
+    const expected = approvalMessage(
+      {
+        expiresAt: new DataView(
+          approval.buffer,
+          approval.byteOffset + 113,
+          8
+        ).getBigInt64(0, true),
+        seal: Uint8Array.from(approval.subarray(121)),
+      },
+      mint
+    );
+    if (!sameBytes(approval, expected)) continue;
+    const seal = approval.subarray(121);
+    // All zero or all 0xFF: the program refuses it (BadSeal).
+    if (seal.every((byte) => byte === 0) || seal.every((byte) => byte === 255))
+      continue;
+    return seal;
+  }
+  return null;
+}
+
+/** The harm of an order sealed with another level than the member's own; null if none. */
+function sealHarm(
+  wire: Uint8Array,
+  input: PreparedOne,
+  mint: Address
+): string | null {
+  const kept = sealKept(wire, mint);
+  return kept && !sameBytes(kept, input.seal)
+    ? "the order is sealed with another trust level"
+    : null;
 }
 
 async function prepare(input: PreparedOne) {
@@ -193,7 +316,7 @@ async function prepare(input: PreparedOne) {
   const instructions =
     input.action === "deposit"
       ? [
-          approvalCheck(input.approval),
+          approvalCheck(input, mint),
           getPresaleDepositInstruction({
             depositor: createNoopSigner(wallet),
             benchPayer: createNoopSigner(
@@ -281,6 +404,7 @@ const check = (wire: Uint8Array, input: PreparedOne, mint: Address) =>
           action: "deposit",
           mint,
           lamports: input.lamports,
+          seal: input.seal,
           ...(input.pageKnowsWallet ? { wallet } : {}),
         }
       : {
@@ -311,7 +435,8 @@ describe("the browser's check of a prepared deposit or withdrawal, against a wro
           fc.asyncProperty(preparedOne, arbitrary, async (input, change) => {
             const { wire: prepared, asked, mint } = await prepare(input);
             const wire = applyChange(prepared, change, context);
-            const harm = harms(wire, wallet, asked);
+            const harm =
+              harms(wire, wallet, asked) ?? sealHarm(wire, input, mint);
             const outcome = await check(wire, input, mint);
             const changed = !sameBytes(wire, prepared);
             survey.count(
@@ -357,11 +482,41 @@ describe("the browser's check of a prepared deposit or withdrawal, against a wro
           const input = { ...generated, benchPayerSlot: "fee payer" as const };
           const { wire, asked, mint } = await prepare(input);
           expect(harms(wire, wallet, asked)).toBeNull();
+          expect(sealHarm(wire, input, mint)).toBeNull();
           expect(await check(wire, input, mint)).toEqual({
             kind: "accepted",
             signer: wallet,
           });
         }),
+        propertyOptions(30)
+      );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
+
+  test(
+    "a deposit whose approval names another seal than the member's browser made is refused, whatever the seal",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          preparedOne,
+          fc.uint8Array({ minLength: 32, maxLength: 32 }),
+          async (generated, theirs) => {
+            fc.pre(!sameBytes(theirs, generated.seal));
+            const input = {
+              ...generated,
+              action: "deposit" as const,
+              benchPayerSlot: "fee payer" as const,
+            };
+            // Bench seals `theirs`; the member's browser made `input.seal`.
+            const { wire, mint } = await prepare({ ...input, seal: theirs });
+            expect(sealHarm(wire, input, mint)).not.toBeNull();
+            expect(await check(wire, input, mint)).toEqual({
+              kind: "refused",
+              code: "wrong_transaction",
+            });
+          }
+        ),
         propertyOptions(30)
       );
     },

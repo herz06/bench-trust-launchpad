@@ -116,9 +116,14 @@ fn vectors() -> Value {
     let approver = Keypair::new_from_array(approval_secret);
     let depositor = Pubkey::new_from_array(sha256(b"bench-golden-vector-depositor"));
     let mint = Pubkey::new_from_array(sha256(b"bench-golden-vector-mint"));
-    let approval_message = approval_preimage(&PROGRAM_ID, &depositor, &mint, EXPIRES_AT);
+    // The order's seal: no limit, with a secret from a public seed (test data).
+    let level = common::fill::NO_LIMIT;
+    let order_secret = sha256(b"bench-golden-vector-order-secret");
+    let seal = common::fill::seal(&mint, &depositor, level, &order_secret);
+    assert_eq!(seal, bench::fill::seal_of(&mint, &depositor, level, &order_secret), "program and vector disagree on the seal");
+    let approval_message = approval_preimage_sealed(&PROGRAM_ID, &depositor, &mint, EXPIRES_AT, &seal);
     assert_eq!(
-        bench::approval::approval_message(&PROGRAM_ID, &depositor, &mint, EXPIRES_AT).as_slice(),
+        bench::approval::approval_message(&PROGRAM_ID, &depositor, &mint, EXPIRES_AT, &seal).as_slice(),
         approval_message.as_slice(),
         "program and vector disagree on the deposit approval message"
     );
@@ -183,6 +188,9 @@ fn vectors() -> Value {
             "wallet": depositor.to_string(),
             "mint": mint.to_string(),
             "expiresAt": EXPIRES_AT,
+            "levelLamports": level.to_string(),
+            "orderSecretHex": hex(&order_secret),
+            "sealHex": hex(&seal),
             "messageHex": hex(&approval_message),
             "signatureHex": hex(&approval_signature),
             "ed25519InstructionDataHex": hex(&ed25519),

@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod dlmm;
+pub mod fill;
 pub mod launchpad;
 pub mod payouts;
 pub mod pulls;
@@ -994,14 +995,28 @@ pub fn ticket_pda(mint: &Pubkey, depositor: &Pubkey) -> Pubkey {
 }
 
 /// A deposit approval's message, built here independently of the program:
-/// `"bench-approval-v1" ‖ program id ‖ wallet ‖ mint ‖ expires_at (i64 LE)`.
+/// `"bench-approval-v2" ‖ program id ‖ wallet ‖ mint ‖ expires_at (i64 LE) ‖
+/// seal`, with the seal of an order without a limit (the tests' default).
 pub fn approval_preimage(program: &Pubkey, wallet: &Pubkey, mint: &Pubkey, expires_at: i64) -> Vec<u8> {
+    let seal = fill::seal(mint, wallet, fill::NO_LIMIT, &fill::secret_of(wallet));
+    approval_preimage_sealed(program, wallet, mint, expires_at, &seal)
+}
+
+/// The same with the order's seal given.
+pub fn approval_preimage_sealed(
+    program: &Pubkey,
+    wallet: &Pubkey,
+    mint: &Pubkey,
+    expires_at: i64,
+    seal: &[u8; 32],
+) -> Vec<u8> {
     [
-        b"bench-approval-v1".as_slice(),
+        b"bench-approval-v2".as_slice(),
         program.as_ref(),
         wallet.as_ref(),
         mint.as_ref(),
         &expires_at.to_le_bytes(),
+        seal,
     ]
     .concat()
 }

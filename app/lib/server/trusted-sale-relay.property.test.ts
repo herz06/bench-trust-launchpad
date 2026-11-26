@@ -26,10 +26,12 @@ import {
   findTokenStatePda,
   getPresaleDepositInstruction,
   getPresaleWithdrawInstruction,
+  getTicketEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
   SalePhase,
 } from "../../generated/bench";
+import { NO_LIMIT, sealOf, toHex } from "../trusted-sale/seal";
 import { propertyOptions } from "../property-testing";
 import {
   anchorDiscriminator,
@@ -70,13 +72,19 @@ import {
   wellFormed,
   type TestKey,
 } from "../testing/v1-wire";
-import { approvalInstruction, signApproval } from "./approval-signer";
+import {
+  approvalInstruction,
+  approvalMessage,
+  signApproval,
+} from "./approval-signer";
 import {
   createFakeChain,
   deployPrograms,
+  rentFor,
   writeToken,
   type FakeChain,
 } from "./test-token-chain";
+import { createMemoryTrustLevels } from "./trust-levels";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
   relayTrustedSaleTransaction,
@@ -90,9 +98,11 @@ import {
  * approvals.md §5; the relay's own comments). A signed-in member, connected
  * to some owners and not to others, builds a deposit or a withdrawal, with
  * any approval they can get hold of (Bench's for themselves or for others,
- * as the chain shows them, or one they signed themselves), changes it in any
- * way the catalogue knows, signs it again with their own wallet (or not),
- * and sends it.
+ * as the chain shows them, or one they signed themselves), naming any seal
+ * (their own order's, one Bench never stored, another member's, none), for
+ * any amount (0 changes an order's level), changes it in any way the
+ * catalogue knows, signs it again with their own wallet (or not), and sends
+ * it.
  */
 
 // ---------------------------------------------------------------- the world: members, tokens, connections
@@ -135,7 +145,7 @@ const CONNECTED: Array<[Name, Name]> = [
   ["buyer", "owner3"],
   ["other", "owner"],
 ];
-/** The tokens: mint 1 and 2 open, mint 3 closed (not lapsed). */
+/** The tokens: mint 1 and 2 open, mint 3 closed (not lapsed). The buyer holds SOL in mint 1's sale only. */
 type Mint = "mint1" | "mint2" | "mint3";
 const OWNER_OF: Record<Mint, Name> = {
   mint1: "owner",
@@ -150,6 +160,12 @@ let forgedKey: TestKey;
 let mints: Record<Mint, Address>;
 let chain: FakeChain;
 let global: Address;
+/** The orders' levels Bench holds (trust-levels.ts, in memory): prepare stores there, the relay reads there. */
+let levels: ReturnType<typeof createMemoryTrustLevels>;
+/** The statement's own record of what Bench holds: each stored seal's mint and depositor. */
+const held = new Map<string, { mint: Address; wallet: Address }>();
+/** The buyer's deposit in mint 1's sale, so a deposit of 0 there changes a level. */
+const BUYER_DEPOSIT = 5_000_000n;
 let context: (wallet: Address, action: "deposit" | "withdraw") => ChangeContext;
 
 const connected = (a: Name, b: Name) =>
@@ -222,6 +238,34 @@ beforeAll(async () => {
     ),
   });
   [global] = await findGlobalPda();
+  levels = createMemoryTrustLevels();
+  {
+    const encoder = getAddressEncoder();
+    const [ticket, bump] = await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [
+        new TextEncoder().encode("ticket"),
+        encoder.encode(mints.mint1),
+        encoder.encode(keys.buyer.address),
+      ],
+    });
+    chain.set({
+      address: ticket,
+      owner: BENCH_PROGRAM_ADDRESS,
+      lamports: rentFor(121),
+      executable: false,
+      data: Uint8Array.from(
+        getTicketEncoder().encode({
+          depositor: keys.buyer.address,
+          mint: mints.mint1,
+          amount: BUYER_DEPOSIT,
+          lastApprovalExpiresAt: NOW - 1n,
+          bump,
+          seal: new Uint8Array(32).fill(3),
+        })
+      ),
+    });
+  }
 
   const programs = [
     SYSTEM,
@@ -296,10 +340,10 @@ function readCheck(data: Uint8Array) {
   };
 }
 
-/** The approval's 121 bytes: "bench-approval-v1", program, wallet, mint, expires_at (i64 LE). */
+/** The approval's 153 bytes: "bench-approval-v2", program, wallet, mint, expires_at (i64 LE), seal. */
 function readTerms(message: Uint8Array) {
-  if (message.length !== 121) return null;
-  if (new TextDecoder().decode(message.subarray(0, 17)) !== "bench-approval-v1")
+  if (message.length !== 153) return null;
+  if (new TextDecoder().decode(message.subarray(0, 17)) !== "bench-approval-v2")
     return null;
   return {
     program: addressAt(message.slice(17, 49)),
@@ -309,7 +353,19 @@ function readTerms(message: Uint8Array) {
       113,
       true
     ),
+    seal: message.slice(121, 153),
   };
+}
+
+/** Whether `wallet`'s ticket in `mint`'s sale holds SOL: the program's account, read at its offsets. */
+async function holdsSol(mint: Address, wallet: Address) {
+  const account = chain.accounts.get(await ticketOf(mint, wallet));
+  if (!account || account.owner !== BENCH_PROGRAM_ADDRESS) return false;
+  const data = account.data;
+  if (data.length !== 121) return false;
+  if (addressAt(data.slice(8, 40)) !== wallet) return false;
+  if (addressAt(data.slice(40, 72)) !== mint) return false;
+  return new DataView(data.buffer, data.byteOffset).getBigUint64(72, true) > 0n;
 }
 
 const no = (why: string): Verdict => ({ allowed: false, why });
@@ -323,8 +379,10 @@ const no = (why: string): Verdict => ({ allowed: false, why });
  *   member's own wallet and a token, expiring between now and 900 seconds
  *   from now; a token the member may deposit into (a Bench token whose sale
  *   is open, not their own, of an owner they are connected to); an amount,
- *   read in full, of at least 0.001 SOL; and exactly the deposit's accounts
- *   for that wallet and token;
+ *   read in full, of at least 0.001 SOL, or 0 where the member's ticket in
+ *   that sale holds SOL; a seal that is neither all zero nor all 0xFF, of an
+ *   order Bench holds for that token and the member's own wallet; and
+ *   exactly the deposit's accounts for that wallet and token;
  * - or exactly [presale_withdraw]: no argument, exactly the withdrawal's
  *   accounts for the member's wallet and a Bench token whose sale is open;
  * no account the action doesn't use; signers exactly Bench's payer and the
@@ -385,18 +443,28 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     if (terms.wallet !== wallet) return no("approval wallet");
     if (terms.expiresAt < NOW || terms.expiresAt > NOW + MAX_LIFETIME)
       return no("approval time");
+    if (
+      terms.seal.every((byte) => byte === 0) ||
+      terms.seal.every((byte) => byte === 0xff)
+    )
+      return no("no order's seal");
     if (last.data.length !== 16) return no("deposit data");
     const amount = new DataView(
       last.data.buffer,
       last.data.byteOffset
     ).getBigUint64(8, true);
-    if (amount < MIN_DEPOSIT) return no("below the minimum");
+    if (amount !== 0n && amount < MIN_DEPOSIT) return no("below the minimum");
     const mint = tokenOfMint(terms.mint);
     if (!mint) return no("not a Bench token");
     if (mint === "mint3") return no("sale not open");
     const owner = OWNER_OF[mint];
     if (owner === member) return no("own token");
     if (!connected(member, owner)) return no("not connected");
+    if (amount === 0n && !(await holdsSol(terms.mint, wallet)))
+      return no("a level change without a deposit");
+    const order = held.get(toHex(terms.seal));
+    if (!order || order.mint !== terms.mint || order.wallet !== wallet)
+      return no("a seal Bench doesn't hold for this order");
     const state = await stateOf(keys[owner].address);
     want = [
       wallet,
@@ -496,6 +564,7 @@ function bench() {
     allow: () => true,
     benchPayer: payer,
     approvalKey: approvals,
+    trustLevels: levels,
     now: () => NOW,
     rpc: {
       latestBlockhash: async () => ({
@@ -553,6 +622,10 @@ const ODD = [
   "an approval check pointing past its data",
   "an approval check whose message runs past its data",
   "an approval for another program",
+  "an approval naming a seal Bench doesn't hold",
+  "an approval naming another member's order",
+  "an approval naming no order's seal",
+  "a level change without a deposit",
   "another sale's vault",
   "another wallet's ticket",
 ] as const;
@@ -570,6 +643,10 @@ const DEPOSIT_ONLY: readonly Odd[] = [
   "an approval check pointing past its data",
   "an approval check whose message runs past its data",
   "an approval for another program",
+  "an approval naming a seal Bench doesn't hold",
+  "an approval naming another member's order",
+  "an approval naming no order's seal",
+  "a level change without a deposit",
 ];
 
 /** A transaction as a member builds it, with `odd` the one thing that isn't as Bench prepares it. */
@@ -582,8 +659,21 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
         { weight: 1, arbitrary: fc.constant("withdraw" as const) }
       ),
       mint: fc.constantFrom<Mint>("mint1", "mint2"),
-      amount: fc.bigInt({ min: MIN_DEPOSIT, max: 10n ** 12n }),
-      below: fc.bigInt({ min: 0n, max: MIN_DEPOSIT - 1n }),
+      // Now and then 0: a new level for an order that holds SOL.
+      amount: fc.oneof(
+        {
+          weight: 6,
+          arbitrary: fc.bigInt({ min: MIN_DEPOSIT, max: 10n ** 12n }),
+        },
+        { weight: 1, arbitrary: fc.constant(0n) }
+      ),
+      below: fc.bigInt({ min: 1n, max: MIN_DEPOSIT - 1n }),
+      level: fc.oneof(
+        fc.constant(NO_LIMIT),
+        fc.bigInt({ min: MIN_DEPOSIT, max: 10n ** 13n })
+      ),
+      secret: bytes(32),
+      zeroSeal: fc.boolean(),
       expiresIn: fc.bigInt({ min: 0n, max: MAX_LIFETIME }),
       late: fc.bigInt({ min: 1n, max: 100n }),
       computeUnitLimit: fc.integer({ min: 1, max: WITHDRAW_CU_CAP }),
@@ -593,31 +683,48 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
       priorityFee: fc.constant(undefined),
       blockhash: bytes(32),
     })
-    .map(({ odd, below, late, ...usual }) => {
+    .map(({ odd, below, late, level, secret, zeroSeal, ...usual }) => {
       const other = usual.mint === "mint1" ? "mint2" : "mint1";
+      const member = (
+        odd === "another member: connected to one owner only"
+          ? "other"
+          : odd === "another member: connected to nobody"
+            ? "stranger"
+            : odd === "the owner, into their own sale"
+              ? "owner"
+              : "buyer"
+      ) as Name;
+      // The owner's own sale is mint 1's; "other" is connected to its owner only.
+      const mint = (
+        odd === "a closed sale"
+          ? "mint3"
+          : odd === "a level change without a deposit"
+            ? "mint2"
+            : odd === "the owner, into their own sale" ||
+                odd === "another member: connected to one owner only"
+              ? odd === "another member: connected to one owner only"
+                ? "mint2"
+                : "mint1"
+              : usual.mint
+      ) as Mint;
       return {
         ...usual,
         action: DEPOSIT_ONLY.includes(odd)
           ? ("deposit" as const)
           : usual.action,
         odd,
-        member: (odd === "another member: connected to one owner only"
-          ? "other"
-          : odd === "another member: connected to nobody"
-            ? "stranger"
-            : odd === "the owner, into their own sale"
-              ? "owner"
-              : "buyer") as Name,
-        // The owner's own sale is mint 1's; "other" is connected to its owner only.
-        mint: (odd === "a closed sale"
-          ? "mint3"
-          : odd === "the owner, into their own sale" ||
-              odd === "another member: connected to one owner only"
-            ? odd === "another member: connected to one owner only"
-              ? "mint2"
-              : "mint1"
-            : usual.mint) as Mint,
-        amount: odd === "below the minimum" ? below : usual.amount,
+        member,
+        mint,
+        // 0 only where it is a level change Bench would prepare (the
+        // buyer's order in mint 1 holds SOL), or where that is the odd thing.
+        amount:
+          odd === "below the minimum"
+            ? below
+            : odd === "a level change without a deposit"
+              ? 0n
+              : usual.amount === 0n && (member !== "buyer" || mint !== "mint1")
+                ? MIN_DEPOSIT
+                : usual.amount,
         approval: {
           forWallet: (odd === "an approval for another wallet"
             ? "other"
@@ -636,11 +743,24 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
           tampered: odd === "an approval whose signature doesn't verify",
           /** The key's offset past the end of the check's data. */
           pastItsData: odd === "an approval check pointing past its data",
-          /** The message's length beyond the data: what is left is still the 121 bytes. */
+          /** The message's length beyond the data: what is left is still the 153 bytes. */
           messagePastItsData:
             odd === "an approval check whose message runs past its data",
           /** One Bench's key signed for another deployment of the program. */
           otherProgram: odd === "an approval for another program",
+          /** The order the approval's seal is of, and whether Bench holds it. */
+          level,
+          secret,
+          seal: (odd === "an approval naming a seal Bench doesn't hold"
+            ? "not held"
+            : odd === "an approval naming another member's order"
+              ? "another member's"
+              : odd === "an approval naming no order's seal"
+                ? zeroSeal
+                  ? "all zero"
+                  : "all 0xFF"
+                : "held") as
+            "held" | "not held" | "another member's" | "all zero" | "all 0xFF",
         },
         vault: (odd === "another sale's vault" ? other : "same") as
           Mint | "same",
@@ -673,23 +793,64 @@ async function build(input: TransactionOfTheirs): Promise<Uint8Array> {
   );
   let instructions;
   if (input.action === "deposit") {
-    const approval = await signApproval(
-      {
-        wallet:
-          input.approval.forWallet === "self"
-            ? wallet
-            : keys[input.approval.forWallet].address,
-        mint:
-          input.approval.forMint === "same"
-            ? mint
-            : mints[input.approval.forMint],
-        expiresAt: NOW + input.approval.expiresIn,
-        ...(input.approval.otherProgram
-          ? { programId: forgedKey.address }
-          : {}),
-      },
-      recordingSigner(input.approval.forgedKey ? forgedKey : approvalKey)
+    const approvalWallet =
+      input.approval.forWallet === "self"
+        ? wallet
+        : keys[input.approval.forWallet].address;
+    const approvalMint =
+      input.approval.forMint === "same" ? mint : mints[input.approval.forMint];
+    // The seal of the approval's own order, as prepare makes it: stored, as
+    // prepare stores it, unless the member made it up. Another member's is
+    // one Bench holds for that member.
+    const sealWallet =
+      input.approval.seal === "another member's"
+        ? keys[approvalWallet === keys.other.address ? "buyer" : "other"]
+            .address
+        : approvalWallet;
+    const seal: Uint8Array =
+      input.approval.seal === "all zero"
+        ? new Uint8Array(32)
+        : input.approval.seal === "all 0xFF"
+          ? new Uint8Array(32).fill(0xff)
+          : await sealOf(
+              approvalMint,
+              sealWallet,
+              input.approval.level,
+              input.approval.secret
+            );
+    if (
+      input.approval.seal === "held" ||
+      input.approval.seal === "another member's"
+    ) {
+      await levels.store({
+        mint: approvalMint,
+        seal,
+        level: input.approval.level,
+        secret: input.approval.secret,
+        typed: null,
+      });
+      held.set(toHex(seal), { mint: approvalMint, wallet: sealWallet });
+    }
+    const terms = {
+      wallet: approvalWallet,
+      mint: approvalMint,
+      expiresAt: NOW + input.approval.expiresIn,
+      seal,
+      ...(input.approval.otherProgram ? { programId: forgedKey.address } : {}),
+    };
+    const signer = recordingSigner(
+      input.approval.forgedKey ? forgedKey : approvalKey
     );
+    // signApproval refuses a seal the program would refuse: one is signed
+    // here as anyone holding the key could sign it.
+    const approval =
+      input.approval.seal === "all zero" || input.approval.seal === "all 0xFF"
+        ? {
+            message: approvalMessage(terms),
+            signature: await signer.sign(approvalMessage(terms)),
+            signer: signer.address,
+          }
+        : await signApproval(terms, signer);
     const check = approvalInstruction(approval);
     const data = Uint8Array.from(check.data!);
     // In approvalInstruction's layout: the signature at 48, the key at 16.

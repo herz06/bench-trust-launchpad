@@ -252,15 +252,25 @@ describe("a launch's two events", () => {
    * mint the fifth; `previous` for the previous build's, 29 with the global
    * settings at 1, the mint the sixth.
    */
+  /**
+   * A launch step: today's (the pool's creation 28 accounts, the launch 29,
+   * the close's fill book at 26), or the oldest build's (29 each, the
+   * global settings at 1 and the System Program at 26: app/lib/dlmm/
+   * launch-steps.ts).
+   */
   const benchInstruction = (
     discriminator: Uint8Array,
     previous = false
   ): WatchInstruction => {
+    const launch = discriminator.every(
+      (byte, at) => byte === DLMM_LAUNCH_DISCRIMINATOR[at]
+    );
     const accounts = Array.from(
-      { length: previous ? 29 : 28 },
+      { length: previous || launch ? 29 : 28 },
       (): Address => pool
     );
     accounts[previous ? 5 : 4] = MINT;
+    if (previous) accounts[26] = address("11111111111111111111111111111111");
     return {
       programAddress: BENCH_PROGRAM_ADDRESS,
       accounts,
@@ -294,6 +304,7 @@ describe("a launch's two events", () => {
     tokensBought: 154_000_000_000n,
     liquidity: 1_449_264_387_631n,
     anchorLiquidity: 0n,
+    refunds: 0n,
   });
 
   test("both steps in one transaction: each step's event follows what it called", () => {

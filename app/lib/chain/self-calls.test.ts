@@ -89,8 +89,8 @@ describe("Anchor's tag in front of an event sent as a call", () => {
     const instructionCount = Object.values(BenchInstruction).filter(
       (value) => typeof value === "number"
     ).length;
-    // Today's build has 28.
-    expect(instructionCount).toBe(28);
+    // Today's build has 33: the fill's five since step 15.
+    expect(instructionCount).toBe(33);
     expect(ofInstructions).toHaveLength(instructionCount);
     for (const [name, value] of ofInstructions) {
       expect({ name, bytes: hexOf(value) }).not.toEqual({ name, bytes: tag });

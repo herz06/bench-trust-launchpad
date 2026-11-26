@@ -8,6 +8,7 @@ import { hasAcceptedTerms } from "./onboarding";
 import { trustedSaleRelayInFlight } from "./rate-limit";
 import { createRelayRpc } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
+import { databaseTrustLevels } from "./trust-levels";
 import type {
   TrustedSaleDependencies,
   UsedApproval,
@@ -56,8 +57,9 @@ export const usedApprovals = createApprovalMemory();
  * it or its errors), bench_payer, the approval key (a keypair file on local
  * and devnet, refused in production until its key-management signer exists),
  * the database's members, their acceptance of the terms and their
- * connections, the route's rate limit, and the relay's rule of one deposit
- * or take-back per member at a time and its memory of the approvals used.
+ * connections, the orders' trust levels (trust_levels, migration 0016), the
+ * route's rate limit, and the relay's rule of one deposit or take-back per
+ * member at a time and its memory of the approvals used.
  */
 export async function createTrustedSaleDependencies(
   allow: (memberId: string) => boolean
@@ -78,6 +80,7 @@ export async function createTrustedSaleDependencies(
     approvals: usedApprovals,
     benchPayer: payer,
     approvalKey,
+    trustLevels: databaseTrustLevels(),
     // Every request within its time limit, the blockhash for prepare too.
     rpc: createRelayRpc(rpcUrl),
   };

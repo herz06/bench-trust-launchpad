@@ -84,6 +84,7 @@ pub mod approval;
 mod error;
 mod events;
 mod fee_schedule;
+pub mod fill;
 mod instructions;
 pub mod math;
 pub mod passkey;
@@ -100,8 +101,8 @@ pub use fee_schedule::*;
 pub use instructions::*;
 pub use passkey::{ClientData, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID, SECP256R1_PROGRAM_ID};
 pub use state::{
-    DlmmPool, DlmmSettings, Global, LaunchRecord, PullKeys, SalePhase, Ticket, TokenNumber,
-    TokenState,
+    DlmmPool, DlmmSettings, FillBook, FillPhase, Global, LaunchRecord, PullKeys, SalePhase, Ticket,
+    TokenNumber, TokenState,
 };
 pub use token_rules::WSOL_MINT;
 
@@ -188,12 +189,35 @@ pub const MIN_DEPOSIT_LAMPORTS: u64 = 1_000_000;
 /// backend issues them about 10 minutes ahead.
 #[constant]
 pub const MAX_DEPOSIT_APPROVAL_LIFETIME: i64 = 900;
-/// Domain of a deposit approval (see `approval::approval_message`).
+/// Domain of a deposit approval (see `approval::approval_message`): v2 since
+/// step 15, when the approval also names the order's seal.
 #[constant]
-pub const APPROVAL_DOMAIN: &[u8] = b"bench-approval-v1";
+pub const APPROVAL_DOMAIN: &[u8] = b"bench-approval-v2";
 /// A deposit approval's message: the domain (17), program id, wallet and
-/// mint (32 each), and `expires_at` (8).
-pub const APPROVAL_MESSAGE_LEN: usize = 121;
+/// mint (32 each), `expires_at` (8), and the seal of the order's trust
+/// level (32).
+pub const APPROVAL_MESSAGE_LEN: usize = 153;
+/// Domain of an order's seal (see `fill::seal_of`).
+#[constant]
+pub const SEAL_DOMAIN: &[u8] = b"bench-trust-level-v1";
+/// A ticket's seal once its payout has paid its tokens and its refund waits
+/// in it, for `claim_refund`.
+pub const REFUND_WAITING: [u8; 32] = [0xFF; 32];
+/// After a close, the orders' trust levels may take this long to be
+/// revealed: 24 hours, in seconds (decided 2026-11-26, step 15). Until then
+/// the fill waits for every order; after it, anyone can fill with the
+/// orders revealed by then, and the others are refunded in full.
+#[constant]
+pub const REVEAL_DEADLINE: i64 = 86400;
+const _: () = assert!(REVEAL_DEADLINE == 24 * 60 * 60);
+const _: () = assert!(REVEAL_DEADLINE < CLOSE_LAPSE);
+/// Seed of a close's fill book, followed by the mint and the close's time
+/// (`closed_at`, i64, little-endian).
+#[constant]
+pub const FILL_BOOK_SEED: &[u8] = b"fill_book";
+/// Seed of a close's orders, followed by the mint and the close's time.
+#[constant]
+pub const FILL_ORDERS_SEED: &[u8] = b"fill_orders";
 
 /// Seed of a launched token's record, followed by the mint.
 #[constant]
@@ -390,10 +414,14 @@ pub mod bench {
         instructions::handle_close_sale(ctx)
     }
 
-    /// Pays depositors their tokens after the launch, for anyone who pays the
-    /// fee. Remaining accounts are pairs: a ticket and the associated token
-    /// account of the ticket's depositor. Each gets `floor(deposit * tokens_bought /
-    /// presale_total)`; the ticket closes, refunding its rent to Bench's payer.
+    /// Pays depositors after the launch, for anyone who pays the fee.
+    /// Remaining accounts come in threes: a ticket, its depositor's wallet and
+    /// the depositor's associated token account. A revealed order gets
+    /// `floor(weight * tokens_bought / total weight)` tokens and the part of
+    /// it the fill didn't take back in SOL; an order nobody revealed gets all
+    /// of it back. The ticket closes, refunding its rent to Bench's payer. A
+    /// refund the wallet can't take yet (it would hold less than its rent
+    /// minimum) waits in the ticket for `claim_refund`.
     pub fn payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         instructions::handle_payout(ctx)
     }
@@ -519,12 +547,66 @@ pub mod bench {
     }
 
     /// The second step of a launch. Anyone can send it once the token's pool
-    /// exists. Puts the whole supply into the program's position, tokens
-    /// only, and buys with the whole trusted sale into the payout vault, in
-    /// this one instruction, so nobody trades in between; writes the launch
-    /// record and sets the token live. `payout` then pays the depositors.
+    /// exists and its orders are filled. Puts the whole supply into the
+    /// program's position, tokens only, and buys with the fill's total into
+    /// the payout vault, in this one instruction, so nobody trades in
+    /// between; moves the refunds (the rest of the trusted sale) into the
+    /// fill book; writes the launch record and sets the token live. `payout`
+    /// then pays the depositors. Reads the fill book's header only, never a
+    /// ticket or an order.
     pub fn dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         instructions::handle_dlmm_launch(ctx)
+    }
+
+    /// Opens or grows the fill book of a closed trusted sale whose close
+    /// hasn't lapsed: its header, and its orders account, whose full size
+    /// follows from the orders in the sale (`depositors`). An account grows
+    /// by at most 10,240 bytes per instruction, so a large sale takes
+    /// several. Anyone can send it, paying the rent, which goes to Bench's
+    /// payer when the book closes.
+    pub fn open_fill_book(ctx: Context<OpenFillBook>) -> Result<()> {
+        instructions::handle_open_fill_book(ctx)
+    }
+
+    /// Reveals orders of a closed trusted sale into its fill book. Remaining
+    /// accounts are the tickets (read-only), each with the level and the
+    /// secret its seal was made from, in the same order. A ticket from before
+    /// levels existed (an all-zero seal) goes in without a limit, whatever is
+    /// given for it. Anyone who knows them can send it; Bench's backend
+    /// reveals every order right after the close. A ticket that is in
+    /// already, closed, or empty is skipped. Refused once the fill has
+    /// started, or before the book is at its full size.
+    pub fn reveal_orders(
+        ctx: Context<RevealOrders>,
+        levels: Vec<u64>,
+        secrets: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        instructions::handle_reveal_orders(ctx, levels, secrets)
+    }
+
+    /// Fills the revealed orders from 0 upward, every new lamport split
+    /// equally between the orders still active (`fill.rs`). Anyone can send
+    /// it once every order is revealed, or once `REVEAL_DEADLINE` has passed
+    /// since the close, with the orders revealed by then. Needs the token's
+    /// pool record, whose floor gives the curve. Stops after `max_orders`
+    /// orders have stopped, keeping its place, so a large sale fills over
+    /// several calls; the last one sets the total `dlmm_launch` buys with.
+    pub fn fill_orders(ctx: Context<FillSale>, max_orders: u32) -> Result<()> {
+        instructions::handle_fill_orders(ctx, max_orders)
+    }
+
+    /// Pays a refund that waited in a ticket because the depositor's wallet
+    /// couldn't take it at the payout, once it can; the ticket closes,
+    /// refunding its rent to Bench's payer. Anyone can send it.
+    pub fn claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
+        instructions::handle_claim_refund(ctx)
+    }
+
+    /// Closes the fill book of a close that lapsed or was replaced by a newer
+    /// one, and its orders account; their rent goes to Bench's payer. Anyone
+    /// can send it. Refused for the book of the token's current close.
+    pub fn close_stale_fill_book(ctx: Context<CloseStaleFillBook>) -> Result<()> {
+        instructions::handle_close_stale_fill_book(ctx)
     }
 
     /// The owner's pull (`docs/creator-withdrawal-model.md`, Requirement 2,

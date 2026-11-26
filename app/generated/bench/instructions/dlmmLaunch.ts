@@ -84,6 +84,7 @@ export type DlmmLaunchInstruction<
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountFillBook extends string | AccountMeta<string> = string,
   TAccountEventAuthority extends string | AccountMeta<string> = string,
   TAccountProgram extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -170,6 +171,9 @@ export type DlmmLaunchInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountFillBook extends string
+        ? WritableAccount<TAccountFillBook>
+        : TAccountFillBook,
       TAccountEventAuthority extends string
         ? ReadonlyAccount<TAccountEventAuthority>
         : TAccountEventAuthority,
@@ -243,6 +247,7 @@ export type DlmmLaunchInput<
     InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput = InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
@@ -292,6 +297,11 @@ export type DlmmLaunchInput<
   memoProgram?: TAccountMemoProgram;
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
+  /**
+   * This close's fill book: the total the launch buys with; it takes the
+   * refunds. Last, so the accounts before it keep their places.
+   */
+  fillBook: TAccountFillBook;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
 };
@@ -323,6 +333,7 @@ export function getDlmmLaunchInstruction<
   TAccountMemoProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
@@ -354,6 +365,7 @@ export function getDlmmLaunchInstruction<
     TAccountMemoProgram,
     TAccountTokenProgram,
     TAccountSystemProgram,
+    TAccountFillBook,
     TAccountEventAuthority,
     TAccountProgram
   >,
@@ -465,6 +477,10 @@ export function getDlmmLaunchInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
     InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFillBook,
+    InstructionAccountInputAddress<TAccountFillBook>
   >,
   ResolvedInstructionAccountMeta<
     TAccountEventAuthority,
@@ -601,6 +617,11 @@ export function getDlmmLaunchInstruction<
       isSigner: false,
       isWritable: false,
     },
+    fillBook: {
+      value: input.fillBook ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
     eventAuthority: {
       value: input.eventAuthority ?? null,
       isSigner: false,
@@ -675,6 +696,7 @@ export function getDlmmLaunchInstruction<
       getAccountMeta("memoProgram", accounts.memoProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("fillBook", accounts.fillBook),
       getAccountMeta("eventAuthority", accounts.eventAuthority),
       getAccountMeta("program", accounts.program),
     ],
@@ -787,6 +809,10 @@ export function getDlmmLaunchInstruction<
       InstructionAccountInputAddress<TAccountSystemProgram>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFillBook,
+      InstructionAccountInputAddress<TAccountFillBook>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountEventAuthority,
       InstructionAccountInputAddress<TAccountEventAuthority>
     >,
@@ -848,8 +874,13 @@ export type ParsedDlmmLaunchInstruction<
     memoProgram: TAccountMetas[23];
     tokenProgram: TAccountMetas[24];
     systemProgram: TAccountMetas[25];
-    eventAuthority: TAccountMetas[26];
-    program: TAccountMetas[27];
+    /**
+     * This close's fill book: the total the launch buys with; it takes the
+     * refunds. Last, so the accounts before it keep their places.
+     */
+    fillBook: TAccountMetas[26];
+    eventAuthority: TAccountMetas[27];
+    program: TAccountMetas[28];
   };
   data: DlmmLaunchInstructionData;
 };
@@ -862,12 +893,12 @@ export function parseDlmmLaunchInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedDlmmLaunchInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 28) {
+  if (instruction.accounts.length < 29) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 28,
+        expectedAccountMetas: 29,
       }
     );
   }
@@ -906,6 +937,7 @@ export function parseDlmmLaunchInstruction<
       memoProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       systemProgram: getNextAccount(),
+      fillBook: getNextAccount(),
       eventAuthority: getNextAccount(),
       program: getNextAccount(),
     },

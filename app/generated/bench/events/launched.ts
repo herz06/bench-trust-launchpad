@@ -45,7 +45,10 @@ export type LaunchedEvent = {
   mint: Address;
   pool: Address;
   position: Address;
-  /** Lamports the presale swap spent (the frozen trusted sale). */
+  /**
+   * Lamports the presale swap spent: the fill's total, the part of the
+   * trusted sale its orders bought with.
+   */
   presaleTotal: bigint;
   /** Tokens it bought, for the depositors. */
   tokensBought: bigint;
@@ -57,13 +60,21 @@ export type LaunchedEvent = {
    * the event's bytes are what its readers know.
    */
   anchorLiquidity: bigint;
+  /**
+   * Lamports of the trusted sale the fill didn't take, moved into the fill
+   * book for the payouts' refunds.
+   */
+  refunds: bigint;
 };
 
 export type LaunchedEventArgs = {
   mint: Address | HasAddress;
   pool: Address | HasAddress;
   position: Address | HasAddress;
-  /** Lamports the presale swap spent (the frozen trusted sale). */
+  /**
+   * Lamports the presale swap spent: the fill's total, the part of the
+   * trusted sale its orders bought with.
+   */
   presaleTotal: number | bigint;
   /** Tokens it bought, for the depositors. */
   tokensBought: number | bigint;
@@ -75,6 +86,11 @@ export type LaunchedEventArgs = {
    * the event's bytes are what its readers know.
    */
   anchorLiquidity: number | bigint;
+  /**
+   * Lamports of the trusted sale the fill didn't take, moved into the fill
+   * book for the payouts' refunds.
+   */
+  refunds: number | bigint;
 };
 
 /** Gets the encoder for {@link LaunchedEventArgs} event data. */
@@ -88,6 +104,7 @@ export function getLaunchedEventEncoder(): FixedSizeEncoder<LaunchedEventArgs> {
       ["tokensBought", getU64Encoder()],
       ["liquidity", getU128Encoder()],
       ["anchorLiquidity", getU128Encoder()],
+      ["refunds", getU64Encoder()],
     ]),
     [getConstantEncoder(LAUNCHED_EVENT_DISCRIMINATOR)]
   );
@@ -104,6 +121,7 @@ export function getLaunchedEventDecoder(): FixedSizeDecoder<LaunchedEvent> {
       ["tokensBought", getU64Decoder()],
       ["liquidity", getU128Decoder()],
       ["anchorLiquidity", getU128Decoder()],
+      ["refunds", getU64Decoder()],
     ]),
     [getConstantDecoder(LAUNCHED_EVENT_DISCRIMINATOR)]
   );

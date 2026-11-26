@@ -27,5 +27,6 @@ pub use create_pool::*;
 pub use fees::*;
 pub use launch::*;
 pub use layout::{BENCH_POOL_LEN, DLMM_EVENT_AUTHORITY, DLMM_POOL_AUTHORITY, MEMO_PROGRAM};
+pub(crate) use math::market_cap_at;
 pub use settings::*;
 pub use withdraw_all::*;

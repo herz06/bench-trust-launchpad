@@ -1,18 +1,26 @@
 /**
  * The decisions of a trusted sale's page, as plain functions (the page
  * itself is in app/components/site/): who is looking, as far as depositing
- * goes, why a deposit or a take-back can't be made, said before anything
- * is asked of Bench, and what a number without a token is. Bench's server decides all of it again
- * before it approves a deposit (app/lib/server/trusted-sale-access.ts).
- * No server-only code.
+ * goes, why a deposit, a level change or a take-back can't be made, said
+ * before anything is asked of Bench, how a member's own trust level is
+ * written, and what a number without a token is. Bench's server decides
+ * all of it again before it approves a deposit
+ * (app/lib/server/trusted-sale-access.ts). No server-only code.
  */
 import type { KnownPerson } from "../identity/types";
-import { lamportsMostTypeable, lamportsRounded } from "../money";
+import { formatSol, lamportsMostTypeable, lamportsRounded } from "../money";
 import {
   commaInAmount,
   typedLamports,
   type AmountUnit,
 } from "../trade/amounts";
+import {
+  TYPED_LEVEL_MAX_LENGTH,
+  type DepositOrder,
+  type TypedLevel,
+} from "./client";
+import type { OwnLevel, OwnLevelState } from "./own-level";
+import { MIN_LEVEL_LAMPORTS, NO_LIMIT } from "./seal";
 
 /** The technical minimum per deposit: 0.001 SOL (docs/creator-withdrawal-model.md, Launch reliability 7). The server's own is the one that counts; a test holds the two together. */
 export const MIN_DEPOSIT_LAMPORTS = 1_000_000n;
@@ -337,7 +345,7 @@ export function mayTakeBack(input: {
  * wording").
  */
 export const DEPOSIT_DISCLOSURE =
-  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the trusted sale. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
+  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the trusted sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
 
 /** A participant's share of what is committed, as a list writes it: one decimal, "<0.1%" for less. */
 export function shareLabel(lamports: bigint, total: bigint): string {
@@ -346,4 +354,267 @@ export function shareLabel(lamports: bigint, total: bigint): string {
   if (tenths === 0n) return "<0.1%";
   if (tenths >= 1000n) return "100%";
   return `${tenths / 10n}.${tenths % 10n}%`;
+}
+
+// ---------------------------------------------------------------- the trust level (step 15)
+
+/**
+ * What the level part of the deposit box holds: no limit (where a new
+ * order starts), or a level as typed, in the unit it was typed in. Like the
+ * amount, what was typed counts only in that unit (the box clears it when
+ * the unit changes).
+ */
+export type LevelForm =
+  { kind: "none" } | { kind: "typed"; text: string; unit: AmountUnit };
+
+export type LevelRefusalCode =
+  "no_level" | "not_a_level" | "level_below_minimum" | "level_too_high";
+
+export type LevelRefusal = { code: LevelRefusalCode; message: string };
+
+/**
+ * What the level part works out from its form, with the box's unit rule
+ * (as `depositPlan`: dollars at the page's rate, SOL without one): the level
+ * in lamports, fixed at this rate now, what was typed for it, and why it
+ * can't be one. Bench seals no limit, or at least 0.001 SOL.
+ */
+export function levelPlan(input: {
+  form: LevelForm;
+  solUsd: number | null;
+  words: AmountWords;
+}): {
+  level: bigint | null;
+  typed: TypedLevel | null;
+  refusal: LevelRefusal | null;
+} {
+  const { form, solUsd, words } = input;
+  if (form.kind === "none")
+    return { level: NO_LIMIT, typed: null, refusal: null };
+  const refused = (code: LevelRefusalCode, message: string) => ({
+    level: null,
+    typed: null,
+    refusal: { code, message },
+  });
+  const text = form.text.trim();
+  if (text === "")
+    return refused("no_level", "Enter a trust level, or choose No limit.");
+  const level = typedLamports(text, form.unit, solUsd);
+  if (level === null)
+    return refused(
+      "not_a_level",
+      commaInAmount(text, form.unit) ?? "That isn't an amount."
+    );
+  if (level < MIN_LEVEL_LAMPORTS)
+    return refused(
+      "level_below_minimum",
+      `A trust level is at least ${words.atLeast(MIN_LEVEL_LAMPORTS)}.`
+    );
+  if (level >= NO_LIMIT)
+    return refused(
+      "level_too_high",
+      "That is more than any sale can hold: choose No limit."
+    );
+  if (text.length > TYPED_LEVEL_MAX_LENGTH)
+    return refused("not_a_level", "Type the trust level with fewer decimals.");
+  return { level, typed: { text, unit: form.unit }, refusal: null };
+}
+
+/** Typed digits with thousands separators: "5000.5" as "5,000.5". */
+function grouped(text: string): string {
+  const [whole, fraction] = text.split(".");
+  const digits = BigInt(whole || "0").toLocaleString("en-US");
+  return fraction === undefined || fraction === ""
+    ? digits
+    : `${digits}.${fraction}`;
+}
+
+/** Typed dollars as money: "$5,000", "$5,000.50", "$0.15". */
+function typedDollars(text: string): string {
+  const [whole, fraction] = text.split(".");
+  const digits = BigInt(whole || "0").toLocaleString("en-US");
+  return fraction === undefined || fraction === ""
+    ? `$${digits}`
+    : `$${digits}.${fraction.padEnd(2, "0").slice(0, 2)}`;
+}
+
+/**
+ * A member's own level as their view writes it: as typed, with the SOL it
+ * is fixed at beside dollars ("$5,000 (32.1 SOL)"); in SOL as typed ("32.1
+ * SOL"); the SOL alone where nothing typed came back; "No limit" for none.
+ */
+export function levelLabel(level: OwnLevel): string {
+  if (level.level === NO_LIMIT) return "No limit";
+  const fixed = formatSol(level.level);
+  if (level.typed?.unit === "usd")
+    return `${typedDollars(level.typed.text)} (${fixed})`;
+  if (level.typed?.unit === "sol") return `${grouped(level.typed.text)} SOL`;
+  return fixed;
+}
+
+/** A level in a sentence: "no limit", or "a trust level of $5,000 (32.1 SOL)". */
+export function levelPhrase(level: OwnLevel): string {
+  return level.level === NO_LIMIT
+    ? "no limit"
+    : `a trust level of ${levelLabel(level)}`;
+}
+
+/**
+ * What the deposit box's button does:
+ * - `deposit`: SOL into the order, with the level the order then has:
+ *   a new order's (`new`), the one it keeps (`kept`: `order.keeps` is then
+ *   the ticket's seal where it has one, as the same level seals the same),
+ *   or a new one for it (`changed`).
+ * - `level`: a level change: 0 SOL, the order sealed anew with its new
+ *   level.
+ */
+export type OrderAction =
+  | {
+      kind: "deposit";
+      lamports: bigint;
+      order: DepositOrder;
+      level: "new" | "kept" | "changed";
+    }
+  | { kind: "level"; order: DepositOrder };
+
+export type OrderRefusalCode =
+  | DepositRefusalCode
+  | LevelRefusalCode
+  | "level_reading"
+  | "level_unreadable"
+  | "level_missing"
+  | "same_level";
+
+/**
+ * What the box does with its form, and why not where it can't:
+ * - **A new order** (nothing deposited) carries the level of the level part
+ *   (No limit to start with).
+ * - **An order that holds SOL** keeps its level, as its member's own view
+ *   has it, while the level part isn't being edited (`form` null): adding
+ *   SOL then keeps the same level and the same seal. Until that level is
+ *   read, deposits wait. With the level part edited, the order gets the
+ *   level typed there, converted now; with no amount typed, that alone is a
+ *   level change of 0 SOL.
+ * - `refusal` is the first reason it can't, in this order: the amount's
+ *   (depositPlan), then the level's. "Nothing typed" (`no_amount`) is said
+ *   on the press, not before.
+ * - `note`: a level below the order itself, which then can't buy whole.
+ */
+export function orderPlan(input: {
+  /** The amount part, as `depositPlan` works it out. */
+  amount: { lamports: bigint | null; refusal: DepositRefusal | null };
+  /** What the member's order holds now, and its seal. */
+  deposit: bigint;
+  seal: Uint8Array | null;
+  /** Where their own level stands (own-level.ts). */
+  own: OwnLevelState;
+  /** The level part, where it is being edited; null where the order keeps its level. A new order's is never null: it starts at No limit. */
+  form: LevelForm | null;
+  solUsd: number | null;
+  words: AmountWords;
+}): {
+  action: OrderAction | null;
+  refusal: { code: OrderRefusalCode; message: string } | null;
+  note: string | null;
+} {
+  const { amount, deposit, seal, own, solUsd, words } = input;
+  const hasOrder = deposit > 0n;
+  const form = input.form ?? (hasOrder ? null : { kind: "none" as const });
+
+  // The level the order would have, and why there is none.
+  let level: DepositOrder | null = null;
+  let levelRefusal: { code: OrderRefusalCode; message: string } | null = null;
+  if (form) {
+    const plan = levelPlan({ form, solUsd, words });
+    if (plan.level !== null) level = { level: plan.level, typed: plan.typed };
+    levelRefusal = plan.refusal;
+  } else if (own.kind === "known") {
+    level = {
+      level: own.level.level,
+      typed: own.level.typed,
+      ...(own.sealed && seal ? { keeps: seal } : {}),
+    };
+  } else if (own.kind === "reading") {
+    levelRefusal = {
+      code: "level_reading",
+      message: "Your trust level is being read.",
+    };
+  } else if (own.kind === "failed") {
+    levelRefusal = {
+      code: "level_unreadable",
+      message:
+        "Your trust level can't be read right now, so adding to your order waits until it can. Trying again.",
+    };
+  } else {
+    levelRefusal = {
+      code: "level_missing",
+      message:
+        "Bench can't find your trust level. Set it again with Change level to add to your order.",
+    };
+  }
+
+  const refused = (refusal: { code: OrderRefusalCode; message: string }) => ({
+    action: null,
+    refusal,
+    note: null,
+  });
+  /** A level below the whole order: then not all of it can buy. */
+  const noteFor = (order: DepositOrder, total: bigint) =>
+    order.level < total
+      ? `Your trust level is below your order: at most ${words.atMost(order.level)} of it can buy, as your order stops once the sale reaches your level.`
+      : null;
+  // Nothing typed for the amount: with the level edited, a level change.
+  if (amount.refusal?.code === "no_amount") {
+    if (!hasOrder || !form) return refused(amount.refusal);
+    if (levelRefusal || !level) return refused(levelRefusal ?? amount.refusal);
+    if (own.kind === "known" && own.level.level === level.level)
+      return refused({
+        code: "same_level",
+        message: "That is your trust level already.",
+      });
+    return {
+      action: { kind: "level", order: level },
+      refusal: null,
+      note: noteFor(level, deposit),
+    };
+  }
+  if (amount.refusal || amount.lamports === null)
+    return refused(
+      amount.refusal ?? {
+        code: "not_an_amount",
+        message: "That isn't an amount.",
+      }
+    );
+  if (levelRefusal || !level)
+    return refused(
+      levelRefusal ?? { code: "no_level", message: "Enter a trust level." }
+    );
+  return {
+    action: {
+      kind: "deposit",
+      lamports: amount.lamports,
+      order: level,
+      level: !hasOrder ? "new" : form ? "changed" : "kept",
+    },
+    refusal: null,
+    note: noteFor(level, deposit + amount.lamports),
+  };
+}
+
+/** What the box says its button will do, with `moved` writing an amount of SOL as the box does. */
+export function orderSentence(
+  action: OrderAction,
+  moved: (lamports: bigint) => string
+): string {
+  const phrase = levelPhrase(action.order);
+  if (action.kind === "level")
+    return `Your order gets ${phrase}. No SOL moves.`;
+  const deposits = `You deposit ${moved(action.lamports)}`;
+  switch (action.level) {
+    case "new":
+      return `${deposits}, with ${phrase}.`;
+    case "kept":
+      return `${deposits}. Your order keeps ${phrase}.`;
+    case "changed":
+      return `${deposits}, and your order gets ${phrase}.`;
+  }
 }

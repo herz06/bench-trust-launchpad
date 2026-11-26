@@ -584,6 +584,7 @@ impl Launchpad {
                 memo_program: MEMO,
                 token_program: TOKEN_PROGRAM_ID,
                 system_program: SYSTEM_PROGRAM_ID,
+                fill_book: super::fill::fill_book_pda(&self.mint, self.state().closed_at),
                 event_authority: bench_event_authority(),
                 program: PROGRAM_ID,
             }
@@ -663,16 +664,29 @@ pub fn try_dlmm_create_pool(pad: &mut Launchpad, payer: &Keypair, rent_budget: u
 }
 
 /// Sends the launch's second step as a version 1 transaction paid by
-/// `payer`: it is instruction 0.
+/// `payer`: it is instruction 0. The orders are revealed and filled before,
+/// in transactions of their own, where the pool's record exists for the fill.
 pub fn try_dlmm_launch(pad: &mut Launchpad, payer: &Keypair) -> TxResult {
+    pad.prepare_fill();
+    let complete = pad.fill_book().is_some_and(|book| book.count == book.capacity);
+    if pad.close_is_current() && pad.dlmm_record().is_some() && complete && !pad.is_filled() {
+        pad.fill_all();
+    }
     let ix = pad.dlmm_launch_ix(&payer.pubkey());
     send_v1(pad, payer, &[ix])
 }
 
-/// Sends both steps in one version 1 transaction paid by `payer`: the first
-/// step is instruction 0, the second instruction 1.
+/// Sends the launch in one version 1 transaction paid by `payer`, as Bench's
+/// backend does where it fits: the first step (instruction 0), the fill
+/// (instruction 1), the second step (instruction 2). The orders are revealed
+/// before, in transactions of their own.
 pub fn try_dlmm_launch_in_one(pad: &mut Launchpad, payer: &Keypair, rent_budget: u64) -> TxResult {
-    let ixs = [pad.dlmm_create_pool_ix(&payer.pubkey(), rent_budget), pad.dlmm_launch_ix(&payer.pubkey())];
+    pad.prepare_fill();
+    let ixs = [
+        pad.dlmm_create_pool_ix(&payer.pubkey(), rent_budget),
+        pad.fill_orders_ix(u32::MAX),
+        pad.dlmm_launch_ix(&payer.pubkey()),
+    ];
     send_v1(pad, payer, &ixs)
 }
 
@@ -683,18 +697,26 @@ pub fn send_dlmm_create_pool(pad: &mut Launchpad, payer: &Keypair) -> Cost {
     cost_of(pad, &payer.pubkey(), before, 1, meta)
 }
 
-/// The second step, expected to land.
+/// The second step, expected to land. The orders are filled before, and the
+/// cost is the second step's alone.
 pub fn send_dlmm_second_step(pad: &mut Launchpad, payer: &Keypair) -> Cost {
+    pad.prepare_fill();
+    if !pad.is_filled() {
+        pad.fill_all();
+    }
     let before = pad.env.balance(&payer.pubkey());
     let meta = ok(try_dlmm_launch(pad, payer));
     cost_of(pad, &payer.pubkey(), before, 1, meta)
 }
 
-/// Both steps in one transaction, expected to land.
+/// Both steps in one transaction, with the fill between them, expected to
+/// land. The cost is that transaction's: the book's opening and the reveals
+/// before it aren't counted.
 pub fn send_dlmm_launch(pad: &mut Launchpad, payer: &Keypair) -> Cost {
+    pad.prepare_fill();
     let before = pad.env.balance(&payer.pubkey());
     let meta = ok(try_dlmm_launch_in_one(pad, payer, DLMM_RENT_BUDGET));
-    cost_of(pad, &payer.pubkey(), before, 2, meta)
+    cost_of(pad, &payer.pubkey(), before, 3, meta)
 }
 
 // ------------------------------------------------------------------ trading

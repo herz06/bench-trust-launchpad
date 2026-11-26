@@ -185,7 +185,8 @@ fn a_deposit_opens_a_ticket_and_moves_the_sol() {
         ticket.bump,
         Pubkey::find_program_address(&[b"ticket", sale.mint.as_ref(), alice.pubkey().as_ref()], &PROGRAM_ID).1
     );
-    assert_eq!(ticket.reserved, [0u8; 32]);
+    // The order's seal, from the approval: no limit, with Alice's secret.
+    assert_eq!(ticket.seal, common::fill::seal(&sale.mint, &alice.pubkey(), common::fill::NO_LIMIT, &common::fill::secret_of(&alice.pubkey())));
     let ticket_account = sale.env.svm.get_account(&ticket_pda(&sale.mint, &alice.pubkey())).unwrap();
     assert_eq!(ticket_account.data.len(), 121);
 

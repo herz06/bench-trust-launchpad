@@ -15,7 +15,7 @@ mod common;
 use bench::{dlmm_pro, BenchError, DlmmPoolCreated, DlmmSettings, Launched, Pulled, SalePhase, TokenState};
 use common::dlmm::*;
 use common::launchpad::*;
-use common::payouts::{pairs_for, payout, send_v1, share, stranger};
+use common::payouts::{pairs_for, payout, send_v1, stranger};
 use common::*;
 use serde_json::Value;
 use solana_sdk::{
@@ -34,10 +34,13 @@ const MAX_TRACE: usize = 64;
 const SIGNATURE_FEE: u64 = 5_000;
 /// The calls a launch makes when nothing was sent to its addresses
 /// beforehand, each step's own instruction included: the first step, the
-/// second, and both in one transaction. Pinned: four calls are all the room
-/// one transaction has left, and a new build of Bench's or of Meteora's that
+/// fill between them (step 15: no calls of its own), the second step (one
+/// more when it moves refunds into the fill book), and all three in one
+/// transaction. Pinned: three calls are all the room one transaction has
+/// left (two with refunds), and a new build of Bench's or of Meteora's that
 /// needs more must be noticed here, not on a launch.
 const FIRST_STEP_CALLS: usize = 42;
+const FILL_CALLS: usize = 1;
 const SECOND_STEP_CALLS: usize = 18;
 
 /// Positions of the first step's accounts, for the tests that swap one out.
@@ -101,6 +104,8 @@ fn closed(deposits: &[u64]) -> (Launchpad, Vec<Keypair>) {
     let mut pad = Launchpad::new();
     let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
     pad.close();
+    // Bench's backend opens the fill book and reveals every order at once.
+    pad.prepare_fill();
     (pad, wallets)
 }
 
@@ -168,7 +173,10 @@ fn assert_launched(pad: &Launchpad, presale: u64, depositors: u32) {
     assert_eq!(record.unpaid_tickets, depositors);
     assert!(!record.restart_pending);
     assert_eq!((record.pulls, record.last_pull_at), (0, 0));
-    assert_eq!(record.reserved, [0u8; 50]);
+    // Every order of the harness's deposits has no limit: the fill took the
+    // whole sale.
+    assert_eq!(record.filled_total, pad.state().presale_total);
+    assert_eq!(record.reserved, [0u8; 42]);
 
     // The whole supply went into the position, rounding aside, and the
     // trusted sale's buy took its tokens out of the pool again.
@@ -222,7 +230,7 @@ fn both_steps_launch_in_one_transaction() {
         "both steps in one transaction: {} CU, {} of {MAX_TRACE} calls, the payer spent {} lamports",
         cost.compute_units, cost.trace, cost.payer_spent
     );
-    assert_eq!(cost.trace, FIRST_STEP_CALLS + SECOND_STEP_CALLS);
+    assert_eq!(cost.trace, FIRST_STEP_CALLS + FILL_CALLS + SECOND_STEP_CALLS);
     assert!(cost.trace <= MAX_TRACE);
 }
 
@@ -411,10 +419,13 @@ fn the_launch_is_recorded_by_two_events_the_program_sends_to_itself() {
             liquidity: DLMM_LIQUIDITY,
             // Nothing is locked on DLMM Pro.
             anchor_liquidity: 0,
+            // Every order of the harness's deposits has no limit: all fill.
+            refunds: 0,
         },
     );
-    // Neither is in the log, which a long transaction loses the end of.
-    assert_eq!(events(&cost.meta.logs), 0);
+    // Neither is in the log, which a long transaction loses the end of: the
+    // only event there is the fill's, sent by the instruction before.
+    assert_eq!(events(&cost.meta.logs), 1);
 
     // DLMM Pro's own account of the buy: the whole presale in, nothing left,
     // 1.5% in fees of which Meteora keeps a fifth, no referral, no partner.
@@ -492,8 +503,10 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
             settings.top_array_index,
         );
         let payer = pad.env.payer.insecure_clone();
+        pad.prepare_fill();
         let ixs = [
             pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &addresses),
+            pad.fill_orders_ix(u32::MAX),
             pad.dlmm_launch_ix_with(&payer.pubkey(), &addresses),
         ];
         let meta = ok(send_v1(&mut pad, &payer, &ixs));
@@ -576,7 +589,7 @@ fn assert_launched_despite_the_lamports(pad: &Launchpad, presale: u64, sent: u64
 fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
     let presale = 5 * SOL;
 
-    // A clean launch makes 60 of the 64 calls a transaction may make
+    // A clean launch makes 61 of the 64 calls a transaction may make, the fill included
     // (`the_launch_stays_within_the_transaction_limits`). Lamports on the
     // addresses DLMM Pro creates cost it a call more each when they are more
     // than the account's rent, and two more when they are less (the least an
@@ -590,7 +603,7 @@ fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
         let failed = try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
         assert_eq!(
             failed.err,
-            TransactionError::InstructionError(1, InstructionError::MaxInstructionTraceLengthExceeded),
+            TransactionError::InstructionError(2, InstructionError::MaxInstructionTraceLengthExceeded),
             "{}",
             failed.meta.logs.join("\n")
         );
@@ -816,7 +829,9 @@ fn a_lapsed_close_doesn_t_launch_and_the_next_close_finishes_it() {
     assert_eq!(pad.state().phase, SalePhase::Closed);
     ok(pad.withdraw(&wallets[0]));
     assert_eq!(pad.state().phase, SalePhase::Open);
-    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::SaleNotClosed);
+    // An open sale has no fill book (the book is the close's), so the second
+    // step is refused before it runs.
+    fails_with(try_dlmm_launch(&mut pad, &payer), 0, anchor_code(anchor_lang::error::ErrorCode::AccountNotInitialized));
     pad.deposit(4 * SOL);
 
     // A day after the lapse the owner closes again. The pool exists, so the
@@ -926,7 +941,10 @@ fn a_template_changed_while_a_sale_is_closed_is_the_one_its_pool_takes() {
     let target = u64::from_le_bytes(access.slots[1].1[7..15].try_into().unwrap());
     assert_eq!(target.to_string(), template["targetIncreaseBps"].as_str().unwrap());
 
-    // The second step launches on that template's curve.
+    // The fill takes its curve from the record, and the second step
+    // launches on that template's curve.
+    pad.prepare_fill();
+    pad.fill_all();
     let ix = pad.dlmm_launch_ix_with(&payer.pubkey(), &a);
     ok(send_v1(&mut pad, &payer, &[ix]));
     assert_eq!(pad.state().phase, SalePhase::Live);
@@ -1005,6 +1023,8 @@ fn neither_step_runs_for_a_sale_that_isn_t_closed_even_with_launches_never_opene
         state.closed_at = now;
     });
     send_dlmm_create_pool(&mut pad, &payer);
+    pad.prepare_fill();
+    pad.fill_all();
     pad.rewrite::<TokenState>(state, |state| state.phase = SalePhase::Open);
     fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::SaleNotClosed);
     assert_eq!(pad.state().phase, SalePhase::Open);
@@ -1087,9 +1107,10 @@ fn the_second_step_takes_only_the_accounts_the_first_recorded() {
     let a = pad.dlmm_addresses();
     let payer = pad.env.payer.insecure_clone();
 
-    // 28 accounts, the global settings not among them.
+    // 29 accounts, the global settings not among them; the fill book last
+    // before the program's own two.
     let ix = pad.dlmm_launch_ix(&payer.pubkey());
-    assert_eq!(ix.accounts.len(), 28);
+    assert_eq!(ix.accounts.len(), 29);
     assert_eq!(ix.accounts[second::MINT].pubkey, pad.mint);
     assert!(ix.accounts.iter().all(|meta| meta.pubkey != global_pda()));
     send_dlmm_create_pool(&mut pad, &payer);
@@ -1137,17 +1158,20 @@ fn depositors_are_paid_out_as_after_any_launch() {
     let deposits = [300_000_000, 700_000_000, 1_234_567_891, MIN_DEPOSIT];
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
-    let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     assert_eq!(pad.record().unwrap().unpaid_tickets, 4);
+    // What the fill owes each (the book closes with the last payout).
+    let owed = pad.expected_payouts();
 
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
     let payer = pad.env.payer.insecure_clone();
     ok(payout(&mut pad, &payer, &pairs));
     let mut paid = 0;
-    for (account, deposit) in accounts.iter().zip(deposits) {
+    for (account, wallet) in accounts.iter().zip(&wallets) {
         let got = pad.token_amount(account);
-        assert_eq!(got, share(deposit, bought, total));
+        assert_eq!(got, owed[&wallet.pubkey()].0);
+        // No limits: every order fills, and nothing is refunded.
+        assert_eq!(owed[&wallet.pubkey()].1, 0);
         paid += got;
     }
     assert_eq!(pad.record().unwrap().unpaid_tickets, 0);

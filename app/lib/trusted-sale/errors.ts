@@ -82,6 +82,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_connected",
   "not_own_wallet",
   "below_minimum",
+  "level_below_minimum",
   "bad_transaction",
   "no_ticket",
   "simulation_failed",
@@ -132,6 +133,9 @@ export function saleFailureOf(error: unknown): SaleFailure {
     // client.ts reads what Bench prepared before it asks the wallet: that
     // is the one failure of its own at this stage.
     return code !== null ? { kind: "unreadable" } : { kind: "not_signed" };
+  // While preparing a deposit the wallet signs the order's secret first
+  // (seal.ts): it didn't, and nothing was asked of Bench.
+  if (code === "not_signed") return { kind: "not_signed" };
   return code !== null ? { kind: "refused", code } : { kind: "unreachable" };
 }
 
@@ -165,6 +169,10 @@ function refusalText(action: SaleAction, code: string): string {
       return "Deposits and take-backs go only through your own wallet.";
     case "below_minimum":
       return "A deposit is at least 0.001 SOL.";
+    case "level_below_minimum":
+      return "A trust level is at least 0.001 SOL.";
+    case "level_unconfirmed":
+      return "Your trust level couldn't be confirmed. Set it again with Change level.";
     case "no_ticket":
       return "You have no deposit in this trusted sale.";
     case "relay_pending":

@@ -601,3 +601,33 @@ export const tokenFiles = pgTable(
     check("token_files_storage_kind", sql`${table.storageKind} in ('arweave', 'fake')`),
   ],
 );
+
+/**
+ * Phase 2, step 15: each trusted-sale order's hidden trust level, kept so Bench can reveal every order
+ * right after the close (app/lib/server/trust-levels.ts; docs/creator-withdrawal-model.md, Presale
+ * and launch). A deposit puts only the order's seal on the chain, in its ticket; Bench stores the
+ * level and the secret the seal was made with before it signs the deposit's approval, and signs
+ * only seals it holds. Rows are deleted once the token's payouts are done.
+ *
+ * The seal and the mint, both public on-chain, and the level sealed to them (AES-256-GCM,
+ * app/lib/server/trust-level-crypto.ts): no member, wallet or lookup hash, and nothing readable
+ * from the database alone. A written exception to storage rule 7 ("No approvals table",
+ * docs/connections-and-approvals.md): what a seal stands for is all it keeps.
+ */
+export const trustLevels = pgTable(
+  "trust_levels",
+  {
+    /** The order's seal as its ticket holds it (`fill::seal_of`), 64 lower-case hex digits. */
+    seal: text().primaryKey(),
+    /** The token whose trusted sale the order is in. */
+    mint: text().notNull(),
+    /** The level, the secret and what the member typed, sealed to this mint and seal. */
+    levelCiphertext: text("level_ciphertext").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("trust_levels_mint_index").on(table.mint),
+    check("trust_levels_seal", sql`${table.seal} ~ '^[0-9a-f]{64}$'`),
+    check("trust_levels_mint", sql`${table.mint} ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'`),
+  ],
+);
