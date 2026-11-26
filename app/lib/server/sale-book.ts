@@ -394,13 +394,22 @@ export function createSaleRpc(
 } {
   const reader = createPacedAccounts(rpcUrl, send);
   return {
-    tickets: (mint, reading) =>
-      listUnpaidTickets(rpcUrl, mint, programAddress, (request) =>
-        // A read whose time is up doesn't enter the line again.
-        reading.late()
-          ? Promise.reject(new Error("The read's time is up"))
-          : send(request)
-      ),
+    tickets: async (mint, reading) =>
+      (
+        await listUnpaidTickets(rpcUrl, mint, programAddress, (request) =>
+          // A read whose time is up doesn't enter the line again.
+          reading.late()
+            ? Promise.reject(new Error("The read's time is up"))
+            : send(request)
+        )
+      )
+        // A refund that waits in its ticket after a payout is no order.
+        .filter(({ seal }) => !seal.every((byte) => byte === 0xff))
+        .map(({ address, depositor, amount }) => ({
+          address,
+          depositor,
+          amount,
+        })),
     async launchTemplate() {
       const dlmm = await readDlmmSettings(reader, programAddress);
       // A launch runs only on settings that hold a template. Until they do,

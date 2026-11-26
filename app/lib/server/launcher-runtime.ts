@@ -5,19 +5,25 @@ import { createSenderRpc } from "./bench-sender";
 import { serverEnv } from "./env";
 import {
   listEmptyTickets,
+  listFillBooks,
   listSalesInPhase,
   listUnpaidLaunches,
   listUnpaidTickets,
+  listWaitingRefunds,
 } from "./launch-chain";
 import type { LauncherDependencies, SettleDependencies } from "./launcher";
 import { createAccountReader } from "./token-chain";
+import { databaseTrustLevels, type TrustLevelStore } from "./trust-levels";
 
 /**
  * What the launch, the payouts and the catch-up job run on, from the server's
  * settings: the chain on SOLANA_RPC_URL (it may carry an API key: never log
  * it or its errors) and bench_payer, which sends and pays for everything
- * here. No database: which sales are closed and which tickets are unpaid is
- * read from the chain alone.
+ * here. Which sales are closed and which tickets are unpaid is read from
+ * the chain alone. The database (DATABASE_URL, and WALLET_ENCRYPTION_KEY to
+ * open what it keeps) holds one thing the launch needs: the orders' trust
+ * levels, which Bench reveals after a close and deletes once the token's
+ * payouts are done (trust-levels.ts).
  */
 
 export type LauncherRuntimeOptions = {
@@ -25,6 +31,8 @@ export type LauncherRuntimeOptions = {
   benchPayer?: MessageSigner;
   /** Default: SOLANA_RPC_URL. */
   rpcUrl?: string;
+  /** Default: the levels on Bench's database. */
+  trustLevels?: TrustLevelStore;
 };
 
 /** `launchToken` and `payOutToken`'s dependencies: for the close's own follow-up, and the job. */
@@ -33,10 +41,15 @@ export async function createLauncherDependencies(
 ): Promise<LauncherDependencies> {
   const payer = options.benchPayer ?? (await benchPayer());
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
+  const levels = options.trustLevels ?? databaseTrustLevels();
   return {
     accounts: createAccountReader(rpcUrl),
     sender: { rpc: createSenderRpc(rpcUrl), benchPayer: payer },
     listUnpaidTickets: (mint) => listUnpaidTickets(rpcUrl, mint),
+    levels: (mint, seals) => levels.forSeals(mint, seals),
+    forgetLevels: async (mint) => {
+      await levels.deleteOfMint(mint);
+    },
   };
 }
 
@@ -54,6 +67,8 @@ export async function createSettleDependencies(
     listUnpaidLaunches: () => listUnpaidLaunches(rpcUrl),
     listEmptyTickets: () => listEmptyTickets(rpcUrl),
     listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
+    listWaitingRefunds: () => listWaitingRefunds(rpcUrl),
+    listFillBooks: () => listFillBooks(rpcUrl),
     print: options.print,
   };
 }

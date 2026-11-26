@@ -321,6 +321,8 @@ const payout = (mint: Address): Call =>
         depositor: OWNER_OF_EVENTS,
         deposit: 5n,
         tokens: 7n,
+        filled: 5n,
+        refund: 0n,
       })
     ),
   ]);

@@ -1,4 +1,5 @@
 import "./test-env";
+import { SYSTEM_PROGRAM } from "../dlmm/launch-steps";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createNoopSigner, type Address, type Signature } from "@solana/kit";
 import {
@@ -107,6 +108,7 @@ function dlmmLaunchInstruction(
       tickArrayLower: address(241),
       tickArrayUpper: address(242),
       bitmapExtension: address(243),
+      fillBook: address(245),
       eventAuthority: address(244),
       program: programAddress,
     },
@@ -123,14 +125,27 @@ function dlmmLaunchInstruction(
  * at 1 (here a made-up address): what the history of a token launched
  * before the upgrade holds (app/lib/dlmm/launch-steps.ts).
  */
-function previousDlmmLaunchInstruction(
+/** `dlmm_launch` as the last build sent it, before the fill: today's without the close's fill book at 26. */
+function lastDlmmLaunchInstruction(
   record: Address,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): WatchInstruction {
   const today = dlmmLaunchInstruction(record, programAddress);
   return {
     ...today,
-    accounts: [today.accounts[0], address(221), ...today.accounts.slice(1)],
+    accounts: [...today.accounts.slice(0, 26), ...today.accounts.slice(27)],
+  };
+}
+
+/** `dlmm_launch` as the oldest build sent it: the last build's with the global settings at 1, so the System Program is at 26. */
+function previousDlmmLaunchInstruction(
+  record: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): WatchInstruction {
+  const last = lastDlmmLaunchInstruction(record, programAddress);
+  return {
+    ...last,
+    accounts: [last.accounts[0], address(221), ...last.accounts.slice(1)],
   };
 }
 
@@ -972,6 +987,7 @@ describe("a list that isn't the whole of it", () => {
       payer: address(220),
       owner: address(249),
       mint: MINT,
+      closedAt: 1_800_000_000n,
       pool: accounts,
     });
     const record = built.accounts![DLMM_LAUNCH_RECORD_AT].address;
@@ -1023,11 +1039,20 @@ describe("a list that isn't the whole of it", () => {
     ).toBe(false);
   });
 
-  test("the previous build's `dlmm_launch`, which named the global settings at 1, creates the record one place further: found as well, and a list of another length is no launch", async () => {
+  test("the earlier builds' `dlmm_launch`: the last one's without the fill book, and the oldest one's, which named the global settings at 1 and creates the record one place further: found as well, and a list of another length is no launch", async () => {
     const today = dlmmLaunchInstruction(RECORD);
+    const last = lastDlmmLaunchInstruction(RECORD);
     const previous = previousDlmmLaunchInstruction(RECORD);
-    expect([today.accounts.length, previous.accounts.length]).toEqual([28, 29]);
+    expect([
+      today.accounts.length,
+      last.accounts.length,
+      previous.accounts.length,
+    ]).toEqual([29, 28, 29]);
     expect(previous.accounts[DLMM_LAUNCH_RECORD_AT + 1]).toBe(RECORD);
+    expect(previous.accounts[26]).toBe(SYSTEM_PROGRAM as Address);
+    expect(
+      createdLaunchRecord({ failed: false, instructions: [last] }, RECORD)
+    ).toBe(true);
     const created = (instruction: WatchInstruction, record: Address) =>
       createdLaunchRecord(
         { failed: false, instructions: [instruction] },
@@ -1041,11 +1066,11 @@ describe("a list that isn't the whole of it", () => {
       false
     );
     expect(created(previous, OTHER_RECORD)).toBe(false);
-    // One account fewer than today's, or one more than the previous
-    // build's: neither build sent it.
+    // One account fewer than the last build's, or one more than today's:
+    // no build sent it.
     for (const accounts of [
       today.accounts.slice(0, 27),
-      [...previous.accounts, RECORD],
+      [...today.accounts, RECORD],
     ])
       expect(created({ ...today, accounts }, RECORD)).toBe(false);
   });

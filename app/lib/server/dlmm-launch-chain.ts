@@ -1,4 +1,5 @@
 import "server-only";
+import { findFillBookAddress } from "./fill-chain";
 import {
   createNoopSigner,
   getAddressDecoder,
@@ -266,6 +267,8 @@ export async function buildDlmmLaunchInstruction(
     payer: Address;
     owner: Address;
     mint: Address;
+    /** The close the sale is in: its fill book holds the total the launch buys with. */
+    closedAt: bigint;
     pool: DlmmPoolAccounts;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
@@ -280,6 +283,7 @@ export async function buildDlmmLaunchInstruction(
     launchPayer,
     launchWsol,
     eventAuthority,
+    fillBook,
   ] = await Promise.all([
     findTokenStatePda({ owner: input.owner }, { programAddress }),
     findDlmmPoolRecordAddress(input.mint, programAddress),
@@ -290,6 +294,7 @@ export async function buildDlmmLaunchInstruction(
     ofMint(LAUNCH_PAYER_SEED, input.mint, programAddress),
     ofMint(LAUNCH_WSOL_SEED, input.mint, programAddress),
     findBenchEventAuthorityAddress(programAddress),
+    findFillBookAddress(input.mint, input.closedAt, programAddress),
   ]);
   const { pool } = input;
   return getDlmmLaunchInstruction(
@@ -313,6 +318,7 @@ export async function buildDlmmLaunchInstruction(
       tickArrayLower: pool.tickArrayLower,
       tickArrayUpper: pool.tickArrayUpper,
       bitmapExtension: pool.bitmapExtension,
+      fillBook,
       eventAuthority,
       program: programAddress,
     },
@@ -713,8 +719,14 @@ export async function verifyDlmmLaunch(
     state.owner === expected.owner &&
     state.mint === expected.mint &&
     state.phase === SalePhase.Live;
-  // The close froze it, and the launch doesn't change it.
-  const presale = live ? state.presaleTotal : null;
+  // What the launch bought with: the fill's total, which the launch record
+  // keeps (step 15); a record from before it holds 0, and its launch bought
+  // with the whole sale, which the close froze.
+  const presale = live
+    ? record && record.filledTotal > 0n
+      ? record.filledTotal
+      : state.presaleTotal
+    : null;
   // The pull and the claims read the position's first range.
   const [first, ...others] = position?.slots ?? [];
 

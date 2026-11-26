@@ -185,15 +185,15 @@ export const LAUNCH_CLOCK_SLACK_SECONDS = 2n;
 /**
  * The place of the launch record among the accounts of `dlmm_launch`, the
  * instruction that creates it, in today's build (the generated client has
- * the same order; the tests hold the two together). The previous build's
+ * the same order; the tests hold the two together). The oldest build's
  * launch named it one place further (app/lib/dlmm/launch-steps.ts).
  */
 export const DLMM_LAUNCH_RECORD_AT = 3;
 
 /**
  * Whether a transaction is the one in which Bench's `dlmm_launch` created
- * `launchRecord`, sent by today's build or by the previous one: the history
- * of a token launched before the upgrade holds the previous build's.
+ * `launchRecord`, sent by today's build or by an earlier one: the history
+ * of a token launched before an upgrade holds that build's.
  */
 export function createdLaunchRecord(
   transaction: Pick<WatchTransaction, "failed" | "instructions">,
@@ -207,8 +207,11 @@ export function createdLaunchRecord(
       DLMM_LAUNCH_DISCRIMINATOR.every(
         (byte, at) => instruction.data[at] === byte
       ) &&
-      launchStepAccount(instruction.accounts, DLMM_LAUNCH_RECORD_AT) ===
-        launchRecord
+      launchStepAccount(
+        instruction.accounts,
+        DLMM_LAUNCH_RECORD_AT,
+        "launch"
+      ) === launchRecord
   );
 }
 

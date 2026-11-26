@@ -250,6 +250,7 @@ describe("one of the four events from its bytes (decodeBenchEvent)", () => {
         tokensBought: 2n,
         liquidity: 3n,
         anchorLiquidity: 4n,
+        refunds: 0n,
       }),
       getDlmmPoolCreatedEventEncoder().encode({
         mint: MINT,
@@ -265,6 +266,8 @@ describe("one of the four events from its bytes (decodeBenchEvent)", () => {
         depositor: MINT,
         deposit: 5n,
         tokens: 7n,
+        filled: 5n,
+        refund: 0n,
       }),
       new Uint8Array(0),
       Uint8Array.from(EVENT_TAG),
@@ -493,6 +496,8 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
               depositor: MINT,
               deposit: 1n,
               tokens: 1n,
+              filled: 1n,
+              refund: 0n,
             })
           ),
       ],

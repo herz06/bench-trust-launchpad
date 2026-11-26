@@ -44,6 +44,7 @@ import {
   dlmmSwapInstruction,
   dlmmSwapRan,
   EVENT_TAG,
+  lastBenchLaunchRan,
   previousBenchLaunchRan,
 } from "./test-dlmm-swaps";
 import type { WatchInstruction, WatchTransaction } from "./transactions";
@@ -213,7 +214,19 @@ describe("Bench's own swaps", () => {
     expect(BENCH_DLMM_INSTRUCTIONS.dlmm_withdraw_all.signerAt).toBe(4);
   });
 
-  test("a launch the previous build sent, with the global settings at 1 and its launch payer one place further: its buy is Bench's own as well", () => {
+  test("a launch the last build sent, before the fill (no fill book): its buy is Bench's own as well", () => {
+    const last = lastBenchLaunchRan(LAUNCH_PAYER);
+    expect(last.accounts).toHaveLength(28);
+    expect(last.accounts[9]).toBe(LAUNCH_PAYER);
+    expect(
+      placedTradesOf(
+        landed([last, ...buyBy(LAUNCH_PAYER), benchEventRan()]),
+        POOL
+      )
+    ).toEqual([]);
+  });
+
+  test("a launch the oldest build sent, with the global settings at 1 and its launch payer one place further: its buy is Bench's own as well", () => {
     const previous = previousBenchLaunchRan(LAUNCH_PAYER);
     expect(previous.accounts).toHaveLength(29);
     expect(previous.accounts[10]).toBe(LAUNCH_PAYER);

@@ -28,6 +28,9 @@ import {
 } from "../../generated/bench";
 import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import type { WatchInstruction } from "./transactions";
+import { SYSTEM_PROGRAM } from "../dlmm/launch-steps";
+
+const SYSTEM_PROGRAM_ADDRESS = SYSTEM_PROGRAM as Address;
 
 /** A distinct, valid address: the `index`th of its `kind`. */
 export function dlmmAddressOf(kind: number, index: number): Address {
@@ -270,7 +273,8 @@ export const BENCH_DLMM_INSTRUCTIONS = {
   },
   dlmm_launch: {
     discriminator: DLMM_LAUNCH_DISCRIMINATOR,
-    size: 28,
+    // The close's fill book at 26 since step 15 (app/lib/dlmm/launch-steps.ts).
+    size: 29,
     signerAt: 9,
   },
   dlmm_withdraw_all: {
@@ -313,23 +317,37 @@ export function benchDlmmRan(
 }
 
 /**
- * `dlmm_launch` as the previous build sent it: one account more, the
- * global settings at 1, so `signer` is one place further
- * (app/lib/dlmm/launch-steps.ts).
+ * `dlmm_launch` as the last build sent it, before the fill: today's
+ * without the fill book at 26 (app/lib/dlmm/launch-steps.ts).
  */
-export function previousBenchLaunchRan(
+export function lastBenchLaunchRan(
   signer: Address,
   programId: Address = BENCH_PROGRAM_ADDRESS
 ): WatchInstruction {
   const today = benchDlmmRan("dlmm_launch", signer, programId);
   return {
     ...today,
-    accounts: [
-      today.accounts[0],
-      dlmmAddressOf(24, 99),
-      ...today.accounts.slice(1),
-    ],
+    accounts: [...today.accounts.slice(0, 26), ...today.accounts.slice(27)],
   };
+}
+
+/**
+ * `dlmm_launch` as the oldest build sent it: the last build's with the
+ * global settings at 1, so `signer` is one place further, and the System
+ * Program at 26 (app/lib/dlmm/launch-steps.ts).
+ */
+export function previousBenchLaunchRan(
+  signer: Address,
+  programId: Address = BENCH_PROGRAM_ADDRESS
+): WatchInstruction {
+  const last = lastBenchLaunchRan(signer, programId);
+  const accounts = [
+    last.accounts[0],
+    dlmmAddressOf(24, 99),
+    ...last.accounts.slice(1),
+  ];
+  accounts[26] = SYSTEM_PROGRAM_ADDRESS;
+  return { ...last, accounts };
 }
 
 /** An event Bench's program writes by calling itself: Anchor's tag, then whatever the event is. */

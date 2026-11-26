@@ -72,7 +72,7 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  * Bench's instructions on DLMM Pro that swap, with the account each signs
  * its swap with (the generated client's order; dlmm-swaps.test.ts holds the
  * two together): `dlmm_launch`'s `launch_payer`, at 9 today and one place
- * further in a launch of the previous build's (app/lib/dlmm/
+ * further in a launch of the oldest build's (app/lib/dlmm/
  * launch-steps.ts), and `dlmm_withdraw_all`'s token state.
  */
 const BENCH_SWAPS: readonly {
@@ -81,7 +81,7 @@ const BENCH_SWAPS: readonly {
 }[] = [
   {
     discriminator: DLMM_LAUNCH_DISCRIMINATOR,
-    payerOf: (accounts) => launchStepAccount(accounts, 9),
+    payerOf: (accounts) => launchStepAccount(accounts, 9, "launch"),
   },
   {
     discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR,
