@@ -273,7 +273,8 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     record.pulls = 0;
     record.last_pull_at = 0;
     record.amm = AMM_DLMM_PRO;
-    record.reserved = [0u8; 50];
+    record.filled_total = buy;
+    record.reserved = [0u8; 42];
     a.token_state.phase = SalePhase::Live;
     a.fill_book.refunds = refunds;
     a.fill_book.phase = FillPhase::Launched;

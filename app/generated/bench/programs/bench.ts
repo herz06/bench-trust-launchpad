@@ -38,6 +38,7 @@ import {
 import {
   getDlmmPoolCodec,
   getDlmmSettingsCodec,
+  getFillBookCodec,
   getGlobalCodec,
   getLaunchRecordCodec,
   getPullKeysCodec,
@@ -48,6 +49,8 @@ import {
   type DlmmPoolArgs,
   type DlmmSettings,
   type DlmmSettingsArgs,
+  type FillBook,
+  type FillBookArgs,
   type Global,
   type GlobalArgs,
   type LaunchRecord,
@@ -66,7 +69,9 @@ import {
   getAcceptBenchPayerInstructionAsync,
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
+  getClaimRefundInstructionAsync,
   getCloseSaleInstructionAsync,
+  getCloseStaleFillBookInstructionAsync,
   getCloseTicketInstructionAsync,
   getCreateTokenInstructionAsync,
   getDlmmClaimFeesInstructionAsync,
@@ -74,14 +79,17 @@ import {
   getDlmmCreatePoolInstructionAsync,
   getDlmmLaunchInstruction,
   getDlmmWithdrawAllInstructionAsync,
+  getFillOrdersInstruction,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
+  getOpenFillBookInstruction,
   getOpenLaunchesInstructionAsync,
   getPayoutInstructionAsync,
   getPresaleDepositInstructionAsync,
   getPresaleWithdrawInstructionAsync,
   getRegisterPullKeyInstructionAsync,
   getRemovePullKeyInstructionAsync,
+  getRevealOrdersInstruction,
   getSetAdminInstructionAsync,
   getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
@@ -94,7 +102,9 @@ import {
   parseAcceptBenchPayerInstruction,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
+  parseClaimRefundInstruction,
   parseCloseSaleInstruction,
+  parseCloseStaleFillBookInstruction,
   parseCloseTicketInstruction,
   parseCreateTokenInstruction,
   parseDlmmClaimFeesInstruction,
@@ -102,14 +112,17 @@ import {
   parseDlmmCreatePoolInstruction,
   parseDlmmLaunchInstruction,
   parseDlmmWithdrawAllInstruction,
+  parseFillOrdersInstruction,
   parseFreezeTemplateInstruction,
   parseInitializeGlobalInstruction,
+  parseOpenFillBookInstruction,
   parseOpenLaunchesInstruction,
   parsePayoutInstruction,
   parsePresaleDepositInstruction,
   parsePresaleWithdrawInstruction,
   parseRegisterPullKeyInstruction,
   parseRemovePullKeyInstruction,
+  parseRevealOrdersInstruction,
   parseSetAdminInstruction,
   parseSetApprovalSignerInstruction,
   parseSetBenchPayerInstruction,
@@ -122,7 +135,9 @@ import {
   type AcceptBenchPayerAsyncInput,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
+  type ClaimRefundAsyncInput,
   type CloseSaleAsyncInput,
+  type CloseStaleFillBookAsyncInput,
   type CloseTicketAsyncInput,
   type CreateTokenAsyncInput,
   type DlmmClaimFeesAsyncInput,
@@ -130,14 +145,18 @@ import {
   type DlmmCreatePoolAsyncInput,
   type DlmmLaunchInput,
   type DlmmWithdrawAllAsyncInput,
+  type FillOrdersInput,
   type FreezeTemplateAsyncInput,
   type InitializeGlobalAsyncInput,
+  type OpenFillBookInput,
   type OpenLaunchesAsyncInput,
   type ParsedAcceptAdminInstruction,
   type ParsedAcceptBenchPayerInstruction,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
+  type ParsedClaimRefundInstruction,
   type ParsedCloseSaleInstruction,
+  type ParsedCloseStaleFillBookInstruction,
   type ParsedCloseTicketInstruction,
   type ParsedCreateTokenInstruction,
   type ParsedDlmmClaimFeesInstruction,
@@ -145,14 +164,17 @@ import {
   type ParsedDlmmCreatePoolInstruction,
   type ParsedDlmmLaunchInstruction,
   type ParsedDlmmWithdrawAllInstruction,
+  type ParsedFillOrdersInstruction,
   type ParsedFreezeTemplateInstruction,
   type ParsedInitializeGlobalInstruction,
+  type ParsedOpenFillBookInstruction,
   type ParsedOpenLaunchesInstruction,
   type ParsedPayoutInstruction,
   type ParsedPresaleDepositInstruction,
   type ParsedPresaleWithdrawInstruction,
   type ParsedRegisterPullKeyInstruction,
   type ParsedRemovePullKeyInstruction,
+  type ParsedRevealOrdersInstruction,
   type ParsedSetAdminInstruction,
   type ParsedSetApprovalSignerInstruction,
   type ParsedSetBenchPayerInstruction,
@@ -166,6 +188,7 @@ import {
   type PresaleWithdrawAsyncInput,
   type RegisterPullKeyAsyncInput,
   type RemovePullKeyAsyncInput,
+  type RevealOrdersInput,
   type SetAdminAsyncInput,
   type SetApprovalSignerAsyncInput,
   type SetBenchPayerAsyncInput,
@@ -193,6 +216,7 @@ export const BENCH_PROGRAM_ADDRESS =
 export enum BenchAccount {
   DlmmPool,
   DlmmSettings,
+  FillBook,
   Global,
   LaunchRecord,
   PullKeys,
@@ -226,6 +250,17 @@ export function identifyBenchAccount(
     )
   ) {
     return BenchAccount.DlmmSettings;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([91, 252, 32, 132, 176, 86, 118, 224])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.FillBook;
   }
   if (
     containsBytes(
@@ -310,8 +345,10 @@ export enum BenchEvent {
   DlmmTemplateSet,
   FeesClaimed,
   FeesCollected,
+  FillBookClosed,
   Launched,
   LaunchesOpened,
+  OrderRevealed,
   PaidOut,
   PasskeyOriginSet,
   PayoutCompleted,
@@ -322,7 +359,10 @@ export enum BenchEvent {
   PullKeyRegistered,
   PullKeyRemoved,
   Pulled,
+  RefundPaid,
+  RefundWaiting,
   SaleClosed,
+  SaleFilled,
   SaleReopened,
   TemplateFrozen,
   TicketClosed,
@@ -450,6 +490,17 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([77, 63, 112, 252, 252, 20, 235, 188])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.FillBookClosed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([209, 127, 29, 152, 129, 212, 189, 183])
       ),
       0
@@ -467,6 +518,17 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.LaunchesOpened;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([241, 84, 202, 173, 0, 48, 108, 91])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.OrderRevealed;
   }
   if (
     containsBytes(
@@ -582,12 +644,45 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([191, 158, 89, 168, 130, 235, 207, 139])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.RefundPaid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([61, 53, 147, 166, 15, 68, 156, 89])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.RefundWaiting;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([159, 55, 174, 68, 129, 10, 121, 96])
       ),
       0
     )
   ) {
     return BenchEvent.SaleClosed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([34, 6, 38, 96, 84, 208, 205, 154])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.SaleFilled;
   }
   if (
     containsBytes(
@@ -676,7 +771,9 @@ export enum BenchInstruction {
   AcceptBenchPayer,
   AddPullKey,
   CancelPullKeyRecovery,
+  ClaimRefund,
   CloseSale,
+  CloseStaleFillBook,
   CloseTicket,
   CreateToken,
   DlmmClaimFees,
@@ -684,14 +781,17 @@ export enum BenchInstruction {
   DlmmCreatePool,
   DlmmLaunch,
   DlmmWithdrawAll,
+  FillOrders,
   FreezeTemplate,
   InitializeGlobal,
+  OpenFillBook,
   OpenLaunches,
   Payout,
   PresaleDeposit,
   PresaleWithdraw,
   RegisterPullKey,
   RemovePullKey,
+  RevealOrders,
   SetAdmin,
   SetApprovalSigner,
   SetBenchPayer,
@@ -754,12 +854,34 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([15, 16, 30, 161, 255, 228, 97, 60])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.ClaimRefund;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([124, 201, 1, 146, 231, 103, 193, 152])
       ),
       0
     )
   ) {
     return BenchInstruction.CloseSale;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([176, 191, 217, 74, 115, 167, 186, 84])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.CloseStaleFillBook;
   }
   if (
     containsBytes(
@@ -842,6 +964,17 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([100, 82, 93, 59, 113, 29, 3, 110])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.FillOrders;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([26, 59, 124, 123, 219, 95, 86, 25])
       ),
       0
@@ -859,6 +992,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.InitializeGlobal;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([252, 107, 9, 169, 97, 2, 222, 127])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.OpenFillBook;
   }
   if (
     containsBytes(
@@ -925,6 +1069,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.RemovePullKey;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([114, 97, 154, 93, 17, 192, 32, 3])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.RevealOrders;
   }
   if (
     containsBytes(
@@ -1036,8 +1191,14 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.ClaimRefund;
+    } & ParsedClaimRefundInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.CloseSale;
     } & ParsedCloseSaleInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.CloseStaleFillBook;
+    } & ParsedCloseStaleFillBookInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.CloseTicket;
     } & ParsedCloseTicketInstruction<TProgram>)
@@ -1060,11 +1221,17 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.DlmmWithdrawAll;
     } & ParsedDlmmWithdrawAllInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.FillOrders;
+    } & ParsedFillOrdersInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.FreezeTemplate;
     } & ParsedFreezeTemplateInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.InitializeGlobal;
     } & ParsedInitializeGlobalInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.OpenFillBook;
+    } & ParsedOpenFillBookInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.OpenLaunches;
     } & ParsedOpenLaunchesInstruction<TProgram>)
@@ -1083,6 +1250,9 @@ export type ParsedBenchInstruction<
   | ({
       instructionType: BenchInstruction.RemovePullKey;
     } & ParsedRemovePullKeyInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.RevealOrders;
+    } & ParsedRevealOrdersInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SetAdmin;
     } & ParsedSetAdminInstruction<TProgram>)
@@ -1141,11 +1311,25 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCancelPullKeyRecoveryInstruction(instruction),
       };
     }
+    case BenchInstruction.ClaimRefund: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.ClaimRefund,
+        ...parseClaimRefundInstruction(instruction),
+      };
+    }
     case BenchInstruction.CloseSale: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: BenchInstruction.CloseSale,
         ...parseCloseSaleInstruction(instruction),
+      };
+    }
+    case BenchInstruction.CloseStaleFillBook: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.CloseStaleFillBook,
+        ...parseCloseStaleFillBookInstruction(instruction),
       };
     }
     case BenchInstruction.CloseTicket: {
@@ -1197,6 +1381,13 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseDlmmWithdrawAllInstruction(instruction),
       };
     }
+    case BenchInstruction.FillOrders: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.FillOrders,
+        ...parseFillOrdersInstruction(instruction),
+      };
+    }
     case BenchInstruction.FreezeTemplate: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1209,6 +1400,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.InitializeGlobal,
         ...parseInitializeGlobalInstruction(instruction),
+      };
+    }
+    case BenchInstruction.OpenFillBook: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.OpenFillBook,
+        ...parseOpenFillBookInstruction(instruction),
       };
     }
     case BenchInstruction.OpenLaunches: {
@@ -1251,6 +1449,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.RemovePullKey,
         ...parseRemovePullKeyInstruction(instruction),
+      };
+    }
+    case BenchInstruction.RevealOrders: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.RevealOrders,
+        ...parseRevealOrdersInstruction(instruction),
       };
     }
     case BenchInstruction.SetAdmin: {
@@ -1331,6 +1536,8 @@ export type BenchPluginAccounts = {
     SelfFetchFunctions<DlmmPoolArgs, DlmmPool>;
   dlmmSettings: ReturnType<typeof getDlmmSettingsCodec> &
     SelfFetchFunctions<DlmmSettingsArgs, DlmmSettings>;
+  fillBook: ReturnType<typeof getFillBookCodec> &
+    SelfFetchFunctions<FillBookArgs, FillBook>;
   global: ReturnType<typeof getGlobalCodec> &
     SelfFetchFunctions<GlobalArgs, Global>;
   launchRecord: ReturnType<typeof getLaunchRecordCodec> &
@@ -1366,10 +1573,20 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimRefund: (
+    input: ClaimRefundAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getClaimRefundInstructionAsync> &
+    SelfPlanAndSendFunctions;
   closeSale: (
     input: CloseSaleAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCloseSaleInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  closeStaleFillBook: (
+    input: CloseStaleFillBookAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getCloseStaleFillBookInstructionAsync> &
     SelfPlanAndSendFunctions;
   closeTicket: (
     input: CloseTicketAsyncInput,
@@ -1405,6 +1622,10 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getDlmmWithdrawAllInstructionAsync> &
     SelfPlanAndSendFunctions;
+  fillOrders: (
+    input: FillOrdersInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getFillOrdersInstruction> & SelfPlanAndSendFunctions;
   freezeTemplate: (
     input: FreezeTemplateAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1415,6 +1636,10 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getInitializeGlobalInstructionAsync> &
     SelfPlanAndSendFunctions;
+  openFillBook: (
+    input: MakeOptional<OpenFillBookInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getOpenFillBookInstruction> & SelfPlanAndSendFunctions;
   openLaunches: (
     input: OpenLaunchesAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1444,6 +1669,10 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
     SelfPlanAndSendFunctions;
+  revealOrders: (
+    input: RevealOrdersInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getRevealOrdersInstruction> & SelfPlanAndSendFunctions;
   setAdmin: (
     input: SetAdminAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1516,6 +1745,7 @@ export function benchProgram(
         accounts: {
           dlmmPool: addSelfFetchFunctions(client, getDlmmPoolCodec()),
           dlmmSettings: addSelfFetchFunctions(client, getDlmmSettingsCodec()),
+          fillBook: addSelfFetchFunctions(client, getFillBookCodec()),
           global: addSelfFetchFunctions(client, getGlobalCodec()),
           launchRecord: addSelfFetchFunctions(client, getLaunchRecordCodec()),
           pullKeys: addSelfFetchFunctions(client, getPullKeysCodec()),
@@ -1556,10 +1786,26 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          claimRefund: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimRefundInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           closeSale: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
               getCloseSaleInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          closeStaleFillBook: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseStaleFillBookInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
@@ -1635,6 +1881,14 @@ export function benchProgram(
                 }
               )
             ),
+          fillOrders: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getFillOrdersInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           freezeTemplate: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1650,6 +1904,17 @@ export function benchProgram(
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
+            ),
+          openFillBook: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getOpenFillBookInstruction(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
             ),
           openLaunches: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1698,6 +1963,14 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getRemovePullKeyInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          revealOrders: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRevealOrdersInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })

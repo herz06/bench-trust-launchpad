@@ -173,7 +173,10 @@ fn assert_launched(pad: &Launchpad, presale: u64, depositors: u32) {
     assert_eq!(record.unpaid_tickets, depositors);
     assert!(!record.restart_pending);
     assert_eq!((record.pulls, record.last_pull_at), (0, 0));
-    assert_eq!(record.reserved, [0u8; 50]);
+    // Every order of the harness's deposits has no limit: the fill took the
+    // whole sale.
+    assert_eq!(record.filled_total, pad.state().presale_total);
+    assert_eq!(record.reserved, [0u8; 42]);
 
     // The whole supply went into the position, rounding aside, and the
     // trusted sale's buy took its tokens out of the pool again.

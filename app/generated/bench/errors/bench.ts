@@ -139,7 +139,7 @@ export const BENCH_ERROR__TEMPLATE_IS_FROZEN = 0x17ab; // 6059
 export const BENCH_ERROR__LAUNCHES_ALREADY_OPEN = 0x17ac; // 6060
 /** LaunchesNotOpen: Launches aren't open yet */
 export const BENCH_ERROR__LAUNCHES_NOT_OPEN = 0x17ad; // 6061
-/** OddPayoutAccounts: Payout accounts come in pairs: a ticket and a token account */
+/** OddPayoutAccounts: Payout accounts come in threes: a ticket, its depositor's wallet and token account */
 export const BENCH_ERROR__ODD_PAYOUT_ACCOUNTS = 0x17ae; // 6062
 /** WrongPayoutTicket: Not a ticket of this token's trusted sale */
 export const BENCH_ERROR__WRONG_PAYOUT_TICKET = 0x17af; // 6063
@@ -191,8 +191,39 @@ export const BENCH_ERROR__DLMM_TOOK_TOO_MUCH = 0x17c5; // 6085
 export const BENCH_ERROR__DLMM_NOT_ON_FLOOR = 0x17c6; // 6086
 /** DlmmPoolMoved: A fee claim moved the DLMM Pro pool's price or liquidity */
 export const BENCH_ERROR__DLMM_POOL_MOVED = 0x17c7; // 6087
+/** BadSeal: A deposit's seal can't be all zero or the mark of a waiting refund */
+export const BENCH_ERROR__BAD_SEAL = 0x17c8; // 6088
+/** WrongSeal: The level and the secret don't match the order's seal */
+export const BENCH_ERROR__WRONG_SEAL = 0x17c9; // 6089
+/** WrongFillOrders: Not the orders account of this token's close, or it isn't at its full size yet */
+export const BENCH_ERROR__WRONG_FILL_ORDERS = 0x17ca; // 6090
+/** FillBookFull: The fill book is at its full size already */
+export const BENCH_ERROR__FILL_BOOK_FULL = 0x17cb; // 6091
+/** TooManyOrders: More orders than the fill book has room for */
+export const BENCH_ERROR__TOO_MANY_ORDERS = 0x17cc; // 6092
+/** RevealClosed: The fill has started: no more orders can be revealed */
+export const BENCH_ERROR__REVEAL_CLOSED = 0x17cd; // 6093
+/** RevealPending: Orders are still unrevealed, and the reveal deadline hasn't passed */
+export const BENCH_ERROR__REVEAL_PENDING = 0x17ce; // 6094
+/** NothingRevealed: No order has been revealed */
+export const BENCH_ERROR__NOTHING_REVEALED = 0x17cf; // 6095
+/** NotFilled: The sale's orders aren't filled yet */
+export const BENCH_ERROR__NOT_FILLED = 0x17d0; // 6096
+/** AlreadyFilled: The sale's orders are filled already */
+export const BENCH_ERROR__ALREADY_FILLED = 0x17d1; // 6097
+/** BadRevealData: One level and one secret for each ticket */
+export const BENCH_ERROR__BAD_REVEAL_DATA = 0x17d2; // 6098
+/** WrongPayoutWallet: Not the wallet of the ticket's depositor */
+export const BENCH_ERROR__WRONG_PAYOUT_WALLET = 0x17d3; // 6099
+/** RefundNotWaiting: No refund waits in this ticket */
+export const BENCH_ERROR__REFUND_NOT_WAITING = 0x17d4; // 6100
+/** WalletBelowRent: The wallet would hold less than its rent minimum: it needs some SOL first */
+export const BENCH_ERROR__WALLET_BELOW_RENT = 0x17d5; // 6101
+/** FillBookInUse: This fill book belongs to the token's current close */
+export const BENCH_ERROR__FILL_BOOK_IN_USE = 0x17d6; // 6102
 
 export type BenchError =
+  | typeof BENCH_ERROR__ALREADY_FILLED
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
   | typeof BENCH_ERROR__APPROVAL_EXPIRED
   | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN
@@ -203,6 +234,8 @@ export type BenchError =
   | typeof BENCH_ERROR__BAD_APPROVAL_SIGNATURE
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
+  | typeof BENCH_ERROR__BAD_REVEAL_DATA
+  | typeof BENCH_ERROR__BAD_SEAL
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_WALLET
   | typeof BENCH_ERROR__CLOSE_LAPSED
@@ -214,6 +247,8 @@ export type BenchError =
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
   | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
+  | typeof BENCH_ERROR__FILL_BOOK_FULL
+  | typeof BENCH_ERROR__FILL_BOOK_IN_USE
   | typeof BENCH_ERROR__INVALID_ADMIN
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
@@ -234,7 +269,9 @@ export type BenchError =
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
   | typeof BENCH_ERROR__NOT_BENCH_PAYER
+  | typeof BENCH_ERROR__NOT_FILLED
   | typeof BENCH_ERROR__NOTHING_BOUGHT
+  | typeof BENCH_ERROR__NOTHING_REVEALED
   | typeof BENCH_ERROR__NOTHING_TO_CLAIM
   | typeof BENCH_ERROR__NOTHING_TO_COLLECT
   | typeof BENCH_ERROR__NOTHING_TO_SWEEP
@@ -255,6 +292,9 @@ export type BenchError =
   | typeof BENCH_ERROR__PRESALE_NOT_FULLY_USED
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
+  | typeof BENCH_ERROR__REFUND_NOT_WAITING
+  | typeof BENCH_ERROR__REVEAL_CLOSED
+  | typeof BENCH_ERROR__REVEAL_PENDING
   | typeof BENCH_ERROR__SALE_JUST_REOPENED
   | typeof BENCH_ERROR__SALE_NOT_CLOSED
   | typeof BENCH_ERROR__SALE_NOT_OPEN
@@ -262,22 +302,27 @@ export type BenchError =
   | typeof BENCH_ERROR__TEMPLATE_IS_FROZEN
   | typeof BENCH_ERROR__TICKET_APPROVAL_LIVE
   | typeof BENCH_ERROR__TICKET_NOT_EMPTY
+  | typeof BENCH_ERROR__TOO_MANY_ORDERS
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__TREASURY_BELOW_RENT
   | typeof BENCH_ERROR__TREASURY_NOT_SET
   | typeof BENCH_ERROR__UNEXPECTED_DLMM_POOL
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
+  | typeof BENCH_ERROR__WALLET_BELOW_RENT
   | typeof BENCH_ERROR__WRONG_AMM
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
   | typeof BENCH_ERROR__WRONG_DLMM_ACCOUNT
+  | typeof BENCH_ERROR__WRONG_FILL_ORDERS
   | typeof BENCH_ERROR__WRONG_MINT
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
   | typeof BENCH_ERROR__WRONG_PASSKEY_CHALLENGE
   | typeof BENCH_ERROR__WRONG_PAYOUT_DESTINATION
   | typeof BENCH_ERROR__WRONG_PAYOUT_TICKET
+  | typeof BENCH_ERROR__WRONG_PAYOUT_WALLET
   | typeof BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT
+  | typeof BENCH_ERROR__WRONG_SEAL
   | typeof BENCH_ERROR__WRONG_SYSVAR
   | typeof BENCH_ERROR__WRONG_TICKET
   | typeof BENCH_ERROR__WRONG_TREASURY;
@@ -285,6 +330,7 @@ export type BenchError =
 let benchErrorMessages: Record<BenchError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
   benchErrorMessages = {
+    [BENCH_ERROR__ALREADY_FILLED]: `The sale's orders are filled already`,
     [BENCH_ERROR__APPROVAL_ALREADY_USED]: `This approval was already used: each deposit needs a new one`,
     [BENCH_ERROR__APPROVAL_EXPIRED]: `The passkey approval has expired`,
     [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN]: `The approval is for another token`,
@@ -295,6 +341,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__BAD_APPROVAL_SIGNATURE]: `The Ed25519 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
+    [BENCH_ERROR__BAD_REVEAL_DATA]: `One level and one secret for each ticket`,
+    [BENCH_ERROR__BAD_SEAL]: `A deposit's seal can't be all zero or the mark of a waiting refund`,
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
     [BENCH_ERROR__BENCH_PAYER_NOT_WALLET]: `Bench's payer must be a wallet: an account of the System Program without data`,
     [BENCH_ERROR__CLOSE_LAPSED]: `The close lapsed: the owner has to close the trusted sale again`,
@@ -306,6 +354,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
+    [BENCH_ERROR__FILL_BOOK_FULL]: `The fill book is at its full size already`,
+    [BENCH_ERROR__FILL_BOOK_IN_USE]: `This fill book belongs to the token's current close`,
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
@@ -326,7 +376,9 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
     [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
+    [BENCH_ERROR__NOT_FILLED]: `The sale's orders aren't filled yet`,
     [BENCH_ERROR__NOTHING_BOUGHT]: `The presale swap bought no tokens`,
+    [BENCH_ERROR__NOTHING_REVEALED]: `No order has been revealed`,
     [BENCH_ERROR__NOTHING_TO_CLAIM]: `Nothing to claim: no fees, and nothing waiting for the owner`,
     [BENCH_ERROR__NOTHING_TO_COLLECT]: `Nothing to collect for Bench`,
     [BENCH_ERROR__NOTHING_TO_SWEEP]: `Nothing to forward to the treasury`,
@@ -335,7 +387,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOT_PENDING_BENCH_PAYER]: `Only the payer the admin named can confirm it`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
-    [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in pairs: a ticket and a token account`,
+    [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in threes: a ticket, its depositor's wallet and token account`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
     [BENCH_ERROR__OWNER_BELOW_RENT]: `The owner's wallet would hold less than its rent minimum: claim again once more has collected`,
     [BENCH_ERROR__OWNER_CANT_DEPOSIT]: `The owner can't deposit into their own trusted sale`,
@@ -347,6 +399,9 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__PRESALE_NOT_FULLY_USED]: `The presale swap didn't use the whole presale`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
+    [BENCH_ERROR__REFUND_NOT_WAITING]: `No refund waits in this ticket`,
+    [BENCH_ERROR__REVEAL_CLOSED]: `The fill has started: no more orders can be revealed`,
+    [BENCH_ERROR__REVEAL_PENDING]: `Orders are still unrevealed, and the reveal deadline hasn't passed`,
     [BENCH_ERROR__SALE_JUST_REOPENED]: `The sale reopened less than a day ago: depositors have until then to withdraw`,
     [BENCH_ERROR__SALE_NOT_CLOSED]: `The trusted sale isn't closed, or the token is already live`,
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
@@ -354,22 +409,27 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TEMPLATE_IS_FROZEN]: `The template is frozen`,
     [BENCH_ERROR__TICKET_APPROVAL_LIVE]: `The ticket's last approval hasn't expired yet`,
     [BENCH_ERROR__TICKET_NOT_EMPTY]: `The ticket still holds a deposit`,
+    [BENCH_ERROR__TOO_MANY_ORDERS]: `More orders than the fill book has room for`,
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
     [BENCH_ERROR__UNEXPECTED_DLMM_POOL]: `The DLMM Pro pool isn't what Bench created: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
+    [BENCH_ERROR__WALLET_BELOW_RENT]: `The wallet would hold less than its rent minimum: it needs some SOL first`,
     [BENCH_ERROR__WRONG_AMM]: `The token's launch record isn't DLMM Pro's: it is from before DLMM Pro became Bench's only AMM, and the token is retired`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
     [BENCH_ERROR__WRONG_DLMM_ACCOUNT]: `Not the DLMM Pro account this token's record or DLMM Pro itself names`,
+    [BENCH_ERROR__WRONG_FILL_ORDERS]: `Not the orders account of this token's close, or it isn't at its full size yet`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
     [BENCH_ERROR__WRONG_PASSKEY_CHALLENGE]: `The passkey approval is not for this challenge`,
     [BENCH_ERROR__WRONG_PAYOUT_DESTINATION]: `The token account isn't the depositor's, or holds another token`,
     [BENCH_ERROR__WRONG_PAYOUT_TICKET]: `Not a ticket of this token's trusted sale`,
+    [BENCH_ERROR__WRONG_PAYOUT_WALLET]: `Not the wallet of the ticket's depositor`,
     [BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT]: `Not the account holding this position's NFT for the token`,
+    [BENCH_ERROR__WRONG_SEAL]: `The level and the secret don't match the order's seal`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
     [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,
     [BENCH_ERROR__WRONG_TREASURY]: `Not the treasury in the settings`,

@@ -8,6 +8,7 @@
 
 export * from "./dlmmPool";
 export * from "./dlmmSettings";
+export * from "./fillBook";
 export * from "./global";
 export * from "./launchRecord";
 export * from "./pullKeys";

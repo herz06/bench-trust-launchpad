@@ -179,7 +179,9 @@ fn each_account_reads_with_this_build_s_types_as_devnet_has_it() {
     assert!(!record.restart_pending);
     assert_eq!((record.pulls, record.last_pull_at), (2, 1_795_442_664));
     assert_eq!(record.amm, 0, "launched on DAMM v2");
-    assert_eq!(record.reserved, [0u8; 50]);
+    // From before step 15: no fill's total, and the spare bytes zero.
+    assert_eq!(record.filled_total, 0);
+    assert_eq!(record.reserved, [0u8; 42]);
     assert_eq!(encode(&record), TT16_LAUNCH_RECORD);
 
     // TT 35, launched on DLMM Pro by the previous build: its DLMM Pro record
@@ -221,7 +223,8 @@ fn each_account_reads_with_this_build_s_types_as_devnet_has_it() {
     assert!(!record.restart_pending);
     assert_eq!((record.pulls, record.last_pull_at), (4, 1_795_554_621));
     assert_eq!(record.amm, AMM_DLMM_PRO);
-    assert_eq!(record.reserved, [0u8; 50]);
+    assert_eq!(record.filled_total, 0);
+    assert_eq!(record.reserved, [0u8; 42]);
     assert_eq!(encode(&record), TT35_LAUNCH_RECORD);
 }
 

@@ -46,6 +46,10 @@ export type PaidOutEvent = {
   deposit: bigint;
   /** Tokens they received. */
   tokens: bigint;
+  /** Lamports of the deposit the launch bought with: what the tokens cost. */
+  filled: bigint;
+  /** Lamports of the deposit refunded (`deposit - filled`). */
+  refund: bigint;
 };
 
 export type PaidOutEventArgs = {
@@ -55,6 +59,10 @@ export type PaidOutEventArgs = {
   deposit: number | bigint;
   /** Tokens they received. */
   tokens: number | bigint;
+  /** Lamports of the deposit the launch bought with: what the tokens cost. */
+  filled: number | bigint;
+  /** Lamports of the deposit refunded (`deposit - filled`). */
+  refund: number | bigint;
 };
 
 /** Gets the encoder for {@link PaidOutEventArgs} event data. */
@@ -65,6 +73,8 @@ export function getPaidOutEventEncoder(): FixedSizeEncoder<PaidOutEventArgs> {
       ["depositor", getAddressEncoder()],
       ["deposit", getU64Encoder()],
       ["tokens", getU64Encoder()],
+      ["filled", getU64Encoder()],
+      ["refund", getU64Encoder()],
     ]),
     [getConstantEncoder(PAID_OUT_EVENT_DISCRIMINATOR)]
   );
@@ -78,6 +88,8 @@ export function getPaidOutEventDecoder(): FixedSizeDecoder<PaidOutEvent> {
       ["depositor", getAddressDecoder()],
       ["deposit", getU64Decoder()],
       ["tokens", getU64Decoder()],
+      ["filled", getU64Decoder()],
+      ["refund", getU64Decoder()],
     ]),
     [getConstantDecoder(PAID_OUT_EVENT_DISCRIMINATOR)]
   );

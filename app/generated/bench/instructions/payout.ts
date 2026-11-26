@@ -57,6 +57,8 @@ export type PayoutInstruction<
   TAccountTokenVault extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountFillBook extends string | AccountMeta<string> = string,
+  TAccountFillOrders extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -83,6 +85,12 @@ export type PayoutInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountFillBook extends string
+        ? WritableAccount<TAccountFillBook>
+        : TAccountFillBook,
+      TAccountFillOrders extends string
+        ? WritableAccount<TAccountFillOrders>
+        : TAccountFillOrders,
       ...TRemainingAccounts,
     ]
   >;
@@ -124,18 +132,21 @@ export type PayoutAsyncInput<
   TAccountTokenVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFillOrders extends InstructionAccountInput = InstructionAccountInput,
 > = {
   global?: TAccountGlobal;
   /**
-   * Bench's payer, which paid the tickets' rent and gets it back. What kind
-   * of account it is isn't checked, so the payer's own key can't block a
-   * payout by handing its account to another program; and only a key that
-   * confirmed (`accept_bench_payer`) can be the payer.
+   * Bench's payer, which paid the tickets' and the fill book's rent and
+   * gets it back. What kind of account it is isn't checked, so the payer's
+   * own key can't block a payout by handing its account to another
+   * program; and only a key that confirmed (`accept_bench_payer`) can be
+   * the payer.
    */
   benchPayer: TAccountBenchPayer;
   /**
-   * The token's state: the payout vault's authority. Its `presale_total`
-   * is the frozen trusted sale, the divisor of every share.
+   * The token's state: the payout vault's authority. Its `closed_at` is
+   * the close the token launched from, which the fill book is for.
    */
   tokenState: TAccountTokenState;
   /** The launch's record: it exists only once the token is live. */
@@ -145,6 +156,16 @@ export type PayoutAsyncInput<
   /** The token vault (unsold tokens): gets the flooring dust at the end. */
   tokenVault: TAccountTokenVault;
   tokenProgram?: TAccountTokenProgram;
+  /**
+   * The launch's fill book: the total weight, and the refunds in its
+   * lamports.
+   */
+  fillBook: TAccountFillBook;
+  /**
+   * The launch's orders: each one's fill and weight.
+   * (`fill::is_orders_of`).
+   */
+  fillOrders: TAccountFillOrders;
 };
 
 export async function getPayoutInstructionAsync<
@@ -155,6 +176,8 @@ export async function getPayoutInstructionAsync<
   TAccountPayoutVault extends InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput,
+  TAccountFillOrders extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: PayoutAsyncInput<
@@ -164,7 +187,9 @@ export async function getPayoutInstructionAsync<
     TAccountLaunchRecord,
     TAccountPayoutVault,
     TAccountTokenVault,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountFillBook,
+    TAccountFillOrders
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -199,6 +224,14 @@ export async function getPayoutInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillBook,
+      InstructionAccountInputAddress<TAccountFillBook>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillOrders,
+      InstructionAccountInputAddress<TAccountFillOrders>
     >
   >
 > {
@@ -245,6 +278,16 @@ export async function getPayoutInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    fillBook: {
+      value: input.fillBook ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    fillOrders: {
+      value: input.fillOrders ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -269,6 +312,8 @@ export async function getPayoutInstructionAsync<
       getAccountMeta("payoutVault", accounts.payoutVault),
       getAccountMeta("tokenVault", accounts.tokenVault),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("fillBook", accounts.fillBook),
+      getAccountMeta("fillOrders", accounts.fillOrders),
     ],
     data: getPayoutInstructionDataEncoder().encode({}),
     programAddress,
@@ -301,6 +346,14 @@ export async function getPayoutInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillBook,
+      InstructionAccountInputAddress<TAccountFillBook>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillOrders,
+      InstructionAccountInputAddress<TAccountFillOrders>
     >
   >);
 }
@@ -315,18 +368,21 @@ export type PayoutInput<
   TAccountTokenVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFillOrders extends InstructionAccountInput = InstructionAccountInput,
 > = {
   global: TAccountGlobal;
   /**
-   * Bench's payer, which paid the tickets' rent and gets it back. What kind
-   * of account it is isn't checked, so the payer's own key can't block a
-   * payout by handing its account to another program; and only a key that
-   * confirmed (`accept_bench_payer`) can be the payer.
+   * Bench's payer, which paid the tickets' and the fill book's rent and
+   * gets it back. What kind of account it is isn't checked, so the payer's
+   * own key can't block a payout by handing its account to another
+   * program; and only a key that confirmed (`accept_bench_payer`) can be
+   * the payer.
    */
   benchPayer: TAccountBenchPayer;
   /**
-   * The token's state: the payout vault's authority. Its `presale_total`
-   * is the frozen trusted sale, the divisor of every share.
+   * The token's state: the payout vault's authority. Its `closed_at` is
+   * the close the token launched from, which the fill book is for.
    */
   tokenState: TAccountTokenState;
   /** The launch's record: it exists only once the token is live. */
@@ -336,6 +392,16 @@ export type PayoutInput<
   /** The token vault (unsold tokens): gets the flooring dust at the end. */
   tokenVault: TAccountTokenVault;
   tokenProgram?: TAccountTokenProgram;
+  /**
+   * The launch's fill book: the total weight, and the refunds in its
+   * lamports.
+   */
+  fillBook: TAccountFillBook;
+  /**
+   * The launch's orders: each one's fill and weight.
+   * (`fill::is_orders_of`).
+   */
+  fillOrders: TAccountFillOrders;
 };
 
 export function getPayoutInstruction<
@@ -346,6 +412,8 @@ export function getPayoutInstruction<
   TAccountPayoutVault extends InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountFillBook extends InstructionAccountInput,
+  TAccountFillOrders extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: PayoutInput<
@@ -355,7 +423,9 @@ export function getPayoutInstruction<
     TAccountLaunchRecord,
     TAccountPayoutVault,
     TAccountTokenVault,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountFillBook,
+    TAccountFillOrders
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -389,6 +459,14 @@ export function getPayoutInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFillBook,
+    InstructionAccountInputAddress<TAccountFillBook>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFillOrders,
+    InstructionAccountInputAddress<TAccountFillOrders>
   >
 > {
   // Program address.
@@ -434,6 +512,16 @@ export function getPayoutInstruction<
       isSigner: false,
       isWritable: false,
     },
+    fillBook: {
+      value: input.fillBook ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    fillOrders: {
+      value: input.fillOrders ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -455,6 +543,8 @@ export function getPayoutInstruction<
       getAccountMeta("payoutVault", accounts.payoutVault),
       getAccountMeta("tokenVault", accounts.tokenVault),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("fillBook", accounts.fillBook),
+      getAccountMeta("fillOrders", accounts.fillOrders),
     ],
     data: getPayoutInstructionDataEncoder().encode({}),
     programAddress,
@@ -487,6 +577,14 @@ export function getPayoutInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillBook,
+      InstructionAccountInputAddress<TAccountFillBook>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFillOrders,
+      InstructionAccountInputAddress<TAccountFillOrders>
     >
   >);
 }
@@ -499,15 +597,16 @@ export type ParsedPayoutInstruction<
   accounts: {
     global: TAccountMetas[0];
     /**
-     * Bench's payer, which paid the tickets' rent and gets it back. What kind
-     * of account it is isn't checked, so the payer's own key can't block a
-     * payout by handing its account to another program; and only a key that
-     * confirmed (`accept_bench_payer`) can be the payer.
+     * Bench's payer, which paid the tickets' and the fill book's rent and
+     * gets it back. What kind of account it is isn't checked, so the payer's
+     * own key can't block a payout by handing its account to another
+     * program; and only a key that confirmed (`accept_bench_payer`) can be
+     * the payer.
      */
     benchPayer: TAccountMetas[1];
     /**
-     * The token's state: the payout vault's authority. Its `presale_total`
-     * is the frozen trusted sale, the divisor of every share.
+     * The token's state: the payout vault's authority. Its `closed_at` is
+     * the close the token launched from, which the fill book is for.
      */
     tokenState: TAccountMetas[2];
     /** The launch's record: it exists only once the token is live. */
@@ -517,6 +616,16 @@ export type ParsedPayoutInstruction<
     /** The token vault (unsold tokens): gets the flooring dust at the end. */
     tokenVault: TAccountMetas[5];
     tokenProgram: TAccountMetas[6];
+    /**
+     * The launch's fill book: the total weight, and the refunds in its
+     * lamports.
+     */
+    fillBook: TAccountMetas[7];
+    /**
+     * The launch's orders: each one's fill and weight.
+     * (`fill::is_orders_of`).
+     */
+    fillOrders: TAccountMetas[8];
   };
   data: PayoutInstructionData;
 };
@@ -529,12 +638,12 @@ export function parsePayoutInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedPayoutInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 7) {
+  if (instruction.accounts.length < 9) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 7,
+        expectedAccountMetas: 9,
       }
     );
   }
@@ -554,6 +663,8 @@ export function parsePayoutInstruction<
       payoutVault: getNextAccount(),
       tokenVault: getNextAccount(),
       tokenProgram: getNextAccount(),
+      fillBook: getNextAccount(),
+      fillOrders: getNextAccount(),
     },
     data: getPayoutInstructionDataDecoder().decode(instruction.data),
   };

@@ -64,8 +64,14 @@ export type Ticket = {
   /** Expiry of the last approval a deposit used; the next must expire later. */
   lastApprovalExpiresAt: bigint;
   bump: number;
-  /** Room for the payout (step 5). All zero for now. */
-  reserved: ReadonlyUint8Array;
+  /**
+   * The seal of the order's trust level (`fill::seal_of`), from the
+   * deposit's approval. All zero in a ticket from before levels existed,
+   * which counts as an order without a limit; `REFUND_WAITING` once the
+   * payout has paid its tokens and its refund waits here (`amount` is then
+   * the refund).
+   */
+  seal: ReadonlyUint8Array;
 };
 
 export type TicketArgs = {
@@ -78,8 +84,14 @@ export type TicketArgs = {
   /** Expiry of the last approval a deposit used; the next must expire later. */
   lastApprovalExpiresAt: number | bigint;
   bump: number;
-  /** Room for the payout (step 5). All zero for now. */
-  reserved: ReadonlyUint8Array;
+  /**
+   * The seal of the order's trust level (`fill::seal_of`), from the
+   * deposit's approval. All zero in a ticket from before levels existed,
+   * which counts as an order without a limit; `REFUND_WAITING` once the
+   * payout has paid its tokens and its refund waits here (`amount` is then
+   * the refund).
+   */
+  seal: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link TicketArgs} account data. */
@@ -92,7 +104,7 @@ export function getTicketEncoder(): FixedSizeEncoder<TicketArgs> {
       ["amount", getU64Encoder()],
       ["lastApprovalExpiresAt", getI64Encoder()],
       ["bump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 32)],
+      ["seal", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: TICKET_DISCRIMINATOR })
   );
@@ -107,7 +119,7 @@ export function getTicketDecoder(): FixedSizeDecoder<Ticket> {
     ["amount", getU64Decoder()],
     ["lastApprovalExpiresAt", getI64Decoder()],
     ["bump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 32)],
+    ["seal", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 

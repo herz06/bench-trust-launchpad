@@ -74,7 +74,7 @@ export type LaunchRecord = {
   launchedAt: bigint;
   /**
    * Tokens the presale swap bought: the depositors' tokens, paid out as
-   * `floor(deposit * tokens_bought / presale_total)` each.
+   * `floor(weight * tokens_bought / total weight)` each (the fill book).
    */
   tokensBought: bigint;
   /** Tickets not paid out yet. */
@@ -107,6 +107,13 @@ export type LaunchRecord = {
    * pool refuses its record (`WrongAmm`).
    */
   amm: number;
+  /**
+   * Lamports the presale swap bought with: the fill's total (step 15),
+   * the part of the trusted sale its orders took. 0 in a record from
+   * before step 15, whose launch bought with the whole sale
+   * (`TokenState.presale_total`). Taken from `reserved`.
+   */
+  filledTotal: bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -125,7 +132,7 @@ export type LaunchRecordArgs = {
   launchedAt: number | bigint;
   /**
    * Tokens the presale swap bought: the depositors' tokens, paid out as
-   * `floor(deposit * tokens_bought / presale_total)` each.
+   * `floor(weight * tokens_bought / total weight)` each (the fill book).
    */
   tokensBought: number | bigint;
   /** Tickets not paid out yet. */
@@ -158,6 +165,13 @@ export type LaunchRecordArgs = {
    * pool refuses its record (`WrongAmm`).
    */
   amm: number;
+  /**
+   * Lamports the presale swap bought with: the fill's total (step 15),
+   * the part of the trusted sale its orders took. 0 in a record from
+   * before step 15, whose launch bought with the whole sale
+   * (`TokenState.presale_total`). Taken from `reserved`.
+   */
+  filledTotal: number | bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -180,7 +194,8 @@ export function getLaunchRecordEncoder(): FixedSizeEncoder<LaunchRecordArgs> {
       ["pulls", getU32Encoder()],
       ["lastPullAt", getI64Encoder()],
       ["amm", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 50)],
+      ["filledTotal", getU64Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 42)],
     ]),
     (value) => ({ ...value, discriminator: LAUNCH_RECORD_DISCRIMINATOR })
   );
@@ -203,7 +218,8 @@ export function getLaunchRecordDecoder(): FixedSizeDecoder<LaunchRecord> {
     ["pulls", getU32Decoder()],
     ["lastPullAt", getI64Decoder()],
     ["amm", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 50)],
+    ["filledTotal", getU64Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 42)],
   ]);
 }
 

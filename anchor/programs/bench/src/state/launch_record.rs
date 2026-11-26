@@ -18,7 +18,7 @@ pub struct LaunchRecord {
     /// Unix time of the launch.
     pub launched_at: i64,
     /// Tokens the presale swap bought: the depositors' tokens, paid out as
-    /// `floor(deposit * tokens_bought / presale_total)` each.
+    /// `floor(weight * tokens_bought / total weight)` each (the fill book).
     pub tokens_bought: u64,
     /// Tickets not paid out yet.
     pub unpaid_tickets: u32,
@@ -44,13 +44,18 @@ pub struct LaunchRecord {
     /// (devnet has some; mainnet none): every instruction that touches a
     /// pool refuses its record (`WrongAmm`).
     pub amm: u8,
+    /// Lamports the presale swap bought with: the fill's total (step 15),
+    /// the part of the trusted sale its orders took. 0 in a record from
+    /// before step 15, whose launch bought with the whole sale
+    /// (`TokenState.presale_total`). Taken from `reserved`.
+    pub filled_total: u64,
     /// Room for later steps. All zero for now.
-    pub reserved: [u8; 50],
+    pub reserved: [u8; 42],
 }
 
 impl LaunchRecord {
     /// 191 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 4 + 8 + 1 + 50;
+    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 4 + 8 + 1 + 8 + 42;
 }
 
 const _: () = assert!(LaunchRecord::SPACE == 191);

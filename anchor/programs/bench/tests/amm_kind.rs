@@ -66,7 +66,8 @@ fn accounts_keep_their_size_and_a_new_record_says_dlmm_pro() {
     assert_eq!(raw[RECORD_AMM], AMM_DLMM_PRO);
     let record = pad.record().unwrap();
     assert_eq!(record.amm, AMM_DLMM_PRO);
-    assert_eq!(record.reserved, [0u8; 50]);
+    assert_eq!(record.filled_total, pad.state().presale_total);
+    assert_eq!(record.reserved, [0u8; 42]);
 }
 
 #[test]
@@ -108,7 +109,8 @@ fn the_bytes_are_where_the_layout_puts_them() {
     assert_eq!(after.amm, 0);
     assert_eq!((after.pool, after.position), (before.pool, before.position));
     assert_eq!((after.pulls, after.last_pull_at), (before.pulls, before.last_pull_at));
-    assert_eq!(after.reserved, [0u8; 50]);
+    assert_eq!(after.filled_total, before.filled_total);
+    assert_eq!(after.reserved, [0u8; 42]);
     pad.rewrite::<LaunchRecord>(record_address, |record| record.amm = AMM_DLMM_PRO);
     assert_eq!(bytes(&pad, &record_address)[RECORD_AMM], AMM_DLMM_PRO);
 }
