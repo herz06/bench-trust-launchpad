@@ -231,12 +231,12 @@ DLMM Pro does the pricing and liquidity math. This logic is ours, and unaudited 
 15. [x] What a pool Meteora pauses does to trades, claims, collections and the pull. **Verified on a local chain and on a local copy of mainnet 2026-11-21** with DLMM Pro's own `set_pool_status`: fees are claimed and collected in every state, trades refused while swaps are off, the pull while anything is off (section 2, item 9).
 16. [x] Launch pools: the first step creates the pair's launch pool with one base unit and one lamport shown and taken back, and nobody else can create it. **Verified in LiteSVM 2026-11-24** (step 12; section 2, item 2): the vault whole and both accounts gone after the first step, 42, 18 and 60 calls, a stranger refused with no token, with the vault and with another token.
 
-## 5. Open with Meteora
+## 5. Asked of Meteora (all answered by 2026-11-26)
 
 - **Not needed any more (Bench uses no dedicated config, decided 2026-11-24; the program creates launch pools since step 12):** the dedicated config on devnet, for the pool creator authority `DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6` (the PDA `["dlmm_pool_creator"]` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`, an address the program no longer uses), asked for on 2026-11-21 together with the two questions below, and a mainnet one. If the request reached Meteora, it can be withdrawn.
-- **New with launch pools (2026-11-24):** whether a launch pool's creator will always have to hold some of both tokens (`InvalidTokenOwnerProof`). It is what keeps a stranger from creating an unlaunched Bench token's one launch pool (section 2, item 2).
-- Whether a pool that stays closed for good is a use they intend and will keep supporting, and whether anything of theirs (an operator, a config, an upgrade) can reopen one or change its target.
-- When their operators would switch something off in a pool (`set_pool_status`), and whether a status could ever stop fee claims too. What today's two switches do is tested: trades stop with swaps, a pull stops with either, fees go on (section 2, item 9; 2026-11-21).
+- **New with launch pools (2026-11-24):** whether a launch pool's creator will always have to hold some of both tokens (`InvalidTokenOwnerProof`). It is what keeps a stranger from creating an unlaunched Bench token's one launch pool (section 2, item 2). **Answered 2026-11-26** (the user's contact at Meteora): the rule stays.
+- Whether a pool that stays closed for good is a use they intend and will keep supporting, and whether anything of theirs (an operator, a config, an upgrade) can reopen one or change its target. **Answered 2026-11-26:** keeping a pool closed is a supported use. Reopening one or changing its target: they wouldn't without telling Bench first.
+- When their operators would switch something off in a pool (`set_pool_status`), and whether a status could ever stop fee claims too. **Answered 2026-11-26:** their operators won't pause a pool. What today's two switches do is tested: trades stop with swaps, a pull stops with either, fees go on (section 2, item 9; 2026-11-21).
 - **Moot without a config (2026-11-24):** a partner share of Meteora's cut (`partner_fee_bps`) belongs to a config; a launch pool has no partner.
 
 ---
