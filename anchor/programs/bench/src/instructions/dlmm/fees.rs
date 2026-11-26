@@ -28,6 +28,7 @@
 //! level of a transaction.
 
 use anchor_lang::prelude::*;
+use anchor_lang::system_program;
 use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount};
 
 use super::super::sol::pay_from_vault;
@@ -256,6 +257,8 @@ pub fn handle_dlmm_claim_fees(ctx: Context<DlmmClaimFees>) -> Result<()> {
     // Everything else above the SOL vault's own rent minimum is the owner's:
     // their half, and whatever waited there. A claim that can't pay them is
     // refused, and with it everything above: the fees stay in the position.
+    // (A wallet that isn't a plain one any more is refused before this, by
+    // the accounts' checks.)
     let paid = a.sale_vault.lamports().saturating_sub(wallet_minimum);
     require!(paid > 0, BenchError::NothingToClaim);
     let owner_minimum = rent.minimum_balance(a.owner.to_account_info().data_len());
@@ -356,8 +359,15 @@ pub struct DlmmClaimFees<'info> {
     /// doesn't ask who.
     #[account(mut)]
     pub payer: Signer<'info>,
-    /// The owner's wallet: signs, and receives the SOL.
-    #[account(mut)]
+    /// The owner's wallet: signs, and receives the SOL. It must still be a
+    /// plain wallet, as `create_token` required (the audit's finding S003,
+    /// 2026-11-26): no SOL goes into an account another program, or a nonce's
+    /// authority, could take it from. The fees then stay in the position.
+    #[account(
+        mut,
+        constraint = *owner.owner == system_program::ID @ BenchError::OwnerNotSystemOwned,
+        constraint = owner.data_is_empty() @ BenchError::OwnerHasData
+    )]
     pub owner: Signer<'info>,
     /// The owner's token: owns the position's NFT and signs for the vaults.
     #[account(

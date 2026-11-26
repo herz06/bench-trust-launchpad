@@ -44,8 +44,8 @@
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
 //!   must come from. `set_bench_payer` (admin) names the payer `create_token`
 //!   and deposits require, and `accept_bench_payer` (that payer) confirms it.
-//!   `set_approval_signer` (admin): the key whose Ed25519 approvals deposits
-//!   require.
+//!   `set_approval_signer` (admin): the key whose Ed25519 approvals deposits,
+//!   an owner's first pull key and a replacement of their keys require.
 //! - `presale_deposit`: a connection deposits SOL into an open trusted sale,
 //!   with a Bench approval for their wallet and this token directly before
 //!   (an Ed25519 check), signed by them and Bench's payer, which pays the
@@ -60,19 +60,36 @@
 //!   program's vault and revokes the mint authority, then opens the trusted
 //!   sale: the token state, one-token-per-number record and SOL vault.
 //! - `register_pull_key`: the owner's first passkey. Needs the wallet's
-//!   signature and a proof signed by the new passkey.
+//!   signature, Bench's approval of that passkey (an Ed25519 check) and a
+//!   proof signed by the new passkey.
 //! - `add_pull_key` / `remove_pull_key`: need the wallet's signature and an
 //!   approval by one of the registered passkeys (adding also needs the new
 //!   passkey's proof). At most 4 keys; the last one can't be removed.
-//! - `start_pull_key_recovery`: every passkey lost. The wallet alone (plus the
-//!   replacement's proof) sets a replacement that takes effect after 7 days;
-//!   the old keys keep working until then, and a new start restarts the clock.
+//! - `start_pull_key_recovery`: every passkey lost. The wallet, with Bench's
+//!   approval of the replacement and the replacement's proof, sets a
+//!   replacement that takes effect after 7 days; the old keys keep working
+//!   until then, and a new start restarts the clock.
 //! - `cancel_pull_key_recovery`: any registered passkey stops a pending
 //!   recovery, without the wallet, so an owner who lost their X account can
 //!   still stop a hostile one.
 //!
-//! Key changes never require Bench's signature: Bench pays fees and rent by
-//! policy, but can't block them.
+//! Bench's approval key co-signs two key changes: an owner's first key and a
+//! replacement (since 2026-11-26, the audit's findings H003 and H002). Bench's
+//! backend signs that approval only for one of the member's sign-in passkeys,
+//! so a wallet signature alone, such as one from a copied signing session,
+//! can't give anyone a pull key. Bench can therefore refuse those two, and
+//! with a first key the owner's close, which needs one. Adding, removing and
+//! cancelling never need Bench: a registered key approves them, and Bench
+//! pays their fees by policy but can't block them.
+//!
+//! Signatures that can't be kept for later, and SOL only to plain wallets
+//! (the audit's findings S001 and S003, 2026-11-26): `close_sale` and the two
+//! key steps Bench approves refuse a durable-nonce transaction, which could
+//! be sent long after its signatures were made. And the program pays SOL only
+//! into a plain wallet, an account of the System Program without data: a
+//! pull's payout for a wallet that isn't one stays in the token's SOL vault,
+//! a refund waits in its ticket, and a fee claim, `claim_refund` or a
+//! withdrawal to one is refused.
 //!
 //! Layout: this file holds the constants and the instructions' entry points
 //! with their rules. Their bodies and accounts are in `instructions/`, the
@@ -93,6 +110,7 @@ pub mod precompile;
 mod properties;
 mod state;
 pub mod token_rules;
+mod wallet;
 
 pub use approval::ED25519_PROGRAM_ID;
 pub use error::BenchError;
@@ -197,6 +215,24 @@ pub const APPROVAL_DOMAIN: &[u8] = b"bench-approval-v2";
 /// mint (32 each), `expires_at` (8), and the seal of the order's trust
 /// level (32).
 pub const APPROVAL_MESSAGE_LEN: usize = 153;
+/// Domain of Bench's approval of a pull key (see
+/// `approval::key_approval_message`), since 2026-11-26.
+#[constant]
+pub const KEY_APPROVAL_DOMAIN: &[u8] = b"bench-keyapproval-v1";
+/// The steps Bench approves a pull key for, as signed in the approval: the
+/// owner's first key (`register_pull_key`) and a replacement of their keys
+/// (`start_pull_key_recovery`).
+#[constant]
+pub const KEY_APPROVAL_FIRST_KEY: u8 = 1;
+#[constant]
+pub const KEY_APPROVAL_REPLACEMENT: u8 = 2;
+/// A key approval's message: the domain (20), program id and owner (32
+/// each), the key (33), the step (1) and `expires_at` (8).
+pub const KEY_APPROVAL_MESSAGE_LEN: usize = 126;
+/// A key approval may be valid for at most this long (seconds). Bench's
+/// backend issues them 240 s ahead.
+#[constant]
+pub const MAX_KEY_APPROVAL_LIFETIME: i64 = 300;
 /// Domain of an order's seal (see `fill::seal_of`).
 #[constant]
 pub const SEAL_DOMAIN: &[u8] = b"bench-trust-level-v1";
@@ -349,7 +385,10 @@ pub mod bench {
 
     /// Sets the approval signer: the key whose Ed25519 approvals
     /// `presale_deposit` requires (Bench's backend signs one per deposit, for
-    /// a connection's own wallet and one token). The admin can rotate it.
+    /// a connection's own wallet and one token), and `register_pull_key` and
+    /// `start_pull_key_recovery` too (one per key, which Bench's backend signs
+    /// only for one of the member's sign-in passkeys). The admin can rotate
+    /// it.
     pub fn set_approval_signer(
         ctx: Context<SetApprovalSigner>,
         approval_signer: Pubkey,
@@ -381,7 +420,9 @@ pub mod bench {
     /// approval has expired; otherwise it stays, empty, so that approval can't
     /// be used again, and `close_ticket` closes it later. A new deposit reuses
     /// it with a fresh approval, with no waiting. Bench's payer can't stop it:
-    /// it doesn't sign, and what kind of account it is isn't checked.
+    /// it doesn't sign, and what kind of account it is isn't checked. Refused
+    /// if the depositor's account isn't a plain wallet any more: the deposit
+    /// then stays in the sale.
     pub fn presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
         instructions::handle_presale_withdraw(ctx)
     }
@@ -409,7 +450,7 @@ pub mod bench {
     /// launch may run (`dlmm_create_pool`, then `dlmm_launch`). Needs launches
     /// open, an open sale holding more than 0 SOL, and a registered pull key;
     /// not within a day of a lapse that reopened the sale. Only the owner
-    /// signs.
+    /// signs, and not in a durable-nonce transaction.
     pub fn close_sale(ctx: Context<CloseSale>) -> Result<()> {
         instructions::handle_close_sale(ctx)
     }
@@ -421,14 +462,19 @@ pub mod bench {
     /// it the fill didn't take back in SOL; an order nobody revealed gets all
     /// of it back. The ticket closes, refunding its rent to Bench's payer. A
     /// refund the wallet can't take yet (it would hold less than its rent
-    /// minimum) waits in the ticket for `claim_refund`.
+    /// minimum, or it isn't a plain wallet any more) waits in the ticket for
+    /// `claim_refund`.
     pub fn payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         instructions::handle_payout(ctx)
     }
 
-    /// Registers the owner's first pull key. The secp256r1 instruction directly
-    /// before must be the new passkey's proof: a WebAuthn assertion by that key
-    /// over `SHA-256("bench-pullkey-v1" ‖ program id ‖ owner ‖ key ‖ expires_at)`.
+    /// Registers the owner's first pull key. Directly before come Bench's
+    /// approval of the key, an Ed25519 instruction signed by the approval
+    /// signer over `"bench-keyapproval-v1" ‖ program id ‖ owner ‖ key ‖
+    /// KEY_APPROVAL_FIRST_KEY ‖ expires_at`, and then the new passkey's proof,
+    /// a secp256r1 instruction: a WebAuthn assertion by that key over
+    /// `SHA-256("bench-pullkey-v1" ‖ program id ‖ owner ‖ key ‖ expires_at)`.
+    /// Not in a durable-nonce transaction.
     pub fn register_pull_key(
         ctx: Context<RegisterPullKey>,
         key: [u8; PASSKEY_LEN],
@@ -459,11 +505,13 @@ pub mod bench {
         instructions::handle_remove_pull_key(ctx, key, approval)
     }
 
-    /// Every passkey lost: sets a replacement with the wallet alone. It takes
-    /// effect `RECOVERY_DELAY` (7 days) later; the old keys keep working until
-    /// then, and any of them can cancel it. A new start replaces a pending one
-    /// and restarts the clock. The secp256r1 instruction directly before is the
-    /// replacement's proof.
+    /// Every passkey lost: sets a replacement, with the wallet and Bench's
+    /// approval. It takes effect `RECOVERY_DELAY` (7 days) later; the old keys
+    /// keep working until then, and any of them can cancel it. A new start
+    /// replaces a pending one and restarts the clock. Directly before come
+    /// Bench's approval of the replacement (an Ed25519 instruction, step
+    /// `KEY_APPROVAL_REPLACEMENT`) and the replacement's proof (a secp256r1
+    /// instruction). Not in a durable-nonce transaction.
     pub fn start_pull_key_recovery(
         ctx: Context<ChangePullKeys>,
         new_key: [u8; PASSKEY_LEN],
@@ -596,8 +644,9 @@ pub mod bench {
     }
 
     /// Pays a refund that waited in a ticket because the depositor's wallet
-    /// couldn't take it at the payout, once it can; the ticket closes,
-    /// refunding its rent to Bench's payer. Anyone can send it.
+    /// couldn't take it at the payout, once it can: a plain wallet that ends
+    /// at or above its rent minimum. The ticket closes, refunding its rent to
+    /// Bench's payer. Anyone can send it.
     pub fn claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
         instructions::handle_claim_refund(ctx)
     }
@@ -619,7 +668,9 @@ pub mod bench {
     /// position, sells a little of it into a buy order of its own at the
     /// floor so that the price ends exactly there, takes the order back,
     /// puts the unsold tokens back, and pays the owner. Nothing is left owed
-    /// for a later instruction. A position that holds less SOL than twice
+    /// for a later instruction. A payout the owner's wallet can't take (it
+    /// isn't a plain wallet any more, or would stay below its rent minimum)
+    /// waits in the token's SOL vault. A position that holds less SOL than twice
     /// the order keeps it for the next pull; the fees are paid all the same.
     /// No signature of Bench's is needed: `payer` is whoever pays the fee.
     pub fn dlmm_withdraw_all(ctx: Context<DlmmWithdrawAll>, approval: PasskeyApproval) -> Result<()> {
@@ -634,8 +685,8 @@ pub mod bench {
     /// does. The owner gets their half and everything else of theirs that
     /// waits in the token's SOL vault: their half of fees Bench collected,
     /// and a pull's payout that waited. Refused, with nothing moved, if
-    /// there is nothing to pay the owner or their wallet would end up below
-    /// its rent minimum.
+    /// there is nothing to pay the owner, if their wallet isn't a plain
+    /// wallet any more, or if it would end up below its rent minimum.
     pub fn dlmm_claim_fees(ctx: Context<DlmmClaimFees>) -> Result<()> {
         instructions::handle_dlmm_claim_fees(ctx)
     }

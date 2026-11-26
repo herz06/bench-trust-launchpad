@@ -12,6 +12,7 @@ use anchor_spl::token::TokenAccount;
 
 use super::treasury::bench_share;
 use crate::error::BenchError;
+use crate::wallet::is_plain_wallet;
 
 /// A payment out of the token's SOL vault, signed with its seeds.
 pub(super) fn pay_from_vault<'info>(
@@ -41,7 +42,8 @@ pub(super) struct PullPayout {
     /// Lamports paid into the owner's wallet.
     pub paid: u64,
     /// Lamports that are the owner's but stayed in the vault, because their
-    /// wallet couldn't take them.
+    /// wallet couldn't take them: it isn't a plain wallet any more, or it
+    /// would have stayed below its rent minimum.
     pub kept: u64,
 }
 
@@ -50,9 +52,10 @@ pub(super) struct PullPayout {
 /// 1. the wrapped-SOL account's rent goes back to whoever lent it;
 /// 2. Bench's half of `fees_claimed` goes to `bench_fees`, by the rule the
 ///    fee claims share (`bench_share`); the odd lamport is the owner's;
-/// 3. the rest is the owner's, if their wallet can take it: it must end up
-///    at or above its own rent minimum. Otherwise it stays in the vault for
-///    their next claim or pull.
+/// 3. the rest is the owner's, if their wallet can take it: it must still be
+///    a plain wallet (`wallet::is_plain_wallet`; the audit's finding S003,
+///    2026-11-26) and end up at or above its own rent minimum. Otherwise it
+///    stays in the vault for their next claim or pull.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pay_out_pull<'info>(
     sale_vault: &SystemAccount<'info>,
@@ -80,7 +83,9 @@ pub(super) fn pay_out_pull<'info>(
     }
 
     let owner_minimum = rent.minimum_balance(owner.data_len());
-    let (paid, kept) = if owed > 0 && owner.lamports().saturating_add(owed) >= owner_minimum {
+    let can_take =
+        is_plain_wallet(&owner) && owner.lamports().saturating_add(owed) >= owner_minimum;
+    let (paid, kept) = if owed > 0 && can_take {
         pay_from_vault(sale_vault, sale_seeds, system_program, owner, owed)?;
         (owed, 0)
     } else {

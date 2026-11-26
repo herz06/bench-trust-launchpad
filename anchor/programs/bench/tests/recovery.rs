@@ -1,6 +1,7 @@
-//! Recovery when every passkey is lost: the wallet alone sets a replacement
-//! that takes effect after 7 days; any registered key cancels it, without the
-//! wallet; the old keys keep working until then.
+//! Recovery when every passkey is lost: the wallet, with Bench's approval of
+//! the replacement (since 2026-11-26, the audit's finding H002), sets a
+//! replacement that takes effect after 7 days; any registered key cancels it,
+//! without the wallet; the old keys keep working until then.
 
 mod common;
 
@@ -17,7 +18,7 @@ fn registered(env: &mut Env) -> (Keypair, SoftPasskey) {
 }
 
 #[test]
-fn the_wallet_alone_starts_a_recovery() {
+fn the_wallet_with_benchs_approval_starts_a_recovery() {
     let mut env = Env::new();
     let (owner, k1) = registered(&mut env);
     let r = SoftPasskey::from_seed("replacement");
@@ -93,9 +94,10 @@ fn starting_needs_the_wallet() {
     let (owner, _k1) = registered(&mut env);
     let o = owner.pubkey();
     let r = SoftPasskey::from_seed("replacement");
+    let approval_ix = env.key_approval_ix(&o, &r.key(), REPLACEMENT);
     let (proof_ix, proof) = env.proof(&r, &o, &r.key(), &Opts::default());
     let ix = unsigned(start_recovery_ix(&o, r.key(), proof), &o);
-    fails_with(env.send(&[proof_ix, ix], &[]), 1, AnchorError::AccountNotSigner as u32);
+    fails_with(env.send(&[approval_ix, proof_ix, ix], &[]), 2, AnchorError::AccountNotSigner as u32);
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn starting_needs_registered_pull_keys() {
     let owner = Keypair::new();
     fails_with(
         env.start_recovery(&owner, &SoftPasskey::from_seed("replacement")),
-        1,
+        2,
         AnchorError::AccountNotInitialized as u32,
     );
 }
@@ -113,7 +115,7 @@ fn starting_needs_registered_pull_keys() {
 fn starting_refuses_a_registered_key() {
     let mut env = Env::new();
     let (owner, k1) = registered(&mut env);
-    fails_bench(env.start_recovery(&owner, &k1), 1, BenchError::PullKeyAlreadyRegistered);
+    fails_bench(env.start_recovery(&owner, &k1), 2, BenchError::PullKeyAlreadyRegistered);
 }
 
 #[test]
@@ -123,12 +125,55 @@ fn starting_needs_the_replacements_proof() {
     let o = owner.pubkey();
     let r = SoftPasskey::from_seed("replacement");
     let other = SoftPasskey::from_seed("other");
+    let approval_ix = env.key_approval_ix(&o, &r.key(), REPLACEMENT);
     let (proof_ix, proof) = env.proof(&other, &o, &r.key(), &Opts::default());
     fails_bench(
-        env.send(&[proof_ix, start_recovery_ix(&o, r.key(), proof)], &[&owner]),
-        1,
+        env.send(&[approval_ix, proof_ix, start_recovery_ix(&o, r.key(), proof)], &[&owner]),
+        2,
         BenchError::WrongPasskey,
     );
+}
+
+/// The audit's finding H002: the wallet's signature and the replacement's
+/// own proof, as a copied signing session could make for a software key of
+/// its own, were enough to start a replacement that takes over the pull in
+/// 7 days. Now Bench's approval of that very key, for a replacement, is needed.
+#[test]
+fn the_wallet_and_a_proof_alone_start_nothing() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let theirs = SoftPasskey::from_seed("a key the attacker made");
+    let start = |env: &mut Env| {
+        let (proof_ix, proof) = env.proof(&theirs, &o, &theirs.key(), &Opts::default());
+        (proof_ix, start_recovery_ix(&o, theirs.key(), proof))
+    };
+    // No approval.
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::MissingKeyApproval);
+    // The attacker's own approval.
+    let message = key_approval_preimage(&PROGRAM_ID, &o, &theirs.key(), REPLACEMENT, env.now() + 240);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(
+        env.send(&[signed_ed25519_ix(&Keypair::new(), &message), proof_ix, ix], &[&owner]),
+        2,
+        BenchError::WrongApprovalSigner,
+    );
+    // Bench's approval of the key as a first key, of another key, or expired.
+    let first_key = env.key_approval_ix(&o, &theirs.key(), FIRST_KEY);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[first_key, proof_ix, ix], &[&owner]), 2, BenchError::BadKeyApproval);
+    let another = env.key_approval_ix(&o, &SoftPasskey::from_seed("another").key(), REPLACEMENT);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[another, proof_ix, ix], &[&owner]), 2, BenchError::ApprovalNotForThisKey);
+    let expired = env.key_approval_ix_in(&o, &theirs.key(), REPLACEMENT, -1);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[expired, proof_ix, ix], &[&owner]), 2, BenchError::KeyApprovalExpired);
+
+    let pull_keys = env.pull_keys(&o).unwrap();
+    assert!(!pull_keys.recovery_pending());
+    assert_eq!(pull_keys.registered(), &[k1.key()]);
+    assert_eq!(pull_keys.counter, 0);
 }
 
 #[test]

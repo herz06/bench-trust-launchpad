@@ -11,6 +11,7 @@
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::{get_stack_height, TRANSACTION_LEVEL_STACK_HEIGHT};
+use anchor_lang::system_program;
 use solana_instructions_sysvar as instructions_sysvar;
 use solana_sha256_hasher::hashv;
 
@@ -91,6 +92,29 @@ pub fn require_top_level(instructions: &AccountInfo) -> Result<()> {
         ix.program_id.to_bytes() == crate::ID.to_bytes(),
         BenchError::NotTopLevel
     );
+    Ok(())
+}
+
+/// `SystemInstruction::AdvanceNonceAccount`'s tag: 4, a little-endian u32.
+const ADVANCE_NONCE_ACCOUNT: [u8; 4] = [4, 0, 0, 0];
+
+/// The transaction must not be a durable-nonce one (the audit's finding
+/// S001, 2026-11-26). Such a transaction can be signed now and sent at any
+/// time later, so a step the owner's wallet authorizes could land long after
+/// the signing session that signed it has ended. `close_sale` and the two
+/// key steps Bench approves (`register_pull_key`, `start_pull_key_recovery`)
+/// refuse it.
+///
+/// The runtime treats a transaction as a durable-nonce one exactly when its
+/// first instruction is the System Program's `AdvanceNonceAccount`: its data
+/// starts with the instruction's tag, whatever follows, in every version of
+/// transaction. That instruction is what's refused here, read through the
+/// Instructions sysvar.
+pub fn refuse_durable_nonce(instructions: &AccountInfo) -> Result<()> {
+    let first = instructions_sysvar::load_instruction_at_checked(0, instructions)?;
+    let advances_nonce = first.program_id.to_bytes() == system_program::ID.to_bytes()
+        && first.data.get(..ADVANCE_NONCE_ACCOUNT.len()) == Some(&ADVANCE_NONCE_ACCOUNT[..]);
+    require!(!advances_nonce, BenchError::DurableNonceRefused);
     Ok(())
 }
 

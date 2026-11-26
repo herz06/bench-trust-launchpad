@@ -418,6 +418,26 @@ fn only_the_depositor_withdraws_their_ticket() {
     fails_bench(sale.withdraw(&alice), 0, BenchError::EmptyTicket);
 }
 
+/// The audit's finding S003: a depositor whose wallet isn't plain any more
+/// (handed to another program, given data, made a nonce account) can't
+/// withdraw, since what's paid into it could be taken from it. The deposit
+/// stays in the sale.
+#[test]
+fn a_wallet_that_isn_t_plain_can_t_withdraw() {
+    for how in NOT_PLAIN {
+        let mut sale = Sale::new();
+        let alice = sale.wallet();
+        ok(sale.deposit(&alice, LAMPORTS_PER_SOL, TEN_MINUTES));
+        make_not_plain(&mut sale.env, &alice, how);
+        let wallet = sale.env.svm.get_account(&alice.pubkey()).unwrap();
+        let vault = sale.env.balance(&sale_vault_pda(&sale.mint));
+        fails_bench(sale.withdraw(&alice), 0, BenchError::WalletNotPlain);
+        assert_eq!(sale.ticket(&alice.pubkey()).unwrap().amount, LAMPORTS_PER_SOL, "{how:?}");
+        assert_eq!(sale.env.balance(&sale_vault_pda(&sale.mint)), vault, "{how:?}");
+        assert_eq!(sale.env.svm.get_account(&alice.pubkey()).unwrap(), wallet, "{how:?}");
+    }
+}
+
 // ------------------------------------------------------------------ approvals
 
 #[test]

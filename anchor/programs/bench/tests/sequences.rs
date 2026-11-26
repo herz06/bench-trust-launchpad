@@ -11,7 +11,10 @@
 //! buys and sells, fee claims and collections, pulls, the treasury sweep,
 //! time passing (a closed sale lapses after 7 days), and the attacker's
 //! instructions: eleven of Bench's, with every signer the attacker's own and
-//! up to two other accounts swapped for any account of the world.
+//! up to two other accounts swapped for any account of the world. Now and
+//! then an owner or a depositor makes their wallet something else than a
+//! plain one (handed to another program, given data, made a nonce account),
+//! as one signature can (the audit's finding S003, 2026-11-26).
 //!
 //! After every step:
 //! - each mint's 21,000,000 tokens are all in token accounts, and its supply
@@ -28,7 +31,9 @@
 //!   but the token state and never below its floor. Until the second step it
 //!   is empty, on its floor, and nobody can buy from it (tried on a copy of
 //!   the world);
-//! - **the owner of a live token can pull** (tried on a copy of the world).
+//! - **the owner of a live token can pull** (tried on a copy of the world);
+//! - a wallet that isn't plain any more holds exactly what it held then:
+//!   Bench pays nothing into it, whoever sends what.
 //!
 //! After each action, by its kind:
 //! - deposits and withdrawals land exactly while the sale is open (a lapsed
@@ -39,11 +44,13 @@
 //! - each way to send a closed sale's launch lands exactly when its step is
 //!   due, and none lands once the close has lapsed;
 //! - each depositor's payout lands and is exactly their share, rounded down;
+//!   a refund to a wallet that isn't plain waits in its ticket instead;
 //! - a pull lands: with everything out of the position and the price on the
 //!   floor, or, where the position holds less than twice the pull's order,
 //!   leaving it where it was. The record counts it;
 //! - a claim or a collection lands, or is refused for having nothing to pay
-//!   (a claim also where the owner's wallet can't take it); it takes the
+//!   (a claim also where the owner's wallet can't take it, or isn't a plain
+//!   wallet any more); it takes the
 //!   position's fees out of the pool and moves neither the pool's price nor
 //!   its liquidity;
 //! - in a claim, a collection and a pull, what the pool and the token's SOL
@@ -58,8 +65,8 @@
 //!   step with more SOL.
 //!
 //! And now and then, on a copy of the world: while a sale is open, every
-//! depositor can take their whole deposit back; at the end of a sequence,
-//! everyone not yet paid can be.
+//! depositor whose wallet is plain can take their whole deposit back; at the
+//! end of a sequence, everyone not yet paid can be.
 //!
 //! `BENCH_SEQUENCES=<n>` sequences (default 3), `BENCH_SEQUENCES_STEPS=<n>`
 //! steps each (default 80), from `BENCH_SEQUENCES_SEED=<u64>` (default fixed)
@@ -86,6 +93,7 @@ use solana_sdk::{
 };
 use common::fill::NO_LIMIT;
 use std::collections::BTreeMap;
+use bench::REFUND_WAITING;
 
 const SOL: u64 = LAMPORTS_PER_SOL;
 
@@ -139,6 +147,8 @@ struct Side {
     paid: u64,
     /// Lamports refunded so far with the payouts, as the wallets received them.
     refunded: u64,
+    /// Refunds that wait in their tickets, for wallets that aren't plain.
+    waiting: u64,
 }
 
 struct World {
@@ -151,6 +161,9 @@ struct World {
     rng: Rng,
     seed: u64,
     log: Vec<String>,
+    /// Wallets made something else than a plain wallet, with what each held
+    /// then.
+    not_plain: BTreeMap<Pubkey, u64>,
 }
 
 impl World {
@@ -178,6 +191,7 @@ impl World {
             rng: Rng(seed),
             seed,
             log: Vec::new(),
+            not_plain: BTreeMap::new(),
         }
     }
 
@@ -265,6 +279,7 @@ impl Side {
             destinations: BTreeMap::new(),
             paid: 0,
             refunded: 0,
+            waiting: 0,
         }
     }
 }
@@ -336,6 +351,7 @@ fn step(world: &mut World) -> String {
     match phase {
         _ if roll < 6 => advance(world),
         _ if roll < 14 => attack(world, t),
+        _ if roll < 16 => hand_away(world, t),
         SalePhase::Open => match roll {
             14..=55 => deposit(world, t),
             56..=72 => withdraw(world, t),
@@ -357,6 +373,26 @@ fn step(world: &mut World) -> String {
             _ => sweep(world),
         },
     }
+}
+
+/// The owner of token `t`, or one of its depositors, makes their wallet
+/// something else than a plain one, with one signature of their own.
+fn hand_away(world: &mut World, t: usize) -> String {
+    let owner = world.on(t, |pad| pad.owner.insecure_clone());
+    let candidates: Vec<Keypair> = std::iter::once(owner)
+        .chain(world.sides[t].depositors.iter().map(|wallet| wallet.insecure_clone()))
+        .filter(|wallet| !world.not_plain.contains_key(&wallet.pubkey()))
+        .collect();
+    if candidates.is_empty() {
+        return advance(world);
+    }
+    let wallet = candidates[world.rng.index(candidates.len())].insecure_clone();
+    let how = NOT_PLAIN[world.rng.index(NOT_PLAIN.len())];
+    make_not_plain(&mut world.pad.env, &wallet, how);
+    let held = world.pad.env.balance(&wallet.pubkey());
+    world.not_plain.insert(wallet.pubkey(), held);
+    let who = if wallet.pubkey() == world.sides[t].owner { "the owner".to_string() } else { "a depositor".to_string() };
+    format!("token {t}: {who}'s wallet is made {how:?}")
 }
 
 fn advance(world: &mut World) -> String {
@@ -401,8 +437,10 @@ fn deposit(world: &mut World, t: usize) -> String {
         // Refused, the order keeps the seal it had.
         world.on(t, |pad| pad.set_level(&wallet.pubkey(), had));
     }
+    let plain = !world.not_plain.contains_key(&wallet.pubkey());
     match (phase, &result) {
-        (Some(SalePhase::Open), Err(failed)) if (amount >= MIN_DEPOSIT || new_level_alone) && fresh => {
+        (_, Ok(_)) if !plain && amount > 0 => world.fail(format!("token {t}: a wallet that isn't plain deposited {amount}")),
+        (Some(SalePhase::Open), Err(failed)) if (amount >= MIN_DEPOSIT || new_level_alone) && fresh && plain => {
             world.fail(format!("token {t}: an allowed deposit of {amount} was refused: {:?}", failed.err))
         }
         (Some(SalePhase::Closed | SalePhase::Live), Ok(_)) => world.fail(format!("token {t}: a deposit landed while the sale wasn't open")),
@@ -452,6 +490,12 @@ fn withdraw(world: &mut World, t: usize) -> String {
     let phase = world.effective_phase(t);
     let held = world.on(t, |pad| pad.ticket(&wallet.pubkey())).map_or(0, |ticket| ticket.amount);
     let result = world.sent(|w| w.on(t, |pad| pad.withdraw(&wallet)));
+    if world.not_plain.contains_key(&wallet.pubkey()) {
+        if result.is_ok() {
+            world.fail(format!("token {t}: a wallet that isn't plain withdrew {held}"));
+        }
+        return format!("token {t}: depositor {d}, whose wallet isn't plain, withdraws: {}", outcome(&result));
+    }
     match (phase, &result) {
         (Some(SalePhase::Open), Err(failed)) if held > 0 => {
             world.fail(format!("token {t}: a depositor of {held} couldn't withdraw while the sale was open: {:?}", failed.err))
@@ -530,7 +574,14 @@ fn launch(world: &mut World, t: usize) -> String {
     // fill in one call, or resumed over calls of a few orders each, as a large
     // sale's is.
     let step = if world.rng.chance(50) { u32::MAX } else { 1 + world.rng.below(3) as u32 };
+    // Only a close that hasn't lapsed is revealed and filled (`CloseLapsed`
+    // otherwise): a lapsed one, or one at the boundary, goes to the launch
+    // steps as it is, which must then be refused.
+    let fillable = phase == Some(SalePhase::Closed);
     let split = world.on(t, |pad| {
+        if !fillable {
+            return false;
+        }
         pad.prepare_fill();
         if created && pad.fill_book().is_some_and(|book| book.count == book.capacity) && !pad.is_filled() {
             fill_in_steps(pad, step);
@@ -622,6 +673,16 @@ fn payout_batch(world: &mut World, t: usize) -> String {
         }
         world.sides[t].paid += got;
         let back = i128::from(world.pad.env.balance(&unpaid[i].pubkey())) - i128::from(sol_before[i]);
+        if world.not_plain.contains_key(&unpaid[i].pubkey()) {
+            // Nothing into a wallet that isn't plain: the refund waits.
+            let ticket = world.on(t, |pad| pad.ticket(&unpaid[i].pubkey()));
+            let waits = ticket.is_some_and(|ticket| ticket.seal == REFUND_WAITING && ticket.amount == refund);
+            if back != 0 || refund > 0 && !waits {
+                world.fail(format!("token {t}: a wallet that isn't plain got {back} lamports back of a refund of {refund}"));
+            }
+            world.sides[t].waiting += refund;
+            continue;
+        }
         if back != i128::from(refund) {
             world.fail(format!("token {t}: a depositor got {back} lamports back, the fill owes them {refund}"));
         }
@@ -755,11 +816,19 @@ fn claim(world: &mut World, t: usize) -> String {
             }
         }
         Err(failed) => {
-            let allowed = [bench_code(BenchError::NothingToClaim), bench_code(BenchError::OwnerBelowRent)];
+            let plain = !world.not_plain.contains_key(&world.sides[t].owner);
+            let allowed = if plain {
+                vec![bench_code(BenchError::NothingToClaim), bench_code(BenchError::OwnerBelowRent)]
+            } else {
+                vec![bench_code(BenchError::OwnerNotSystemOwned), bench_code(BenchError::OwnerHasData)]
+            };
             if !custom(&result).is_some_and(|code| allowed.contains(&code)) {
                 world.fail(format!("token {t}: a claim was refused: {:?}", failed.err));
             }
         }
+    }
+    if result.is_ok() && world.not_plain.contains_key(&world.sides[t].owner) {
+        world.fail(format!("token {t}: a claim paid an owner whose wallet isn't plain"));
     }
     format!("token {t}: the owner claims: {}", outcome(&result))
 }
@@ -824,7 +893,10 @@ fn pull(world: &mut World, t: usize) -> String {
         world.fail(format!("token {t}: DLMM Pro paid {claimed} in fees, and the pull says {}", event.fees_claimed));
     }
     // What is the owner's reached their wallet, or waits in the SOL vault
-    // where the wallet couldn't take it.
+    // where the wallet couldn't take it: one that isn't plain takes nothing.
+    if world.not_plain.contains_key(&world.sides[t].owner) && event.paid != 0 {
+        world.fail(format!("token {t}: a pull paid {} to an owner whose wallet isn't plain", event.paid));
+    }
     let rent = world.pad.env.rent_exempt(0);
     if after.owner.checked_sub(before.owner) != Some(event.paid) || after.sale_vault.checked_sub(rent) != Some(event.kept) {
         world.fail(format!(
@@ -998,6 +1070,17 @@ fn launches(world: &mut World) -> Vec<(Option<SalePhase>, bool)> {
 /// The invariants, after a step. `launches_before` is where the launches
 /// stood before it, the two balances what `bench_fees` and the treasury held.
 fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench_fees_before: u64, treasury_before: u64, action: &str) {
+    // A wallet that isn't plain holds exactly what it held when it stopped
+    // being one: Bench pays nothing into it.
+    let changed: Vec<String> = world
+        .not_plain
+        .iter()
+        .filter(|(wallet, held)| world.pad.env.balance(wallet) != **held)
+        .map(|(wallet, held)| format!("{wallet} held {held} and holds {}", world.pad.env.balance(wallet)))
+        .collect();
+    if !changed.is_empty() {
+        world.fail(format!("wallets that aren't plain changed: {}", changed.join("; ")));
+    }
     for t in 0..world.sides.len() {
         let (mint, owner) = (world.sides[t].mint, world.sides[t].owner);
         let (state, record, dlmm_record) = world.on(t, |pad| (pad.state(), pad.record(), pad.dlmm_record()));
@@ -1073,9 +1156,12 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
             let book = world.on(t, |pad| pad.fill_book());
             let owed = book.as_ref().map_or(0, |book| book.refunds);
             let refunded = world.sides[t].refunded;
-            if u128::from(filled) + u128::from(refunded) + u128::from(owed) != u128::from(state.presale_total) {
+            let waiting = world.sides[t].waiting;
+            if u128::from(filled) + u128::from(refunded) + u128::from(waiting) + u128::from(owed)
+                != u128::from(state.presale_total)
+            {
                 world.fail(format!(
-                    "token {t}: the launch bought with {filled}, {refunded} was refunded and {owed} is owed, of a sale of {}",
+                    "token {t}: the launch bought with {filled}, {refunded} was refunded, {waiting} waits and {owed} is owed, of a sale of {}",
                     state.presale_total
                 ));
             }
@@ -1157,7 +1243,7 @@ fn every_depositor_can_withdraw(world: &mut World, t: usize) {
     let payer = world.pad.env.payer.insecure_clone();
     for wallet in &depositors {
         let Some(ticket) = world.on(t, |pad| pad.ticket(&wallet.pubkey())) else { continue };
-        if ticket.amount == 0 {
+        if ticket.amount == 0 || world.not_plain.contains_key(&wallet.pubkey()) {
             continue;
         }
         let before = svm.get_account(&wallet.pubkey()).map_or(0, |account| account.lamports);
@@ -1177,13 +1263,18 @@ fn every_depositor_can_withdraw(world: &mut World, t: usize) {
     }
 }
 
-/// The depositors still owed a payout: their ticket holds a deposit. (A paid
-/// ticket closes; LiteSVM still answers for its address, with no data.)
+/// The depositors still owed a payout: their ticket holds a deposit, not a
+/// refund that waits. (A paid ticket closes; LiteSVM still answers for its
+/// address, with no data.)
 fn unpaid(world: &mut World, t: usize) -> Vec<Keypair> {
     let depositors: Vec<Keypair> = world.sides[t].depositors.iter().map(|wallet| wallet.insecure_clone()).collect();
     depositors
         .into_iter()
-        .filter(|wallet| world.on(t, |pad| pad.ticket(&wallet.pubkey())).is_some_and(|ticket| ticket.amount > 0))
+        .filter(|wallet| {
+            world
+                .on(t, |pad| pad.ticket(&wallet.pubkey()))
+                .is_some_and(|ticket| ticket.amount > 0 && ticket.seal != REFUND_WAITING)
+        })
         .collect()
 }
 
@@ -1270,6 +1361,7 @@ fn random_sequences_keep_every_invariant() {
                 *landed.entry(kind).or_default() += 1;
             }
             for (how, what) in [
+                ("wallet is made", "wallets made something else than plain"),
                 ("and stays", "pulls that left a position below twice the order"),
                 ("nothing in the position", "pulls that found nothing in the position"),
                 ("nothing left to sell", "pulls that found nothing left to sell"),

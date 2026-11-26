@@ -72,17 +72,18 @@ fn a_key_registration_through_another_program_is_refused() {
     let mut pad = with_probe(Launchpad::new());
     let owner = pad.owner.insecure_clone();
     let passkey = SoftPasskey::from_seed("a member's passkey");
+    let approval_ix = pad.env.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
     let (proof_ix, proof) = pad.env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
     let register = register_ix(&pad.env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
 
     fails_bench(
-        pad.env.send(&[proof_ix.clone(), through_cpi(&register)], &[&owner]),
-        1,
+        pad.env.send(&[approval_ix.clone(), proof_ix.clone(), through_cpi(&register)], &[&owner]),
+        2,
         BenchError::NotTopLevel,
     );
     assert!(pad.env.pull_keys(&owner.pubkey()).is_none());
 
-    ok(pad.env.send(&[proof_ix, register], &[&owner]));
+    ok(pad.env.send(&[approval_ix, proof_ix, register], &[&owner]));
     assert!(pad.env.pull_keys(&owner.pubkey()).is_some());
 }
 
@@ -142,17 +143,18 @@ fn a_recovery_start_through_another_program_is_refused() {
     let (owner, _k1) = registered(&mut pad);
     let o = owner.pubkey();
     let new = SoftPasskey::from_seed("a new phone's passkey");
+    let approval_ix = pad.env.key_approval_ix(&o, &new.key(), REPLACEMENT);
     let (proof_ix, proof) = pad.env.proof(&new, &o, &new.key(), &Opts::default());
     let start = start_recovery_ix(&o, new.key(), proof);
 
     fails_bench(
-        pad.env.send(&[proof_ix.clone(), through_cpi(&start)], &[&owner]),
-        1,
+        pad.env.send(&[approval_ix.clone(), proof_ix.clone(), through_cpi(&start)], &[&owner]),
+        2,
         BenchError::NotTopLevel,
     );
     assert_eq!(pad.env.pull_keys(&o).unwrap().recovery_started_at, 0);
 
-    ok(pad.env.send(&[proof_ix, start], &[&owner]));
+    ok(pad.env.send(&[approval_ix, proof_ix, start], &[&owner]));
     let pull_keys = pad.env.pull_keys(&o).unwrap();
     assert_ne!(pull_keys.recovery_started_at, 0);
     assert_eq!(pull_keys.recovery_key, new.key());

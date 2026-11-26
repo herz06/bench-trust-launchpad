@@ -539,7 +539,7 @@ owner (checked by Bench)
   the System program: nobody can sign it
   unsigned: Bench: AccountNotSigner [owner]
   a stranger who signs: Bench: ConstraintSeeds [token_state]
-  another account (global, token_state, pull_keys): nobody can sign it
+  another account (global, token_state, pull_keys, instructions): nobody can sign it
 global (checked by Bench)
   a fresh wallet: Bench: AccountNotInitialized [global]
   its data elsewhere, same owner: Bench: ConstraintSeeds [global]
@@ -547,6 +547,7 @@ global (checked by Bench)
   the System program: Bench: AccountOwnedByWrongProgram [global]
   another account (token_state, pull_keys): Bench: AccountDiscriminatorMismatch [global]
   another account (owner): Bench: AccountNotInitialized [global]
+  another account (instructions): Bench: AccountOwnedByWrongProgram [global]
 token_state (checked by Bench)
   the other token's: Bench: ConstraintSeeds [token_state]
   a fresh wallet: Bench: AccountNotInitialized [token_state]
@@ -556,6 +557,7 @@ token_state (checked by Bench)
   read-only: Bench: ConstraintMut [token_state]
   another account (global, pull_keys): Bench: AccountDiscriminatorMismatch [token_state]
   another account (owner): Bench: AccountNotInitialized [token_state]
+  another account (instructions): Bench: AccountOwnedByWrongProgram [token_state]
 pull_keys (checked by Bench)
   the other token's: Bench: ConstraintSeeds [pull_keys]
   a fresh wallet: Bench: AccountNotInitialized [pull_keys]
@@ -564,6 +566,11 @@ pull_keys (checked by Bench)
   the System program: Bench: AccountOwnedByWrongProgram [pull_keys]
   another account (global, token_state): Bench: AccountDiscriminatorMismatch [pull_keys]
   another account (owner): Bench: AccountNotInitialized [pull_keys]
+  another account (instructions): Bench: AccountOwnedByWrongProgram [pull_keys]
+instructions (checked by Bench)
+  a fresh wallet: Bench: WrongSysvar [instructions]
+  the System program: Bench: WrongSysvar [instructions]
+  another account (owner, global, token_state, pull_keys): Bench: WrongSysvar [instructions]
 all of the other token's accounts: ACCEPTED
 no data: Bench: InstructionFallbackNotFound
 data cut short: Bench: InstructionFallbackNotFound
@@ -755,7 +762,7 @@ instructions (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, owner, global, pull_keys, instructions): Bench: InvalidProgramId [system_program]
-all of the other token's accounts: Bench: WrongPasskeyChallenge
+all of the other token's accounts: Bench: ApprovalNotForThisWallet
 no data: Bench: InstructionFallbackNotFound
 data cut short: Bench: InstructionDidNotDeserialize
 data one byte longer: ACCEPTED
@@ -860,7 +867,7 @@ instructions (checked by Bench)
   a fresh wallet: Bench: WrongSysvar [instructions]
   the System program: Bench: WrongSysvar [instructions]
   another account (owner, global, pull_keys): Bench: WrongSysvar [instructions]
-all of the other token's accounts: Bench: WrongPasskeyChallenge
+all of the other token's accounts: Bench: ApprovalNotForThisWallet
 no data: Bench: InstructionFallbackNotFound
 data cut short: Bench: InstructionDidNotDeserialize
 data one byte longer: ACCEPTED

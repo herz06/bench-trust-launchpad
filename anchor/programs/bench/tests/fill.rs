@@ -569,6 +569,39 @@ fn a_refund_an_emptied_wallet_can_t_take_waits_in_the_ticket() {
     fails_with(send_v1(&mut pad, &sender, &[claim]), 0, anchor_code(ErrorCode::AccountNotInitialized));
 }
 
+/// The audit's finding S003: a refund to a wallet that isn't plain any more
+/// (handed to another program, given data, made a nonce account) waits in
+/// its ticket, and `claim_refund` won't pay it there either.
+#[test]
+fn a_refund_to_a_wallet_that_isn_t_plain_waits_and_stays() {
+    for how in NOT_PLAIN {
+        // Two orders of 1 SOL share from 0; the first one's level, 1.8 SOL,
+        // stops it 0.1 SOL short.
+        let (mut pad, wallets) = launched(&[(SOL, 2 * SOL - SOL / 5), (SOL, NO_LIMIT)]);
+        let taken = wallets[0].insecure_clone();
+        let owed = pad.expected_payouts();
+        let refund = owed[&taken.pubkey()].1;
+        assert!(refund > 0, "{how:?}");
+        make_not_plain(&mut pad.env, &taken, how);
+        let wallet = pad.env.svm.get_account(&taken.pubkey()).unwrap();
+
+        let (accounts, threes) = pairs_for(&mut pad, &wallets);
+        let sender = stranger(&mut pad);
+        let meta = ok(payout(&mut pad, &sender, &threes));
+        logged(&meta.logs, &RefundWaiting { mint: pad.mint, depositor: taken.pubkey(), refund });
+        // The tokens are paid all the same; the refund waits in the ticket.
+        assert_eq!(pad.token_amount(&accounts[0]), owed[&taken.pubkey()].0, "{how:?}");
+        let ticket = pad.ticket(&taken.pubkey()).unwrap();
+        assert_eq!((ticket.amount, ticket.seal), (refund, REFUND_WAITING), "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
+
+        let claim = claim_refund_ix(&pad.env.payer.pubkey(), &pad.mint, &taken.pubkey());
+        fails_bench(send_v1(&mut pad, &sender, &[claim]), 0, BenchError::WalletNotPlain);
+        assert_eq!(pad.ticket(&taken.pubkey()).unwrap().amount, refund, "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
+    }
+}
+
 #[test]
 fn only_a_waiting_refund_can_be_claimed() {
     let (mut pad, wallets) = launched(&[(SOL, NO_LIMIT)]);

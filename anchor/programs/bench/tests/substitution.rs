@@ -850,6 +850,7 @@ fn cases() -> Vec<Case> {
         let owner = wallet(&mut pad.env);
         let other_owner = wallet(&mut pad.env);
         let passkey = SoftPasskey::from_seed("a new owner's passkey");
+        let approval_ix = pad.env.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
         let (proof_ix, proof) = pad.env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
         let payer = pad.env.payer.insecure_clone();
         let ix = register_ix(&payer.pubkey(), &owner.pubkey(), passkey.key(), proof.clone());
@@ -860,7 +861,7 @@ fn cases() -> Vec<Case> {
             keys: keys(&[&owner, &other_owner]),
             payer,
             svm: pad.env.svm,
-            before: vec![proof_ix],
+            before: vec![approval_ix, proof_ix],
             ix,
             other: Some(theirs),
             rules: vec![("payer", Rule::Free)],
@@ -890,10 +891,11 @@ fn cases() -> Vec<Case> {
                 (vec![approval_ix], ix, theirs)
             }
             "start_pull_key_recovery" => {
+                let approval_ix = pad.env.key_approval_ix(&o, &second.key(), REPLACEMENT);
                 let (proof_ix, proof) = pad.env.proof(&second, &o, &second.key(), &Opts::default());
                 let ix = start_recovery_ix(&o, second.key(), proof.clone());
                 let theirs = start_recovery_ix(&other.owner.pubkey(), second.key(), proof);
-                (vec![proof_ix], ix, theirs)
+                (vec![approval_ix, proof_ix], ix, theirs)
             }
             "cancel_pull_key_recovery" => {
                 ok(pad.env.start_recovery(&owner, &second));

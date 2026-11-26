@@ -1,29 +1,42 @@
-//! `register_pull_key`: the owner's first passkey, with the wallet's signature
-//! and a proof by the new passkey. Covers the refusals of
-//! spike/scripts/13-pull-passkey.ts that apply to registration.
+//! `register_pull_key`: the owner's first passkey, with the wallet's signature,
+//! Bench's approval of the passkey (since 2026-11-26, the audit's finding
+//! H003) and a proof by the new passkey. Covers the refusals of
+//! spike/scripts/13-pull-passkey.ts that apply to registration, and those of
+//! Bench's approval.
 
 mod common;
 
 use anchor_lang::error::ErrorCode as AnchorError;
 use bench::{BenchError, ClientData};
 use common::*;
+use solana_sdk::instruction::Instruction;
+use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::{Keypair, Signer};
 
-/// The proof and register instructions for `owner` and `key`, signed by `signer`.
+/// Bench's approval of `key`, then the proof and the register instruction for
+/// `owner` and `key`, the proof signed by `signer`.
 fn register_ixs(
-    env: &Env,
+    env: &mut Env,
     owner: &Keypair,
     key: [u8; 33],
     signer: &SoftPasskey,
     opts: &Opts,
-) -> (solana_sdk::instruction::Instruction, solana_sdk::instruction::Instruction) {
+) -> (Instruction, Instruction, Instruction) {
+    let approval_ix = env.key_approval_ix(&owner.pubkey(), &key, FIRST_KEY);
     let (proof_ix, proof) = env.proof(signer, &owner.pubkey(), &key, opts);
-    (proof_ix, register_ix(&env.payer.pubkey(), &owner.pubkey(), key, proof))
+    (approval_ix, proof_ix, register_ix(&env.payer.pubkey(), &owner.pubkey(), key, proof))
 }
 
 fn try_register(env: &mut Env, owner: &Keypair, passkey: &SoftPasskey, opts: Opts) -> TxResult {
-    let (proof_ix, ix) = register_ixs(env, owner, passkey.key(), passkey, &opts);
-    env.send(&[proof_ix, ix], &[owner])
+    let (approval_ix, proof_ix, ix) = register_ixs(env, owner, passkey.key(), passkey, &opts);
+    env.send(&[approval_ix, proof_ix, ix], &[owner])
+}
+
+/// The proof and register instruction alone, and Bench's approval of the key
+/// as a message to sign: for the tests of the approval itself.
+fn without_approval(env: &mut Env, owner: &Keypair, passkey: &SoftPasskey) -> (Instruction, Instruction) {
+    let (proof_ix, proof) = env.proof(passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
+    (proof_ix, register_ix(&env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof))
 }
 
 #[test]
@@ -61,13 +74,13 @@ fn accepts_chrome_and_other_client_data_formats() {
     for (opts, expected) in [(chrome, "chrome"), (other, "raw")] {
         let owner = Keypair::new();
         let passkey = SoftPasskey::from_seed(expected);
-        let (proof_ix, ix) = register_ixs(&env, &owner, passkey.key(), &passkey, &opts);
+        let (approval_ix, proof_ix, ix) = register_ixs(&mut env, &owner, passkey.key(), &passkey, &opts);
         let (_, proof) = env.proof(&passkey, &owner.pubkey(), &passkey.key(), &opts);
         match (&proof.client_data, expected) {
             (ClientData::ChromeExtra, "chrome") | (ClientData::Raw(_), "raw") => {}
             (code, _) => panic!("unexpected format code {code:?}"),
         }
-        ok(env.send(&[proof_ix, ix], &[&owner]));
+        ok(env.send(&[approval_ix, proof_ix, ix], &[&owner]));
         assert_eq!(env.pull_keys(&owner.pubkey()).unwrap().registered(), &[passkey.key()]);
     }
 }
@@ -78,16 +91,21 @@ fn refuses_a_proof_over_another_challenge() {
     let owner = Keypair::new();
     let someone = Keypair::new();
     let passkey = SoftPasskey::from_seed("k1");
+    let approval_ix = env.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
     // Signed for another owner.
     let (proof_ix, proof) = env.proof(&passkey, &someone.pubkey(), &passkey.key(), &Opts::default());
     let ix = register_ix(&env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
-    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::WrongPasskeyChallenge);
+    fails_bench(
+        env.send(&[approval_ix.clone(), proof_ix, ix], &[&owner]),
+        2,
+        BenchError::WrongPasskeyChallenge,
+    );
 
     // Signed with another expiry than the one sent.
     let (proof_ix, mut proof) = env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
     proof.expires_at += 1;
     let ix = register_ix(&env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
-    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::WrongPasskeyChallenge);
+    fails_bench(env.send(&[approval_ix, proof_ix, ix], &[&owner]), 2, BenchError::WrongPasskeyChallenge);
 }
 
 #[test]
@@ -102,8 +120,8 @@ fn refuses_expired_and_long_lived_proofs() {
         expires_in: 301,
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, expired), 1, BenchError::ApprovalExpired);
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, too_long), 1, BenchError::ApprovalTooLong);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, expired), 2, BenchError::ApprovalExpired);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, too_long), 2, BenchError::ApprovalTooLong);
     // The limits themselves are fine.
     for expires_in in [0, 300] {
         let opts = Opts {
@@ -123,7 +141,7 @@ fn refuses_without_user_presence_and_verification() {
             flags,
             ..Opts::default()
         };
-        fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 1, BenchError::PasskeyNotVerified);
+        fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 2, BenchError::PasskeyNotVerified);
     }
 }
 
@@ -138,17 +156,18 @@ fn refuses_a_signed_message_shorter_than_webauthn_s() {
     let owner = Keypair::new();
     let (_, proof) = env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
     let attempt = |env: &mut Env, len: usize| {
+        let approval_ix = env.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
         let message = vec![FLAGS_UP_UV; len];
         let signature = passkey.sign(&message);
         let check = secp256r1_ix(secp256r1_data(&passkey.key(), &signature, &message, 1, 0xFFFF));
         let ix = register_ix(&env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof.clone());
-        env.send(&[check, ix], &[&owner])
+        env.send(&[approval_ix, check, ix], &[&owner])
     };
     for len in [0, 37, 68] {
-        fails_bench(attempt(&mut env, len), 1, BenchError::BadPasskeyMessage);
+        fails_bench(attempt(&mut env, len), 2, BenchError::BadPasskeyMessage);
     }
     // At 69 bytes the length is right, and it is the challenge that's wrong.
-    fails_bench(attempt(&mut env, 69), 1, BenchError::WrongPasskeyChallenge);
+    fails_bench(attempt(&mut env, 69), 2, BenchError::WrongPasskeyChallenge);
 }
 
 #[test]
@@ -162,7 +181,7 @@ fn refuses_client_data_from_another_site() {
     };
     fails_bench(
         try_register(&mut env, &Keypair::new(), &passkey, standard),
-        1,
+        2,
         BenchError::WrongPasskeyChallenge,
     );
     // Sent in full (Raw): the origin after the challenge isn't Bench's.
@@ -171,14 +190,14 @@ fn refuses_client_data_from_another_site() {
         extra: ",\"x\":1".to_string(),
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, raw), 1, BenchError::WrongClientData);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, raw), 2, BenchError::WrongClientData);
     // A Raw suffix that names Bench's origin only as a prefix of a longer one.
     let longer = Opts {
         origin: format!("{ORIGIN}.evil.example"),
         extra: ",\"x\":1".to_string(),
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, longer), 1, BenchError::WrongClientData);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, longer), 2, BenchError::WrongClientData);
 }
 
 #[test]
@@ -191,13 +210,13 @@ fn refuses_a_format_code_that_does_not_match() {
         client_data: Some(ClientData::Standard),
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 1, BenchError::WrongPasskeyChallenge);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 2, BenchError::WrongPasskeyChallenge);
     // The standard format signed, but the Chrome code sent.
     let opts = Opts {
         client_data: Some(ClientData::ChromeExtra),
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 1, BenchError::WrongPasskeyChallenge);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 2, BenchError::WrongPasskeyChallenge);
 }
 
 #[test]
@@ -206,18 +225,34 @@ fn the_check_must_be_directly_before() {
     let passkey = SoftPasskey::from_seed("k1");
 
     let owner = Keypair::new();
-    let (proof_ix, ix) = register_ixs(&env, &owner, passkey.key(), &passkey, &Opts::default());
-    // Something in between.
+    let (approval_ix, proof_ix, ix) = register_ixs(&mut env, &owner, passkey.key(), &passkey, &Opts::default());
+    // Something in between: the proof isn't directly before.
     fails_bench(
-        env.send(&[proof_ix.clone(), filler_ix(), ix.clone()], &[&owner]),
+        env.send(&[approval_ix.clone(), filler_ix(), ix.clone()], &[&owner]),
         2,
         BenchError::MissingPasskeySignature,
     );
+    // Something between Bench's approval and the proof.
+    fails_bench(
+        env.send(&[approval_ix.clone(), filler_ix(), proof_ix.clone(), ix.clone()], &[&owner]),
+        3,
+        BenchError::MissingKeyApproval,
+    );
+    // The two swapped.
+    fails_bench(
+        env.send(&[proof_ix.clone(), approval_ix.clone(), ix.clone()], &[&owner]),
+        2,
+        BenchError::MissingKeyApproval,
+    );
     // After instead of before.
-    fails_bench(env.send(&[ix.clone(), proof_ix], &[&owner]), 0, BenchError::MissingPasskeySignature);
+    fails_bench(
+        env.send(&[ix.clone(), approval_ix.clone(), proof_ix.clone()], &[&owner]),
+        0,
+        BenchError::MissingKeyApproval,
+    );
     // Missing.
-    fails_bench(env.send(&[ix.clone()], &[&owner]), 0, BenchError::MissingPasskeySignature);
-    fails_bench(env.send(&[filler_ix(), ix], &[&owner]), 1, BenchError::MissingPasskeySignature);
+    fails_bench(env.send(&[ix.clone()], &[&owner]), 0, BenchError::MissingKeyApproval);
+    fails_bench(env.send(&[filler_ix(), proof_ix, ix], &[&owner]), 2, BenchError::MissingKeyApproval);
 }
 
 #[test]
@@ -228,19 +263,19 @@ fn refuses_two_signatures_in_one_check() {
         count: 2,
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 1, BenchError::BadPasskeySignature);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 2, BenchError::BadPasskeySignature);
 }
 
 #[test]
 fn refuses_offsets_into_other_instructions() {
     let mut env = Env::new();
     let passkey = SoftPasskey::from_seed("k1");
-    // Index 0 is the check itself here, so the precompile accepts it; the program must not.
+    // Index 1 is the check itself here, so the precompile accepts it; the program must not.
     let opts = Opts {
-        index: 0,
+        index: 1,
         ..Opts::default()
     };
-    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 1, BenchError::BadPasskeySignature);
+    fails_bench(try_register(&mut env, &Keypair::new(), &passkey, opts), 2, BenchError::BadPasskeySignature);
 }
 
 #[test]
@@ -251,12 +286,12 @@ fn the_precompile_rejects_high_s_and_bad_signatures() {
         high_s: true,
         ..Opts::default()
     };
-    fails_at(try_register(&mut env, &Keypair::new(), &passkey, high_s), 0);
+    fails_at(try_register(&mut env, &Keypair::new(), &passkey, high_s), 1);
     let tampered = Opts {
         tamper: true,
         ..Opts::default()
     };
-    fails_at(try_register(&mut env, &Keypair::new(), &passkey, tampered), 0);
+    fails_at(try_register(&mut env, &Keypair::new(), &passkey, tampered), 1);
     // And the same assertion, unchanged, passes.
     ok(try_register(&mut env, &Keypair::new(), &passkey, Opts::default()));
 }
@@ -267,8 +302,8 @@ fn refuses_a_proof_by_another_key() {
     let owner = Keypair::new();
     let key = SoftPasskey::from_seed("k1").key();
     let other = SoftPasskey::from_seed("k2");
-    let (proof_ix, ix) = register_ixs(&env, &owner, key, &other, &Opts::default());
-    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::WrongPasskey);
+    let (approval_ix, proof_ix, ix) = register_ixs(&mut env, &owner, key, &other, &Opts::default());
+    fails_bench(env.send(&[approval_ix, proof_ix, ix], &[&owner]), 2, BenchError::WrongPasskey);
 }
 
 #[test]
@@ -276,7 +311,7 @@ fn registers_only_once() {
     let mut env = Env::new();
     let owner = Keypair::new();
     ok(env.register(&owner, &SoftPasskey::from_seed("k1")));
-    fails_in_use(env.register(&owner, &SoftPasskey::from_seed("k2")), 1, &pull_keys_pda(&owner.pubkey()));
+    fails_in_use(env.register(&owner, &SoftPasskey::from_seed("k2")), 2, &pull_keys_pda(&owner.pubkey()));
     assert_eq!(
         env.pull_keys(&owner.pubkey()).unwrap().registered(),
         &[SoftPasskey::from_seed("k1").key()]
@@ -288,9 +323,9 @@ fn needs_the_owners_signature() {
     let mut env = Env::new();
     let owner = Keypair::new();
     let passkey = SoftPasskey::from_seed("k1");
-    let (proof_ix, ix) = register_ixs(&env, &owner, passkey.key(), &passkey, &Opts::default());
+    let (approval_ix, proof_ix, ix) = register_ixs(&mut env, &owner, passkey.key(), &passkey, &Opts::default());
     let ix = unsigned(ix, &owner.pubkey());
-    fails_with(env.send(&[proof_ix, ix], &[]), 1, AnchorError::AccountNotSigner as u32);
+    fails_with(env.send(&[approval_ix, proof_ix, ix], &[]), 2, AnchorError::AccountNotSigner as u32);
 }
 
 #[test]
@@ -299,7 +334,7 @@ fn needs_the_global_settings() {
     let owner = Keypair::new();
     fails_with(
         env.register(&owner, &SoftPasskey::from_seed("k1")),
-        1,
+        2,
         AnchorError::AccountNotInitialized as u32,
     );
 }
@@ -309,12 +344,161 @@ fn needs_the_instructions_sysvar() {
     let mut env = Env::new();
     let owner = Keypair::new();
     let passkey = SoftPasskey::from_seed("k1");
-    let (proof_ix, mut ix) = register_ixs(&env, &owner, passkey.key(), &passkey, &Opts::default());
+    let (approval_ix, proof_ix, mut ix) = register_ixs(&mut env, &owner, passkey.key(), &passkey, &Opts::default());
     let fake = Keypair::new().pubkey();
     for meta in ix.accounts.iter_mut() {
         if meta.pubkey == INSTRUCTIONS_SYSVAR_ID {
             meta.pubkey = fake;
         }
     }
-    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::WrongSysvar);
+    fails_bench(env.send(&[approval_ix, proof_ix, ix], &[&owner]), 2, BenchError::WrongSysvar);
+}
+
+// ------------------------------------------------------------ Bench's approval
+
+/// The audit's finding H003: the wallet's signature and a key's own proof,
+/// as a copied signing session could make for a software key of its own,
+/// were enough before. Now they aren't, and with no pull key there is no
+/// close and no pull.
+#[test]
+fn the_wallet_and_a_proof_alone_register_nothing() {
+    let mut env = Env::new();
+    env.ensure_test_approver();
+    let owner = Keypair::new();
+    let attackers_key = SoftPasskey::from_seed("a key the attacker made");
+    let (proof_ix, ix) = without_approval(&mut env, &owner, &attackers_key);
+    fails_bench(env.send(&[proof_ix, ix], &[&owner]), 1, BenchError::MissingKeyApproval);
+    // Their own Ed25519 approval in Bench's place.
+    let attacker = Keypair::new();
+    let message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &attackers_key.key(), FIRST_KEY, env.now() + 240);
+    let theirs = signed_ed25519_ix(&attacker, &message);
+    let (proof_ix, ix) = without_approval(&mut env, &owner, &attackers_key);
+    fails_bench(env.send(&[theirs, proof_ix, ix], &[&owner]), 2, BenchError::WrongApprovalSigner);
+    assert!(env.pull_keys(&owner.pubkey()).is_none());
+    // With Bench's approval, the same key registers.
+    ok(env.register(&owner, &attackers_key));
+}
+
+#[test]
+fn needs_the_approval_signer_set() {
+    let mut env = Env::new();
+    assert!(!env.global().has_approval_signer());
+    let owner = Keypair::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, env.now() + 240);
+    let approval_ix = signed_ed25519_ix(&test_approver(), &message);
+    let (proof_ix, ix) = without_approval(&mut env, &owner, &passkey);
+    fails_bench(env.send(&[approval_ix, proof_ix, ix], &[&owner]), 2, BenchError::ApprovalSignerNotSet);
+}
+
+/// An approval for exactly this owner, key, step and program, and nothing else.
+#[test]
+fn refuses_an_approval_of_something_else() {
+    let mut env = Env::new();
+    env.ensure_test_approver();
+    let owner = Keypair::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let expires_at = env.now() + 240;
+    let attempt = |env: &mut Env, message: Vec<u8>| {
+        let approval_ix = signed_ed25519_ix(&test_approver(), &message);
+        let (proof_ix, ix) = without_approval(env, &owner, &passkey);
+        env.send(&[approval_ix, proof_ix, ix], &[&owner])
+    };
+    let other_key = SoftPasskey::from_seed("k2").key();
+    let someone = Keypair::new().pubkey();
+    let elsewhere = Pubkey::new_unique();
+    let cases: Vec<(Vec<u8>, BenchError)> = vec![
+        (
+            key_approval_preimage(&PROGRAM_ID, &someone, &passkey.key(), FIRST_KEY, expires_at),
+            BenchError::ApprovalNotForThisWallet,
+        ),
+        (
+            key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &other_key, FIRST_KEY, expires_at),
+            BenchError::ApprovalNotForThisKey,
+        ),
+        (
+            key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), REPLACEMENT, expires_at),
+            BenchError::BadKeyApproval,
+        ),
+        (
+            key_approval_preimage(&elsewhere, &owner.pubkey(), &passkey.key(), FIRST_KEY, expires_at),
+            BenchError::BadKeyApproval,
+        ),
+        (
+            key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, expires_at)[..125].to_vec(),
+            BenchError::BadKeyApproval,
+        ),
+        (
+            [key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, expires_at), vec![0]].concat(),
+            BenchError::BadKeyApproval,
+        ),
+        // A deposit approval for the owner's wallet is no key approval.
+        (approval_preimage(&PROGRAM_ID, &owner.pubkey(), &elsewhere, expires_at), BenchError::BadKeyApproval),
+    ];
+    for (message, error) in cases {
+        fails_bench(attempt(&mut env, message), 2, error);
+    }
+    assert!(env.pull_keys(&owner.pubkey()).is_none());
+}
+
+#[test]
+fn refuses_expired_and_long_lived_approvals() {
+    let mut env = Env::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let attempt = |env: &mut Env, expires_in: i64| {
+        let owner = Keypair::new();
+        let approval_ix = env.key_approval_ix_in(&owner.pubkey(), &passkey.key(), FIRST_KEY, expires_in);
+        let (proof_ix, ix) = without_approval(env, &owner, &passkey);
+        env.send(&[approval_ix, proof_ix, ix], &[&owner])
+    };
+    fails_bench(attempt(&mut env, -1), 2, BenchError::KeyApprovalExpired);
+    fails_bench(attempt(&mut env, 301), 2, BenchError::KeyApprovalTooLong);
+    // The limits themselves are fine.
+    ok(attempt(&mut env, 0));
+    ok(attempt(&mut env, 300));
+}
+
+/// The approval must verify exactly one signature, all inside its own
+/// instruction, so the bytes the program reads are the ones verified.
+#[test]
+fn refuses_an_approval_that_verifies_something_else() {
+    let mut env = Env::new();
+    env.ensure_test_approver();
+    let owner = Keypair::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let approver = test_approver();
+    let message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, env.now() + 240);
+    let signature: [u8; 64] = approver.sign_message(&message).as_ref().try_into().unwrap();
+    // Two signatures (the same one twice: the precompile accepts it), and
+    // offsets that name instruction 0, which is this one (so does the precompile).
+    for data in [
+        ed25519_data(&approver.pubkey().to_bytes(), &signature, &message, 2, 0xFFFF),
+        ed25519_data(&approver.pubkey().to_bytes(), &signature, &message, 1, 0),
+    ] {
+        let (proof_ix, ix) = without_approval(&mut env, &owner, &passkey);
+        fails_bench(env.send(&[ed25519_ix(data), proof_ix, ix], &[&owner]), 2, BenchError::BadApprovalSignature);
+    }
+    // A signature that doesn't verify fails in the precompile.
+    let mut bad = signature;
+    bad[0] ^= 1;
+    let (proof_ix, ix) = without_approval(&mut env, &owner, &passkey);
+    let data = ed25519_data(&approver.pubkey().to_bytes(), &bad, &message, 1, 0xFFFF);
+    fails_at(env.send(&[ed25519_ix(data), proof_ix, ix], &[&owner]), 0);
+    assert!(env.pull_keys(&owner.pubkey()).is_none());
+}
+
+/// A rotated approval key: approvals by the old one stop working.
+#[test]
+fn follows_the_approval_signers_rotation() {
+    let mut env = Env::new();
+    env.ensure_test_approver();
+    let next = Keypair::new();
+    let admin = env.admin.insecure_clone();
+    ok(env.send(&[set_approval_signer_ix(&admin.pubkey(), &next.pubkey())], &[&admin]));
+    let owner = Keypair::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    fails_bench(env.register(&owner, &passkey), 2, BenchError::WrongApprovalSigner);
+    let message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, env.now() + 240);
+    let (proof_ix, ix) = without_approval(&mut env, &owner, &passkey);
+    ok(env.send(&[signed_ed25519_ix(&next, &message), proof_ix, ix], &[&owner]));
 }
