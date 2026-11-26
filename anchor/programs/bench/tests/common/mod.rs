@@ -928,6 +928,24 @@ pub fn transfer_ix(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
     }
 }
 
+/// A System Program `Assign`: `account`, which signs, handed to `owner`.
+pub fn assign_ix(account: &Pubkey, owner: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(*account, true)],
+        data: [1u32.to_le_bytes().as_slice(), owner.as_ref()].concat(),
+    }
+}
+
+/// A System Program `Allocate`: `space` bytes of zeros for `account`, which signs.
+pub fn allocate_ix(account: &Pubkey, space: u64) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(*account, true)],
+        data: [8u32.to_le_bytes().as_slice(), &space.to_le_bytes()].concat(),
+    }
+}
+
 /// The same instruction with account `from` swapped for `to`, keeping its flags.
 pub fn with_account(mut ix: Instruction, from: &Pubkey, to: &Pubkey) -> Instruction {
     let mut found = false;
