@@ -7,6 +7,7 @@ import { handleMyTokenHolders } from "./my-token-handlers";
 import { handleMyPeople } from "./people-handlers";
 import { handlePublishProfile } from "./profile-handlers";
 import { TEST_APP_ORIGIN } from "./test-env";
+import { handleOwnTrustLevel } from "./trust-level-handlers";
 
 /**
  * Two rules about where a route may live, checked against the sources
@@ -256,6 +257,23 @@ describe("the routes under /api/me/", () => {
           knownPeople: async () => [],
           sharedConnections: async () => new Map(),
         }),
+    },
+    "app/api/me/trusted-sale/level/route.ts": {
+      handler: "handleOwnTrustLevel",
+      signedOut: () =>
+        handleOwnTrustLevel(
+          new Request(
+            `${TEST_APP_ORIGIN}/api/me/trusted-sale/level?mint=x&seal=y`,
+            { headers: { "sec-fetch-site": "same-origin" } }
+          ),
+          {
+            sameOrigin: () => true,
+            sessionUser: async () => null,
+            allow: () => true,
+            memberWallet: async () => null,
+            ownLevel: async () => null,
+          }
+        ),
     },
   };
 

@@ -16,6 +16,7 @@ import {
 } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { fromHex, sealOf, toHex } from "../trusted-sale/seal";
 import {
   APPROVAL_DOMAIN,
   APPROVAL_LIFETIME_SECONDS,
@@ -25,6 +26,7 @@ import {
   approvalMessage,
   approvalSigner,
   ED25519_PROGRAM_ADDRESS,
+  isApprovableSeal,
   isApprovalSignatureValid,
   loadApprovalSigner,
   MAX_APPROVAL_LIFETIME_SECONDS,
@@ -43,6 +45,9 @@ const addressOf = (seed: number): Address =>
 const WALLET = addressOf(7);
 const MINT = addressOf(9);
 const EXPIRES_AT = 1_800_000_000n;
+/** An order's seal: any 32 bytes the program takes. */
+const SEAL = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+const TERMS = { wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT, seal: SEAL };
 
 async function testKey(): Promise<MessageSigner> {
   const keys = await generateKeyPair();
@@ -83,16 +88,13 @@ function nodeVerifies(
 }
 
 describe("the approval message", () => {
-  test("121 bytes: the domain, program id, buyer wallet, mint and expiry (i64 little-endian)", () => {
-    const message = approvalMessage({
-      wallet: WALLET,
-      mint: MINT,
-      expiresAt: EXPIRES_AT,
-    });
+  test("153 bytes: the domain, program id, buyer wallet, mint, expiry (i64 little-endian) and the order's seal", () => {
+    const message = approvalMessage(TERMS);
     expect(message.length).toBe(APPROVAL_MESSAGE_LENGTH);
+    expect(APPROVAL_MESSAGE_LENGTH).toBe(153);
     expect(APPROVAL_DOMAIN.length).toBe(17);
     expect(new TextDecoder().decode(message.subarray(0, 17))).toBe(
-      "bench-approval-v1"
+      "bench-approval-v2"
     );
     const decoder = getAddressDecoder();
     expect(decoder.decode(message.subarray(17, 49))).toBe(
@@ -106,39 +108,55 @@ describe("the approval message", () => {
     expect([...message.subarray(113, 121)]).toEqual([
       0x00, 0xd2, 0x49, 0x6b, 0, 0, 0, 0,
     ]);
+    // The seal last, as given.
+    expect(message.subarray(121)).toEqual(SEAL);
   });
 
-  test("names the program it's for, and reads back as its terms", () => {
+  test("names the program it's for, and reads back as its terms, the seal included", () => {
     const other = addressOf(3);
-    const message = approvalMessage({
-      programId: other,
-      wallet: WALLET,
-      mint: MINT,
-      expiresAt: EXPIRES_AT,
-    });
+    const message = approvalMessage({ ...TERMS, programId: other });
     expect(readApprovalMessage(message)).toEqual({
       programId: other,
       wallet: WALLET,
       mint: MINT,
       expiresAt: EXPIRES_AT,
+      seal: SEAL,
     });
-    expect(readApprovalMessage(message.subarray(0, 120))).toBeNull();
-    const wrongDomain = Uint8Array.from(message);
-    wrongDomain[16] = "2".charCodeAt(0); // bench-approval-v2
-    expect(readApprovalMessage(wrongDomain)).toBeNull();
+    expect(readApprovalMessage(message.subarray(0, 152))).toBeNull();
+    expect(readApprovalMessage(Uint8Array.from([...message, 0]))).toBeNull();
+    // A version 1 message: its own domain, or its 121 bytes.
+    const older = Uint8Array.from(message);
+    older[16] = "1".charCodeAt(0); // bench-approval-v1
+    expect(readApprovalMessage(older)).toBeNull();
+    expect(readApprovalMessage(older.subarray(0, 121))).toBeNull();
   });
 
-  test("the expiry must be an i64", () => {
-    const terms = { wallet: WALLET, mint: MINT };
-    expect(() => approvalMessage({ ...terms, expiresAt: 2n ** 63n })).toThrow(
+  test("the expiry must be an i64, and the seal 32 bytes", () => {
+    expect(() => approvalMessage({ ...TERMS, expiresAt: 2n ** 63n })).toThrow(
       /i64/
     );
     expect(() =>
       approvalMessage({
-        ...terms,
+        ...TERMS,
         expiresAt: 1_800_000_000 as unknown as bigint,
       })
     ).toThrow(/i64/);
+    for (const seal of [new Uint8Array(31), new Uint8Array(33)])
+      expect(() => approvalMessage({ ...TERMS, seal })).toThrow(/32 bytes/);
+    expect(() =>
+      approvalMessage({ ...TERMS, seal: toHex(SEAL) as never })
+    ).toThrow(/32 bytes/);
+  });
+
+  test("the seals the program takes: 32 bytes, neither all zero nor all 0xFF", () => {
+    expect(isApprovableSeal(SEAL)).toBe(true);
+    expect(isApprovableSeal(new Uint8Array(32).fill(0xfe))).toBe(true);
+    const oneByte = new Uint8Array(32);
+    oneByte[31] = 1;
+    expect(isApprovableSeal(oneByte)).toBe(true);
+    expect(isApprovableSeal(new Uint8Array(32))).toBe(false);
+    expect(isApprovableSeal(new Uint8Array(32).fill(0xff))).toBe(false);
+    expect(isApprovableSeal(new Uint8Array(31).fill(1))).toBe(false);
   });
 
   const vector = (vectors as { depositApproval?: Record<string, unknown> })
@@ -150,6 +168,7 @@ describe("the approval message", () => {
         wallet: string;
         mint: string;
         expiresAt: number | string;
+        sealHex: string;
         messageHex: string;
       };
       const message = approvalMessage({
@@ -157,8 +176,30 @@ describe("the approval message", () => {
         wallet: address(v.wallet),
         mint: address(v.mint),
         expiresAt: BigInt(v.expiresAt),
+        seal: fromHex(v.sealHex, 32),
       });
       expect(Buffer.from(message).toString("hex")).toBe(v.messageHex);
+    }
+  );
+
+  (vector ? test : test.skip)(
+    "the golden vector's seal is the browser's own seal of its level and secret (app/lib/trusted-sale/seal.ts)",
+    async () => {
+      const v = vector as {
+        wallet: string;
+        mint: string;
+        levelLamports: string;
+        orderSecretHex: string;
+        sealHex: string;
+      };
+      const seal = await sealOf(
+        address(v.mint),
+        address(v.wallet),
+        BigInt(v.levelLamports),
+        fromHex(v.orderSecretHex, 32)
+      );
+      expect(toHex(seal)).toBe(v.sealHex);
+      expect(isApprovableSeal(seal)).toBe(true);
     }
   );
 
@@ -222,11 +263,7 @@ describe("the approval key", () => {
       APPROVAL_SIGNER_KEYPAIR_PATH: file.path,
     });
     expect(signer.address).toBe(file.address);
-    const message = approvalMessage({
-      wallet: WALLET,
-      mint: MINT,
-      expiresAt: EXPIRES_AT,
-    });
+    const message = approvalMessage(TERMS);
     expect(
       nodeVerifies(message, await signer.sign(message), file.address)
     ).toBe(true);
@@ -267,41 +304,37 @@ describe("the approval key", () => {
 describe("signing and checking an approval", () => {
   test("signed by the given key over exactly the message; a change anywhere fails", async () => {
     const key = await testKey();
-    const approval = await signApproval(
-      { wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT },
-      key
-    );
+    const approval = await signApproval(TERMS, key);
     expect(approval).toMatchObject({
       programId: BENCH_PROGRAM_ADDRESS,
       wallet: WALLET,
       mint: MINT,
       expiresAt: EXPIRES_AT,
+      seal: SEAL,
       signer: key.address,
     });
-    expect(approval.message).toEqual(
-      approvalMessage({ wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT })
-    );
+    expect(approval.message).toEqual(approvalMessage(TERMS));
     expect(approval.signature.length).toBe(64);
     expect(await isApprovalSignatureValid(approval)).toBe(true);
     expect(
       nodeVerifies(approval.message, approval.signature, key.address)
     ).toBe(true);
 
-    const otherMint = approvalMessage({
-      wallet: WALLET,
-      mint: addressOf(10),
-      expiresAt: EXPIRES_AT,
-    });
+    const otherMint = approvalMessage({ ...TERMS, mint: addressOf(10) });
     expect(
       await isApprovalSignatureValid({ ...approval, message: otherMint })
     ).toBe(false);
-    const later = approvalMessage({
-      wallet: WALLET,
-      mint: MINT,
-      expiresAt: EXPIRES_AT + 1n,
-    });
+    const later = approvalMessage({ ...TERMS, expiresAt: EXPIRES_AT + 1n });
     expect(
       await isApprovalSignatureValid({ ...approval, message: later })
+    ).toBe(false);
+    // Another level, so another seal: the approval doesn't carry it.
+    const otherSeal = approvalMessage({
+      ...TERMS,
+      seal: Uint8Array.from(SEAL, (byte, i) => (i === 31 ? byte ^ 1 : byte)),
+    });
+    expect(
+      await isApprovalSignatureValid({ ...approval, message: otherSeal })
     ).toBe(false);
     expect(
       await isApprovalSignatureValid({
@@ -316,26 +349,40 @@ describe("signing and checking an approval", () => {
       })
     ).toBe(false);
   });
+
+  test("never signs a seal the program refuses: all zero, all 0xFF", async () => {
+    const signed: Uint8Array[] = [];
+    const key = await testKey();
+    const noting: MessageSigner = {
+      address: key.address,
+      sign: (message) => (signed.push(message), key.sign(message)),
+    };
+    for (const seal of [new Uint8Array(32), new Uint8Array(32).fill(0xff)])
+      await expect(signApproval({ ...TERMS, seal }, noting)).rejects.toThrow(
+        /seal the program takes/
+      );
+    await expect(
+      signApproval({ ...TERMS, seal: new Uint8Array(16) }, noting)
+    ).rejects.toThrow(/32 bytes/);
+    expect(signed).toHaveLength(0);
+  });
 });
 
 describe("the Ed25519 instruction", () => {
   test("one signature, its key, signature and message inside this instruction, in Solana's own layout", async () => {
     const key = await testKey();
-    const approval = await signApproval(
-      { wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT },
-      key
-    );
+    const approval = await signApproval(TERMS, key);
     const instruction = approvalInstruction(approval);
     expect(instruction.programAddress).toBe(ED25519_PROGRAM_ADDRESS);
     expect(instruction.accounts).toBeUndefined();
     const data = Uint8Array.from(instruction.data!);
-    expect(data.length).toBe(16 + 32 + 64 + 121);
+    expect(data.length).toBe(16 + 32 + 64 + 153);
     const view = new DataView(data.buffer);
     expect([data[0], data[1]]).toEqual([1, 0]);
     // signature, public key, message offsets; every instruction index 0xFFFF.
     expect(
       [2, 4, 6, 8, 10, 12, 14].map((at) => view.getUint16(at, true))
-    ).toEqual([48, 0xffff, 16, 0xffff, 112, 121, 0xffff]);
+    ).toEqual([48, 0xffff, 16, 0xffff, 112, 153, 0xffff]);
     expect(getAddressDecoder().decode(data.subarray(16, 48))).toBe(key.address);
     expect(data.subarray(48, 112)).toEqual(Uint8Array.from(approval.signature));
     expect(data.subarray(112)).toEqual(Uint8Array.from(approval.message));
@@ -348,10 +395,7 @@ describe("the Ed25519 instruction", () => {
 
   test("reads only what the program accepts: exactly one signature, every part inside this instruction", async () => {
     const key = await testKey();
-    const approval = await signApproval(
-      { wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT },
-      key
-    );
+    const approval = await signApproval(TERMS, key);
     const good = Uint8Array.from(approvalInstruction(approval).data!);
     const changed = (edit: (data: Uint8Array, view: DataView) => void) => {
       const data = Uint8Array.from(good);
@@ -365,24 +409,26 @@ describe("the Ed25519 instruction", () => {
       // the signature, key or message read from another instruction
       expect(changed((_, v) => v.setUint16(at, 0, true))).toBeNull();
     }
-    expect(changed((_, v) => v.setUint16(2, 200, true))).toBeNull(); // signature past the end
-    expect(changed((_, v) => v.setUint16(6, 220, true))).toBeNull(); // key past the end
-    expect(changed((_, v) => v.setUint16(12, 122, true))).toBeNull(); // message past the end
+    // Each part one byte past the end of the data, and right at its end.
+    const end = good.length;
+    expect(changed((_, v) => v.setUint16(2, end - 63, true))).toBeNull(); // signature past the end
+    expect(changed((_, v) => v.setUint16(6, end - 31, true))).toBeNull(); // key past the end
+    expect(changed((_, v) => v.setUint16(12, 154, true))).toBeNull(); // message past the end
+    expect(changed((_, v) => v.setUint16(2, end - 64, true))).not.toBeNull();
+    expect(changed((_, v) => v.setUint16(6, end - 32, true))).not.toBeNull();
     expect(readApprovalInstruction(good.subarray(0, 15))).toBeNull();
   });
 
-  test("refuses to build from anything but a 121-byte message and a 64-byte signature", async () => {
+  test("refuses to build from anything but a 153-byte message and a 64-byte signature", async () => {
     const key = await testKey();
-    const approval = await signApproval(
-      { wallet: WALLET, mint: MINT, expiresAt: EXPIRES_AT },
-      key
-    );
-    expect(() =>
-      approvalInstruction({
-        ...approval,
-        message: approval.message.subarray(0, 120),
-      })
-    ).toThrow(/121 bytes/);
+    const approval = await signApproval(TERMS, key);
+    for (const length of [121, 152])
+      expect(() =>
+        approvalInstruction({
+          ...approval,
+          message: approval.message.subarray(0, length),
+        })
+      ).toThrow(/153 bytes/);
     expect(() =>
       approvalInstruction({
         ...approval,

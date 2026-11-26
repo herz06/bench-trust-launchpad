@@ -34,25 +34,23 @@ import {
   getPresaleDepositInstructionDataDecoder,
   getPresaleWithdrawInstruction,
   getPresaleWithdrawInstructionDataDecoder,
-  getTicketDecoder,
-  getTicketSize,
   getTokenStateSize,
   PRESALE_DEPOSIT_DISCRIMINATOR,
   PRESALE_WITHDRAW_DISCRIMINATOR,
-  TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
-  type Ticket,
 } from "../../generated/bench";
 import {
   approvalExpiry,
   approvalInstruction,
   ED25519_PROGRAM_ADDRESS,
+  isApprovableSeal,
   isApprovalSignatureValid,
   MAX_APPROVAL_LIFETIME_SECONDS,
   readApprovalInstruction,
   readApprovalMessage,
   signApproval,
 } from "./approval-signer";
+import { sealOf } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
 import {
@@ -63,12 +61,14 @@ import {
   type RelayRpc,
 } from "./pull-key-relay";
 import type { RelayBlockhashRpc } from "./relay-rpc";
-import type { AccountReader } from "./token-chain";
+import { typedLevelOf } from "./trust-level-crypto";
+import type { TrustLevelStore, TypedLevel } from "./trust-levels";
 import {
   checkDepositAccess,
   DEPOSIT_REFUSAL_STATUS,
   findBenchToken,
   MIN_DEPOSIT_LAMPORTS,
+  readTicket,
   SALE_PHASE_OPEN,
   type DepositAccessDependencies,
   type DepositRefusalCode,
@@ -81,16 +81,23 @@ import {
  *
  * - `prepareTrustedSaleTransaction` builds the unsigned version 1 transaction
  *   on the server. A deposit runs the approval checks (trusted-sale-access.ts),
- *   then signs a fresh approval, always later than the ticket's last one, so
- *   depositing, withdrawing and depositing again never waits. bench_payer is
- *   the fee payer; the member's wallet is the other signer.
+ *   makes the order's seal from the trust level and the secret the member's
+ *   browser sent (app/lib/trusted-sale/seal.ts), stores the level and the
+ *   secret under it (trust-levels.ts), and only then signs a fresh approval
+ *   (version 2: it names the seal), always later than the ticket's last one,
+ *   so depositing, withdrawing and depositing again never waits. A store that
+ *   fails signs nothing: Bench signs only seals it can reveal at the close.
+ *   A deposit of 0 SOL seals an order that holds SOL anew, with a new level.
+ *   bench_payer is the fee payer; the member's wallet is the other signer.
  * - The member signs it in their browser with their Turnkey wallet.
  * - `relayTrustedSaleTransaction` trusts nothing from prepare: it checks the
  *   exact shape, the accounts, the approval, the amount and the member's
- *   signature again (and, for a deposit, the approval checks), simulates it
- *   as the member signed it, and only then adds bench_payer's signature,
- *   sends and confirms. One deposit or take-back per member goes through at
- *   a time, and each approval is handed to the network once.
+ *   signature again (and, for a deposit, the approval checks, and that the
+ *   approval's seal is one Bench holds for this member's own order in this
+ *   sale), simulates it as the member signed it, and only then adds
+ *   bench_payer's signature, sends and confirms. One deposit or take-back
+ *   per member goes through at a time, and each approval is handed to the
+ *   network once.
  *
  * A withdrawal needs no approval, and on-chain not even bench_payer's
  * signature (Bench can't block it); Bench's relay still pays its fee.
@@ -113,7 +120,18 @@ export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 export type TrustedSaleAction = "deposit" | "withdraw";
 
 export type PrepareRequest =
-  | { action: "deposit"; mint: string; lamports: bigint }
+  | {
+      action: "deposit";
+      mint: string;
+      /** At least 0.001 SOL, or 0 for a new level of an order that holds SOL. */
+      lamports: bigint;
+      /** The order's trust level in lamports: `NO_LIMIT` for none, else at least 0.001 SOL. */
+      level: bigint;
+      /** The secret the member's browser made the seal with (32 bytes). */
+      secret: ReadonlyUint8Array;
+      /** What the member typed in the level field, kept for their own view; null if nothing. */
+      typed?: TypedLevel | null;
+    }
   | { action: "withdraw"; mint: string };
 
 /** A deposit's approval as the relay remembers it: whose, for which token, until when (unix seconds). */
@@ -128,6 +146,12 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
   benchPayer: MessageSigner;
   /** The approval key (approvalSigner()). */
   approvalKey: MessageSigner;
+  /**
+   * The orders' levels (trust-levels.ts): prepare stores an order's level
+   * before it signs the approval; the relay sends a deposit only if its
+   * approval's seal opens there to the member's own order.
+   */
+  trustLevels: Pick<TrustLevelStore, "store" | "own">;
   /** simulate/send/confirm plus the latest blockhash (relay-rpc.ts). */
   rpc: RelayRpc & RelayBlockhashRpc;
   /**
@@ -178,11 +202,12 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
  * signed or sent: `relay_pending`, an earlier deposit or take-back of the
  * member's is still on its way through the relay; and `approval_used`, a
  * deposit with this approval was handed to the network already.
+ * (`no_ticket`, a take-back or a level change without a deposit, is one of
+ * the approval checks' codes.)
  */
 export type TrustedSaleErrorCode =
   | DepositRefusalCode
   | "bad_transaction"
-  | "no_ticket"
   | "relay_pending"
   | "approval_used"
   | "simulation_failed"
@@ -197,7 +222,6 @@ export type TrustedSaleErrorCode =
 export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   ...DEPOSIT_REFUSAL_STATUS,
   bad_transaction: 400,
-  no_ticket: 404,
   relay_pending: 409,
   approval_used: 409,
   simulation_failed: 422,
@@ -235,25 +259,9 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
 // ---------------------------------------------------------------- tickets
 
 // Where a depositor's ticket lives is worked out in one place, which a
-// member's own browser uses too (app/lib/trusted-sale/ticket.ts).
-export { findTicketAddress };
-
-/** The ticket at `address`, if it is our program's ticket account; else null. */
-export async function readTicket(
-  accounts: AccountReader,
-  address: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<Ticket | null> {
-  const account = await accounts.getAccount(address);
-  if (
-    !account ||
-    account.owner !== programAddress ||
-    account.data.length !== getTicketSize() ||
-    !startsWith(account.data, TICKET_DISCRIMINATOR)
-  )
-    return null;
-  return getTicketDecoder().decode(account.data);
-}
+// member's own browser uses too (app/lib/trusted-sale/ticket.ts); reading
+// one, in the approval checks' module (a level change needs SOL in it).
+export { findTicketAddress, readTicket };
 
 // ---------------------------------------------------------------- prepare
 
@@ -295,11 +303,12 @@ async function compileUnsigned(
 
 /**
  * Builds the unsigned v1 transaction for the signed-in member. Deposit:
- * checkDepositAccess, then the ticket's last expiry → approvalExpiry →
- * signApproval → [Ed25519 approval, presale_deposit]. Withdraw: the member's
- * own ticket must hold SOL → [presale_withdraw]. bench_payer is the fee
- * payer; the member's wallet the other required signer. Returns base64 wire
- * bytes with empty signatures.
+ * checkDepositAccess (the level included), then the ticket's last expiry →
+ * approvalExpiry → the seal → trustLevels.store → signApproval → [Ed25519
+ * approval, presale_deposit]. Withdraw: the member's own ticket must hold
+ * SOL → [presale_withdraw]. bench_payer is the fee payer; the member's
+ * wallet the other required signer. Returns base64 wire bytes with empty
+ * signatures.
  */
 export async function prepareTrustedSaleTransaction(
   member: DepositRequester | null,
@@ -310,8 +319,33 @@ export async function prepareTrustedSaleTransaction(
   const [global] = await findGlobalPda({ programAddress });
 
   if (request.action === "deposit") {
+    const { secret } = request;
+    if (typeof request.level !== "bigint")
+      throw new TrustedSaleError(
+        "bad_request",
+        "Not a trust level in lamports"
+      );
+    if (!(secret instanceof Uint8Array) || secret.length !== 32)
+      throw new TrustedSaleError(
+        "bad_request",
+        "An order's secret is 32 bytes"
+      );
+    const typed =
+      request.typed === undefined || request.typed === null
+        ? null
+        : typedLevelOf(request.typed);
+    if (request.typed && !typed)
+      throw new TrustedSaleError(
+        "bad_request",
+        "Not a level as the level field takes one"
+      );
     const access = await checkDepositAccess(
-      { member, mint: request.mint, lamports: request.lamports },
+      {
+        member,
+        mint: request.mint,
+        lamports: request.lamports,
+        level: request.level,
+      },
       deps
     );
     if (!access.ok) throw new TrustedSaleError(access.code, access.message);
@@ -330,8 +364,25 @@ export async function prepareTrustedSaleTransaction(
         "Your last approval is still too far ahead; try again in a minute"
       );
     }
+    // The order's seal for the member's own wallet, and its level and
+    // secret stored under it before anything is signed: if the store fails,
+    // nothing is.
+    const seal = await sealOf(mint, access.wallet, request.level, secret);
+    await deps.trustLevels.store({
+      mint,
+      seal,
+      level: request.level,
+      secret,
+      typed,
+    });
     const approval = await signApproval(
-      { programId: programAddress, wallet: access.wallet, mint, expiresAt },
+      {
+        programId: programAddress,
+        wallet: access.wallet,
+        mint,
+        expiresAt,
+        seal,
+      },
       deps.approvalKey
     );
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
@@ -598,6 +649,8 @@ async function checkTrustedSaleTransaction(
         "not_own_wallet",
         "Deposits come only from your own wallet"
       );
+    if (!isApprovableSeal(terms.seal))
+      throw badTransaction("The approval names no order's seal");
     const now = nowSeconds(deps);
     if (terms.expiresAt < now)
       throw badTransaction(
@@ -619,18 +672,25 @@ async function checkTrustedSaleTransaction(
     } catch {
       throw badTransaction("The deposit's data can't be read");
     }
-    if (amount < MIN_DEPOSIT_LAMPORTS)
+    if (amount !== 0n && amount < MIN_DEPOSIT_LAMPORTS)
       throw new TrustedSaleError(
         "below_minimum",
         "The minimum deposit is 0.001 SOL"
       );
-    // Every approval check again: the token, its owner, the connection.
+    // Every approval check again: the token, its owner, the connection, and
+    // for a deposit of 0, SOL in the member's ticket.
     const access = await checkDepositAccess(
       { member, mint: terms.mint, lamports: amount, wallet },
       { ...deps, allow: undefined }
     );
     if (!access.ok) throw new TrustedSaleError(access.code, access.message);
     mint = access.token.mint;
+    // The seal must be one Bench holds, opening to the member's own order in
+    // this sale: so Bench can reveal every order it lets in.
+    if (!(await deps.trustLevels.own({ mint, seal: terms.seal, wallet })))
+      throw badTransaction(
+        "The approval names an order Bench doesn't hold; prepare the deposit again"
+      );
     approval = { wallet, mint, expiresAt: terms.expiresAt };
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
     want = [
@@ -723,8 +783,12 @@ async function checkTrustedSaleTransaction(
  *   payer bench_payer, budget within caps;
  * - exactly [Ed25519, presale_deposit] or [presale_withdraw];
  * - every account as expected for the member's own wallet and this mint;
- * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900;
- * - amount ≥ minimum, and checkDepositAccess again for a deposit;
+ * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900,
+ *   naming a seal the program takes;
+ * - amount ≥ minimum (or 0, with SOL in the member's ticket), and
+ *   checkDepositAccess again for a deposit;
+ * - the approval's seal one Bench holds, opening to the member's own order
+ *   in this sale (trust-levels.ts);
  * - the member's signature valid.
  * Then it simulates the transaction as the member signed it, takes a
  * deposit's approval as used, adds bench_payer's signature, sends and

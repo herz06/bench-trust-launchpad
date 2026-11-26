@@ -82,7 +82,7 @@ run("after migration 0013", () => {
   test("0007's grants on the other tables are as they were", async () => {
     // Every table the app's role can reach, later migrations' tables included (0009's are
     // checked in token-events.test.ts, 0011's in onboarding-and-publishing.test.ts, 0012's in
-    // token-holders.test.ts, 0014's in passkeys.test.ts).
+    // token-holders.test.ts, 0014's in passkeys.test.ts, 0016's in trust-levels.test.ts).
     const grants = await owner`
       select table_name, string_agg(privilege_type, ',' order by privilege_type) as privileges
       from information_schema.role_table_grants
@@ -104,6 +104,7 @@ run("after migration 0013", () => {
       ["token_files", "INSERT,SELECT,UPDATE"],
       ["token_holder_reads", "INSERT,SELECT,UPDATE"],
       ["token_holders", "DELETE,INSERT,SELECT"],
+      ["trust_levels", "DELETE,INSERT,SELECT"],
       ["users", "INSERT,SELECT,UPDATE"],
       ["wallet_claims", "DELETE,INSERT,SELECT,UPDATE"],
       ["webauthn_challenges", "DELETE,INSERT,SELECT"],

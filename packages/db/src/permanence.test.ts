@@ -353,6 +353,7 @@ run("Phase 2 database rules", () => {
         "0013_drop_pending_closes",
         "0014_passkeys",
         "0015_token_files",
+        "0016_trust_levels",
       ]);
     });
 

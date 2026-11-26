@@ -95,6 +95,7 @@ import {
   deployPrograms,
   writeToken,
 } from "./test-token-chain";
+import { createMemoryTrustLevels } from "./trust-levels";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
   handlePrepareRequest as handleTrustedSalePrepare,
@@ -1325,6 +1326,7 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
           return signBytes(approvalKey.keys.privateKey, message);
         },
       },
+      trustLevels: createMemoryTrustLevels(),
       now: () => 1_800_000_000n,
       rpc: {
         latestBlockhash: async () => ({
@@ -1369,6 +1371,43 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
         // A number, as JSON carries one: past 2^53 it is rounded.
         fc.bigInt({ min: 0n, max: 2n ** 70n }).map(Number)
       );
+      // The order's trust level, "none" or lamports, and things near both.
+      const level = fc.oneof(
+        fc.constant("none"),
+        fc.bigInt({ min: 0n, max: 2n ** 64n + 5n }).map(String),
+        fc.constantFrom("None", "NONE", "", "0", "01", "-1", "1.5", "none "),
+        fc.bigInt({ min: 0n, max: 2n ** 70n }).map(Number)
+      );
+      const hex = (length: number) =>
+        fc
+          .array(fc.constantFrom(..."0123456789abcdef"), {
+            minLength: length,
+            maxLength: length,
+          })
+          .map((digits) => digits.join(""));
+      // The order's secret: 64 lower-case hex digits, and things near them.
+      const secret = fc.oneof(
+        hex(64),
+        hex(64).map((text) => text.toUpperCase()),
+        fc.integer({ min: 0, max: 80 }).chain(hex),
+        hex(62).map((text) => `0x${text}`),
+        fc.string({ minLength: 64, maxLength: 64 })
+      );
+      // What the member typed: { text, unit } or null, and things near them.
+      const typed = fc.oneof(
+        fc.constant(null),
+        fc.record(
+          {
+            text: fc.oneof(
+              fc.constantFrom("6000", " 6000 ", "1500.50", ".5", "1,500", ""),
+              fc.string({ maxLength: 70 })
+            ),
+            unit: fc.constantFrom("usd", "sol", "eur", "USD"),
+          },
+          { requiredKeys: [] }
+        ),
+        fc.constantFrom("6000", 6000, [], true)
+      );
       await fc.assert(
         fc.asyncProperty(
           bodies(
@@ -1385,18 +1424,58 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
                 fc.string({ minLength: 32, maxLength: 44 })
               ),
               lamports,
+              level,
+              secret,
+              typed,
             },
-            // The member's own deposit or take-back in a sale they may enter.
-            fc.record(
-              {
-                action: fc.constantFrom("deposit", "withdraw"),
+            fc.oneof(
+              // The member's own deposit in a sale they may enter, as their
+              // browser sends one: every field there.
+              fc.record({
+                action: fc.constant("deposit"),
                 mint: fc.constant(mint),
-                lamports: fc.oneof(
-                  fc.bigInt({ min: 1_000_000n, max: 10n ** 15n }).map(String),
-                  lamports
+                lamports: fc
+                  .bigInt({ min: 1_000_000n, max: 10n ** 15n })
+                  .map(String),
+                level: fc.oneof(
+                  fc.constant("none"),
+                  fc.bigInt({ min: 1_000_000n, max: 10n ** 15n }).map(String)
                 ),
-              },
-              { requiredKeys: ["action", "mint"] }
+                secret: hex(64),
+                typed: fc.oneof(
+                  fc.constant(null),
+                  fc.record({
+                    text: fc.constantFrom("6000", "0.25", " 12 "),
+                    unit: fc.constantFrom("usd", "sol"),
+                  })
+                ),
+              }),
+              // The member's own deposit or take-back, any field missing or off.
+              fc.record(
+                {
+                  action: fc.constantFrom("deposit", "withdraw"),
+                  mint: fc.constant(mint),
+                  lamports: fc.oneof(
+                    fc.bigInt({ min: 1_000_000n, max: 10n ** 15n }).map(String),
+                    lamports
+                  ),
+                  level: fc.oneof(
+                    fc.constant("none"),
+                    fc.bigInt({ min: 1_000_000n, max: 10n ** 15n }).map(String),
+                    level
+                  ),
+                  secret: fc.oneof(hex(64), secret),
+                  typed: fc.oneof(
+                    fc.constant(null),
+                    fc.record({
+                      text: fc.constantFrom("6000", "0.25", " 12 "),
+                      unit: fc.constantFrom("usd", "sol"),
+                    }),
+                    typed
+                  ),
+                },
+                { requiredKeys: ["action", "mint"] }
+              )
             )
           ),
           (sent) =>
@@ -1409,11 +1488,22 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
               documented: (body) => {
                 if (!isObject(body) || !isText(body.mint, 32, 44)) return false;
                 if (body.action === "withdraw") return true;
+                const u64 = (value: unknown) =>
+                  typeof value === "string" &&
+                  /^(?:0|[1-9][0-9]{0,19})$/.test(value) &&
+                  BigInt(value) <= 2n ** 64n - 1n;
+                const typed = body.typed;
                 return (
                   body.action === "deposit" &&
-                  typeof body.lamports === "string" &&
-                  /^[1-9][0-9]{0,19}$/.test(body.lamports) &&
-                  BigInt(body.lamports) <= 2n ** 64n - 1n
+                  u64(body.lamports) &&
+                  (body.level === "none" || u64(body.level)) &&
+                  typeof body.secret === "string" &&
+                  /^[0-9a-f]{64}$/.test(body.secret) &&
+                  (typed === undefined ||
+                    typed === null ||
+                    (isObject(typed) &&
+                      isText(typed.text, 0, 64) &&
+                      (typed.unit === "usd" || typed.unit === "sol")))
                 );
               },
               // A deposit's approval, signed once; Bench's payer signs in the relay only.

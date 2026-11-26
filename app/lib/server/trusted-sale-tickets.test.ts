@@ -66,7 +66,7 @@ async function writeTicket(amount: bigint, lastApprovalExpiresAt: bigint) {
         amount,
         lastApprovalExpiresAt,
         bump,
-        reserved: new Uint8Array(32),
+        seal: new Uint8Array(32),
       })
     ),
   });

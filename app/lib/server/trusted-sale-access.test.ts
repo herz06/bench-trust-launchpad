@@ -1,15 +1,25 @@
 import "./test-env";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { getAddressDecoder, type Address } from "@solana/kit";
 import {
+  getAddressDecoder,
+  getAddressEncoder,
+  getProgramDerivedAddress,
+  type Address,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   findTokenStatePda,
   findTokenVaultPda,
+  getTicketEncoder,
   getTokenStateDecoder,
   SalePhase,
+  TICKET_SEED,
 } from "../../generated/bench";
+import { MIN_LEVEL_LAMPORTS, NO_LIMIT } from "../trusted-sale/seal";
 import {
   createFakeChain,
+  rentFor,
   writeToken,
   type FakeChain,
 } from "./test-token-chain";
@@ -18,6 +28,7 @@ import {
   DEPOSIT_REFUSAL_STATUS,
   findBenchToken,
   MIN_DEPOSIT_LAMPORTS,
+  readTicket,
   type DepositAccessDependencies,
   type DepositRequester,
 } from "./trusted-sale-access";
@@ -92,6 +103,35 @@ const request = (
 /** The time the tests' clock shows, and the moment of a close made a minute earlier. */
 const NOW = 1_800_000_000n;
 const CLOSED_AT = NOW - 60n;
+
+/** The buyer's ticket in MINT's sale as the program writes it, holding `amount`. */
+async function writeTicket(
+  amount: bigint,
+  overrides: { depositor?: Address; mint?: Address } = {}
+) {
+  const encoder = getAddressEncoder();
+  const [address, bump] = await getProgramDerivedAddress({
+    programAddress: BENCH_PROGRAM_ADDRESS,
+    seeds: [TICKET_SEED, encoder.encode(MINT), encoder.encode(BUYER_WALLET)],
+  });
+  chain.set({
+    address,
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: rentFor(121),
+    executable: false,
+    data: Uint8Array.from(
+      getTicketEncoder().encode({
+        depositor: overrides.depositor ?? BUYER_WALLET,
+        mint: overrides.mint ?? MINT,
+        amount,
+        lastApprovalExpiresAt: 1_800_000_100n,
+        bump,
+        seal: new Uint8Array(32).fill(5),
+      })
+    ),
+  });
+  return address;
+}
 
 /** Rewrites the token state's phase byte and the time of its close (an i64 at offset 100). */
 async function setPhase(phase: number, closedAt: bigint) {
@@ -401,27 +441,123 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
   });
 
   test("7: at least the technical minimum, 0.001 SOL", async () => {
-    expect(
-      await checkDepositAccess(
-        request({ lamports: MIN_DEPOSIT_LAMPORTS - 1n }),
-        deps()
-      )
-    ).toMatchObject({ ok: false, code: "below_minimum" });
+    const ticket = await writeTicket(5_000_000n);
+    for (const lamports of [1n, MIN_DEPOSIT_LAMPORTS - 1n])
+      expect(
+        await checkDepositAccess(request({ lamports }), deps())
+      ).toMatchObject({ ok: false, code: "below_minimum" });
     expect(
       await checkDepositAccess(
         request({ lamports: MIN_DEPOSIT_LAMPORTS }),
         deps()
       )
     ).toMatchObject({ ok: true });
+    // The member's ticket is read only for a deposit of 0.
+    expect(chain.reads).not.toContain(ticket);
+  });
+
+  test("7: a deposit of 0 seals an order anew, with a new level: only once the member's ticket holds SOL", async () => {
+    const zero = () => checkDepositAccess(request({ lamports: 0n }), deps());
+    // No ticket, an empty one, or one that isn't the program's.
+    expect(await zero()).toEqual({
+      ok: false,
+      code: "no_ticket",
+      message:
+        "You have no deposit in this trusted sale to change the level of",
+    });
+    expect(DEPOSIT_REFUSAL_STATUS.no_ticket).toBe(404);
+    const ticket = await writeTicket(0n);
+    expect(await zero()).toMatchObject({ ok: false, code: "no_ticket" });
+    // Another depositor's or another token's ticket at that address (no
+    // program would write one): not the member's deposit.
+    await writeTicket(5_000_000n, { depositor: addressOf(23) });
+    expect(await zero()).toMatchObject({ ok: false, code: "no_ticket" });
+    await writeTicket(5_000_000n, { mint: addressOf(45) });
+    expect(await zero()).toMatchObject({ ok: false, code: "no_ticket" });
+    // Holding SOL: allowed, with the ticket read once, after every other check.
+    await writeTicket(5_000_000n);
+    calls.length = 0;
+    const before = chain.reads.length;
+    expect(await zero()).toMatchObject({
+      ok: true,
+      wallet: BUYER_WALLET,
+      lamports: 0n,
+    });
+    expect(chain.reads.slice(before).filter((at) => at === ticket)).toEqual([
+      ticket,
+    ]);
+    expect(calls).toEqual([
+      "acceptedTerms",
+      "memberIdForWallet",
+      "areConnected",
+      "memberWallet",
+    ]);
+    // The program's own ticket at another program's address isn't one.
+    const account = chain.accounts.get(ticket)!;
+    chain.set({ ...account, owner: addressOf(3) });
+    expect(await zero()).toMatchObject({ ok: false, code: "no_ticket" });
+    expect(await readTicket(chain.reader, ticket)).toBeNull();
+  });
+
+  test("7: a deposit of 0 is checked after the others: a stranger's is refused as a stranger's, with nothing read of a ticket", async () => {
+    const ticket = await writeTicket(5_000_000n);
+    expect(
+      await checkDepositAccess(
+        request({ lamports: 0n, member: { ...buyer, id: STRANGER_ID } }),
+        deps()
+      )
+    ).toMatchObject({ ok: false, code: "not_connected" });
+    expect(chain.reads).not.toContain(ticket);
+  });
+
+  test("7: the order's trust level, where one is named: No limit, or at least 0.001 SOL", async () => {
+    const at = (level: bigint) =>
+      checkDepositAccess(request({ lamports: 25_000_000n, level }), deps());
+    for (const level of [
+      NO_LIMIT,
+      MIN_LEVEL_LAMPORTS,
+      MIN_LEVEL_LAMPORTS + 1n,
+      40n * 1_000_000_000n,
+      NO_LIMIT - 1n,
+    ])
+      expect(await at(level)).toMatchObject({ ok: true });
+    for (const level of [0n, 1n, MIN_LEVEL_LAMPORTS - 1n])
+      expect(await at(level)).toEqual({
+        ok: false,
+        code: "level_below_minimum",
+        message: "A trust level is at least 0.001 SOL, or No limit",
+      });
+    expect(DEPOSIT_REFUSAL_STATUS.level_below_minimum).toBe(400);
+    expect(MIN_LEVEL_LAMPORTS).toBe(MIN_DEPOSIT_LAMPORTS);
+    // A level change of 0 SOL is held to the same rule.
+    await writeTicket(5_000_000n);
+    expect(
+      await checkDepositAccess(
+        request({ lamports: 0n, level: MIN_LEVEL_LAMPORTS - 1n }),
+        deps()
+      )
+    ).toMatchObject({ ok: false, code: "level_below_minimum" });
+    expect(
+      await checkDepositAccess(
+        request({ lamports: 0n, level: NO_LIMIT }),
+        deps()
+      )
+    ).toMatchObject({ ok: true });
+    // The relay names no level: it checks the approval's seal instead.
+    expect(await checkDepositAccess(request(), deps())).toMatchObject({
+      ok: true,
+    });
   });
 
   test("a request that can't be read is refused before anything else", async () => {
     for (const bad of [
       { mint: "not-an-address" },
-      { lamports: 0n },
       { lamports: -5n },
       { lamports: 2n ** 64n },
       { lamports: 1_000_000 as unknown as bigint },
+      { level: -1n },
+      { level: 2n ** 64n },
+      { level: 1_000_000 as unknown as bigint },
     ]) {
       expect(await checkDepositAccess(request(bad), deps())).toMatchObject({
         ok: false,
@@ -440,6 +576,8 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
       ),
       checkDepositAccess(request({ wallet: addressOf(23) }), deps()),
       checkDepositAccess(request({ lamports: 5n }), deps()),
+      checkDepositAccess(request({ lamports: 0n }), deps()),
+      checkDepositAccess(request({ level: 5n }), deps()),
     ]);
     for (const refusal of refusals) {
       expect(refusal.ok).toBe(false);

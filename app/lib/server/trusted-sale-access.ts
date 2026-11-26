@@ -1,5 +1,10 @@
 import "server-only";
-import { getAddressDecoder, isAddress, type Address } from "@solana/kit";
+import {
+  getAddressDecoder,
+  isAddress,
+  type Address,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
 import {
   getTokenDecoder,
   getTokenSize,
@@ -9,10 +14,16 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findTokenStatePda,
   findTokenVaultPda,
+  getTicketDecoder,
+  getTicketSize,
   getTokenStateSize,
+  TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
   type SalePhase,
+  type Ticket,
 } from "../../generated/bench";
+import { isSealableLevel } from "../trusted-sale/seal";
+import { findTicketAddress } from "../trusted-sale/ticket";
 import { effectivePhase } from "./launch-chain";
 import type { AccountReader } from "./token-chain";
 
@@ -35,7 +46,12 @@ import type { AccountReader } from "./token-chain";
  *   4. The requester is not the owner.
  *   5. A `connections` row exists for the two of them.
  *   6. The buyer wallet is the requester's own wallet, decrypted on the server.
- *   7. The amount is at least the technical minimum deposit (0.001 SOL).
+ *   7. The amount is at least the technical minimum deposit (0.001 SOL), or
+ *      0 to seal anew an order that holds SOL already: a new trust level,
+ *      nothing added (step 15). The member's ticket in this sale must then
+ *      hold SOL, as the program requires. And the order's trust level, where
+ *      a request names one, is No limit or at least 0.001 SOL: Bench seals no
+ *      other (app/lib/trusted-sale/seal.ts, `isSealableLevel`).
  *
  * Approvals are rate-limited per member (`allow`), right after the member is
  * known and before any chain or database work: the terms are asked for
@@ -52,6 +68,9 @@ import type { AccountReader } from "./token-chain";
 /** The technical minimum per deposit: 0.001 SOL, so the presale swap always produces tokens. */
 export const MIN_DEPOSIT_LAMPORTS = 1_000_000n;
 const U64_MAX = 2n ** 64n - 1n;
+
+const isU64 = (value: unknown): value is bigint =>
+  typeof value === "bigint" && value >= 0n && value <= U64_MAX;
 
 /** The signed-in member as the session reads them (a `users` row's fields). */
 export type DepositRequester = {
@@ -95,7 +114,11 @@ export type DepositRefusalCode =
   | "not_connected"
   /** The request named a buyer wallet that isn't the member's own. */
   | "not_own_wallet"
-  | "below_minimum";
+  | "below_minimum"
+  /** A deposit of 0 changes an order's level: the member has none in this sale. */
+  | "no_ticket"
+  /** The order's trust level is under 0.001 SOL, and isn't No limit. */
+  | "level_below_minimum";
 
 /** HTTP statuses for the routes. */
 export const DEPOSIT_REFUSAL_STATUS: Record<DepositRefusalCode, number> = {
@@ -112,6 +135,8 @@ export const DEPOSIT_REFUSAL_STATUS: Record<DepositRefusalCode, number> = {
   not_connected: 403,
   not_own_wallet: 403,
   below_minimum: 400,
+  no_ticket: 404,
+  level_below_minimum: 400,
 };
 
 export type DepositRefusal = {
@@ -163,6 +188,26 @@ const refuse = (code: DepositRefusalCode, message: string): DepositRefusal => ({
   code,
   message,
 });
+
+const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
+  data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
+
+/** The ticket at `address`, if it is our program's ticket account; else null. */
+export async function readTicket(
+  accounts: AccountReader,
+  address: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Ticket | null> {
+  const account = await accounts.getAccount(address);
+  if (
+    !account ||
+    account.owner !== programAddress ||
+    account.data.length !== getTicketSize() ||
+    !startsWith(account.data, TICKET_DISCRIMINATOR)
+  )
+    return null;
+  return getTicketDecoder().decode(account.data);
+}
 
 /**
  * The token state of a Bench token, found from its mint without scanning:
@@ -225,22 +270,28 @@ export async function findBenchToken(
 
 /**
  * Runs the approval checks (see above) for `member` depositing `lamports`
- * into `mint`'s trusted sale. `wallet`, when a request names one, must be the
- * member's own. Database and RPC errors throw: they aren't a refusal.
+ * into `mint`'s trusted sale, with the order's trust level `level` (in
+ * lamports, `NO_LIMIT` for none) where the request names one: prepare does,
+ * the relay checks the approval's seal against what Bench stored instead.
+ * `wallet`, when a request names one, must be the member's own. Database and
+ * RPC errors throw: they aren't a refusal.
  */
 export async function checkDepositAccess(
   request: {
     member: DepositRequester | null;
     mint: string;
     lamports: bigint;
+    level?: bigint;
     wallet?: string;
   },
   deps: DepositAccessDependencies
 ): Promise<DepositAccess | DepositRefusal> {
-  const { member, mint, lamports } = request;
+  const { member, mint, lamports, level } = request;
   if (!isAddress(mint)) return refuse("bad_request", "Not a token address");
-  if (typeof lamports !== "bigint" || lamports <= 0n || lamports > U64_MAX)
+  if (!isU64(lamports))
     return refuse("bad_request", "Not an amount of lamports");
+  if (level !== undefined && !isU64(level))
+    return refuse("bad_request", "Not a trust level in lamports");
 
   // 1. Signed in, onboarded, with a wallet, and the terms accepted.
   if (!member) return refuse("signed_out", "Sign in first");
@@ -289,9 +340,31 @@ export async function checkDepositAccess(
   if (request.wallet !== undefined && request.wallet !== wallet)
     return refuse("not_own_wallet", "Deposits come only from your own wallet");
 
-  // 7. The technical minimum.
-  if (lamports < MIN_DEPOSIT_LAMPORTS)
+  // 7. The technical minimum, or 0 for a new level of an order that holds
+  // SOL; and a level Bench seals.
+  if (lamports === 0n) {
+    const ticket = await readTicket(
+      deps.accounts,
+      await findTicketAddress(token.mint, wallet, deps.programAddress),
+      deps.programAddress
+    );
+    if (
+      !ticket ||
+      ticket.amount === 0n ||
+      ticket.depositor !== wallet ||
+      ticket.mint !== token.mint
+    )
+      return refuse(
+        "no_ticket",
+        "You have no deposit in this trusted sale to change the level of"
+      );
+  } else if (lamports < MIN_DEPOSIT_LAMPORTS)
     return refuse("below_minimum", "The minimum deposit is 0.001 SOL");
+  if (level !== undefined && !isSealableLevel(level))
+    return refuse(
+      "level_below_minimum",
+      "A trust level is at least 0.001 SOL, or No limit"
+    );
 
   return {
     ok: true,
