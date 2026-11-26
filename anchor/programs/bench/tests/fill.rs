@@ -11,6 +11,7 @@
 mod common;
 
 use anchor_lang::error::ErrorCode;
+use anchor_lang::InstructionData;
 use bench::{BenchError, FillPhase, OrderRevealed, RefundPaid, RefundWaiting, SaleFilled};
 use common::dlmm::*;
 use common::fill::*;
@@ -214,6 +215,34 @@ fn a_reveal_takes_only_this_sale_s_tickets_and_only_before_the_fill() {
     assert_eq!(pad.fill_book().unwrap().phase, FillPhase::Filling);
     let ix = pad.reveal_ix(&[wallets[0].pubkey()]);
     fails_bench(send_v1(&mut pad, &payer, &[ix]), 0, BenchError::RevealClosed);
+    // Nor is the book opened again, before the size it has is even looked at.
+    fails_bench(
+        { let ix = pad.open_fill_book_ix(&payer.pubkey()); send_v1(&mut pad, &payer, &[ix]) },
+        0,
+        BenchError::RevealClosed,
+    );
+}
+
+#[test]
+fn a_reveal_names_one_level_and_one_secret_for_each_ticket() {
+    let mut pad = Launchpad::new();
+    let wallets: Vec<Keypair> = [(2 * SOL, SOL), (SOL, NO_LIMIT)].iter().map(|(a, l)| pad.deposit_at(*a, *l)).collect();
+    pad.close();
+    pad.open_fill_book();
+    let payer = pad.env.payer.insecure_clone();
+    let keys: Vec<Pubkey> = wallets.iter().map(|wallet| wallet.pubkey()).collect();
+    let both = pad.reveal_ix(&keys);
+    let levels: Vec<u64> = keys.iter().map(|key| pad.level_of(key)).collect();
+    let secrets: Vec<[u8; 32]> = keys.iter().map(secret_of).collect();
+    // A level or a secret short for the tickets named: refused whole.
+    for (levels, secrets) in [(levels[..1].to_vec(), secrets.clone()), (levels.clone(), secrets[..1].to_vec())] {
+        let mut ix = both.clone();
+        ix.data = bench::instruction::RevealOrders { levels, secrets }.data();
+        fails_bench(send_v1(&mut pad, &payer, &[ix]), 0, BenchError::BadRevealData);
+    }
+    assert_eq!(pad.fill_book().unwrap().count, 0);
+    ok(send_v1(&mut pad, &payer, &[both]));
+    assert_eq!(pad.fill_book().unwrap().count, 2);
 }
 
 #[test]
@@ -346,6 +375,45 @@ fn the_fill_needs_the_pool_s_record_and_resumes_where_it_stopped() {
 // ------------------------------------------------------------------ refunds
 
 #[test]
+fn a_fill_that_took_nothing_launches_nothing() {
+    // Two orders whose levels are 1 lamport (Bench's server takes none under
+    // 0.001 SOL, the program can't tell): they share the sale's first
+    // lamport, half a lamport each, which rounds to nothing.
+    let (mut pad, _) = revealed(&[(SOL, 1), (SOL, 1)]);
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.fill_all();
+    assert_eq!(pad.fill_book().unwrap().total, 0);
+    fails_bench(
+        { let ix = pad.dlmm_launch_ix(&payer.pubkey()); send_v1(&mut pad, &payer, &[ix]) },
+        0,
+        BenchError::EmptySale,
+    );
+}
+
+#[test]
+fn a_refund_goes_only_to_its_ticket_s_own_depositor() {
+    // The second order's level stops it at 1 SOL of its 2: 1 SOL comes back.
+    let (mut pad, wallets) = launched(&[(2 * SOL, NO_LIMIT), (2 * SOL, 2 * SOL)]);
+    let owed = pad.expected_payouts();
+    assert_eq!(owed[&wallets[1].pubkey()].1, SOL);
+    let (accounts, mut threes) = pairs_for(&mut pad, &wallets);
+    // Anyone may send a payout, but naming their own wallet for someone
+    // else's refund is refused, the whole batch with it.
+    let thief = stranger(&mut pad);
+    threes[1].1 = thief.pubkey();
+    fails_bench(payout(&mut pad, &thief, &threes), 0, BenchError::WrongPayoutWallet);
+    assert_eq!(pad.ticket(&wallets[1].pubkey()).unwrap().amount, 2 * SOL);
+    assert_eq!(pad.token_amount(&accounts[0]), 0);
+    // Named right, the refund lands in the depositor's own wallet.
+    threes[1].1 = wallets[1].pubkey();
+    let before = pad.env.balance(&wallets[1].pubkey());
+    ok(payout(&mut pad, &thief, &threes));
+    assert_eq!(pad.env.balance(&wallets[1].pubkey()), before + SOL);
+    assert_eq!(pad.token_amount(&accounts[1]), owed[&wallets[1].pubkey()].0);
+}
+
+#[test]
 fn a_refund_an_emptied_wallet_can_t_take_waits_in_the_ticket() {
     // Two orders of 1 SOL share from 0; the first one's level, 2 SOL less
     // 1,000 lamports, stops it 500 lamports short: a refund below a wallet's
@@ -442,6 +510,38 @@ fn a_close_that_lapses_after_its_fill_reopens_the_sale_whole() {
     ok(send_v1(&mut pad, &sender, &[ix]));
     assert_eq!(pad.env.balance(&bench_payer), payer_before + rent);
     assert!(!pad.exists(&book) && !pad.exists(&orders));
+}
+
+#[test]
+fn a_close_that_lapsed_takes_no_reveal_and_no_fill() {
+    let mut pad = Launchpad::new();
+    let wallets: Vec<Keypair> =
+        [(2 * SOL, NO_LIMIT), (SOL, SOL / 2)].iter().map(|(a, l)| pad.deposit_at(*a, *l)).collect();
+    pad.close();
+    pad.open_fill_book();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    let ix = pad.reveal_ix(&[wallets[0].pubkey()]);
+    ok(send_v1(&mut pad, &payer, &[ix]));
+
+    // Seven days after the close it has lapsed: the sale is open again, so
+    // its book takes nothing more and its fill doesn't run.
+    let closed_at = pad.closed_at();
+    pad.env.set_time(closed_at + 7 * 86_400);
+    fails_bench(
+        { let ix = pad.open_fill_book_ix(&payer.pubkey()); send_v1(&mut pad, &payer, &[ix]) },
+        0,
+        BenchError::CloseLapsed,
+    );
+    fails_bench({ let ix = pad.reveal_ix(&[wallets[1].pubkey()]); send_v1(&mut pad, &payer, &[ix]) }, 0, BenchError::CloseLapsed);
+    fails_bench({ let ix = pad.fill_orders_ix(u32::MAX); send_v1(&mut pad, &payer, &[ix]) }, 0, BenchError::CloseLapsed);
+
+    // Up to the last second before, both still run.
+    pad.env.set_time(closed_at + 7 * 86_400 - 1);
+    let ix = pad.reveal_ix(&[wallets[1].pubkey()]);
+    ok(send_v1(&mut pad, &payer, &[ix]));
+    ok({ let ix = pad.fill_orders_ix(u32::MAX); send_v1(&mut pad, &payer, &[ix]) });
+    assert_matches_model(&pad);
 }
 
 #[test]
