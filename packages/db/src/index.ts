@@ -1,5 +1,6 @@
 export {
   accessRequests,
+  closingSoon,
   connectionRequestStatus,
   connectionRequests,
   connections,

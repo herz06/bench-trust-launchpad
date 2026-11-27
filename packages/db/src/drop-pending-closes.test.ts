@@ -90,6 +90,7 @@ run("after migration 0013", () => {
       group by table_name order by table_name`;
     expect(grants.map((grant) => [grant.table_name, grant.privileges])).toEqual([
       ["access_requests", "INSERT,SELECT,UPDATE"],
+      ["closing_soon", "INSERT,SELECT,UPDATE"],
       ["connection_requests", "INSERT,SELECT,UPDATE"],
       ["connections", "INSERT,SELECT"],
       ["passkeys", "INSERT,SELECT,UPDATE"],

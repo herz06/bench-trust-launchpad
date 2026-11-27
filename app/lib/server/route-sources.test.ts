@@ -3,6 +3,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { handleMe } from "./auth-handlers";
+import {
+  handleAnnounceClosingSoon,
+  handleClosingSoon,
+  type ClosingSoonHandlerDependencies,
+} from "./closing-soon-handlers";
 import { handleMyTokenHolders } from "./my-token-handlers";
 import { handleMyPeople } from "./people-handlers";
 import { handlePublishProfile } from "./profile-handlers";
@@ -311,11 +316,47 @@ describe("the routes under /api/me/", () => {
 });
 
 describe("the routes under /api/profile/ and /api/my-token/", () => {
+  /** The "closing soon" routes' dependencies with nobody signed in: nothing past the session may be asked. */
+  const closingSoonSignedOut = (): ClosingSoonHandlerDependencies => {
+    const never = () => {
+      throw new Error("asked past the session");
+    };
+    return {
+      sameOrigin: () => true,
+      member: async () => null,
+      isNetworkMember: async () => never(),
+      allow: never,
+      memberWallet: async () => never(),
+      saleOf: async () => never(),
+      press: async () => never(),
+      until: async () => never(),
+      recipients: async () => never(),
+      mail: never,
+      now: () => 0,
+    };
+  };
+
   /** Each route's handler, and that handler asked by nobody signed in. */
   const ROUTES: Record<
     string,
     { handler: string; signedOut(): Promise<Response> }
   > = {
+    "app/api/my-token/closing-soon/announce/route.ts": {
+      handler: "handleAnnounceClosingSoon",
+      signedOut: () =>
+        handleAnnounceClosingSoon(
+          new Request(`${TEST_APP_ORIGIN}/api/my-token/closing-soon/announce`, {
+            method: "POST",
+            headers: { origin: TEST_APP_ORIGIN },
+            body: "{}",
+          }),
+          closingSoonSignedOut()
+        ),
+    },
+    "app/api/my-token/closing-soon/route.ts": {
+      handler: "handleClosingSoon",
+      signedOut: () => handleClosingSoon(closingSoonSignedOut()),
+    },
     "app/api/my-token/holders/route.ts": {
       handler: "handleMyTokenHolders",
       signedOut: () =>

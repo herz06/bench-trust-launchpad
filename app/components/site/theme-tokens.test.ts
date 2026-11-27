@@ -47,7 +47,7 @@ const DARK_PAIRS = `
   the toast            | 7        | --bg                                      | --fg
   over a picture       | 4.5      | --over-pic-fg                             | --over-pic over --raised
   rings and focus      | 3        | --brand, --teal, --teal-text              | --bg
-  rings and focus      | 3        | --pulled, --pulled-more                   | --bg
+  rings and focus      | 3        | --pulled, --pulled-more, --closing        | --bg
   the two pulled rings | 1.4      | --pulled                                  | --pulled-more
   lines                | 1.25     | --ink10, --line                           | --bg
   lines                | 1.2      | --ink10, --line                           | --raised

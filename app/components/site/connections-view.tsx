@@ -41,6 +41,7 @@ import { useConnections } from "@/app/lib/hooks/use-connections";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import type { MarketToken } from "@/app/lib/market/types";
 import { theyHoldByNumber, youHoldByNumber } from "@/app/lib/connections/holds";
+import { closingSoonShown } from "@/app/lib/closing-soon/screen";
 import { useMyHolders } from "@/app/lib/hooks/use-my-token";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { fetchSaleParticipants } from "@/app/lib/market/client";
@@ -196,10 +197,11 @@ function HoldFigure({
 
 /**
  * A connection, as the user's design has it (2026-11-14): the picture
- * (the token's, with its red circle once pulled), the Bench handle with
- * where the token stands (Live or Trusted Sale) and its number, the X
- * handle under it; when they connected; what the viewer holds of their
- * token and what they hold of the viewer's; and the way to their token.
+ * (the token's, with its red circle once pulled, or its green one while
+ * they are closing their trusted sale soon), the Bench handle with where
+ * the token stands (Live or Trusted Sale) and its number, the X handle
+ * under it; when they connected; what the viewer holds of their token and
+ * what they hold of the viewer's; and the way to their token.
  */
 function ConnectedRow({
   connection,
@@ -214,6 +216,7 @@ function ConnectedRow({
   stage: TokenStage;
   /** How often their token's owner has pulled; 0 for a token that isn't live. */
   pulls: number;
+  /** Unix seconds, by the server's clock. */
   now: number;
   /** In lamports; null while not read, undefined where nothing is held. */
   youHold: bigint | null | undefined;
@@ -228,6 +231,7 @@ function ConnectedRow({
         owner={{ ...person, relation: "connection" }}
         pulls={pulls}
         size="cl"
+        closingSoon={closingSoonShown(connection.closingSoonUntil, stage, now)}
       />
       <div className="cl-id">
         <div className="cl-top">

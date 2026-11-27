@@ -2,14 +2,18 @@ import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { RECOVERY_DELAY } from "../pull-keys/encoding";
 import {
+  closingSoonMail,
   confirmationCodeMail,
   createMailer,
   emailChangedMail,
   invitationMail,
+  MAIL_BATCH_SIZE,
+  MAIL_BATCH_TIMEOUT_MS,
   MAIL_RETRY_MAX_WAIT_MS,
   MAIL_RETRY_WAIT_MS,
   MAIL_TIMEOUT_MS,
   passkeyReplacementMail,
+  RESEND_BATCH_URL,
   RESEND_EMAILS_URL,
   type Mail,
 } from "./mailer";
@@ -110,11 +114,12 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const spy of spies) spy.mockRestore();
-  // Whatever a test did: every line is fixed words and a status, and none
-  // carries the key, the address, the code or anything Resend said.
+  // Whatever a test did: every line is fixed words and a status (and a
+  // batch's size), and none carries the key, the address, the code or
+  // anything Resend said.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[mail\] not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
+      /^\[mail\] (batch of [0-9]{1,3} )?not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
     );
     for (const secret of [KEY, TO, CODE, "resend-says", "Bench"])
       expect(line).not.toContain(secret);
@@ -1101,5 +1106,383 @@ describe("the two notices, sent", () => {
     ]);
     for (const line of errors)
       for (const notice of notices) expect(line).not.toContain(notice.subject);
+  });
+});
+
+// ---------------------------------------------------------------- many mails at once
+
+describe("sending many at once, through Resend's batch endpoint", () => {
+  /** `count` mails to addresses of their own: `m0@member.example`, … */
+  const many = (count: number): Mail[] =>
+    Array.from({ length: count }, (_, n) =>
+      closingSoonMail({
+        to: `m${n}@member.example`,
+        appUrl: "https://bench.example",
+      })
+    );
+  const bodyOf = (call: Call) =>
+    JSON.parse(call.init.body as string) as Array<Record<string, unknown>>;
+  /** A wait that takes no time. */
+  const noWait = async () => {};
+
+  test("one POST to the batch endpoint, each mail its own entry to its own address, the key in its header, ten seconds to answer", async () => {
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      const r = resend(() =>
+        json({ data: [{ id: "a" }, { id: "b" }, { id: "c" }] })
+      );
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      const mails = many(3);
+      expect(await mailer.sendEach(mails)).toBe(3);
+      expect(r.calls).toHaveLength(1);
+      const [{ url, init }] = r.calls;
+      expect(url).toBe("https://api.resend.com/emails/batch");
+      expect(url).toBe(RESEND_BATCH_URL);
+      expect(init.method).toBe("POST");
+      expect(init.headers).toEqual({
+        Authorization: `Bearer ${KEY}`,
+        "Content-Type": "application/json",
+      });
+      expect(init.body).toBe(
+        JSON.stringify(
+          mails.map((sent) => ({
+            from: FROM,
+            to: [sent.to],
+            subject: sent.subject,
+            text: sent.text,
+            html: sent.html,
+          }))
+        )
+      );
+      // One address to each entry: nobody sees who else got it.
+      for (const entry of bodyOf(r.calls[0])) expect(entry.to).toHaveLength(1);
+      expect(init.redirect).toBe("error");
+      expect(MAIL_BATCH_TIMEOUT_MS).toBe(10_000);
+      expect(timeout.mock.calls).toEqual([[10_000]]);
+      expect(Object.keys(init).sort()).toEqual([
+        "body",
+        "headers",
+        "method",
+        "redirect",
+        "signal",
+      ]);
+      expect(url).not.toContain(KEY);
+      expect(init.body).not.toContain(KEY);
+      expect(errors).toEqual([]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  test("100 to a request at the most, one request after the other, in order", async () => {
+    expect(MAIL_BATCH_SIZE).toBe(100);
+    let inFlight = 0;
+    let most = 0;
+    const r = resend(async () => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return taken();
+    });
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    const mails = many(250);
+    expect(await mailer.sendEach(mails)).toBe(250);
+    expect(r.calls.map((call) => bodyOf(call).length)).toEqual([100, 100, 50]);
+    expect(most).toBe(1);
+    const sentTo = r.calls.flatMap((call) =>
+      bodyOf(call).map((entry) => (entry.to as string[])[0])
+    );
+    expect(sentTo).toEqual(mails.map((sent) => sent.to));
+    expect(errors).toEqual([]);
+  });
+
+  test("only a mail's four fields go into its entry, whatever else the object holds", async () => {
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    const more = { ...many(1)[0], memberId: "a-member", wallet: "a-wallet" };
+    expect(await mailer.sendEach([more])).toBe(1);
+    expect(Object.keys(bodyOf(r.calls[0])[0]).sort()).toEqual([
+      "from",
+      "html",
+      "subject",
+      "text",
+      "to",
+    ]);
+  });
+
+  test("a batch Resend refuses counts none of its mails, and the others still go: one fixed line with its size", async () => {
+    let call = 0;
+    const r = resend(() =>
+      ++call === 2 ? json({ message: RESEND_SAYS }, 500) : taken()
+    );
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    expect(await mailer.sendEach(many(250))).toBe(150);
+    expect(r.calls).toHaveLength(3);
+    expect(errors).toEqual(["[mail] batch of 100 not sent: rejected 500"]);
+  });
+
+  test("a batch refused as invalid goes one mail at a time: an address Resend won't take costs only its own mail", async () => {
+    for (const status of [400, 422]) {
+      errors = [];
+      const r = resend((call) => {
+        if (call.url === RESEND_BATCH_URL)
+          return json({ message: RESEND_SAYS }, status);
+        // One by one: the second address is the one Resend won't take.
+        const to = (JSON.parse(call.init.body as string) as { to: string[] })
+          .to[0];
+        return to === "m1@member.example"
+          ? json({ message: RESEND_SAYS }, 422)
+          : taken();
+      });
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.sendEach(many(3))).toBe(2);
+      expect(r.calls.map((call) => call.url)).toEqual([
+        RESEND_BATCH_URL,
+        RESEND_EMAILS_URL,
+        RESEND_EMAILS_URL,
+        RESEND_EMAILS_URL,
+      ]);
+      // Each its own mail, in order, as the batch had them.
+      expect(
+        r.calls
+          .slice(1)
+          .map(
+            (call) =>
+              (JSON.parse(call.init.body as string) as { to: string[] }).to
+          )
+      ).toEqual([
+        ["m0@member.example"],
+        ["m1@member.example"],
+        ["m2@member.example"],
+      ]);
+      expect(errors).toEqual([
+        `[mail] batch of 3 not sent: rejected ${status}`,
+        "[mail] not sent: rejected 422",
+      ]);
+    }
+  });
+
+  test("a batch refused for any other reason isn't sent one at a time: the key, the sender or Resend itself would refuse those too", async () => {
+    for (const status of [401, 403, 500, 503]) {
+      errors = [];
+      const r = resend(() => json({ message: RESEND_SAYS }, status));
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.sendEach(many(3))).toBe(0);
+      expect(r.calls).toHaveLength(1);
+      expect(errors).toEqual([
+        `[mail] batch of 3 not sent: rejected ${status}`,
+      ]);
+    }
+  });
+
+  test("after a 429 a batch is sent once more, after the wait; a second 429 is a batch not sent", async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    const tooMany = () =>
+      new Response("{}", { status: 429, headers: { "retry-after": "1" } });
+    let answers = [tooMany, taken];
+    let r = resend(() => answers.shift()!());
+    let mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      sleep,
+    });
+    expect(await mailer.sendEach(many(2))).toBe(2);
+    expect(r.calls).toHaveLength(2);
+    expect(r.calls[1].init.body).toBe(r.calls[0].init.body);
+    expect(waits).toEqual([1_000]);
+    expect(errors).toEqual([]);
+
+    answers = [tooMany, tooMany];
+    r = resend(() => answers.shift()!());
+    mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      sleep,
+    });
+    expect(await mailer.sendEach(many(2))).toBe(0);
+    expect(r.calls).toHaveLength(2);
+    expect(errors).toEqual(["[mail] batch of 2 not sent: rejected 429"]);
+  });
+
+  test("no answer in time, or none at all: the batch isn't sent, the rest go on, and nothing throws", async () => {
+    let call = 0;
+    const impl = ((url: string | URL | Request, init?: RequestInit) => {
+      call += 1;
+      if (call === 1) return silent(url, init);
+      if (call === 2)
+        return Promise.reject(new TypeError(`fetch failed for ${TO}`));
+      return Promise.resolve(taken());
+    }) as typeof fetch;
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: impl,
+      batchTimeoutMs: 20,
+      sleep: noWait,
+    });
+    expect(await mailer.sendEach(many(201))).toBe(1);
+    expect(errors).toEqual([
+      "[mail] batch of 100 not sent: timeout",
+      "[mail] batch of 100 not sent: unreachable",
+    ]);
+  });
+
+  test("nothing to send: nobody is asked", async () => {
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    expect(await mailer.sendEach([])).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("without a key every mail goes into the outbox, as it is, and nowhere else", async () => {
+    const r = resend();
+    const kept = outbox();
+    const mailer = createMailer({
+      apiKey: "",
+      from: FROM,
+      outbox: kept,
+      fetch: r.impl,
+    });
+    const mails = many(3);
+    expect(await mailer.sendEach(mails)).toBe(3);
+    expect(kept.mails).toEqual(mails);
+    expect(r.calls).toEqual([]);
+  });
+
+  test("no key and no outbox, or a key without a sender: none sent, one line, nobody asked", async () => {
+    for (const settings of [
+      { apiKey: "", from: FROM },
+      { apiKey: KEY, from: "" },
+    ]) {
+      errors = [];
+      const r = resend();
+      const mailer = createMailer({ ...settings, outbox: null, fetch: r.impl });
+      expect(await mailer.sendEach(many(2))).toBe(0);
+      expect(r.calls).toEqual([]);
+      expect(errors).toEqual(["[mail] not sent: not_configured"]);
+    }
+  });
+
+  test("an outbox that fails: what it kept counts, one line, and nothing throws", async () => {
+    const mails: Mail[] = [];
+    const failing = {
+      add(added: Mail) {
+        if (mails.length === 2) throw new Error(`outbox full of ${TO}`);
+        mails.push(added);
+      },
+    };
+    const mailer = createMailer({ apiKey: "", from: FROM, outbox: failing });
+    expect(await mailer.sendEach(many(5))).toBe(2);
+    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+  });
+
+  test("the key and the addresses never appear in a log line", async () => {
+    const r = resend(() =>
+      json({ message: `${RESEND_SAYS} m0@member.example` }, 500)
+    );
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    expect(await mailer.sendEach(many(2))).toBe(0);
+    for (const line of errors) expect(line).not.toContain("member.example");
+  });
+});
+
+// ---------------------------------------------------------------- the mail of "closing soon"
+
+describe("the mail that a connection is closing their trusted sale soon", () => {
+  const appUrl = "https://bench.example";
+
+  test("says that a connection is closing soon, how to see who, links to Bench, and names nobody", () => {
+    const sent = closingSoonMail({ to: TO, appUrl });
+    expect(sent.to).toBe(TO);
+    expect(sent.subject).toBe(
+      "A connection is closing their trusted sale soon"
+    );
+    expect(sent.text).toBe(
+      [
+        "A connection of yours on Bench is closing their trusted sale soon.",
+        "",
+        "Sign in to see who: for the next 3 days, their picture has a green circle in your Connections.",
+        "",
+        "Open Connections: https://bench.example",
+        "",
+        "You get this email because you are connected with them on Bench.",
+      ].join("\n")
+    );
+    expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
+    expect(sent.html).toEndWith("</html>");
+    expect(sent.html).toContain("Sign in to Bench to see who.");
+    expect(sent.html).toContain("A trusted sale is closing soon");
+    expect(sent.html).toContain('<a href="https://bench.example" ');
+    // One link, and no other address of any kind.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.html.split("://")).toHaveLength(2);
+    // Nobody is named: no handle, no token, and not the address itself.
+    for (const part of [sent.subject, sent.text, sent.html]) {
+      expect(part).not.toContain("@");
+      expect(part).not.toMatch(/\bTT\b/);
+    }
+    // There is nothing to name anyone with: the same mail for everyone.
+    const other = closingSoonMail({ to: "peter@member.example", appUrl });
+    expect({ ...other, to: TO }).toEqual(sent);
+  });
+
+  test("links to whatever address it is given, and its HTML escapes it", () => {
+    const local = closingSoonMail({ to: TO, appUrl: "http://localhost:3002" });
+    expect(local.text).toContain("Open Connections: http://localhost:3002\n");
+    expect(local.html).toContain('<a href="http://localhost:3002" ');
+    expect(local.html).not.toContain("bench.example");
+
+    const hostile = closingSoonMail({ to: TO, appUrl: HOSTILE_URL });
+    expect(hostile.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}" `);
+    expect(hostile.html).not.toContain("<script>");
+    expect(hostile.html.split("href=")).toHaveLength(2);
   });
 });

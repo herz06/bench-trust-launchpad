@@ -1,6 +1,6 @@
 import "server-only";
 import { serverEnv, type ServerEnv } from "./env";
-import { createMailer, type Mailer } from "./mailer";
+import { createMailer, type BulkMailer } from "./mailer";
 import { createXDirectory, type XDirectory } from "./x-directory";
 
 /**
@@ -24,7 +24,7 @@ import { createXDirectory, type XDirectory } from "./x-directory";
 /** A mailer for `settings`: the server's own, or a test's. */
 export async function createServerMailer(
   settings: Pick<ServerEnv, "RESEND_API_KEY" | "MAIL_FROM" | "DEV_MOCKS">
-): Promise<Mailer> {
+): Promise<BulkMailer> {
   const resend = {
     apiKey: settings.RESEND_API_KEY,
     from: settings.MAIL_FROM,
@@ -53,11 +53,11 @@ export async function createServerXDirectory(
   return createXDirectory({ apiKey: settings.TWITTERAPI_IO_KEY });
 }
 
-let mailer: Promise<Mailer> | undefined;
+let mailer: Promise<BulkMailer> | undefined;
 let xDirectory: Promise<XDirectory> | undefined;
 
 /** This server's mailer: Resend with the settings' key and sender; in a dev build without a key, the dev outbox. Made once. */
-export function serverMailer(): Promise<Mailer> {
+export function serverMailer(): Promise<BulkMailer> {
   mailer ??= createServerMailer(serverEnv);
   return mailer;
 }
