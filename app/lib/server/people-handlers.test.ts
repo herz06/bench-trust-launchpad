@@ -144,7 +144,8 @@ describe("the profiles everyone may see", () => {
       publicPeople: async () => [
         person("lena", 7, "pulled"),
         person("mira", 12, "connection"),
-        person("otto", 31, "invited_you"),
+        // A relation from before 2026-11-27, when an invite showed its sender's token.
+        person("otto", 31, "invited_you" as Relation),
         person("nora", 44, "self"),
         person("kai", 45, "friend" as Relation),
       ],
@@ -264,7 +265,7 @@ describe("GET /api/market/people", () => {
 });
 
 describe("GET /api/me/people", () => {
-  /** vera, TT 20: connected to anton (TT 21) and berta (TT 22); otto (TT 31) invited her. */
+  /** vera, TT 20: connected to anton (TT 21) and berta (TT 22); otto (TT 31) invited her, which shows her nothing of his token (decided 2026-11-27). */
   const VERA = {
     id: id("vera"),
     xUserId: "x-account-of-vera",
@@ -318,7 +319,6 @@ describe("GET /api/me/people", () => {
       person("vera", 20, "self"),
       person("berta", 22, "connection"),
       person("anton", 21, "connection"),
-      person("otto", 31, "invited_you"),
     ];
     shared = new Map([
       // lena's TT 7: anton and berta know her.
@@ -330,7 +330,7 @@ describe("GET /api/me/people", () => {
     asked = { knownPeople: [], sharedConnections: [], allow: [], owners: 0 };
   });
 
-  test("the member, their connections and who invited them; and which connections know each token's owner", async () => {
+  test("the member and their connections; and which connections know each token's owner", async () => {
     const response = await handleMyPeople(deps());
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
@@ -340,7 +340,6 @@ describe("GET /api/me/people", () => {
         person("vera", 20, "self"),
         person("anton", 21, "connection"),
         person("berta", 22, "connection"),
-        person("otto", 31, "invited_you"),
       ],
       // By token number, the connections' numbers lowest first. TT 31 has
       // none and is left out.
@@ -462,10 +461,7 @@ describe("GET /api/me/people", () => {
     const body = (await (
       await handleMyPeople(deps())
     ).json()) as MyPeoplePayload;
-    expect(body.people).toEqual([
-      person("berta", 22, "connection"),
-      person("otto", 31, "invited_you"),
-    ]);
+    expect(body.people).toEqual([person("berta", 22, "connection")]);
     // And anton isn't named among a token's connections either.
     expect(body.mutual).toEqual({ "7": [22] });
     // The answer is still for vera.
@@ -482,7 +478,17 @@ describe("GET /api/me/people", () => {
     const body = (await (
       await handleMyPeople(deps())
     ).json()) as MyPeoplePayload;
-    expect(body.people.map((one) => one.tokenNumber)).toEqual([20, 21, 22, 31]);
+    expect(body.people.map((one) => one.tokenNumber)).toEqual([20, 21, 22]);
+  });
+
+  test("an invite's sender is none of the member's people, even where a dependency hands them over as one", async () => {
+    // The relation an invite gave until 2026-11-27: it named the sender's token.
+    known = [...known, person("otto", 31, "invited_you" as Relation)];
+    const body = (await (
+      await handleMyPeople(deps())
+    ).json()) as MyPeoplePayload;
+    expect(body.people.map((one) => one.xHandle)).not.toContain("otto");
+    expect(body.people.map((one) => one.tokenNumber)).toEqual([20, 21, 22]);
   });
 
   test("a token's connections are only named if the same answer holds them as the member's connections", async () => {
@@ -529,7 +535,7 @@ describe("GET /api/me/people", () => {
     known = [
       wholeRow("vera", 20, "self"),
       wholeRow("anton", 21, "connection"),
-      wholeRow("otto", 31, "invited_you"),
+      wholeRow("berta", 22, "connection"),
     ];
     const response = await handleMyPeople(deps());
     const text = await response.text();

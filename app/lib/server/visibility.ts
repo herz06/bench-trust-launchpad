@@ -1,5 +1,5 @@
 import "server-only";
-import { connectionRequests, connections, users } from "@bench-network/db";
+import { connections, users } from "@bench-network/db";
 import { sql } from "drizzle-orm";
 import type { KnownPerson, Relation } from "../identity/types";
 import { db, type Database } from "./db";
@@ -17,19 +17,21 @@ import { idList, MEMBER_ID, memberIds, readMembers } from "./member-sql";
  *
  * 1. `self`: the member is the viewer.
  * 2. `connection`: a `connections` row exists for the two.
- * 3. `invited_you`: the member sent the viewer an invite, a
- *    `connection_requests` row from the member to the viewer's X account id,
- *    in any state but `withdrawn`. The direction matters: being invited by
- *    someone shows their token; inviting someone shows nothing of theirs.
- *    The X account id counts, never the handle, which can change owners.
- * 4. `published`: the member has published their profile
+ * 3. `published`: the member has published their profile
  *    (`users.profile_published_at`), which is permanent.
- * 5. `pulled`: the member has pulled their token's liquidity at least once,
+ * 4. `pulled`: the member has pulled their token's liquidity at least once,
  *    which makes their profile public for good (decided 2026-11-11). That is
  *    on the chain, not in the database: the caller reads it there and passes
  *    the members it holds for (`Pulled`). It is never stored.
  *
- * A signed-out visitor gets only 4 and 5. Everyone else is invisible:
+ * An invite counts for nothing here, in either direction (decided
+ * 2026-11-27, the user: "the only way to get data on the token that
+ * represents that person should be through connections"). Until then,
+ * being invited by someone showed whose their token was; now an invite
+ * shows who sent it on the Connections page (invites.ts), and nothing of
+ * their token anywhere.
+ *
+ * A signed-out visitor gets only 3 and 4. Everyone else is invisible:
  * nothing that says who they are is read, and an answer never says whether
  * they exist. A member who can't be seen, an id that names nobody and an id
  * that is no id at all come out the same: absent.
@@ -59,17 +61,9 @@ export type Pulled = ReadonlySet<string>;
  */
 export const PEOPLE_LIMIT = 5_000;
 
-/**
- * The states in which an invite shows its sender to the person invited:
- * every state but `withdrawn`. Named one by one, so that a state added later
- * shows nothing until it is added here.
- */
-const SHOWING_INVITE = sql.raw("('pending', 'ignored', 'accepted')");
-
 const RELATIONS: ReadonlySet<string> = new Set<Relation>([
   "self",
   "connection",
-  "invited_you",
   "published",
   "pulled",
 ]);
@@ -81,7 +75,6 @@ const isRelation = (value: unknown): value is Relation =>
 const OWN_RELATIONS: ReadonlySet<Relation> = new Set<Relation>([
   "self",
   "connection",
-  "invited_you",
 ]);
 
 /** The viewer if they can name a member; null for a signed-out visitor and for anything else. */
@@ -113,7 +106,7 @@ const read = <Rows>(statement: () => PromiseLike<Rows>): Promise<Rows> =>
  *   that isn't a uuid is left out before the statement, without an error: an
  *   error would say which ids were well-formed.
  * - No candidate, no statement.
- * - The viewer's own rules (1 to 3) hang on the viewer's row, found by their
+ * - The viewer's own rules (1 and 2) hang on the viewer's row, found by their
  *   id and their X account id together. A viewer whose two don't belong to
  *   one member is nobody, and sees what a signed-out visitor sees. For a
  *   signed-out visitor those rules aren't in the statement at all.
@@ -143,13 +136,7 @@ export async function visibleMembers(
             select 1 from ${connections} pair
             where (pair.user_a_id = viewer.id and pair.user_b_id = member.id)
                or (pair.user_a_id = member.id and pair.user_b_id = viewer.id)
-          ) then 'connection'
-          when exists (
-            select 1 from ${connectionRequests} invite
-            where invite.from_user_id = member.id
-              and invite.to_x_user_id = viewer.x_user_id
-              and invite.status in ${SHOWING_INVITE}
-          ) then 'invited_you'`,
+          ) then 'connection'`,
         viewer: sql`
           left join ${users} viewer
             on viewer.id = ${who.id}::uuid and viewer.x_user_id = ${who.xUserId}`,
@@ -191,9 +178,8 @@ export async function visibleMembers(
  * database. A card holds exactly the fields of `KnownPerson`.
  *
  * Between the decision and the reading nothing can be taken back: a
- * connection and an invite are never removed, an invite never becomes
- * withdrawn, and a profile stays published (migrations 0006 and 0011). Who
- * passed a moment ago still passes.
+ * connection is never removed, and a profile stays published (migrations
+ * 0006 and 0011). Who passed a moment ago still passes.
  *
  * The keys are internal ids, for the caller's own joining (a token's row
  * with its owner's card, say): never serialise them. Send the cards.
@@ -242,13 +228,12 @@ const byTokenNumber = (a: KnownPerson, b: KnownPerson) =>
   a.tokenNumber - b.tokenNumber;
 
 /**
- * Everyone the viewer may know besides the public profiles: themselves,
- * their connections, the members who invited them. For the viewer's own
- * browser, by token number.
+ * Everyone the viewer may know besides the public profiles: themselves and
+ * their connections. For the viewer's own browser, by token number.
  *
- * Bounded by the viewer's own rows: one per connection, one per invite sent
- * to them, and themselves. That grows with the member, not with Bench, and
- * `PEOPLE_LIMIT` caps it: the viewer, then the lowest token numbers.
+ * Bounded by the viewer's own rows: one per connection, and themselves.
+ * That grows with the member, not with Bench, and `PEOPLE_LIMIT` caps it:
+ * the viewer, then the lowest token numbers.
  *
  * The first statement only gathers whom to ask about, by the viewer's rows.
  * `identityCards` then decides each of them like any other candidate, so
@@ -273,10 +258,6 @@ export async function knownPeople(
         union all
         select pair.user_a_id from ${connections} pair
         where pair.user_b_id = ${who.id}::uuid
-        union all
-        select invite.from_user_id from ${connectionRequests} invite
-        where invite.to_x_user_id = ${who.xUserId}
-          and invite.status in ${SHOWING_INVITE}
       )
       order by (member.id = ${who.id}::uuid) desc, member.token_number
       limit ${PEOPLE_LIMIT}`)

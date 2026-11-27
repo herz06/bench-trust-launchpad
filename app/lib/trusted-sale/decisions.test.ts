@@ -73,13 +73,12 @@ describe("who looks at a sale", () => {
         owner: person(12, "connection"),
       })
     ).toEqual({ kind: "connection" });
+    // Someone the owner only invited can't see whose token it is (decided
+    // 2026-11-27): the lists don't name the owner to them, and they are a
+    // stranger here like anyone else.
     expect(
-      saleViewerOf({
-        myTokenNumber: 9,
-        number: 12,
-        owner: person(12, "invited_you"),
-      })
-    ).toEqual({ kind: "invited" });
+      saleViewerOf({ myTokenNumber: 9, number: 12, owner: undefined })
+    ).toEqual({ kind: "stranger", ownerKnown: false });
   });
 
   test("anyone else is a stranger: with a public owner the page may say who it is, otherwise not", () => {
@@ -126,7 +125,7 @@ describe("a number Bench knows no token of", () => {
   });
 
   test("anyone else's: nothing says a token is on its way", () => {
-    for (const relation of ["invited_you", "published", "pulled"] as const)
+    for (const relation of ["published", "pulled"] as const)
       expect(at({ person: person(12, relation) })).toBe("none");
     expect(at({})).toBe("none");
   });
@@ -482,7 +481,6 @@ describe("what the deposit box shows, in its order", () => {
     { kind: "visitor" },
     { kind: "owner" },
     { kind: "connection" },
-    { kind: "invited" },
     { kind: "stranger", ownerKnown: true },
     { kind: "stranger", ownerKnown: false },
   ];
@@ -532,7 +530,6 @@ describe("what the deposit box shows, in its order", () => {
   test("anyone but a connection reads why they can't deposit", () => {
     expect(box({ viewer: { kind: "visitor" } })).toEqual({ kind: "visitor" });
     expect(box({ viewer: { kind: "owner" } })).toEqual({ kind: "owner" });
-    expect(box({ viewer: { kind: "invited" } })).toEqual({ kind: "invited" });
     expect(box({ viewer: { kind: "stranger", ownerKnown: true } })).toEqual({
       kind: "stranger",
       ownerKnown: true,

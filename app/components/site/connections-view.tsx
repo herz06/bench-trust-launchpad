@@ -34,7 +34,6 @@ import {
 } from "@/app/lib/connections/screen";
 import type {
   ConnectionsOverviewPayload,
-  ConnectionsPerson,
   XSuggestion,
 } from "@/app/lib/connections/types";
 import { useConnections } from "@/app/lib/hooks/use-connections";
@@ -45,7 +44,7 @@ import { closingSoonShown } from "@/app/lib/closing-soon/screen";
 import { useMyHolders } from "@/app/lib/hooks/use-my-token";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { fetchSaleParticipants } from "@/app/lib/market/client";
-import { agoLabel, balanceLabel, money } from "@/app/lib/money";
+import { agoLabel, balanceLabel } from "@/app/lib/money";
 import type { MePayload } from "@/app/lib/session/types";
 import { Avatar, useToast, XLink } from "./bench-ui";
 import {
@@ -76,42 +75,19 @@ function HandleLink({ handle }: { handle: string }) {
   );
 }
 
-/** What a row says about the other's token: its number, where it stands, and what it is trusted with once it is live. */
-function TokenLine({
-  person,
-  stage,
-}: {
-  person: ConnectionsPerson;
-  stage: TokenStage;
-}) {
-  return (
-    <>
-      {stage.kind === "live" ? (
-        stage.pulled ? (
-          <span className="pill">Liquidity pulled</span>
-        ) : (
-          <span className="pill live">Live</span>
-        )
-      ) : stage.kind === "sale" ? (
-        <span className="pill presale">Trusted Sale</span>
-      ) : null}
-      <span>TT {person.tokenNumber}</span>
-      {stage.kind === "live" && (
-        <span>· {money(stage.trustedWith)} trusted with them</span>
-      )}
-    </>
-  );
-}
-
+/**
+ * An invite received: who sent it, as a sent invite shows whom it went to,
+ * and nothing of their token (decided 2026-11-27: not its number, where it
+ * stands, what it is trusted with or whether it was pulled). That shows
+ * once the two are connected.
+ */
 function ReceivedRow({
   invite,
-  stage,
   now,
   disabled,
   onAccept,
 }: {
   invite: Received;
-  stage: TokenStage;
   now: number;
   disabled: boolean;
   onAccept: () => void;
@@ -122,10 +98,10 @@ function ReceivedRow({
       <Avatar handle={from.xHandle} url={from.avatarUrl} size="cl" />
       <div className="cl-id">
         <div className="cl-top">
-          <HandleLink handle={from.xHandle} />
+          <span className="cl-handle">{from.name ?? `@${from.xHandle}`}</span>
         </div>
         <div className="cl-sub">
-          <TokenLine person={from} stage={stage} />
+          <HandleLink handle={from.xHandle} />
         </div>
       </div>
       <div className="cl-status">
@@ -628,7 +604,6 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
               <ReceivedRow
                 key={invite.requestId}
                 invite={invite}
-                stage={stageOf(invite.from.tokenNumber, live, false)}
                 now={now}
                 disabled={acceptBusy}
                 onAccept={() => setAccepting(invite)}

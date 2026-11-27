@@ -32,6 +32,17 @@ export type ConnectionsPerson = {
   avatarUrl: string | null;
 };
 
+/**
+ * Who sent the member an invite: who they are, and nothing of their token
+ * (decided 2026-11-27): not its number, where it stands, what it is trusted
+ * with or whether it was pulled. That shows once the two are connected.
+ */
+export type InviteSender = {
+  xHandle: string;
+  name: string | null;
+  avatarUrl: string | null;
+};
+
 export type ConnectionsOverview = {
   /** Each list's full size. */
   totals: ConnectionsLimits;
@@ -40,7 +51,7 @@ export type ConnectionsOverview = {
     requestId: string;
     /** Unix time, in seconds. */
     at: number;
-    from: ConnectionsPerson;
+    from: InviteSender;
   }>;
   /**
    * This member's invites that haven't been accepted, the newest first.

@@ -29,13 +29,14 @@ export type Identity = {
  *
  * - `self`: it is the viewer.
  * - `connection`: the two are connected.
- * - `invited_you`: the person sent the viewer an invite.
  * - `published`: the person published their profile, for everyone.
+ *
+ * An invite gives none (decided 2026-11-27): it shows who sent it, and
+ * nothing of their token, until the two are connected.
  * - `pulled`: the person has pulled their token's liquidity, which makes
  *   their profile public for good.
  */
-export type Relation =
-  "self" | "connection" | "invited_you" | "published" | "pulled";
+export type Relation = "self" | "connection" | "published" | "pulled";
 
 /** A person the viewer may see, and why. */
 export type KnownPerson = Identity & { relation: Relation };

@@ -60,11 +60,11 @@ type Seed = {
 const SEEDS: Seed[] = [
   { handle: "stranger", at: 0x30 },
   { handle: "conn_high", at: 0xf0, benchHandle: null, avatar: null },
-  { handle: "inv_pending", at: 0x91, name: null },
+  { handle: "inv_pending", at: 0x91 },
   { handle: "vera", at: 0x80 },
   { handle: "got_pending", at: 0x12 },
-  { handle: "conn_low", at: 0x10 },
-  { handle: "inv_ignored", at: 0x22, name: null, xName: null },
+  { handle: "conn_low", at: 0x10, name: null },
+  { handle: "inv_ignored", at: 0x22 },
   { handle: "inv_accepted", at: 0xa3 },
   { handle: "inv_withdrawn", at: 0x34 },
   { handle: "got_ignored", at: 0xb5 },
@@ -76,7 +76,7 @@ const SEEDS: Seed[] = [
   { handle: "inv_pulled", at: 0xeb },
   { handle: "pub_pulled", at: 0x7c, published: true },
   { handle: "conn_inv", at: 0x8d },
-  { handle: "conn_pulled", at: 0x1e },
+  { handle: "conn_pulled", at: 0x1e, name: null, xName: null },
   { handle: "inv_published", at: 0x9f, published: true },
   { handle: "withdrawn_published", at: 0x2a, published: true },
   { handle: "withdrawn_pulled", at: 0xab },
@@ -99,7 +99,8 @@ const HANDLES = SEEDS.map((seed) => seed.handle);
  *
  *   conn_*       connected to vera (the invite behind it went out from vera,
  *                except conn_inv's and everything's, which came from them)
- *   inv_*        sent vera an invite, in that state, with no connection row
+ *   inv_*        sent vera an invite, in that state, with no connection row:
+ *                which shows her nothing (decided 2026-11-27)
  *   got_*        was sent an invite by vera, in that state, with no connection row
  *   withdrawn_*  sent vera an invite that was withdrawn
  *   third_*      connected to `third`, or sent `third` an invite: not vera's
@@ -112,12 +113,12 @@ const EXPECTED: Record<string, [vera: Relation | null, out: Relation | null]> =
   {
     stranger: [null, null],
     conn_high: ["connection", null],
-    inv_pending: ["invited_you", null],
+    inv_pending: [null, null],
     vera: ["self", null],
     got_pending: [null, null],
     conn_low: ["connection", null],
-    inv_ignored: ["invited_you", null],
-    inv_accepted: ["invited_you", null],
+    inv_ignored: [null, null],
+    inv_accepted: [null, null],
     inv_withdrawn: [null, null],
     got_ignored: [null, null],
     got_accepted: [null, null],
@@ -125,14 +126,14 @@ const EXPECTED: Record<string, [vera: Relation | null, out: Relation | null]> =
     published: ["published", "published"],
     pulled: ["pulled", "pulled"],
     conn_published: ["connection", "published"],
-    inv_pulled: ["invited_you", "pulled"],
+    inv_pulled: ["pulled", "pulled"],
     pub_pulled: ["published", "published"],
     conn_inv: ["connection", null],
     conn_pulled: ["connection", "pulled"],
-    inv_published: ["invited_you", "published"],
+    inv_published: ["published", "published"],
     withdrawn_published: ["published", "published"],
     withdrawn_pulled: ["pulled", "pulled"],
-    withdrawn_then_pending: ["invited_you", null],
+    withdrawn_then_pending: [null, null],
     everything: ["connection", "published"],
     sela: ["published", "published"],
     third: [null, null],
@@ -147,7 +148,7 @@ const EXPECTED: Record<string, [vera: Relation | null, out: Relation | null]> =
 const EXPECTED_WITHOUT_PULLS: typeof EXPECTED = {
   ...EXPECTED,
   pulled: [null, null],
-  inv_pulled: ["invited_you", null],
+  inv_pulled: [null, null],
   conn_pulled: ["connection", null],
   withdrawn_pulled: [null, null],
 };
@@ -166,16 +167,16 @@ const PULLED_HANDLES = [
 /** The name a card must carry where it isn't the member's own Bench name. */
 const SHOWN_NAME: Record<string, string | null> = {
   // No Bench name: the name on X.
-  inv_pending: "X name of inv_pending",
+  conn_low: "X name of conn_low",
   // Neither.
-  inv_ignored: null,
+  conn_pulled: null,
   // An empty Bench name is none.
   published: "X name of published",
 };
 
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 const NO_PULLS: Pulled = new Set();
-const OWN: Relation[] = ["self", "connection", "invited_you"];
+const OWN: Relation[] = ["self", "connection"];
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
 const idAt = (at: number) =>
@@ -617,25 +618,23 @@ run("visibility: who may see whose token", () => {
           });
       });
 
-      test("sees who invited her while the invite is pending, ignored or accepted, and not once it was withdrawn", async () => {
+      test("sees nothing of who invited her, in any state of the invite: an invite shows nothing of its sender's token (decided 2026-11-27)", async () => {
         expect(
           await seen(
             viewerOf("vera"),
-            ["inv_pending", "inv_ignored", "inv_accepted", "inv_withdrawn"],
+            [
+              "inv_pending",
+              "inv_ignored",
+              "inv_accepted",
+              "inv_withdrawn",
+              "withdrawn_then_pending",
+            ],
             NO_PULLS
           )
-        ).toEqual({
-          inv_pending: "invited_you",
-          inv_ignored: "invited_you",
-          inv_accepted: "invited_you",
-        });
-        // A withdrawn invite doesn't undo a later one.
-        expect(
-          await seen(viewerOf("vera"), ["withdrawn_then_pending"], NO_PULLS)
-        ).toEqual({ withdrawn_then_pending: "invited_you" });
+        ).toEqual({});
       });
 
-      test("an invite in a state that isn't one of those three shows nothing: a state added later is not taken for one", async () => {
+      test("an invite in a state invites don't have today shows nothing either", async () => {
         const [row] = await owner`
           select status::text as status from connection_requests
           where from_user_id = ${ids.inv_new_state}`;
@@ -650,7 +649,7 @@ run("visibility: who may see whose token", () => {
         ).not.toContain("inv_new_state");
       });
 
-      test("sees nothing of those she invited, in any state: the invite shows the sender, not the invited", async () => {
+      test("an invite shows nothing either way: not the invited to the sender, nor the sender to the invited", async () => {
         const got = [
           "got_pending",
           "got_ignored",
@@ -658,15 +657,9 @@ run("visibility: who may see whose token", () => {
           "got_withdrawn",
         ];
         expect(await seen(viewerOf("vera"), got, PULLED)).toEqual({});
-        // The other way round, each of them sees vera, who invited them,
-        // unless the invite was withdrawn.
-        for (const handle of ["got_pending", "got_ignored", "got_accepted"])
-          expect(await seen(viewerOf(handle), ["vera"], NO_PULLS)).toEqual({
-            vera: "invited_you",
-          });
-        expect(await seen(viewerOf("got_withdrawn"), ["vera"], PULLED)).toEqual(
-          {}
-        );
+        // The other way round, none of them sees vera, who invited them.
+        for (const handle of got)
+          expect(await seen(viewerOf(handle), ["vera"], PULLED)).toEqual({});
         // And those who invited vera see nothing of her.
         for (const handle of [
           "inv_pending",
@@ -684,20 +677,18 @@ run("visibility: who may see whose token", () => {
         expect(await seen(viewerOf("third"), HANDLES, NO_PULLS)).toEqual({
           third: "self",
           third_conn: "connection",
-          third_inv: "invited_you",
           ...expected(EXPECTED_WITHOUT_PULLS, 1),
         });
       });
 
-      test("an invite counts for the X account it names, never for a handle", async () => {
+      test("an invite shows nothing, whichever X account or handle it names", async () => {
         // handle_twin invited another X account, under the handle "vera".
         expect(await seen(viewerOf("vera"), ["handle_twin"], PULLED)).toEqual(
           {}
         );
-        // That account's member sees handle_twin, and none of vera's inviters.
+        // That account's member sees nothing of handle_twin either.
         expect(await seen(viewerOf("vera_before"), HANDLES, NO_PULLS)).toEqual({
           vera_before: "self",
-          handle_twin: "invited_you",
           ...expected(EXPECTED_WITHOUT_PULLS, 1),
         });
       });
@@ -718,9 +709,10 @@ run("visibility: who may see whose token", () => {
           conn_published: "connection",
           conn_pulled: "connection",
           conn_inv: "connection",
-          // Invited and pulled, invited and published.
-          inv_pulled: "invited_you",
-          inv_published: "invited_you",
+          // Invited and pulled, invited and published: the invite counts for
+          // nothing, the public profile does.
+          inv_pulled: "pulled",
+          inv_published: "published",
           // Published and pulled.
           pub_pulled: "published",
           // All four at once.
@@ -733,6 +725,21 @@ run("visibility: who may see whose token", () => {
         expect(await seen(vera, ["sela"], PULLED)).toEqual({
           sela: "published",
         });
+      });
+
+      test("is asked about with a statement that names no invite: an invite counts for nothing (decided 2026-11-27)", async () => {
+        sent.length = 0;
+        await visibleMembers(
+          viewerOf("vera"),
+          idsOf(HANDLES),
+          PULLED,
+          database
+        );
+        const [decision, ...more] = statements();
+        expect(more).toEqual([]);
+        expect(decision.text).not.toContain("connection_requests");
+        expect(decision.text).not.toContain("invited_you");
+        expect(decision.text).toContain("connections");
       });
     });
 
@@ -1117,7 +1124,6 @@ run("visibility: who may see whose token", () => {
         ).toEqual({
           third: "self",
           third_conn: "connection",
-          third_inv: "invited_you",
           ...expected(EXPECTED_WITHOUT_PULLS, 1),
         });
         // Who a member is can't be read there: the cards fail, and say nothing.
@@ -1214,8 +1220,8 @@ run("visibility: who may see whose token", () => {
           avatarUrl: "https://img.example/vera.png",
           relation: "self",
         });
-        expect(cards.get(ids.inv_pending)?.name).toBe("X name of inv_pending");
-        expect(cards.get(ids.inv_ignored)?.name).toBeNull();
+        expect(cards.get(ids.conn_low)?.name).toBe("X name of conn_low");
+        expect(cards.get(ids.conn_pulled)?.name).toBeNull();
         expect(cards.get(ids.published)?.name).toBe("X name of published");
         expect(cards.get(ids.conn_high)).toEqual({
           tokenNumber: 2,
@@ -1316,7 +1322,7 @@ run("visibility: who may see whose token", () => {
     // ---- the lists ---------------------------------------------------------
 
     describe("known people", () => {
-      test("are the viewer, their connections and those who invited them, by token number", async () => {
+      test("are the viewer and their connections, by token number: nobody who only invited them", async () => {
         const known = await knownPeople(viewerOf("vera"), PULLED, database);
         expect(known).toEqual(
           HANDLES.filter((handle) =>
@@ -1325,17 +1331,11 @@ run("visibility: who may see whose token", () => {
         );
         expect(known.map((person) => person.xHandle)).toEqual([
           "conn_high",
-          "inv_pending",
           "vera",
           "conn_low",
-          "inv_ignored",
-          "inv_accepted",
           "conn_published",
-          "inv_pulled",
           "conn_inv",
           "conn_pulled",
-          "inv_published",
-          "withdrawn_then_pending",
           "everything",
         ]);
         const order = known.map((person) => person.tokenNumber);
@@ -1379,27 +1379,20 @@ run("visibility: who may see whose token", () => {
         ]);
       });
 
-      test("for others are theirs: the invited one knows the sender, the sender not the invited", async () => {
+      test("for others are theirs: an invite counts for neither side", async () => {
         expect(
           await knownPeople(viewerOf("got_pending"), PULLED, database)
-        ).toEqual([
-          cardOf("vera", "invited_you"),
-          cardOf("got_pending", "self"),
-        ]);
+        ).toEqual([cardOf("got_pending", "self")]);
         expect(
           await knownPeople(viewerOf("inv_pending"), PULLED, database)
         ).toEqual([cardOf("inv_pending", "self")]);
         expect(await knownPeople(viewerOf("third"), PULLED, database)).toEqual([
           cardOf("third", "self"),
           cardOf("third_conn", "connection"),
-          cardOf("third_inv", "invited_you"),
         ]);
         expect(
           await knownPeople(viewerOf("vera_before"), PULLED, database)
-        ).toEqual([
-          cardOf("vera_before", "self"),
-          cardOf("handle_twin", "invited_you"),
-        ]);
+        ).toEqual([cardOf("vera_before", "self")]);
       });
 
       test("a viewer that can't name a member knows nobody, and nothing is asked", async () => {
@@ -1568,7 +1561,7 @@ run("visibility: who may see whose token", () => {
     describe("more people than a list holds", () => {
       /** Members with the lowest token numbers: private, and nothing to vera. */
       const EARLY = 10;
-      /** Published members who each invited vera: three more than a list holds. */
+      /** Published members each connected with vera: three more than a list holds. */
       const CROWD = PEOPLE_LIMIT + 3;
       /** Vera signed up last. */
       const VERA_NUMBER = EARLY + CROWD + 1;
@@ -1597,8 +1590,15 @@ run("visibility: who may see whose token", () => {
           returning id`;
         vera = { id: row.id, xUserId: xUserIdOf("vera") };
         await owner`
-          insert into connection_requests (from_user_id, to_x_user_id, to_x_handle)
-          select id, ${vera.xUserId}, 'vera' from users where x_handle like 'crowd%'`;
+          insert into connection_requests (from_user_id, to_x_user_id, to_x_handle, status)
+          select id, ${vera.xUserId}, 'vera', 'accepted' from users where x_handle like 'crowd%'`;
+        await owner`
+          insert into connections (user_a_id, user_b_id, request_id)
+          select least(request.from_user_id, ${vera.id}::uuid),
+                 greatest(request.from_user_id, ${vera.id}::uuid),
+                 request.id
+          from connection_requests request
+          where request.to_x_user_id = ${vera.xUserId}`;
         const [first] =
           await owner`select id from users where token_number = 1`;
         earliest = first.id;
@@ -1655,7 +1655,7 @@ run("visibility: who may see whose token", () => {
         });
         expect(
           new Set(known.slice(0, -1).map((person) => person.relation))
-        ).toEqual(new Set(["invited_you"]));
+        ).toEqual(new Set(["connection"]));
       }, 120_000);
 
       test("candidates that are asked for by id aren't cut", async () => {

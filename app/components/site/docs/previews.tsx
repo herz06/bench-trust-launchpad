@@ -108,7 +108,12 @@ const JUNO = person(33, "juno", "connection");
 const OMAR = person(7, "omar", "published");
 const NOOR = person(31, "noor", "published");
 const INES = person(9, "ines", "published");
-const KAI = person(41, "kai", "invited_you");
+/**
+ * Kai invited the viewer. His invite shows only who he is (8.2): the viewer
+ * sees whose token TT 41 is only once they are connected, so everywhere else
+ * TT 41 is anonymous (decided 2026-11-27).
+ */
+const KAI = person(41, "kai", "connection");
 
 /** The viewer's wallet and token (made up, with 0s in them), balance and portfolio in dollars. */
 const MY_WALLET = "4hX0nT8wQm2Rb0sLp7Vd0cJk9Ye3Fa0gHu6Nz1Tr0Wqx";
@@ -506,9 +511,8 @@ export function SignUpPreview() {
 type Stage = "live" | "sale";
 type Invitation = {
   who: KnownPerson;
+  /** Where their token stands: the invite doesn't show it, the connection it becomes does. */
   stage: Stage;
-  /** What their token is trusted with, in dollars, once it is live. */
-  trusted: number;
   at: string;
 };
 type Connection = {
@@ -523,8 +527,8 @@ type Connection = {
 };
 
 const INVITATIONS: Invitation[] = [
-  { who: INES, stage: "live", trusted: 12_250, at: "2h ago" },
-  { who: KAI, stage: "sale", trusted: 0, at: "1d ago" },
+  { who: INES, stage: "live", at: "2h ago" },
+  { who: KAI, stage: "sale", at: "1d ago" },
 ];
 const CONNECTIONS: Connection[] = [
   {
@@ -770,16 +774,15 @@ export function ConnectionsPreview() {
               received.map((invitation) => (
                 <div className="cl-row" key={invitation.who.tokenNumber}>
                   <Avatar handle={invitation.who.xHandle} url={null} size="cl" />
+                  {/* Who sent it, and nothing of their token (connections-view.tsx). */}
                   <div className="cl-id">
                     <div className="cl-top">
-                      <span className="cl-handle">@{invitation.who.xHandle}</span>
+                      <span className="cl-handle">
+                        {invitation.who.name ?? `@${invitation.who.xHandle}`}
+                      </span>
                     </div>
                     <div className="cl-sub">
-                      <StagePill stage={invitation.stage} />
-                      <span>TT {invitation.who.tokenNumber}</span>
-                      {invitation.stage === "live" && (
-                        <span>· {usd(invitation.trusted)} trusted with them</span>
-                      )}
+                      <span className="cl-handle">@{invitation.who.xHandle}</span>
                     </div>
                   </div>
                   <div className="cl-status">
@@ -1429,7 +1432,7 @@ const CIRCLES = [
   { number: 23, who: null, trusted: 4494, mutual: false },
   { number: 44, who: null, trusted: 2361, mutual: false },
   { number: 52, who: MIRA, trusted: 0, mutual: false },
-  { number: 41, who: KAI, trusted: 0, mutual: false },
+  { number: 41, who: null, trusted: 0, mutual: false },
   { number: 27, who: null, trusted: 0, mutual: false },
   { number: 60, who: null, trusted: 0, mutual: false },
   { number: 61, who: null, trusted: 0, mutual: false },
@@ -1708,7 +1711,7 @@ const BOARD: BoardRow[] = [
   { rank: 12, who: JUNO, value: 1155, tt: 33, trusted: null },
   { rank: 13, who: null, wallet: "Rf2V…p9Gc", value: 890.25, tt: 60, trusted: null },
   { rank: 14, who: null, wallet: "Wd6K…h3Xn", value: 612, tt: null, trusted: null },
-  { rank: 15, who: KAI, value: 480, tt: 41, trusted: null },
+  { rank: 15, who: null, wallet: "Kd4T…w7Hs", value: 480, tt: 41, trusted: null },
 ];
 const MY_RANK = 7;
 /** The rows at first, and how many more each "Load more" adds. */

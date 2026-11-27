@@ -71,7 +71,6 @@ const PUBLIC_RELATIONS: ReadonlySet<Relation> = new Set<Relation>([
 const OWN_RELATIONS: ReadonlySet<Relation> = new Set<Relation>([
   "self",
   "connection",
-  "invited_you",
 ]);
 
 /** A person as the routes send them: these six fields, and nothing else that came with them. */
