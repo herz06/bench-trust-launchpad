@@ -89,7 +89,10 @@ import {
  * to everyone by DLMM Pro. A claim of an opened pool is the same instruction
  * with the same accounts, and pays what waits in the token's SOL vault:
  * carol's holds 1 SOL, so hers is allowed as anyone's; nothing waits in
- * dave's, so nothing of his may be signed.
+ * dave's, so nothing of his may be signed. Nor may anything of an owner
+ * whose wallet isn't a plain wallet any more (app/lib/chain/plain-
+ * wallet.ts), whatever waits for them: the program pays a claim into a
+ * plain wallet only.
  */
 
 const SOL = 1_000_000_000n;
@@ -154,6 +157,12 @@ let tokens: Record<Name, { mint: Address; pool: DlmmPoolAccounts }>;
 let claimAccounts: Record<Name, Array<[Address, Role]>>;
 let chain: FakeChain;
 let context: (wallet: Address) => ChangeContext;
+/**
+ * The owner whose wallet a signature of its key changed, for the property
+ * that runs it: handed to another program, given data, or made a nonce
+ * account. Null for every other property: the owners' wallets are plain.
+ */
+let notPlain: Name | null = null;
 
 function hold(at: Address, lamports: bigint) {
   chain.set({
@@ -307,10 +316,12 @@ const no = (why: string): Verdict => ({ allowed: false, why });
 /**
  * What the relay may sign for `name`: byte for byte their claim above, on
  * whatever blockhash it names, Bench's payer's slot empty, the owner's
- * signature valid. Nothing at all where the owner's pool was opened and
- * nothing waits for them: such a claim would pay nothing.
+ * signature valid. Nothing at all where the owner's wallet isn't plain any
+ * more, nor where the owner's pool was opened and nothing waits for them:
+ * the program would pay neither.
  */
 async function allowed(wire: Uint8Array, name: Name): Promise<Verdict> {
+  if (notPlain === name) return no("the wallet isn't plain");
   if (OPENED[name] && WAITING[name] === 0n) return no("nothing waits");
   if (wire.length > 4096) return no("too large");
   const parsed = parseV1(wire);
@@ -533,6 +544,71 @@ describe("the claim relay for a token on DLMM Pro, against what it may sign", ()
         ),
         propertyOptions(60)
       );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
+
+  test(
+    "an owner whose wallet isn't a plain wallet any more: their claim as Bench builds it, or changed in any way, signed again or not: nothing may be signed, and nothing is simulated",
+    async () => {
+      // The three ways a signature of the wallet's key can change it, the
+      // wallet holding 1 SOL each time.
+      const ways = [
+        { owner: BENCH_PROGRAM_ADDRESS, size: 0 },
+        { owner: SYSTEM, size: 10 },
+        { owner: SYSTEM, size: 80 },
+      ];
+      await fc.assert(
+        fc.asyncProperty(
+          claimOf("alice", "bob", "carol"),
+          changeArbitrary({ none: 6 }),
+          fc.boolean(),
+          fc.constantFrom(...ways),
+          async (input, change, signAgain, way) => {
+            const wallet = keys[input.owner].address;
+            notPlain = input.owner;
+            chain.set({
+              address: wallet,
+              owner: way.owner,
+              lamports: SOL,
+              executable: false,
+              data: new Uint8Array(way.size),
+            });
+            try {
+              const wrong = await oneCase(input, change, signAgain);
+              if (wrong) throw new Error(wrong);
+            } finally {
+              notPlain = null;
+              chain.accounts.delete(wallet);
+            }
+          }
+        ),
+        propertyOptions(30)
+      );
+      // As Bench builds it, unchanged: refused as such.
+      const wire = await build({
+        owner: "alice",
+        blockhash: new Uint8Array(32),
+      });
+      chain.set({
+        address: keys.alice.address,
+        owner: SYSTEM,
+        lamports: SOL,
+        executable: false,
+        data: new Uint8Array(80),
+      });
+      try {
+        const { deps, payer, seen } = bench();
+        expect(await send("alice", wire, deps)).toMatchObject({
+          kind: "refused",
+          code: "owner_not_wallet",
+        });
+        expect(payer.signed).toHaveLength(0);
+        expect(seen.simulated).toHaveLength(0);
+        expect(seen.sent).toHaveLength(0);
+      } finally {
+        chain.accounts.delete(keys.alice.address);
+      }
     },
     PROPERTY_TIMEOUT_MS
   );

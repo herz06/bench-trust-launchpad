@@ -316,6 +316,7 @@ describe("loadPullInput", () => {
         lifetime: { blockhash: BLOCKHASH, lastValidBlockHeight: 1_000n },
         chainTime: CHAIN_TIME,
         walletLamports: 2_000_000n,
+        walletPlain: true,
         walletMinimum: WALLET_MINIMUM,
         // The pool's accounts, from the token's DLMM Pro record.
         dlmm: ACCOUNTS,
@@ -324,13 +325,43 @@ describe("loadPullInput", () => {
     expect(c.blockhashes()).toBe(1);
   });
 
-  test("an owner's wallet with nothing in it, which the chain doesn't keep, holds 0", async () => {
+  test("an owner's wallet with nothing in it, which the chain doesn't keep, holds 0, and is a plain wallet", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
     await c.dlmmRecord();
     await c.keys();
     const loaded = await loadPullInput(c.reader, config, owner);
     expect(loaded.status === "ready" && loaded.input.walletLamports).toBe(0n);
+    expect(loaded.status === "ready" && loaded.input.walletPlain).toBe(true);
+  });
+
+  test("an owner's wallet that a signature of its key changed isn't a plain wallet, whatever it holds: by its program and data", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.dlmmRecord();
+    await c.keys();
+    // Handed to another program, given data, made a nonce account.
+    for (const [program, size] of [
+      [BENCH_PROGRAM_ADDRESS, 0],
+      [SYSTEM, 10],
+      [SYSTEM, 80],
+    ] as const) {
+      c.accounts.set(owner, {
+        owner: program,
+        lamports: 2_000_000n,
+        data: new Uint8Array(size),
+      });
+      const loaded = await loadPullInput(c.reader, config, owner);
+      expect(loaded).toMatchObject({
+        status: "ready",
+        input: { walletLamports: 2_000_000n, walletPlain: false },
+      });
+    }
+    c.wallet(2_000_000n);
+    expect(await loadPullInput(c.reader, config, owner)).toMatchObject({
+      status: "ready",
+      input: { walletPlain: true },
+    });
   });
 
   test("no pull is made ready without the chain's clock: a read that can't give it fails", async () => {

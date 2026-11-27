@@ -27,6 +27,7 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
+  BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findSaleVaultPda,
@@ -50,6 +51,7 @@ import {
   readApprovalMessage,
   signApproval,
 } from "./approval-signer";
+import { isPlainWallet } from "../chain/plain-wallet";
 import { sealOf } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
@@ -100,7 +102,12 @@ import {
  *   network once.
  *
  * A withdrawal needs no approval, and on-chain not even bench_payer's
- * signature (Bench can't block it); Bench's relay still pays its fee.
+ * signature (Bench can't block it); Bench's relay still pays its fee. The
+ * program pays it only into a plain wallet (app/lib/chain/plain-wallet.ts;
+ * the audit's finding S003, 2026-11-26): prepare refuses a take-back for a
+ * wallet that isn't one any more, and the relay says the program's refusal
+ * of one in the same words (`wallet_not_plain`). The deposit stays in the
+ * sale.
  * Nothing here logs, and refusals name no wallet, member or token.
  */
 
@@ -203,7 +210,10 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
  * member's is still on its way through the relay; and `approval_used`, a
  * deposit with this approval was handed to the network already.
  * (`no_ticket`, a take-back or a level change without a deposit, is one of
- * the approval checks' codes.)
+ * the approval checks' codes.) And `wallet_not_plain`: a take-back into a
+ * wallet that isn't a plain wallet any more, which the program refuses
+ * (`WalletNotPlain`), said by prepare before anything is signed, or by the
+ * relay from the simulation. Nothing was sent.
  */
 export type TrustedSaleErrorCode =
   | DepositRefusalCode
@@ -215,6 +225,7 @@ export type TrustedSaleErrorCode =
   | "send_failed"
   | "not_confirmed"
   | "failed_on_chain"
+  | "wallet_not_plain"
   | "signed_out"
   | "rate_limited";
 
@@ -229,6 +240,7 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   send_failed: 502,
   not_confirmed: 504,
   failed_on_chain: 422,
+  wallet_not_plain: 409,
 };
 
 export class TrustedSaleError extends Error {
@@ -246,6 +258,47 @@ export class TrustedSaleError extends Error {
 
 const badTransaction = (message: string) =>
   new TrustedSaleError("bad_transaction", message);
+
+const walletNotPlain = () =>
+  new TrustedSaleError(
+    "wallet_not_plain",
+    "Your wallet can't receive SOL from Bench any more: it isn't a plain wallet now, so the program refuses to pay a take-back into it. Your deposit stays in the sale"
+  );
+
+/**
+ * Whether a take-back's simulation failed with the program's
+ * `WalletNotPlain` (6109): by the number in the transaction's error (kit's
+ * RPC hands it over as a bigint, a test as a number) and, where the
+ * simulation has logs, by its name as Anchor logs it too. A take-back calls
+ * only the System Program besides Bench's, whose errors lie far below.
+ */
+function refusedAsNotPlain(simulation: {
+  err: unknown;
+  logs: readonly string[] | null;
+}): boolean {
+  const { err, logs } = simulation;
+  if (typeof err !== "object" || err === null) return false;
+  const failure = (err as { InstructionError?: unknown }).InstructionError;
+  if (!Array.isArray(failure)) return false;
+  const reason: unknown = failure[1];
+  const custom =
+    typeof reason === "object" && reason !== null
+      ? (reason as { Custom?: unknown }).Custom
+      : undefined;
+  if (
+    (typeof custom !== "number" && typeof custom !== "bigint") ||
+    Number(custom) !== BENCH_ERROR__WALLET_NOT_PLAIN
+  )
+    return false;
+  return (
+    !logs ||
+    logs.some((line) =>
+      line.includes(
+        `Error Code: WalletNotPlain. Error Number: ${BENCH_ERROR__WALLET_NOT_PLAIN}.`
+      )
+    )
+  );
+}
 
 const nowSeconds = (deps: { now?: () => bigint }) =>
   deps.now?.() ?? BigInt(Math.floor(Date.now() / 1000));
@@ -306,9 +359,9 @@ async function compileUnsigned(
  * checkDepositAccess (the level included), then the ticket's last expiry →
  * approvalExpiry → the seal → trustLevels.store → signApproval → [Ed25519
  * approval, presale_deposit]. Withdraw: the member's own ticket must hold
- * SOL → [presale_withdraw]. bench_payer is the fee payer; the member's
- * wallet the other required signer. Returns base64 wire bytes with empty
- * signatures.
+ * SOL, and their wallet must still be a plain wallet → [presale_withdraw].
+ * bench_payer is the fee payer; the member's wallet the other required
+ * signer. Returns base64 wire bytes with empty signatures.
  */
 export async function prepareTrustedSaleTransaction(
   member: DepositRequester | null,
@@ -436,6 +489,10 @@ export async function prepareTrustedSaleTransaction(
       "no_ticket",
       "You have no deposit in this trusted sale"
     );
+  // The program pays the deposit back only into a plain wallet, by its
+  // program and data: one that isn't any more gets nothing to sign.
+  if (!isPlainWallet(await deps.accounts.getAccount(wallet)))
+    throw walletNotPlain();
   const [saleVault] = await findSaleVaultPda(
     { mint: token.mint },
     { programAddress }
@@ -885,12 +942,18 @@ async function relayOwnTransaction(
       "The RPC didn't answer the simulation; nothing was sent"
     );
   }
-  if (simulation.err)
+  if (simulation.err) {
+    // A take-back into a wallet that isn't plain any more, which changed
+    // since prepare read it, or which prepare never saw: the program's own
+    // refusal, in prepare's words.
+    if (action === "withdraw" && refusedAsNotPlain(simulation))
+      throw walletNotPlain();
     throw new TrustedSaleError(
       "simulation_failed",
       `The ${action} failed in simulation`,
       simulation.logs ?? undefined
     );
+  }
 
   // From here on Bench hands the deposit to the network, so its approval
   // counts as used. One refused before this point leaves it unused: the

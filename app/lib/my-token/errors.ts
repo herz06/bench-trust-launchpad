@@ -139,6 +139,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "no_wallet",
     "no_token",
     "not_live",
+    "owner_not_wallet",
     "nothing_to_claim",
     "owner_below_rent",
     "below_minimum",
@@ -301,6 +302,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return action === "pull"
         ? "Your token isn't live: there is nothing to pull."
         : "Your token isn't live yet: there are no fees.";
+    case "owner_not_wallet":
+      return "Your wallet can't receive SOL from Bench any more, so your fees stay where they are.";
     case "nothing_to_claim":
       return "No fees to claim right now.";
     case "owner_below_rent":
@@ -318,6 +321,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
     case "too_slow":
       return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
+    case "wallet_not_plain":
+      return "Your wallet can't receive SOL from Bench any more, so a pull's SOL would stay in your token's vault.";
     case "wallet_short":
       return "Your wallet holds too little to pull: the pull's network fee is paid from it. Deposit some SOL first.";
     case "payer_changed":

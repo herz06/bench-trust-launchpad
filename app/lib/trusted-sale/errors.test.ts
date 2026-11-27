@@ -129,6 +129,7 @@ describe("how a failed action ended", () => {
       "simulation_failed",
       "relay_pending",
       "approval_used",
+      "wallet_not_plain",
     ])
       expect(
         saleFailureOf(failed("deposit", "confirming", answered(code)))
@@ -267,6 +268,24 @@ describe("what the member is told", () => {
     ).toBe(
       "Bench's approval of this deposit was used already. Try again: the deposit is prepared with a new one. Nothing was deposited."
     );
+  });
+
+  test("a take-back into a wallet that isn't a plain wallet any more: where the deposit stays, and that it can't go to another wallet for now; refused before sending, and never offered again", () => {
+    for (const stage of ["preparing", "confirming"] as const) {
+      const error = failed(
+        "withdraw",
+        stage,
+        answered("wallet_not_plain", 409)
+      );
+      expect(saleFailureOf(error)).toEqual({
+        kind: "refused",
+        code: "wallet_not_plain",
+      });
+      expect(saleErrorMessage("withdraw", error)).toBe(
+        "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Your deposit stays in the sale, and Bench has no way yet to pay it to another wallet. Nothing was taken back."
+      );
+      expect(saleMayBeRetried("withdraw", error)).toBe(false);
+    }
   });
 
   test("a transaction the network would refuse wasn't sent", () => {

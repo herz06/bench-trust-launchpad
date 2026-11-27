@@ -86,6 +86,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "bad_transaction",
   "no_ticket",
   "simulation_failed",
+  "wallet_not_plain",
 ]);
 
 /**
@@ -175,6 +176,13 @@ function refusalText(action: SaleAction, code: string): string {
       return "Your trust level couldn't be confirmed. Set it again with Change level.";
     case "no_ticket":
       return "You have no deposit in this trusted sale.";
+    // A take-back into a wallet that isn't a plain wallet any more, which
+    // the program refuses (app/lib/chain/plain-wallet.ts). Bench names no
+    // other wallet to pay instead (decided 2026-11-26).
+    case "wallet_not_plain":
+      return deposit
+        ? "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account."
+        : "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Your deposit stays in the sale, and Bench has no way yet to pay it to another wallet.";
     case "relay_pending":
       return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
     case "approval_used":

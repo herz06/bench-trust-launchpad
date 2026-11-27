@@ -16,6 +16,7 @@ import {
   type FillBook,
 } from "../../generated/bench";
 import { RetiredTokenError, venueOf } from "../amm/venue";
+import { isPlainWallet } from "../chain/plain-wallet";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
@@ -1795,6 +1796,13 @@ export type SettleReport = {
    */
   waitingRefunds: number;
   claimableRefunds: number;
+  /**
+   * Waiting refunds whose wallet isn't a plain wallet any more
+   * (app/lib/chain/plain-wallet.ts): the program pays none of them
+   * (`WalletNotPlain`), so the job leaves them, and sends nothing for them.
+   * In practice they wait for good; they never make the run fail.
+   */
+  notPlainRefunds: number;
   refundsPaid: number;
   refundClaimFailures: number;
   /** Fill books of closes that lapsed or were replaced, and those closed (their rent back to bench_payer). */
@@ -1987,6 +1995,7 @@ export async function settleSales(
     ticketCloseFailures: 0,
     waitingRefunds: 0,
     claimableRefunds: 0,
+    notPlainRefunds: 0,
     refundsPaid: 0,
     refundClaimFailures: 0,
     staleFillBooks: 0,
@@ -2314,18 +2323,27 @@ export async function settleSales(
     );
     if (wallet === undefined) return;
     claimable = [];
+    let notPlain = 0;
     for (const refund of waiting) {
       const account = await step("reading a wallet", () =>
         deps.accounts.getAccount(refund.depositor)
       );
       if (account === undefined) return;
-      // The program pays it only if the wallet then holds its rent minimum.
-      if ((account?.lamports ?? 0n) + refund.amount >= wallet)
+      // The program pays it only into a plain wallet (app/lib/chain/plain-
+      // wallet.ts; the audit's finding S003, 2026-11-26), and only if the
+      // wallet then holds its rent minimum. One that isn't plain any more
+      // can't take it whatever it holds: it is counted and left, and nothing
+      // is sent for it, so it never makes the claims fail in a row.
+      if (!isPlainWallet(account)) notPlain++;
+      else if ((account?.lamports ?? 0n) + refund.amount >= wallet)
         claimable.push(refund);
     }
     report.waitingRefunds = waiting.length;
     report.claimableRefunds = claimable.length;
-    say(`waiting refunds: ${waiting.length} (payable now ${claimable.length})`);
+    report.notPlainRefunds = notPlain;
+    say(
+      `waiting refunds: ${waiting.length} (payable now ${claimable.length}, not plain ${notPlain})`
+    );
     if (dryRun) return;
 
     let failedInARow = 0;
