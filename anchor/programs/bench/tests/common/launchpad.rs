@@ -115,6 +115,7 @@ pub fn close_sale_ix_for(signer: &Pubkey, token_owner: &Pubkey, keys_owner: &Pub
             global: global_pda(),
             token_state: token_state_pda(token_owner),
             pull_keys: pull_keys_pda(keys_owner),
+            instructions: INSTRUCTIONS_SYSVAR_ID,
         }
         .to_account_metas(None),
         data: bench::instruction::CloseSale {}.data(),

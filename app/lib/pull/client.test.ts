@@ -116,6 +116,8 @@ function browser(
     answer?: { status: number; body: unknown };
     /** What the owner's wallet holds; default: plenty. */
     walletLamports?: bigint;
+    /** Whether the owner's wallet is a plain wallet; default: it is. */
+    walletPlain?: boolean;
   } = {}
 ) {
   const order: string[] = [];
@@ -149,6 +151,7 @@ function browser(
     },
     chainTime: NOW,
     walletLamports: options.walletLamports ?? 1_000_000_000n,
+    walletPlain: options.walletPlain ?? true,
     walletMinimum: WALLET_MINIMUM,
     dlmm: ACCOUNTS,
   };
@@ -327,6 +330,23 @@ describe("pulling in the browser", () => {
         tip ? "the network fee and Jito's tip are" : "the network fee is"
       );
       expect(short.order).toEqual([]);
+      expect(stages).toEqual([]);
+    }
+  });
+
+  test("a wallet that isn't a plain wallet any more: nothing is asked of anyone, not even the passkey, whatever it holds; said before a short wallet", async () => {
+    for (const walletLamports of [1_000_000_000n, 0n]) {
+      const stages: string[] = [];
+      const b = browser({ walletPlain: false, walletLamports });
+      const error = await pullLiquidity(b.input, {
+        ...b.deps,
+        onStage: (stage) => stages.push(stage),
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PullRequestError);
+      expect(error).toMatchObject({ code: "wallet_not_plain", status: 0 });
+      expect((error as Error).message).toContain("your token's vault");
+      expect(b.order).toEqual([]);
+      expect(b.posted).toHaveLength(0);
       expect(stages).toEqual([]);
     }
   });

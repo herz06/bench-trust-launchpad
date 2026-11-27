@@ -56,6 +56,7 @@ import {
   BENCH_ERROR__SALE_NOT_CLOSED,
   BENCH_ERROR__TOO_MANY_ORDERS,
   BENCH_ERROR__WALLET_BELOW_RENT,
+  BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_ERROR__WRONG_FILL_ORDERS,
   BENCH_ERROR__WRONG_MINT,
   BENCH_ERROR__WRONG_PAYOUT_TICKET,
@@ -658,9 +659,12 @@ async function runPayout(
       ? tokensOf(order.weight, record.tokensBought, book.totalWeight)
       : 0n;
     const refund = ticket.amount - (order?.fill ?? 0n);
+    // A refund waits where the wallet couldn't take it: one that isn't a
+    // plain wallet any more, or that would hold less than its rent minimum.
     const waits =
       refund > 0n &&
-      (ledger.get(wallet)?.lamports ?? 0n) + refund < WALLET_MINIMUM;
+      (!plainWallet(ledger, wallet) ||
+        (ledger.get(wallet)?.lamports ?? 0n) + refund < WALLET_MINIMUM);
     if (tokens > 0n) {
       const to = readTokenAt(ledger, destination);
       if (!to || to.mint !== state.mint || to.owner !== ticket.depositor)
@@ -991,6 +995,20 @@ async function benchAccountsOf(token: RecordedToken) {
 const namesExactly = (accounts: Address[], expected: Address[]) =>
   accounts.length === expected.length &&
   expected.every((account, i) => accounts[i] === account);
+
+/**
+ * Whether the program pays SOL into the wallet at `at`, as wallet.rs's
+ * is_plain_wallet decides it (the audit's finding S003, 2026-11-26): an
+ * account of the System Program without data, or nothing at all, as an
+ * emptied wallet is. Lamports don't come into it.
+ */
+const plainWallet = (ledger: Ledger, at: Address) => {
+  const account = ledger.get(at);
+  return (
+    account === undefined ||
+    (account.owner === SYSTEM_PROGRAM && account.data.length === 0)
+  );
+};
 
 /** Whether DLMM Pro can't create an account at `at`: one is there that the System Program doesn't own, or that has data. Lamports alone don't stop it. */
 const inUse = (ledger: Ledger, at: Address) => {
@@ -1642,7 +1660,7 @@ async function runFillOrders(
   return { trace: 1, units };
 }
 
-/** `claim_refund`: a refund that waited in its ticket, to the wallet, once it can take it. */
+/** `claim_refund`: a refund that waited in its ticket, to the wallet, once it can take it: never into one that isn't a plain wallet. */
 async function runClaimRefund(
   ledger: Ledger,
   [, benchPayer, ticketAddress, wallet]: Address[]
@@ -1659,6 +1677,8 @@ async function runClaimRefund(
     ticket.amount === 0n
   )
     throw custom(BENCH_ERROR__REFUND_NOT_WAITING, "RefundNotWaiting");
+  if (!plainWallet(ledger, wallet))
+    throw custom(BENCH_ERROR__WALLET_NOT_PLAIN, "WalletNotPlain");
   if ((ledger.get(wallet)?.lamports ?? 0n) + ticket.amount < WALLET_MINIMUM)
     throw custom(BENCH_ERROR__WALLET_BELOW_RENT, "WalletBelowRent");
   debit(ledger, ticketAddress, ticket.amount);
@@ -4011,6 +4031,7 @@ describe("settleSales: run", () => {
       ticketCloseFailures: 0,
       waitingRefunds: 0,
       claimableRefunds: 0,
+      notPlainRefunds: 0,
       refundsPaid: 0,
       refundClaimFailures: 0,
       staleFillBooks: 0,
@@ -4051,7 +4072,7 @@ describe("settleSales: run", () => {
       "[settle-sales] payouts: complete 3, incomplete 0, failed 0; tickets paid 7, stuck 0",
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] ticket closes: closed 1, failed 0",
-      "[settle-sales] waiting refunds: 0 (payable now 0)",
+      "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
       "[settle-sales] fill books: 0 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
@@ -4616,6 +4637,7 @@ describe("settleSales: dry run", () => {
       ticketCloseFailures: 0,
       waitingRefunds: 0,
       claimableRefunds: 0,
+      notPlainRefunds: 0,
       refundsPaid: 0,
       refundClaimFailures: 0,
       staleFillBooks: 0,
@@ -4641,7 +4663,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] launches simulated up to their fill (their orders aren't revealed yet): 2",
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
       "[settle-sales] empty tickets: 2 (due 1)",
-      "[settle-sales] waiting refunds: 0 (payable now 0)",
+      "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
       // The live token's: launched, its payouts not done.
       "[settle-sales] fill books: 1 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
@@ -4702,7 +4724,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] closed sales: 0 (to launch 0, lapsed 0)",
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
-      "[settle-sales] waiting refunds: 0 (payable now 0)",
+      "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
       "[settle-sales] fill books: 0 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
@@ -8582,6 +8604,127 @@ describe("the fill before the launch (step 15)", () => {
     expect(w.chain.accounts.has(sale.tickets[1])).toBe(false);
     // The ticket's rent back, less the claim's fee.
     expect(w.balance() - payer).toBe(TICKET_RENT - LAMPORTS_PER_SIGNATURE);
+  });
+
+  test("a refund to a wallet that isn't a plain wallet any more waits in its ticket, whatever the wallet holds; the settle job leaves each such one, run after run, sends nothing for it and doesn't halt, and pays the payable one beside them", async () => {
+    const w = await launchWorld();
+    const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+    const level = presale / 5n;
+    // Five orders: one without a limit, and four that stop together at
+    // `level`, each with a fifth of it, getting back what they put in above
+    // that: 0.1 SOL each for three, 1,000 lamports for the fourth, less
+    // than an emptied wallet may hold.
+    const share = level / 5n;
+    const back = SOL / 10n;
+    const sale = await recordedTokenSale(w, "launch-3", [
+      presale - 4n * share,
+      share + back,
+      share + back,
+      share + back,
+      share + 1_000n,
+    ]);
+    const levels = [];
+    for (const index of [1, 2, 3, 4]) {
+      const secret = new Uint8Array(32).fill(20 + index);
+      levels.push({
+        seal: await sealTicket(w, sale, index, level, secret),
+        level,
+        secret,
+      });
+    }
+    const deps = { ...w.deps, ...keptLevels(levels).deps };
+    // A signature of each of the first three wallets' keys changed it, and
+    // each holds 1 SOL: handed to another program, given data, made a nonce
+    // account.
+    const ways = [
+      { owner: BENCH_PROGRAM_ADDRESS, size: 0 },
+      { owner: SYSTEM_PROGRAM, size: 10 },
+      { owner: SYSTEM_PROGRAM, size: 80 },
+    ];
+    ways.forEach(({ owner, size }, i) =>
+      w.chain.set({
+        address: sale.depositors[i + 1],
+        owner,
+        lamports: SOL,
+        executable: false,
+        data: new Uint8Array(size),
+      })
+    );
+    expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
+    expect(await payOutToken(sale, deps)).toMatchObject({
+      status: "complete",
+    });
+    expect(w.record(sale)!.unpaidTickets).toBe(0);
+    for (const [index, refund] of [
+      [1, back],
+      [2, back],
+      [3, back],
+      [4, 1_000n],
+    ] as const) {
+      const waiting = readTicketAt(w.chain.accounts, sale.tickets[index])!;
+      expect(waiting.amount).toBe(refund);
+      expect(toHex(Uint8Array.from(waiting.seal))).toBe(
+        toHex(REFUND_WAITING_SEAL)
+      );
+    }
+    for (const index of [1, 2, 3])
+      expect(lamportsOf(w, sale.depositors[index])).toBe(SOL);
+    // The program pays none of them into such a wallet, whatever it holds.
+    const [global] = await findGlobalPda();
+    for (const index of [1, 2, 3])
+      await expect(
+        runClaimRefund(w.chain.accounts, [
+          global,
+          w.payer.address,
+          sale.tickets[index],
+          sale.depositors[index],
+        ])
+      ).rejects.toMatchObject({
+        reason: { Custom: BENCH_ERROR__WALLET_NOT_PLAIN },
+      });
+
+    // The emptied wallet gets SOL. A dry run counts what a run would do.
+    credit(w.chain.accounts, sale.depositors[4], SOL);
+    const sendsBefore = w.rpc.sends.length;
+    expect(await job(w, kept(deps)).run({ mode: "dry-run" })).toMatchObject({
+      waitingRefunds: 4,
+      claimableRefunds: 1,
+      notPlainRefunds: 3,
+    });
+    expect(w.rpc.sends).toHaveLength(sendsBefore);
+    // Three runs: the first pays the emptied wallet's refund, and none sends
+    // anything for the three others, so no claim fails, none in a row, and
+    // each run goes on to its last step.
+    for (const run of [0, 1, 2]) {
+      const sends = w.rpc.sends.length;
+      const j = job(w, kept(deps));
+      const report = await j.run(RUN);
+      const waiting = run === 0 ? 4 : 3;
+      const payable = run === 0 ? 1 : 0;
+      expect(report).toMatchObject({
+        ok: true,
+        waitingRefunds: waiting,
+        claimableRefunds: payable,
+        notPlainRefunds: 3,
+        refundsPaid: payable,
+        refundClaimFailures: 0,
+      });
+      expect(report.stopped).toBeUndefined();
+      expect(j.lines).toContain(
+        `[settle-sales] waiting refunds: ${waiting} (payable now ${payable}, not plain 3)`
+      );
+      expect(j.lines).toContain("[settle-sales] fill books: 0 (stale 0)");
+      expect(w.rpc.sends.length - sends).toBe(payable);
+      expectCountsOnly(j.lines);
+    }
+    expect(lamportsOf(w, sale.depositors[4])).toBe(SOL + 1_000n);
+    expect(w.chain.accounts.has(sale.tickets[4])).toBe(false);
+    for (const index of [1, 2, 3]) {
+      expect(lamportsOf(w, sale.depositors[index])).toBe(SOL);
+      expect(readTicketAt(w.chain.accounts, sale.tickets[index])!.amount).toBe(
+        back
+      );
+    }
   });
 
   test("the book of a close that lapsed: the settle job closes it, its rent back to bench_payer", async () => {

@@ -16,6 +16,7 @@ use crate::error::BenchError;
 use crate::events::{Deposited, SaleReopened, TicketClosed, Withdrawn};
 use crate::passkey::{require_top_level, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, SalePhase, Ticket, TokenState};
+use crate::wallet::is_plain_wallet;
 use crate::{
     GLOBAL_SEED, MIN_DEPOSIT_LAMPORTS, REFUND_WAITING, SALE_VAULT_SEED, TICKET_SEED,
     TOKEN_STATE_SEED,
@@ -225,8 +226,11 @@ pub struct PresaleDeposit<'info> {
 
 #[derive(Accounts)]
 pub struct PresaleWithdraw<'info> {
-    /// The depositor: gets their whole deposit back.
-    #[account(mut)]
+    /// The depositor: gets their whole deposit back, so it must still be a
+    /// plain wallet (the audit's finding S003, 2026-11-26): no SOL goes into
+    /// an account another program, or a nonce's authority, could take it
+    /// from. The deposit then stays in the sale.
+    #[account(mut, constraint = is_plain_wallet(&depositor) @ BenchError::WalletNotPlain)]
     pub depositor: Signer<'info>,
     /// Bench's payer: gets the ticket's rent back if it closes. Not a signer:
     /// Bench pays the fee by policy (its relay is the fee payer), but can't

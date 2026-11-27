@@ -569,6 +569,76 @@ fn a_refund_an_emptied_wallet_can_t_take_waits_in_the_ticket() {
     fails_with(send_v1(&mut pad, &sender, &[claim]), 0, anchor_code(ErrorCode::AccountNotInitialized));
 }
 
+/// The audit's finding S003: a refund to a wallet that isn't plain any more
+/// (handed to another program, given data, made a nonce account) waits in
+/// its ticket, and `claim_refund` won't pay it there either.
+#[test]
+fn a_refund_to_a_wallet_that_isn_t_plain_waits_and_stays() {
+    for how in NOT_PLAIN {
+        // Two orders of 1 SOL share from 0; the first one's level, 1.8 SOL,
+        // stops it 0.1 SOL short.
+        let (mut pad, wallets) = launched(&[(SOL, 2 * SOL - SOL / 5), (SOL, NO_LIMIT)]);
+        let taken = wallets[0].insecure_clone();
+        let owed = pad.expected_payouts();
+        let refund = owed[&taken.pubkey()].1;
+        assert!(refund > 0, "{how:?}");
+        make_not_plain(&mut pad.env, &taken, how);
+        let wallet = pad.env.svm.get_account(&taken.pubkey()).unwrap();
+
+        let (accounts, threes) = pairs_for(&mut pad, &wallets);
+        let sender = stranger(&mut pad);
+        let meta = ok(payout(&mut pad, &sender, &threes));
+        logged(&meta.logs, &RefundWaiting { mint: pad.mint, depositor: taken.pubkey(), refund });
+        // The tokens are paid all the same; the refund waits in the ticket.
+        assert_eq!(pad.token_amount(&accounts[0]), owed[&taken.pubkey()].0, "{how:?}");
+        let ticket = pad.ticket(&taken.pubkey()).unwrap();
+        assert_eq!((ticket.amount, ticket.seal), (refund, REFUND_WAITING), "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
+
+        let claim = claim_refund_ix(&pad.env.payer.pubkey(), &pad.mint, &taken.pubkey());
+        fails_bench(send_v1(&mut pad, &sender, &[claim]), 0, BenchError::WalletNotPlain);
+        assert_eq!(pad.ticket(&taken.pubkey()).unwrap().amount, refund, "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
+    }
+}
+
+/// A wallet that made itself a nonce account it advances itself can take
+/// everything out of it, and is a plain wallet again: then the refund that
+/// waited is paid (the independent review, 2026-11-27). Handed to another
+/// program or given data, a wallet can't come back by its own key.
+#[test]
+fn a_waiting_refund_is_paid_once_the_wallet_is_plain_again() {
+    let (mut pad, wallets) = launched(&[(SOL, 2 * SOL - SOL / 5), (SOL, NO_LIMIT)]);
+    let taken = wallets[0].insecure_clone();
+    let address = taken.pubkey();
+    let refund = pad.expected_payouts()[&address].1;
+    let minimum = pad.env.rent_exempt(80);
+    let mut account = pad.env.svm.get_account(&address).unwrap_or_default();
+    if account.lamports < minimum {
+        account.lamports = minimum;
+        pad.env.svm.set_account(address, account).unwrap();
+    }
+    ok(pad.env.send(&[allocate_ix(&address, 80), initialize_nonce_ix(&address, &address)], &[&taken]));
+
+    let (_, threes) = pairs_for(&mut pad, &wallets);
+    let sender = stranger(&mut pad);
+    ok(payout(&mut pad, &sender, &threes));
+    assert_eq!(pad.ticket(&address).unwrap().seal, REFUND_WAITING);
+
+    // Everything out of the nonce account: the account is gone.
+    let lamports = pad.env.balance(&address);
+    let elsewhere = Pubkey::new_unique();
+    ok(pad.env.send(&[withdraw_nonce_ix(&address, &elsewhere, &address, lamports)], &[&taken]));
+    assert_eq!(pad.env.balance(&address), 0);
+
+    let claim = claim_refund_ix(&pad.env.payer.pubkey(), &pad.mint, &address);
+    ok(send_v1(&mut pad, &sender, &[claim]));
+    assert_eq!(pad.env.balance(&address), refund);
+    let wallet = pad.env.svm.get_account(&address).unwrap();
+    assert!(wallet.owner == SYSTEM_PROGRAM_ID && wallet.data.is_empty());
+    assert!(pad.ticket(&address).is_none());
+}
+
 #[test]
 fn only_a_waiting_refund_can_be_claimed() {
     let (mut pad, wallets) = launched(&[(SOL, NO_LIMIT)]);

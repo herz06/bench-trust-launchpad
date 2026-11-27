@@ -57,6 +57,8 @@ export type CloseSaleInstruction<
   TAccountGlobal extends string | AccountMeta<string> = string,
   TAccountTokenState extends string | AccountMeta<string> = string,
   TAccountPullKeys extends string | AccountMeta<string> = string,
+  TAccountInstructions extends string | AccountMeta<string> =
+    "Sysvar1nstructions1111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -75,6 +77,9 @@ export type CloseSaleInstruction<
       TAccountPullKeys extends string
         ? ReadonlyAccount<TAccountPullKeys>
         : TAccountPullKeys,
+      TAccountInstructions extends string
+        ? ReadonlyAccount<TAccountInstructions>
+        : TAccountInstructions,
       ...TRemainingAccounts,
     ]
   >;
@@ -111,6 +116,8 @@ export type CloseSaleAsyncInput<
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
   TAccountPullKeys extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The token's owner (the member's Turnkey wallet). */
   owner: TAccountOwner;
@@ -119,6 +126,8 @@ export type CloseSaleAsyncInput<
   tokenState?: TAccountTokenState;
   /** The owner's pull keys: no token goes live without a registered passkey. */
   pullKeys?: TAccountPullKeys;
+  /** The Instructions sysvar, read to refuse a durable-nonce transaction. */
+  instructions?: TAccountInstructions;
 };
 
 export async function getCloseSaleInstructionAsync<
@@ -126,13 +135,15 @@ export async function getCloseSaleInstructionAsync<
   TAccountGlobal extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountPullKeys extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: CloseSaleAsyncInput<
     TAccountOwner,
     TAccountGlobal,
     TAccountTokenState,
-    TAccountPullKeys
+    TAccountPullKeys,
+    TAccountInstructions
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -155,6 +166,10 @@ export async function getCloseSaleInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPullKeys,
       InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >
 > {
@@ -179,6 +194,11 @@ export async function getCloseSaleInstructionAsync<
     },
     pullKeys: {
       value: input.pullKeys ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    instructions: {
+      value: input.instructions ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -214,6 +234,10 @@ export async function getCloseSaleInstructionAsync<
       { programAddress }
     );
   }
+  if (!accounts.instructions.value) {
+    accounts.instructions.value =
+      "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -221,6 +245,7 @@ export async function getCloseSaleInstructionAsync<
       getAccountMeta("global", accounts.global),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("pullKeys", accounts.pullKeys),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getCloseSaleInstructionDataEncoder().encode({}),
     programAddress,
@@ -241,6 +266,10 @@ export async function getCloseSaleInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPullKeys,
       InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >);
 }
@@ -250,6 +279,8 @@ export type CloseSaleInput<
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
   TAccountPullKeys extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The token's owner (the member's Turnkey wallet). */
   owner: TAccountOwner;
@@ -258,6 +289,8 @@ export type CloseSaleInput<
   tokenState: TAccountTokenState;
   /** The owner's pull keys: no token goes live without a registered passkey. */
   pullKeys: TAccountPullKeys;
+  /** The Instructions sysvar, read to refuse a durable-nonce transaction. */
+  instructions?: TAccountInstructions;
 };
 
 export function getCloseSaleInstruction<
@@ -265,13 +298,15 @@ export function getCloseSaleInstruction<
   TAccountGlobal extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountPullKeys extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: CloseSaleInput<
     TAccountOwner,
     TAccountGlobal,
     TAccountTokenState,
-    TAccountPullKeys
+    TAccountPullKeys,
+    TAccountInstructions
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -293,6 +328,10 @@ export function getCloseSaleInstruction<
   ResolvedInstructionAccountMeta<
     TAccountPullKeys,
     InstructionAccountInputAddress<TAccountPullKeys>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountInstructions,
+    InstructionAccountInputAddress<TAccountInstructions>
   >
 > {
   // Program address.
@@ -319,11 +358,22 @@ export function getCloseSaleInstruction<
       isSigner: false,
       isWritable: false,
     },
+    instructions: {
+      value: input.instructions ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
     ResolvedInstructionAccount
   >;
+
+  // Resolve default values.
+  if (!accounts.instructions.value) {
+    accounts.instructions.value =
+      "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -331,6 +381,7 @@ export function getCloseSaleInstruction<
       getAccountMeta("global", accounts.global),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("pullKeys", accounts.pullKeys),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getCloseSaleInstructionDataEncoder().encode({}),
     programAddress,
@@ -351,6 +402,10 @@ export function getCloseSaleInstruction<
     ResolvedInstructionAccountMeta<
       TAccountPullKeys,
       InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >);
 }
@@ -368,6 +423,8 @@ export type ParsedCloseSaleInstruction<
     tokenState: TAccountMetas[2];
     /** The owner's pull keys: no token goes live without a registered passkey. */
     pullKeys: TAccountMetas[3];
+    /** The Instructions sysvar, read to refuse a durable-nonce transaction. */
+    instructions: TAccountMetas[4];
   };
   data: CloseSaleInstructionData;
 };
@@ -380,12 +437,12 @@ export function parseCloseSaleInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedCloseSaleInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 4) {
+  if (instruction.accounts.length < 5) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 4,
+        expectedAccountMetas: 5,
       }
     );
   }
@@ -402,6 +459,7 @@ export function parseCloseSaleInstruction<
       global: getNextAccount(),
       tokenState: getNextAccount(),
       pullKeys: getNextAccount(),
+      instructions: getNextAccount(),
     },
     data: getCloseSaleInstructionDataDecoder().decode(instruction.data),
   };

@@ -2,7 +2,9 @@
  * What an owner's page reads from the chain to show what a fee claim would
  * pay them (docs/creator-withdrawal-model.md, Requirement 5): the token's
  * pool, the program's position in it, the token's SOL vault, the program's
- * fee account and the owner's wallet.
+ * fee account and the owner's wallet (what it holds, and whether it is
+ * still a plain wallet, which alone the program pays: ../chain/plain-
+ * wallet.ts).
  *
  *   loadClaimable(reader, programId, { owner, mint, pool, dlmm }) → Claimable | null
  *
@@ -177,10 +179,12 @@ async function loadDlmmClaimable(
     rentMinimum,
   });
   const walletLamports = wallet?.lamports ?? 0n;
+  // The wallet by its program and data too: the program pays a claim only
+  // into a plain wallet (preview.ts: claimRefusal).
   const refusal =
     fees.opened && preview.owner === 0n
       ? "claims_ended"
-      : claimRefusal(preview.owner, walletLamports, rentMinimum);
+      : claimRefusal(preview.owner, wallet, rentMinimum);
   return {
     ...preview,
     walletLamports,

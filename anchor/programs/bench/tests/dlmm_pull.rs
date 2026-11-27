@@ -696,6 +696,37 @@ fn a_payout_an_empty_wallet_can_t_take_waits_for_the_next_pull() {
     assert_eq!(pad.waiting(), 0);
 }
 
+/// The audit's finding S003: one signature can make the owner's wallet
+/// something another program, or a nonce's authority, takes SOL out of. The
+/// pull then pays it nothing: the payout waits in the token's SOL vault,
+/// Bench's share is paid as always, and a fee claim, which would pay that
+/// wallet too, is refused.
+#[test]
+fn a_payout_to_a_wallet_that_isn_t_plain_stays_in_the_vault() {
+    for how in NOT_PLAIN {
+        let (mut pad, trader) = traded(SOL, SOL);
+        let owner = pad.owner.insecure_clone();
+        make_not_plain(&mut pad.env, &owner, how);
+        let wallet = pad.env.svm.get_account(&owner.pubkey()).unwrap();
+        let out = pad.dlmm_pull();
+        let event = pulled(&out.meta);
+        assert_eq!((event.paid, out.owner_gained), (0, 0), "{how:?}");
+        assert!(event.kept > 0, "{how:?}");
+        assert_eq!(pad.waiting(), event.kept, "{how:?}");
+        assert_eq!(out.bench_gained, event.bench_fees, "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&owner.pubkey()).unwrap(), wallet, "{how:?}");
+
+        pad.dlmm_buy(&trader, SOL / 10);
+        let refused = match how {
+            NotPlain::HandedAway => BenchError::OwnerNotSystemOwned,
+            NotPlain::WithData | NotPlain::NonceAccount => BenchError::OwnerHasData,
+        };
+        fails_bench(pad.try_dlmm_claim(), 0, refused);
+        assert_eq!(pad.waiting(), event.kept, "{how:?}");
+        assert_eq!(pad.env.svm.get_account(&owner.pubkey()).unwrap(), wallet, "{how:?}");
+    }
+}
+
 // ------------------------------------------------------------------ who may pull
 
 #[test]

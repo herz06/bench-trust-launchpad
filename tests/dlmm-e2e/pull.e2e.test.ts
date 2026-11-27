@@ -68,6 +68,7 @@ import {
   type KeyPairSigner,
   type ReadonlyUint8Array,
   type Signature,
+  type Base64EncodedWireTransaction,
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -1231,6 +1232,71 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
 
       // A depositor is a member without a token of their own.
       expect(await claimRefusal(poor.depositors[0], null)).toBe("no_token");
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a claim for an owner whose wallet isn't plain any more is refused before anything is signed, and the program refuses one too (the pre-audit review's S003)",
+    async () => {
+      const handed = await launchedToken("handed", [SOL / 10n]);
+      const wallet = world.walletOf(handed.owner);
+      await world.holding(wallet, LEAST);
+      const deps = {
+        accounts: createAccountReader(RPC!),
+        memberWallet: async (id: string) => world.walletOf(id),
+        allow: () => true,
+        benchPayer: world.payer,
+        rpc: createClaimFeesRpc(RPC!),
+      };
+      // Prepared while the wallet is still plain: the claim Bench would sign.
+      const { transaction } = await prepareClaimFees(
+        { id: handed.owner },
+        deps
+      );
+      const signed = await world.signAsMember(handed.owner, transaction);
+
+      // One signature of the wallet's key hands its account to another
+      // program (System Program `Assign`), which could then take whatever
+      // is paid into it: written here with the surfnet's cheat code.
+      await writeAccount(world.rpcUrl, wallet, {
+        owner: "Dest1111111111111111111111111111111111111111" as Address,
+        data: new Uint8Array(0),
+        lamports: LEAST,
+      });
+      const shown = await claimable(handed.owner, handed.mint);
+      expect(shown.payable).toBe(false);
+      expect(shown.refusal).toBe("owner_not_wallet");
+      expect(await claimRefusal(handed.owner, handed.mint)).toBe(
+        "owner_not_wallet"
+      );
+      await expect(
+        prepareClaimFees({ id: handed.owner }, deps)
+      ).rejects.toMatchObject({ code: "owner_not_wallet" });
+      // The claim signed before: the relay reads the wallet again.
+      expect(await relayRefusal(handed.owner, signed)).toBe("owner_not_wallet");
+
+      // And the program itself, whoever would send it: the claim as it was
+      // signed, simulated, fails on the owner's account, as Anchor logs it.
+      const { value } = await world.rpc
+        .simulateTransaction(signed as Base64EncodedWireTransaction, {
+          encoding: "base64",
+          sigVerify: false,
+          commitment: "confirmed",
+        })
+        .send();
+      // kit's types say numbers, but its RPC reads them as BigInts.
+      expect(
+        JSON.stringify(value.err, (_, v) =>
+          typeof v === "bigint" ? Number(v) : v
+        )
+      ).toBe(JSON.stringify({ InstructionError: [0, { Custom: 6028 }] }));
+      expect(
+        (value.logs ?? []).some((line) =>
+          line.includes("Error Code: OwnerNotSystemOwned. Error Number: 6028.")
+        )
+      ).toBe(true);
+      expect(await world.balance(wallet)).toBe(LEAST);
     },
     TIMEOUT_MS
   );

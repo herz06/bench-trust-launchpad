@@ -221,4 +221,20 @@ pub enum BenchError {
     WalletBelowRent,
     #[msg("This fill book belongs to the token's current close")]
     FillBookInUse,
+    // The audit's fixes (2026-11-26): signatures that can't be kept for
+    // later, Bench's approval of a pull key, and SOL only to plain wallets.
+    #[msg("This step can't be in a durable-nonce transaction: it must land while its signatures are fresh")]
+    DurableNonceRefused,
+    #[msg("No Ed25519 approval by Bench directly before the new passkey's proof")]
+    MissingKeyApproval,
+    #[msg("The approval isn't Bench's approval of a pull key for this step and this program")]
+    BadKeyApproval,
+    #[msg("The approval is for another passkey")]
+    ApprovalNotForThisKey,
+    #[msg("Bench's approval of the passkey has expired")]
+    KeyApprovalExpired,
+    #[msg("Bench's approval of the passkey is valid for too long")]
+    KeyApprovalTooLong,
+    #[msg("The wallet must be a plain wallet: an account of the System Program without data")]
+    WalletNotPlain,
 }

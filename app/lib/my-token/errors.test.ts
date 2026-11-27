@@ -119,6 +119,31 @@ describe("how a failed action ended", () => {
     );
   });
 
+  test("a pull or a claim for a wallet that isn't a plain wallet any more: refused, the pull before any stage, the claim also at the relay; never offered again", () => {
+    expect(
+      myTokenFailureOf(failed("pull", null, pull("wallet_not_plain", 0)))
+    ).toEqual({ kind: "refused", code: "wallet_not_plain" });
+    expect(
+      myTokenErrorMessage(failed("pull", null, pull("wallet_not_plain", 0)))
+    ).toBe(
+      "Your wallet can't receive SOL from Bench any more, so a pull's SOL would stay in your token's vault. Nothing was pulled."
+    );
+    for (const stage of ["preparing", "confirming"] as const) {
+      const error = failed("claim", stage, claim("owner_not_wallet"));
+      expect(myTokenFailureOf(error)).toEqual({
+        kind: "refused",
+        code: "owner_not_wallet",
+      });
+      expect(myTokenErrorMessage(error)).toBe(
+        "Your wallet can't receive SOL from Bench any more, so your fees stay where they are. Nothing was claimed."
+      );
+      expect(myTokenMayBeRetried(error)).toBe(false);
+    }
+    expect(
+      myTokenMayBeRetried(failed("pull", null, pull("wallet_not_plain", 0)))
+    ).toBe(false);
+  });
+
   test("while signing: the wallet didn't sign", () => {
     for (const action of ["close", "claim", "pull"] as const)
       expect(

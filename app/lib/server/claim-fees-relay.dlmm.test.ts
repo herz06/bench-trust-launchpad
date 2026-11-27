@@ -303,6 +303,34 @@ describe("a claim of a token on DLMM Pro", () => {
     for (const s of [short, empty, low]) untouched(s);
   });
 
+  test("a wallet that isn't a plain wallet any more: refused as such where something waits, also in an opened pool; where nothing waits in an opened pool, claims have ended comes first", async () => {
+    const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+    // The owner's wallet made a nonce account (80 bytes of data), holding SOL.
+    const nonce = (s: World) =>
+      s.chain.set({
+        address: s.member.address,
+        owner: SYSTEM_PROGRAM,
+        lamports: 5n * RENT,
+        executable: false,
+        data: new Uint8Array(80),
+      });
+    for (const opened of [false, true]) {
+      const s = await setupDlmmClaim({ opened });
+      hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
+      const wire = await s.claim();
+      nonce(s);
+      await refused(s.prepare(), "owner_not_wallet");
+      await refused(s.relay(wire), "owner_not_wallet");
+      expect(s.simulated).toHaveLength(1); // the first prepare's
+      untouched(s);
+      if (!opened) continue;
+      hold(s.chain, s.bench.saleVault, RENT);
+      await refused(s.prepare(), "claims_ended");
+      await refused(s.relay(wire), "claims_ended");
+      untouched(s);
+    }
+  });
+
   test("an opened pool with nothing waiting, while Bench's payer holds too little: claims have ended comes first, at prepare and at the relay", async () => {
     const s = await setupDlmmClaim({ opened: true });
     hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);

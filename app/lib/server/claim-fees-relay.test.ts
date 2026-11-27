@@ -28,6 +28,8 @@ import {
   BENCH_ERROR__NOT_LIVE,
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__OWNER_BELOW_RENT,
+  BENCH_ERROR__OWNER_HAS_DATA,
+  BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED,
   BENCH_PROGRAM_ADDRESS,
   DLMM_COLLECT_FEES_DISCRIMINATOR,
   getLaunchRecordDecoder,
@@ -255,12 +257,38 @@ const custom = (code: number | bigint) => ({
   InstructionError: [0, { Custom: code }],
 });
 
+/**
+ * The owner's wallet as a signature of its key can leave it, holding 1 SOL:
+ * handed to another program (`Assign`), given data (`Allocate`), or made a
+ * nonce account (80 bytes). None is a plain wallet any more
+ * (app/lib/chain/plain-wallet.ts).
+ */
+const NOT_PLAIN = [
+  { way: "handed to another program", owner: BENCH_PROGRAM_ADDRESS, size: 0 },
+  { way: "given data", owner: SYSTEM_PROGRAM, size: 10 },
+  { way: "made a nonce account", owner: SYSTEM_PROGRAM, size: 80 },
+] as const;
+function changeWallet(
+  s: DlmmWorld,
+  { owner, size }: (typeof NOT_PLAIN)[number]
+) {
+  s.chain.set({
+    address: s.member.address,
+    owner,
+    lamports: SOL,
+    executable: false,
+    data: new Uint8Array(size),
+  });
+}
+
 // ---------------------------------------------------------------- the constants
 
 /** What Bench's program logs when it refuses a claim: Anchor's line, with the error's name and number. */
 const BENCH_ERROR_NAMES: Record<number, string> = {
   [BENCH_ERROR__NOTHING_TO_CLAIM]: "NothingToClaim",
   [BENCH_ERROR__OWNER_BELOW_RENT]: "OwnerBelowRent",
+  [BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED]: "OwnerNotSystemOwned",
+  [BENCH_ERROR__OWNER_HAS_DATA]: "OwnerHasData",
 };
 const anchorLogs = (code: number | bigint) => [
   "Program log: Instruction: ClaimFees",
@@ -283,6 +311,7 @@ describe("what a claim costs Bench, and what it answers", () => {
       no_token: 404,
       not_live: 409,
       retired: 410,
+      owner_not_wallet: 409,
       nothing_to_claim: 409,
       owner_below_rent: 409,
       below_minimum: 409,
@@ -518,6 +547,44 @@ describe("prepare", () => {
     expect((await s.prepare()).payout.owner).toBe((RENT - 1n).toString());
   });
 
+  test("refuses an owner's wallet that isn't a plain wallet any more, by its program and data, whatever it holds and is owed: before anything is simulated", async () => {
+    const s = await dlmmWorld();
+    hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
+    // The page's loader on the same chain says the same.
+    const reader: FeeChainReader = {
+      accounts: async (addresses) =>
+        addresses.map((address) => s.chain.accounts.get(address) ?? null),
+      rentMinimum: async () => RENT,
+    };
+    for (const change of NOT_PLAIN) {
+      changeWallet(s, change);
+      const error = await refused(
+        s.prepare(),
+        "owner_not_wallet",
+        "Your fees stay where they are"
+      );
+      expect(error.status).toBe(409);
+      expect(
+        await loadClaimable(reader, BENCH_PROGRAM_ADDRESS, {
+          owner: s.member.address,
+          mint: s.mint,
+          pool: s.accounts.pool,
+          dlmm: s.accounts,
+        })
+      ).toMatchObject({ refusal: "owner_not_wallet", payable: false });
+    }
+    // Before anything else, as the program checks it: also with nothing to pay.
+    s.owe(0n);
+    hold(s.chain, s.bench.saleVault, RENT);
+    await refused(s.prepare(), "owner_not_wallet");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
+    // A plain wallet again (one that never held a lamport is one too).
+    s.owe(FEES);
+    s.chain.accounts.delete(s.member.address);
+    expect((await s.prepare()).payout.owner).toBe("6000001");
+  });
+
   test("refuses a payout below the fee Bench pays for the claim", async () => {
     const s = await dlmmWorld({ pending: 19_998n });
     // A wallet that could take it: the minimum is Bench's own rule.
@@ -601,6 +668,41 @@ describe("prepare", () => {
     }
     expect(BENCH_ERROR__NOTHING_TO_CLAIM).toBe(6071);
     expect(BENCH_ERROR__OWNER_BELOW_RENT).toBe(6072);
+  });
+
+  test("a wallet the program finds isn't plain any more comes back as such, only by its name and number together: these numbers are DLMM Pro's too", async () => {
+    const s = await dlmmWorld();
+    for (const code of [
+      BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED,
+      BigInt(BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED),
+      BENCH_ERROR__OWNER_HAS_DATA,
+      BigInt(BENCH_ERROR__OWNER_HAS_DATA),
+    ]) {
+      s.state.simulation = { err: custom(code), logs: anchorLogs(code) };
+      const error = await refused(s.prepare(), "owner_not_wallet");
+      expect(error.status).toBe(409);
+      expect(error.logs).toBeUndefined();
+    }
+    expect(BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED).toBe(6028);
+    expect(BENCH_ERROR__OWNER_HAS_DATA).toBe(6029);
+    // Within DLMM Pro's 6000 to 6050: without logs, or under another name,
+    // the number is no proof it is Bench's.
+    for (const code of [
+      BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED,
+      BENCH_ERROR__OWNER_HAS_DATA,
+    ]) {
+      s.state.simulation = { err: custom(code), logs: null };
+      const error = await refused(s.prepare(), "simulation_failed");
+      expect(error.logs).toBeUndefined();
+      const logs = [
+        `Program log: AnchorError occurred. Error Code: SomethingOfDlmmPros. Error Number: ${code}. Error Message: refused.`,
+      ];
+      s.state.simulation = { err: custom(code), logs };
+      expect((await refused(s.prepare(), "simulation_failed")).logs).toEqual(
+        logs
+      );
+    }
+    untouched(s);
   });
 
   test("the same numbers under another name are another program's: a failed simulation, with its logs", async () => {
@@ -1092,6 +1194,17 @@ describe("relay", () => {
     expect((await s.relay(wire)).status).toBe("claimed");
   });
 
+  test("reads the wallet again: one that isn't a plain wallet any more since prepare is refused, with nothing simulated, signed or sent", async () => {
+    const s = await dlmmWorld();
+    const wire = await s.claim();
+    for (const change of NOT_PLAIN) {
+      changeWallet(s, change);
+      await refused(s.relay(wire), "owner_not_wallet");
+    }
+    expect(s.simulated).toHaveLength(1); // prepare's
+    untouched(s);
+  });
+
   test("Bench's collection between prepare and relay changes the fees, not what the owner gets: the claim goes through", async () => {
     const s = await dlmmWorld();
     const { transaction, payout } = await s.prepare();
@@ -1132,6 +1245,8 @@ describe("relay", () => {
       [BigInt(BENCH_ERROR__NOTHING_TO_CLAIM), "nothing_to_claim"],
       [BENCH_ERROR__OWNER_BELOW_RENT, "owner_below_rent"],
       [BigInt(BENCH_ERROR__OWNER_BELOW_RENT), "owner_below_rent"],
+      [BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED, "owner_not_wallet"],
+      [BigInt(BENCH_ERROR__OWNER_HAS_DATA), "owner_not_wallet"],
     ] as const) {
       // The chain moved on between the relay's read and its simulation.
       s.state.simulation = { err: custom(code), logs: anchorLogs(code) };

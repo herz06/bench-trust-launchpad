@@ -83,6 +83,11 @@ import {
   stopRequestSchema,
 } from "../passkeys/wire";
 import { handlePullRelay, type PullHandlerDependencies } from "./pull-handler";
+import { sealPasskeyKey } from "./passkey-crypto";
+import {
+  handleKeyApprovalRequest,
+  type KeyApprovalHandlerDependencies,
+} from "./pull-key-approval";
 import {
   handleRelayRequest as handlePullKeyRelay,
   type RelayHandlerDependencies,
@@ -1221,6 +1226,8 @@ describe("POST /api/pull-keys/relay", () => {
     relay = {
       memberWallet: async () => wallet.address,
       benchPayer: countingSigner(payer, counts),
+      approvalSigner: async () => (await keyOf(13)).address,
+      chainTime: async () => 1_800_000_000n,
       allow: () => true,
       rpc: {
         simulate: async () => {
@@ -1273,6 +1280,111 @@ describe("POST /api/pull-keys/relay", () => {
               path: "/api/pull-keys/relay",
               read,
               handler: (request) => handlePullKeyRelay(request, deps()),
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+describe("POST /api/pull-keys/approval", () => {
+  const counts = { signed: 0, sent: 0, simulated: 0 };
+  /** The member's one sign-in passkey: Bench approves this key, and no other. */
+  const SIGN_IN_KEY = "03" + "ab".repeat(32);
+  let deps: KeyApprovalHandlerDependencies;
+  beforeAll(async () => {
+    const approvalKey = await keyOf(31);
+    const wallet = await keyOf(32);
+    const credentialId = "credential-of-the-member";
+    const key = Uint8Array.from(Buffer.from(SIGN_IN_KEY, "hex"));
+    deps = {
+      sameOrigin: () => true,
+      sessionUser: async () => ({
+        id: ME,
+        xUserId: "x-member-1",
+        onboardedAt: new Date("2026-11-01T12:00:00Z"),
+      }),
+      isNetworkMember: async () => true,
+      acceptedTerms: async () => true,
+      allow: () => true,
+      memberWallet: async () => wallet.address,
+      passkeyRows: async () => [
+        {
+          id: "00000000-0000-4000-8000-000000000001",
+          userId: ME,
+          credentialId,
+          keyCiphertext: sealPasskeyKey(ME, credentialId, key),
+          transports: [],
+          state: "active",
+          activatesAt: null,
+          announcedAt: null,
+          createdAt: new Date("2026-11-01T12:00:00Z"),
+          lastUsedAt: null,
+        },
+      ],
+      approvalKey: async () => countingSigner(approvalKey, counts),
+      chainTime: async () => 1_800_000_000n,
+      now: () => new Date("2026-12-01T12:00:00Z"),
+    };
+  });
+  const read = () => ({ ...counts });
+  const hex = (length: number) =>
+    fc
+      .array(fc.constantFrom(..."0123456789abcdef"), {
+        minLength: length,
+        maxLength: length,
+      })
+      .map((digits) => digits.join(""));
+  /** A key: the member's own sign-in passkey, another one, and things near them. */
+  const keyText = fc.oneof(
+    fc.constant(SIGN_IN_KEY),
+    fc.constant(SIGN_IN_KEY.toUpperCase()),
+    fc.constant(`0x${SIGN_IN_KEY}`),
+    fc
+      .constantFrom("02", "03")
+      .chain((prefix) => hex(64).map((rest) => prefix + rest)),
+    fc.integer({ min: 0, max: 80 }).chain(hex),
+    fc.string({ minLength: 66, maxLength: 66 })
+  );
+
+  test(
+    "every body that isn't the route's is a 4xx and no key signs; only the member's own sign-in passkey gets the approval key's signature, once",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          bodies(
+            {
+              step: fc.constantFrom(
+                "first_key",
+                "replacement",
+                "First_key",
+                "first",
+                ""
+              ),
+              key: keyText,
+            },
+            fc.record({
+              step: fc.constantFrom("first_key", "replacement"),
+              key: keyText,
+            })
+          ),
+          (sent) =>
+            throughCounters({
+              sent,
+              path: "/api/pull-keys/approval",
+              read,
+              handler: (request) => handleKeyApprovalRequest(request, deps),
+              // The route's schema (pull-key-approval.ts): extra keys ignored.
+              documented: (body) =>
+                isObject(body) &&
+                (body.step === "first_key" || body.step === "replacement") &&
+                typeof body.key === "string" &&
+                /^0[23][0-9a-f]{64}$/.test(body.key),
+              // Signed once, and only for the member's own sign-in passkey.
+              allowed: (body) =>
+                isObject(body) && body.key === SIGN_IN_KEY ? { signed: 1 } : {},
             })
         ),
         propertyOptions(250)

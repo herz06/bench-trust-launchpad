@@ -76,7 +76,10 @@ fn the_owner_closes_their_trusted_sale_with_one_signature() {
     let writable: Vec<Pubkey> = ix.accounts.iter().filter(|meta| meta.is_writable).map(|meta| meta.pubkey).collect();
     assert_eq!(writable, vec![token_state_pda(&owner)]);
     assert!(ix.accounts.iter().all(|meta| meta.pubkey != pad.env.payer.pubkey()));
-    assert_eq!(ix.accounts.len(), 4);
+    // The fifth account, since 2026-11-26: the Instructions sysvar, read to
+    // refuse a durable-nonce transaction.
+    assert_eq!(ix.accounts.len(), 5);
+    assert_eq!(ix.accounts[4].pubkey, INSTRUCTIONS_SYSVAR_ID);
 
     let meta = ok(close(&mut pad));
     let now = pad.env.now();

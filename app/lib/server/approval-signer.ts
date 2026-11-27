@@ -11,6 +11,11 @@ import {
   type SignatureBytes,
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import {
+  KEY_APPROVAL_MESSAGE_LENGTH,
+  keyApprovalMessage,
+  type KeyApprovalTerms,
+} from "../pull-keys/encoding";
 import { loadKeypairFile, type MessageSigner } from "./bench-payer";
 import { serverEnv } from "./env";
 
@@ -32,10 +37,19 @@ import { serverEnv } from "./env";
  * level and the secret it was made from (trust-levels.ts), so it can always
  * reveal the order at the close.
  *
- * The approval key decides only who may deposit; it can't move anyone's SOL
- * or tokens. Local and devnet keep it in a keypair file outside git
- * (APPROVAL_SIGNER_KEYPAIR_PATH); production refuses a file, and its
- * key-management signer comes at go-live (docs, Approval flow, Keys).
+ * Key approvals (docs/connections-and-approvals.md, Wallet authority 2 and 4;
+ * the audit's findings H003 and H002, 2026-11-26): the same key approves an
+ * owner's first pull key and a replacement of their keys, in the 126-byte
+ * message of app/lib/pull-keys/encoding.ts (keyApprovalMessage), carried by
+ * an Ed25519 instruction in the same layout directly before the new key's
+ * proof. Bench's backend signs one only for one of the member's sign-in
+ * passkeys (pull-key-approval.ts).
+ *
+ * The approval key decides only who may deposit and which passkey may
+ * become a pull key; it can't move anyone's SOL or tokens. Local and devnet
+ * keep it in a keypair file outside git (APPROVAL_SIGNER_KEYPAIR_PATH);
+ * production refuses a file, and its key-management signer comes at go-live
+ * (docs, Approval flow, Keys).
  */
 
 export const APPROVAL_DOMAIN = "bench-approval-v2";
@@ -209,6 +223,41 @@ export async function signApproval(
   };
 }
 
+export type SignedKeyApproval = KeyApprovalTerms & {
+  message: Uint8Array;
+  signature: SignatureBytes;
+  /** The approval key's address: the program checks it is `global.approval_signer`. */
+  signer: Address;
+};
+
+/**
+ * Signs Bench's approval of `terms.key` as `terms.owner`'s pull key for one
+ * step, the first key or a replacement (docs/connections-and-approvals.md,
+ * Wallet authority 2 and 4; the audit's findings H003 and H002, 2026-11-26),
+ * with `key` (default: this environment's approval key, the one deposits
+ * use). Nothing here decides whether Bench gives one: POST
+ * /api/pull-keys/approval does, for one of the member's sign-in passkeys
+ * only (pull-key-approval.ts). A key or a step the program would refuse is
+ * refused before anything is signed (keyApprovalMessage).
+ */
+export async function signKeyApproval(
+  terms: KeyApprovalTerms,
+  key?: MessageSigner
+): Promise<SignedKeyApproval> {
+  const message = keyApprovalMessage(terms);
+  const approvalKey = key ?? (await approvalSigner());
+  return {
+    programId: terms.programId,
+    owner: terms.owner,
+    key: Uint8Array.from(terms.key),
+    step: terms.step,
+    expiresAt: terms.expiresAt,
+    message,
+    signature: await approvalKey.sign(message),
+    signer: approvalKey.address,
+  };
+}
+
 /** Whether `signature` is `signer`'s Ed25519 signature over `message`. */
 export async function isApprovalSignatureValid(approval: {
   message: ReadonlyUint8Array;
@@ -238,22 +287,31 @@ const MESSAGE_OFFSET = SIGNATURE_OFFSET + 64;
 const THIS_INSTRUCTION = 0xffff;
 
 /**
- * The Ed25519 precompile instruction that carries an approval: exactly one
- * signature, with its public key, signature and message all inside the
- * instruction itself (every offset's instruction index 0xFFFF), in the layout
- * of Solana's own helper (`new_ed25519_instruction_with_signature`). It goes
- * directly before `presale_deposit`.
+ * The Ed25519 precompile instruction that carries one of Bench's approvals:
+ * exactly one signature, with its public key, signature and message all
+ * inside the instruction itself (every offset's instruction index 0xFFFF),
+ * in the layout of Solana's own helper
+ * (`new_ed25519_instruction_with_signature`). The message is a deposit's
+ * (153 bytes), which goes directly before `presale_deposit`, or a pull
+ * key's (126 bytes), which goes directly before the new key's proof; the
+ * layout is the same, the message's length aside.
  */
 export function approvalInstruction(approval: {
   message: ReadonlyUint8Array;
   signature: ReadonlyUint8Array;
   signer: Address;
 }): Instruction {
-  if (approval.message.length !== APPROVAL_MESSAGE_LENGTH)
-    throw new Error("An approval message is 153 bytes");
+  const length = approval.message.length;
+  if (
+    length !== APPROVAL_MESSAGE_LENGTH &&
+    length !== KEY_APPROVAL_MESSAGE_LENGTH
+  )
+    throw new Error(
+      "A Bench approval message is 153 bytes (a deposit's) or 126 bytes (a pull key's)"
+    );
   if (approval.signature.length !== 64)
     throw new Error("An Ed25519 signature is 64 bytes");
-  const data = new Uint8Array(MESSAGE_OFFSET + APPROVAL_MESSAGE_LENGTH);
+  const data = new Uint8Array(MESSAGE_OFFSET + length);
   const view = new DataView(data.buffer);
   data[0] = 1; // one signature
   data[1] = 0; // padding
@@ -262,7 +320,7 @@ export function approvalInstruction(approval: {
   view.setUint16(6, PUBLIC_KEY_OFFSET, true);
   view.setUint16(8, THIS_INSTRUCTION, true);
   view.setUint16(10, MESSAGE_OFFSET, true);
-  view.setUint16(12, APPROVAL_MESSAGE_LENGTH, true);
+  view.setUint16(12, length, true);
   view.setUint16(14, THIS_INSTRUCTION, true);
   data.set(getAddressEncoder().encode(approval.signer), PUBLIC_KEY_OFFSET);
   data.set(approval.signature, SIGNATURE_OFFSET);
@@ -275,7 +333,10 @@ export function approvalInstruction(approval: {
  * one signature, whose signature, public key and message all sit inside this
  * instruction (instruction index 0xFFFF) and within its data. Returns the
  * signing key, the signature and the message the precompile verifies, or null
- * for anything else (any offsets layout is accepted, as on-chain).
+ * for anything else (any offsets layout is accepted, as on-chain). The
+ * message may be of any length: what it is, a deposit's approval
+ * (readApprovalMessage) or a pull key's (pull-keys/encoding.ts:
+ * readKeyApprovalMessage), is the caller's to read.
  */
 export function readApprovalInstruction(data: ReadonlyUint8Array): {
   signer: Address;

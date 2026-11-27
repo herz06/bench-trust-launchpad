@@ -359,9 +359,12 @@ fn devnet_s_tt16_is_refused_by_every_instruction_that_touches_a_pool() {
     pad.env.svm.airdrop(&owner.pubkey(), LAMPORTS_PER_SOL).unwrap();
     let passkey = SoftPasskey::from_seed(common::pulls::OWNER_PASSKEY);
     let opts = Opts { origin: DEVNET_ORIGIN.to_string(), ..Opts::default() };
+    // Devnet's settings name devnet's approval key, which the test doesn't hold.
+    pad.env.set_test_approver();
+    let approval_ix = pad.env.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
     let (proof_ix, proof) = pad.env.proof(&passkey, &owner.pubkey(), &passkey.key(), &opts);
     let register = register_ix(&pad.env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
-    ok(pad.env.send(&[proof_ix, register], &[&owner]));
+    ok(pad.env.send(&[approval_ix, proof_ix, register], &[&owner]));
 
     let watched = [
         owner.pubkey(),

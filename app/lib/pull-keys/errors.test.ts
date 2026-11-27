@@ -5,7 +5,11 @@ import {
   SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
   SolanaError,
 } from "@solana/kit";
-import { PasskeyChangeError, type PasskeyStage } from "./client";
+import {
+  KeyApprovalError,
+  PasskeyChangeError,
+  type PasskeyStage,
+} from "./client";
 import {
   PasskeyActionError,
   passkeyErrorMessage,
@@ -24,6 +28,9 @@ const answered = (code: string, status = 400, logs?: string[]) =>
   new PasskeyChangeError(code, SECRET, status, logs);
 /** This page's own refusal. */
 const own = (code: string) => new PasskeyChangeError(code, SECRET);
+/** Bench's approval route answering with a code, or this page's check of its approval (`wrong_approval`). */
+const notApproved = (code: string, status = 409) =>
+  new KeyApprovalError(code, SECRET, status);
 const unreached = () => new TypeError("Failed to fetch");
 const failed = (stage: PasskeyStage | null, cause: unknown) =>
   new PasskeyActionError("add", stage, cause);
@@ -94,6 +101,8 @@ describe("how a failed change ended", () => {
       "last_passkey",
       "not_registered",
       "no_replacement",
+      // A first key or a replacement without a sign-in passkey.
+      "not_sign_in_passkey",
     ]) {
       expect(passkeyFailureOf(failed(null, own(code)))).toEqual({
         kind: "own",
@@ -164,6 +173,29 @@ describe("how a failed change ended", () => {
     });
   });
 
+  test("while preparing: Bench didn't approve the key, or its approval didn't hold up, by its code; an answer that can't be read is Bench out of reach", () => {
+    for (const code of [
+      "not_sign_in_passkey",
+      // The route's, not this page's own `not_set_up`: the sign-up.
+      "not_set_up",
+      "signed_out",
+      "not_in_network",
+      "rate_limited",
+      "unknown_member",
+      "unavailable",
+      "bad_request",
+      "forbidden",
+      "wrong_approval",
+    ])
+      expect(passkeyFailureOf(failed("preparing", notApproved(code)))).toEqual({
+        kind: "refused",
+        code,
+      });
+    expect(
+      passkeyFailureOf(failed("preparing", notApproved("request_failed", 502)))
+    ).toEqual({ kind: "unreachable" });
+  });
+
   test("while signing: the wallet didn't sign, whatever it said", () => {
     for (const cause of [new Error(SECRET), unreached(), "no session"])
       expect(passkeyFailureOf(failed("signing", cause))).toEqual({
@@ -184,6 +216,11 @@ describe("how a failed change ended", () => {
       "not_set_up",
       // Another change of the member's was on its way: this one wasn't sent.
       "change_pending",
+      // Bench's approval of a first key or a replacement didn't hold up.
+      "missing_approval",
+      "bad_approval",
+      "approval_expired",
+      "approval_unavailable",
       // Nothing was sent, or it landed and was refused: nothing changed.
       "simulation_unavailable",
       "failed_on_chain",
@@ -351,6 +388,80 @@ describe("what the member is told", () => {
     );
   });
 
+  test("Bench's approval of the key: why it wasn't given, or didn't hold up, in plain words", () => {
+    const told = (cause: unknown, stage: PasskeyStage | null = "preparing") =>
+      passkeyErrorMessage(failed(stage, cause));
+    expect(told(notApproved("not_sign_in_passkey"))).toBe(
+      "Bench approves only one of your sign-in passkeys for pulls. Nothing was changed."
+    );
+    // The same words where this page refuses before asking anyone.
+    expect(told(own("not_sign_in_passkey"), null)).toBe(
+      "Bench approves only one of your sign-in passkeys for pulls. Nothing was changed."
+    );
+    expect(told(notApproved("not_set_up", 403))).toBe(
+      "Finish signing up first: accept the terms and confirm your email address. Nothing was changed."
+    );
+    expect(told(notApproved("unavailable", 503))).toBe(
+      "Bench can't approve passkeys for pulls right now. Try again in a minute. Nothing was changed."
+    );
+    expect(told(notApproved("wrong_approval", 200))).toBe(
+      "Bench's approval didn't fit this passkey, so your wallet signed nothing. Nothing was changed."
+    );
+    expect(told(notApproved("rate_limited", 429))).toBe(
+      "Too many changes. Try again in a few minutes. Nothing was changed."
+    );
+    // And the relay's check of it.
+    expect(told(answered("missing_approval"), "confirming")).toBe(
+      "The change didn't carry Bench's approval of the passkey. Nothing was changed."
+    );
+    expect(told(answered("bad_approval"), "confirming")).toBe(
+      "Bench's approval in the change didn't fit this passkey. Nothing was changed."
+    );
+    expect(told(answered("approval_expired"), "confirming")).toBe(
+      "Bench's approval of the passkey ran out before the change was sent. Try again. Nothing was changed."
+    );
+    expect(told(answered("approval_unavailable", 503), "confirming")).toBe(
+      "Bench couldn't check its approval of the passkey right now. Try again in a minute. Nothing was changed."
+    );
+  });
+
+  test("the program's refusals of Bench's approval, in plain words", () => {
+    const words: Record<string, string> = {
+      MissingKeyApproval:
+        "The change didn't carry Bench's approval of the passkey.",
+      BadKeyApproval:
+        "Bench's approval in the change isn't one for this change.",
+      BadApprovalSignature: "Bench's approval in the change can't be read.",
+      ApprovalNotForThisKey:
+        "Bench's approval in the change is for another passkey.",
+      ApprovalNotForThisWallet:
+        "Bench's approval in the change is for another wallet.",
+      WrongApprovalSigner:
+        "Bench's approval in the change isn't signed with Bench's current key.",
+      ApprovalSignerNotSet:
+        "Bench can't approve passkeys for pulls on this network yet.",
+      KeyApprovalExpired:
+        "Bench's approval of the passkey ran out before the change arrived.",
+      KeyApprovalTooLong:
+        "Bench's approval of the passkey would last too long by the network's clock.",
+      DurableNonceRefused:
+        "This change can't be kept to be sent later: it must arrive while its signatures are fresh.",
+    };
+    for (const [name, sentence] of Object.entries(words)) {
+      expect(
+        passkeyErrorMessage(failed("preparing", simulation(programLogs(name))))
+      ).toBe(`${sentence} Nothing was changed.`);
+      expect(
+        passkeyErrorMessage(
+          failed(
+            "confirming",
+            answered("simulation_failed", 422, programLogs(name))
+          )
+        )
+      ).toBe(`${sentence} Nothing was changed.`);
+    }
+  });
+
   test("a change that may have been sent is never said to have failed", () => {
     const told = passkeyErrorMessage(
       failed("confirming", answered("send_failed", 502))
@@ -391,6 +502,41 @@ describe("whether the pop-up offers to try again", () => {
     );
     expect(may("preparing", simulation(programLogs("Unheard")))).toBe(false);
     expect(may("confirming", answered("not_set_up", 403))).toBe(false);
+    // Bench approves no other passkey, and its approval didn't fit.
+    expect(may(null, own("not_sign_in_passkey"))).toBe(false);
+    for (const code of [
+      "not_sign_in_passkey",
+      "not_set_up",
+      "rate_limited",
+      "wrong_approval",
+    ])
+      expect(may("preparing", notApproved(code))).toBe(false);
+    for (const code of ["missing_approval", "bad_approval"])
+      expect(may("confirming", answered(code))).toBe(false);
+    for (const name of [
+      "MissingKeyApproval",
+      "BadKeyApproval",
+      "ApprovalNotForThisKey",
+      "DurableNonceRefused",
+    ])
+      expect(may("preparing", simulation(programLogs(name)))).toBe(false);
+  });
+
+  test("after Bench's approval ran out, or couldn't be given or checked for now: a new try asks for a new one", () => {
+    expect(may("preparing", notApproved("unavailable", 503))).toBe(true);
+    expect(may("preparing", notApproved("request_failed", 502))).toBe(true);
+    expect(may("confirming", answered("approval_expired"))).toBe(true);
+    expect(may("confirming", answered("approval_unavailable", 503))).toBe(true);
+    for (const name of [
+      "KeyApprovalExpired",
+      "KeyApprovalTooLong",
+      "WrongApprovalSigner",
+    ]) {
+      expect(may("preparing", simulation(programLogs(name)))).toBe(true);
+      expect(
+        may("confirming", answered("simulation_failed", 422, programLogs(name)))
+      ).toBe(true);
+    }
   });
 
   test("after what changed nothing and may pass on a fresh read: the relay's RPC that didn't answer its simulation, a change that landed refused, the network's own refusal", () => {

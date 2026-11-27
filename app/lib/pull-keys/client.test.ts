@@ -1,13 +1,20 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { address, type Address, type Blockhash } from "@solana/kit";
+import {
+  address,
+  getBase64Decoder,
+  type Address,
+  type Blockhash,
+} from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import type { FetchLike, PullKeysState } from "../pull/client";
 import {
   addPasskey,
   browserPasskeyMemory,
   cancelReplacement,
+  fetchKeyApproval,
   fetchPasskeyConfig,
   isRemembered,
+  KeyApprovalError,
   MAX_PASSKEYS,
   PasskeyChangeError,
   removePasskey,
@@ -27,12 +34,17 @@ import {
   approvalExpiry,
   base64url,
   bytesToHex,
+  hexToBytes,
+  KEY_APPROVAL_LIFETIME,
+  keyApprovalMessage,
+  KeyApprovalStep,
   KeyChangeAction,
   keyChangeChallenge,
   pullKeyChallenge,
   RECOVERY_DELAY,
   toSignedApproval,
   type AssertionParts,
+  type KeyApprovalTerms,
 } from "./encoding";
 import {
   createSoftwarePasskey,
@@ -44,6 +56,7 @@ import {
   buildRegisterPullKeyTransaction,
   buildRemovePullKeyTransaction,
   buildStartPullKeyRecoveryTransaction,
+  type BenchKeyApproval,
   type EstimateResourceLimits,
   type PullKeyTransactionContext,
 } from "./transactions";
@@ -157,20 +170,100 @@ function memory(known: Held[] = []) {
   return { impl, entries };
 }
 
+/**
+ * Bench's approval check as its server lays it out
+ * (app/lib/server/approval-signer.ts: approvalInstruction): one Ed25519
+ * signature, its key, signature and message inside the instruction. The key
+ * and the signature are the program's to check, so any bytes do here.
+ */
+function approvalData(message: Uint8Array): Uint8Array {
+  const data = new Uint8Array(112 + message.length);
+  const view = new DataView(data.buffer);
+  data[0] = 1;
+  view.setUint16(2, 48, true);
+  view.setUint16(4, 0xffff, true);
+  view.setUint16(6, 16, true);
+  view.setUint16(8, 0xffff, true);
+  view.setUint16(10, 112, true);
+  view.setUint16(12, message.length, true);
+  view.setUint16(14, 0xffff, true);
+  data.fill(7, 16, 112);
+  data.set(message, 112);
+  return data;
+}
+
+/** When Bench's approvals expire: 240 seconds after the chain's clock. */
+const APPROVED_UNTIL = CHAIN_TIME + BigInt(KEY_APPROVAL_LIFETIME);
+
+/** Bench's approval of `key` for `step`, as POST /api/pull-keys/approval answers it for this wallet. */
+function benchApprovalFor(
+  key: Uint8Array,
+  step: KeyApprovalStep,
+  terms: Partial<KeyApprovalTerms> = {}
+): BenchKeyApproval {
+  return {
+    instructionData: approvalData(
+      keyApprovalMessage({
+        programId: BENCH_PROGRAM_ADDRESS,
+        owner: WALLET,
+        key,
+        step,
+        expiresAt: APPROVED_UNTIL,
+        ...terms,
+      })
+    ),
+  };
+}
+
 type Call = { path: string; body: unknown };
-/** Bench's relay: every call is noted and answered by `answer`. */
+type Answer = { status: number; body: unknown };
+type ApprovalAsked = { step: "first_key" | "replacement"; key: string };
+const STEP_OF = {
+  first_key: KeyApprovalStep.FirstKey,
+  replacement: KeyApprovalStep.Replacement,
+} as const;
+/** Bench approves the key asked for, as its route does for a sign-in passkey. */
+const approvingAsAsked = (asked: ApprovalAsked): Answer => ({
+  status: 200,
+  body: {
+    instructionData: getBase64Decoder().decode(
+      benchApprovalFor(hexToBytes(asked.key), STEP_OF[asked.step])
+        .instructionData
+    ),
+    expiresAt: Number(APPROVED_UNTIL),
+    signer: "4dDBCqVaMzpkbdqsrF4Jb4hq3FGBAP5ezGm96VBK3RC2",
+  },
+});
+
+/**
+ * Bench: its relay answers `answer`, its approval route `approval` (by
+ * default Bench's approval of the key asked). Every call is noted: the
+ * relay's in `calls`, the approval route's in `approvals`, both in `order`.
+ */
 function relay(
-  answer: { status: number; body: unknown } = {
+  answer: Answer = {
     status: 200,
     body: { signature: "sig-1" },
-  }
+  },
+  approval: (asked: ApprovalAsked) => Answer = approvingAsAsked
 ) {
   const calls: Call[] = [];
+  const approvals: Call[] = [];
+  const order: string[] = [];
   const fetch: FetchLike = async (path, init) => {
-    calls.push({ path, body: JSON.parse(String(init.body)) });
+    const body = JSON.parse(String(init.body));
+    order.push(path);
+    if (path === "/api/pull-keys/approval") {
+      approvals.push({ path, body });
+      const reply = approval(body as ApprovalAsked);
+      return new Response(JSON.stringify(reply.body), {
+        status: reply.status,
+      });
+    }
+    calls.push({ path, body });
     return new Response(JSON.stringify(answer.body), { status: answer.status });
   };
-  return { fetch, calls };
+  return { fetch, calls, approvals, order };
 }
 
 const state = (
@@ -194,11 +287,12 @@ const input = (pullKeys: PullKeysState | null): PasskeyChangeInput => ({
 function world(
   held: Held[] = [],
   remembered: Held[] = held,
-  answer?: Parameters<typeof relay>[0]
+  answer?: Parameters<typeof relay>[0],
+  approval?: Parameters<typeof relay>[1]
 ) {
   const d = device([...held]);
   const m = memory(remembered);
-  const r = relay(answer);
+  const r = relay(answer, approval);
   const stages: PasskeyStage[] = [];
   const signed: Array<{ wire: string; wallet: Address }> = [];
   const deps: PasskeyClientDeps = {
@@ -242,38 +336,16 @@ beforeEach(async () => {
 });
 
 describe("the first passkey", () => {
-  test("is created on the device, remembered, proves itself, and is registered with the wallet's signature", async () => {
+  test("is one of the member's sign-in passkeys: a passkey made here for pulls alone is refused before the device or Bench is asked", async () => {
     const w = world();
-    expect(await setUpPasskey(input(null), w.deps)).toEqual({
-      signature: "sig-1",
+    await expect(setUpPasskey(input(null), w.deps)).rejects.toMatchObject({
+      code: "not_sign_in_passkey",
+      message: "Bench approves only one of your sign-in passkeys for pulls",
     });
-    const [created] = w.d.state.created;
-    const [proof] = w.d.state.approved;
-    // The new passkey signs its own challenge, and only it is offered.
-    expect(w.d.state.approved).toHaveLength(1);
-    expect(proof.by).toBe(created);
-    expect(proof.challenge).toEqual(proofChallenge(created.passkey.publicKey));
-    expect(proof.allowed).toEqual([base64url(created.credentialId)]);
-    expect(w.m.entries).toEqual([
-      {
-        credentialId: base64url(created.credentialId),
-        publicKey: bytesToHex(created.passkey.publicKey),
-      },
-    ]);
-    // The transaction is the builder's for that key and proof: signed by the
-    // wallet, then handed to the relay and nowhere else.
-    const expected = await buildRegisterPullKeyTransaction(CONTEXT, {
-      key: created.passkey.publicKey,
-      proof: approvalOf(proof, proof.challenge),
-    });
-    expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
-    expect(w.r.calls).toEqual([
-      {
-        path: "/api/pull-keys/relay",
-        body: { transaction: `signed:${expected}` },
-      },
-    ]);
-    expect(w.stages).toEqual(["preparing", "signing", "confirming"]);
+    expect(w.d.state.created).toEqual([]);
+    expect(w.d.state.approved).toEqual([]);
+    expect(w.r.order).toEqual([]);
+    expect(w.stages).toEqual([]);
   });
 
   test("is not asked for where one is set up already: nothing is created", async () => {
@@ -435,21 +507,11 @@ describe("another passkey", () => {
         addPasskey(input(state([first])), w.deps)
       ).rejects.toBeInstanceOf(PasskeyChangeError);
       expect(w.m.entries).toHaveLength(1);
-      const s = world([], [], answer);
-      await expect(setUpPasskey(input(null), s.deps)).rejects.toBeInstanceOf(
-        PasskeyChangeError
-      );
-      expect(s.m.entries).toEqual([]);
-      const r = world([first], [first], answer);
-      await expect(
-        startReplacement(input(state([first])), r.deps)
-      ).rejects.toBeInstanceOf(PasskeyChangeError);
-      expect(r.m.entries).toHaveLength(1);
     }
-    // Landed: remembered, for the replacement too.
-    const r = world([first], [first]);
-    await startReplacement(input(state([first])), r.deps);
-    expect(r.m.entries).toHaveLength(2);
+    // Landed: remembered beside the first.
+    const w = world([first], [first]);
+    await addPasskey(input(state([first])), w.deps);
+    expect(w.m.entries).toHaveLength(2);
   });
 
   test("not a fifth, and none where none is set up: the device is never asked", async () => {
@@ -518,21 +580,14 @@ describe("removing a passkey", () => {
 });
 
 describe("a replacement, for someone who lost every passkey", () => {
-  test("a new passkey that proves itself, set with the wallet alone: no old passkey is asked", async () => {
-    // The device holds none of the registered ones any more.
+  test("is one of the member's sign-in passkeys: a passkey made here for pulls alone is refused before the device or Bench is asked", async () => {
     const w = world([], []);
-    await startReplacement(input(state([first, second])), w.deps);
-    const [created] = w.d.state.created;
-    const [proof] = w.d.state.approved;
-    expect(w.d.state.approved).toHaveLength(1);
-    expect(proof.by).toBe(created);
-    const expected = await buildStartPullKeyRecoveryTransaction(CONTEXT, {
-      newKey: created.passkey.publicKey,
-      proof: approvalOf(proof, proofChallenge(created.passkey.publicKey)),
-    });
-    expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
-    expect(w.r.calls[0].body).toEqual({ transaction: `signed:${expected}` });
-    expect(w.stages).toEqual(["preparing", "signing", "confirming"]);
+    await expect(
+      startReplacement(input(state([first, second])), w.deps)
+    ).rejects.toMatchObject({ code: "not_sign_in_passkey" });
+    expect(w.d.state.created).toEqual([]);
+    expect(w.d.state.approved).toEqual([]);
+    expect(w.r.order).toEqual([]);
   });
 
   test("not where no passkey was ever set up: that is the first passkey", async () => {
@@ -645,22 +700,37 @@ describe("a passkey the member already has (one of their sign-in passkeys)", () 
     return w;
   }
 
-  test("is set up as it is: nothing created, it proves itself in a prompt that offers it alone, and the wallet signs", async () => {
+  test("is set up as it is: nothing created, it proves itself in a prompt that offers it alone, Bench approves it, and the wallet signs", async () => {
     const signIn = await hold();
     const w = refusingToCreate(world([signIn], []));
-    await setUpPasskey(
-      { ...input(null), existing: existingOf(signIn) },
-      w.deps
-    );
+    expect(
+      await setUpPasskey(
+        { ...input(null), existing: existingOf(signIn) },
+        w.deps
+      )
+    ).toEqual({ signature: "sig-1" });
     expect(w.d.state.created).toEqual([]);
     const [proof] = w.d.state.approved;
     expect(w.d.state.approved).toHaveLength(1);
     expect(proof.by).toBe(signIn);
     expect(proof.allowed).toEqual([base64url(signIn.credentialId)]);
     expect(proof.challenge).toEqual(proofChallenge(signIn.passkey.publicKey));
+    // Bench was asked to approve exactly that key as the first one.
+    expect(w.r.approvals).toEqual([
+      {
+        path: "/api/pull-keys/approval",
+        body: { step: "first_key", key: bytesToHex(signIn.passkey.publicKey) },
+      },
+    ]);
+    // The transaction is the builder's for that key, its proof and Bench's
+    // approval: signed by the wallet, then handed to the relay.
     const expected = await buildRegisterPullKeyTransaction(CONTEXT, {
       key: signIn.passkey.publicKey,
       proof: approvalOf(proof, proof.challenge),
+      benchApproval: benchApprovalFor(
+        signIn.passkey.publicKey,
+        KeyApprovalStep.FirstKey
+      ),
     });
     expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
     expect(w.r.calls).toEqual([
@@ -705,7 +775,7 @@ describe("a passkey the member already has (one of their sign-in passkeys)", () 
     expect(w.m.entries).toHaveLength(1);
   });
 
-  test("replaces the keys with the wallet alone: its own proof, and no old passkey is asked", async () => {
+  test("replaces the keys with the wallet and Bench's approval: its own proof, and no old passkey is asked", async () => {
     const signIn = await hold();
     // The device holds none of the registered passkeys any more.
     const w = refusingToCreate(world([signIn], []));
@@ -717,12 +787,20 @@ describe("a passkey the member already has (one of their sign-in passkeys)", () 
     expect(w.d.state.approved).toHaveLength(1);
     expect(proof.by).toBe(signIn);
     expect(proof.allowed).toEqual([base64url(signIn.credentialId)]);
+    expect(w.r.approvals.map((call) => call.body)).toEqual([
+      { step: "replacement", key: bytesToHex(signIn.passkey.publicKey) },
+    ]);
     const expected = await buildStartPullKeyRecoveryTransaction(CONTEXT, {
       newKey: signIn.passkey.publicKey,
       proof: approvalOf(proof, proofChallenge(signIn.passkey.publicKey)),
+      benchApproval: benchApprovalFor(
+        signIn.passkey.publicKey,
+        KeyApprovalStep.Replacement
+      ),
     });
     expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
     expect(w.r.calls[0].body).toEqual({ transaction: `signed:${expected}` });
+    expect(w.stages).toEqual(["preparing", "signing", "confirming"]);
     expect(w.m.entries).toEqual([]);
   });
 
@@ -766,15 +844,218 @@ describe("a passkey the member already has (one of their sign-in passkeys)", () 
     expect(w.r.calls).toHaveLength(1);
   });
 
-  test("a device without that passkey: the prompt ends, and nothing is signed or sent", async () => {
+  test("a device without that passkey: the prompt ends, and Bench is asked nothing; nothing is signed or sent", async () => {
     const signIn = await hold();
     const w = refusingToCreate(world([], []));
     await expect(
       setUpPasskey({ ...input(null), existing: existingOf(signIn) }, w.deps)
     ).rejects.toThrow("The passkey prompt was cancelled or timed out");
     expect(w.signed).toEqual([]);
-    expect(w.r.calls).toEqual([]);
+    expect(w.r.order).toEqual([]);
     expect(w.stages).toEqual(["preparing"]);
+  });
+});
+
+describe("Bench's approval of a first key or a replacement", () => {
+  const existingOf = (held: Held) => ({
+    credentialId: held.credentialId,
+    publicKey: held.passkey.publicKey,
+  });
+  const changes = [
+    [
+      "the first key",
+      (w: ReturnType<typeof world>, signIn: Held) =>
+        setUpPasskey({ ...input(null), existing: existingOf(signIn) }, w.deps),
+    ],
+    [
+      "a replacement",
+      (w: ReturnType<typeof world>, signIn: Held) =>
+        startReplacement(
+          { ...input(state([first])), existing: existingOf(signIn) },
+          w.deps
+        ),
+    ],
+  ] as const;
+
+  test("is asked once the passkey's prompt is over, and its time held to the chain's clock as it is then", async () => {
+    for (const [, change] of changes) {
+      const signIn = await hold();
+      const w = world([signIn], []);
+      const steps: string[] = [];
+      const approve = w.d.impl.approve;
+      w.d.impl.approve = async (options) => {
+        steps.push("prompt");
+        return approve(options);
+      };
+      // The chain's clock moves on while the prompt is open: the approval's
+      // window is held to the clock read after Bench answered.
+      const reads: bigint[] = [CHAIN_TIME, CHAIN_TIME + 200n];
+      w.deps.chain = {
+        ...w.deps.chain!,
+        chainTime: async () => {
+          steps.push("clock");
+          return reads.shift() ?? CHAIN_TIME + 200n;
+        },
+      };
+      // Bench's approval expires 240 s after the later reading: within the
+      // 300 the program allows from it, though not from the first.
+      const late = CHAIN_TIME + 200n + 240n;
+      const relayed = w.deps.fetch!;
+      w.deps.fetch = async (path, init) => {
+        steps.push(path);
+        if (path !== "/api/pull-keys/approval") return relayed(path, init);
+        const asked = JSON.parse(String(init.body)) as ApprovalAsked;
+        return new Response(
+          JSON.stringify({
+            instructionData: getBase64Decoder().decode(
+              benchApprovalFor(hexToBytes(asked.key), STEP_OF[asked.step], {
+                expiresAt: late,
+              }).instructionData
+            ),
+            expiresAt: Number(late),
+            signer: "4dDBCqVaMzpkbdqsrF4Jb4hq3FGBAP5ezGm96VBK3RC2",
+          })
+        );
+      };
+      await change(w, signIn);
+      expect(steps).toEqual([
+        "clock",
+        "prompt",
+        "/api/pull-keys/approval",
+        "clock",
+        "/api/pull-keys/relay",
+      ]);
+    }
+  });
+
+  test("Bench's refusal: the change ends while preparing, and the wallet signs nothing", async () => {
+    for (const [, change] of changes) {
+      const signIn = await hold();
+      const w = world([signIn], [], undefined, () => ({
+        status: 409,
+        body: {
+          error: {
+            code: "not_sign_in_passkey",
+            message:
+              "Bench approves only one of your sign-in passkeys for pulls",
+          },
+        },
+      }));
+      const error = await change(w, signIn).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(KeyApprovalError);
+      expect(error).toMatchObject({ code: "not_sign_in_passkey", status: 409 });
+      expect(w.signed).toEqual([]);
+      expect(w.r.calls).toEqual([]);
+      expect(w.stages).toEqual(["preparing"]);
+    }
+  });
+
+  test("an answer that can't be read is a failed request", async () => {
+    for (const reply of [
+      { status: 502, body: "<html>Bad gateway</html>" },
+      { status: 200, body: { instructionData: 7 } },
+      { status: 200, body: null },
+    ]) {
+      const signIn = await hold();
+      const w = world([signIn], [], undefined, () => reply);
+      await expect(
+        setUpPasskey({ ...input(null), existing: existingOf(signIn) }, w.deps)
+      ).rejects.toMatchObject({
+        code: "request_failed",
+        status: reply.status,
+      });
+      expect(w.signed).toEqual([]);
+    }
+  });
+
+  test("an approval that isn't one for this program, wallet, passkey and step, or not current by the chain's clock: refused before the wallet signs, each said", async () => {
+    const signIn = await hold();
+    const key = signIn.passkey.publicKey;
+    const step = KeyApprovalStep.FirstKey;
+    const message = (terms: Partial<KeyApprovalTerms> = {}) =>
+      keyApprovalMessage({
+        programId: BENCH_PROGRAM_ADDRESS,
+        owner: WALLET,
+        key,
+        step,
+        expiresAt: APPROVED_UNTIL,
+        ...terms,
+      });
+    const twoSignatures = approvalData(message());
+    twoSignatures[0] = 2;
+    const fromAnotherInstruction = approvalData(message());
+    new DataView(fromAnotherInstruction.buffer).setUint16(14, 0, true);
+    const pastItsData = approvalData(message());
+    new DataView(pastItsData.buffer).setUint16(12, 127, true);
+    const deposit = approvalData(new Uint8Array(153).fill(1));
+    const otherKey = Uint8Array.from(key);
+    otherKey[32] ^= 1;
+    const cases: Array<[string, Uint8Array | string]> = [
+      ["it can't be read", "not base64!"],
+      ["it isn't a check of one signature of its own", twoSignatures],
+      ["it isn't a check of one signature of its own", fromAnotherInstruction],
+      ["it isn't a check of one signature of its own", pastItsData],
+      ["it isn't one of this program's key approvals", deposit],
+      [
+        "it isn't one of this program's key approvals",
+        approvalData(message({ programId: PAYER })),
+      ],
+      ["it is for another wallet", approvalData(message({ owner: PAYER }))],
+      ["it is for another passkey", approvalData(message({ key: otherKey }))],
+      [
+        "it is for another step",
+        approvalData(message({ step: KeyApprovalStep.Replacement })),
+      ],
+      [
+        "it has expired by the network's clock",
+        approvalData(message({ expiresAt: CHAIN_TIME - 1n })),
+      ],
+      [
+        "it would last longer than the program allows",
+        approvalData(message({ expiresAt: CHAIN_TIME + 301n })),
+      ],
+    ];
+    for (const [why, data] of cases) {
+      const w = world([signIn], [], undefined, () => ({
+        status: 200,
+        body: {
+          instructionData:
+            typeof data === "string" ? data : getBase64Decoder().decode(data),
+          expiresAt: Number(APPROVED_UNTIL),
+          signer: "4dDBCqVaMzpkbdqsrF4Jb4hq3FGBAP5ezGm96VBK3RC2",
+        },
+      }));
+      const error = await setUpPasskey(
+        { ...input(null), existing: existingOf(signIn) },
+        w.deps
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(KeyApprovalError);
+      expect({ why, message: (error as Error).message }).toEqual({
+        why,
+        message: `Bench's approval isn't one for this passkey: ${why}`,
+      });
+      expect((error as KeyApprovalError).code).toBe("wrong_approval");
+      expect(w.signed).toEqual([]);
+      expect(w.r.calls).toEqual([]);
+    }
+    // At the window's edges it is taken: now, and 300 seconds from now.
+    for (const expiresAt of [CHAIN_TIME, CHAIN_TIME + 300n])
+      expect(
+        await fetchKeyApproval(
+          { programId: BENCH_PROGRAM_ADDRESS, wallet: WALLET, key, step },
+          {
+            chainTime: async () => CHAIN_TIME,
+            fetch: async () =>
+              new Response(
+                JSON.stringify({
+                  instructionData: getBase64Decoder().decode(
+                    approvalData(message({ expiresAt }))
+                  ),
+                })
+              ),
+          }
+        )
+      ).toEqual({ instructionData: approvalData(message({ expiresAt })) });
   });
 });
 

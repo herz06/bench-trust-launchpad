@@ -3,6 +3,10 @@
  * - `GET /api/pull-keys/config`: public values (cluster, RPC, program, bench_payer, RP ID, origin)
  * - `GET /api/dev/members`: dev members and their wallets (dev builds only)
  * - `GET /api/me`: the member signed in with X, and their own wallet
+ * - `GET /api/passkeys`: the signed-in member's sign-in passkeys, of which
+ *   the first key and a replacement are one
+ * - `POST /api/pull-keys/approval`: Bench's approval of one of them, for the
+ *   signed-in member only (app/lib/pull-keys/client.ts: fetchKeyApproval)
  * - `POST /api/pull-keys/relay`: `{ transaction }` for the signed-in member,
  *   signed in this browser with their Turnkey wallet; `{ memberId, transaction }`
  *   for a dev member, signed by the dev signer → `{ signature }`

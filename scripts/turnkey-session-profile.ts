@@ -48,7 +48,7 @@ async function main(argv: readonly string[]): Promise<number> {
     scope: SESSION_PROFILE_SCOPE,
     expirationSeconds: String(SESSION_PROFILE_SECONDS),
     notes:
-      "Bench members' signing sessions: signing transactions and deleting their own key only.",
+      "Bench members' signing sessions: signing transactions only, and never a durable-nonce one.",
   };
   console.log(
     `Session profile for ${organizationId}:\n  name  ${profile.sessionProfileName}\n  scope ${profile.scope}\n  at most ${SESSION_PROFILE_SECONDS} seconds`

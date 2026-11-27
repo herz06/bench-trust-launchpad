@@ -8,10 +8,14 @@
 use anchor_lang::prelude::*;
 
 use crate::events::{SaleClosed, SaleReopened};
+use crate::passkey::{refuse_durable_nonce, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, PullKeys, SalePhase, TokenState};
 use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 
 /// The owner closes their trusted sale. In this order:
+/// - not in a durable-nonce transaction, else `DurableNonceRefused`: the
+///   owner's signature can't be kept and sent later, after the signing
+///   session that made it has ended (the audit's finding S001, 2026-11-26);
 /// - launches are open, else `LaunchesNotOpen`;
 /// - a lapsed close is settled first (`TokenState::settle_lapse`, emitting
 ///   `SaleReopened`), then the phase must be `Open`, else `SaleNotOpen`
@@ -26,6 +30,7 @@ use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 /// From here on deposits and withdrawals are refused, so what's in the sale
 /// now is exactly what launches.
 pub fn handle_close_sale(ctx: Context<CloseSale>) -> Result<()> {
+    refuse_durable_nonce(&ctx.accounts.instructions.to_account_info())?;
     require!(ctx.accounts.global.launches_open, BenchError::LaunchesNotOpen);
 
     let now = Clock::get()?.unix_timestamp;
@@ -75,4 +80,8 @@ pub struct CloseSale<'info> {
         has_one = owner @ BenchError::WrongOwner
     )]
     pub pull_keys: Box<Account<'info, PullKeys>>,
+    /// The Instructions sysvar, read to refuse a durable-nonce transaction.
+    /// CHECK: the address is checked.
+    #[account(address = INSTRUCTIONS_SYSVAR_ID @ BenchError::WrongSysvar)]
+    pub instructions: UncheckedAccount<'info>,
 }

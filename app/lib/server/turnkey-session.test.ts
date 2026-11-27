@@ -44,7 +44,7 @@ describe("the browser's Turnkey session", () => {
           return {
             session: token({
               ...goodClaims,
-              session_type: "bench-signing",
+              session_type: "bench-signing-v3",
               session_profile_id: FAKE_SESSION_PROFILE_ID,
             }),
           };

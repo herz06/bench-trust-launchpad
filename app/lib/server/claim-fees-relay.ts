@@ -18,6 +18,8 @@ import { getTokenSize } from "@solana-program/token";
 import {
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__OWNER_BELOW_RENT,
+  BENCH_ERROR__OWNER_HAS_DATA,
+  BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED,
   BENCH_PROGRAM_ADDRESS,
   SalePhase,
 } from "../../generated/bench";
@@ -43,8 +45,10 @@ import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
  *
  * - `prepareClaimFees` reads what a claim would pay right now. It refuses,
  *   before the owner signs anything, a claim the program would refuse (no
- *   live token, nothing to pay, a wallet that can't take the payout) and one
- *   Bench doesn't pay for (a payout below the fee, bench_payer too low).
+ *   live token, nothing to pay, a wallet that can't take the payout: one
+ *   that isn't a plain wallet any more, or would end below its rent
+ *   minimum) and one Bench doesn't pay for (a payout below the fee,
+ *   bench_payer too low).
  *   Then it builds the unsigned version 1 transaction `[dlmm_claim_fees]`:
  *   bench_payer is the fee payer and lends the wrapped-SOL account's rent,
  *   the owner's wallet is the other signer, on a recent blockhash. It
@@ -138,6 +142,13 @@ export type ClaimFeesErrorCode =
   | "not_live"
   /** A retired token (app/lib/amm/venue.ts: RetiredTokenError): its fees can't be claimed here. */
   | "retired"
+  /**
+   * The owner's wallet isn't a plain wallet any more (../chain/plain-
+   * wallet.ts): the program pays a claim into none other (its
+   * `OwnerNotSystemOwned` and `OwnerHasData`; the audit's finding S003,
+   * 2026-11-26). The fees stay where they are.
+   */
+  | "owner_not_wallet"
   /** No fees, and nothing waiting for the owner (the program's `NothingToClaim`). */
   | "nothing_to_claim"
   /** The payout would leave the owner's wallet below its rent minimum (the program's `OwnerBelowRent`). */
@@ -172,6 +183,7 @@ export const CLAIM_FEES_STATUS: Record<ClaimFeesErrorCode, number> = {
   no_token: 404,
   not_live: 409,
   retired: 410,
+  owner_not_wallet: 409,
   nothing_to_claim: 409,
   owner_below_rent: 409,
   below_minimum: 409,
@@ -229,6 +241,12 @@ const claimsEnded = () =>
   new ClaimFeesError(
     "claims_ended",
     "Your pool was opened to everyone: fees can no longer be claimed"
+  );
+
+const ownerNotWallet = () =>
+  new ClaimFeesError(
+    "owner_not_wallet",
+    "Your wallet can't receive SOL from Bench any more: it isn't a plain wallet now, so the program refuses a claim into it. Your fees stay where they are"
   );
 
 const ownerBelowRent = () =>
@@ -319,8 +337,10 @@ async function readLiveToken(
 
 /**
  * What a claim would pay right now. Refuses, with nothing signed or paid for:
- * - what `dlmm_claim_fees` itself refuses (instructions/dlmm/fees.rs): a payout of nothing, and one
- *   that would leave the owner's wallet below its rent minimum;
+ * - what `dlmm_claim_fees` itself refuses (instructions/dlmm/fees.rs): a
+ *   wallet that isn't a plain wallet any more (by its program and data, as
+ *   read here), a payout of nothing, and one that would leave the owner's
+ *   wallet below its rent minimum;
  * - what Bench doesn't relay: a payout below the fee Bench pays for it, and
  *   any claim while bench_payer can't lend the wrapped-SOL account's rent
  *   and pay the fee. The rent comes back inside the instruction, so the fee
@@ -356,12 +376,10 @@ async function readPayout(
   // A pool DLMM Pro opened, with nothing waiting: nothing is left to claim.
   // Its fees read as none, so `owner` is what waits.
   if (fees.opened && fees.owner === 0n) throw claimsEnded();
-  // The rule an owner's page shows its reason by (preview.ts).
-  const refusal = claimRefusal(
-    fees.owner,
-    ownerAccount?.lamports ?? 0n,
-    fees.rentMinimum
-  );
+  // The rule an owner's page shows its reason by (preview.ts): the wallet
+  // by its program and data, then what it holds.
+  const refusal = claimRefusal(fees.owner, ownerAccount, fees.rentMinimum);
+  if (refusal === "owner_not_wallet") throw ownerNotWallet();
   if (refusal === "nothing_to_claim") throw nothingToClaim();
   if (refusal === "owner_below_rent") throw ownerBelowRent();
   if (refusal === "below_minimum")
@@ -419,6 +437,14 @@ function customError(err: unknown): number | null {
  * far below, so today these numbers are Bench's; a later AMM could reach
  * them. So where the simulation's logs are there, they must also name the
  * error as Anchor logs Bench's.
+ *
+ * A wallet that isn't plain any more (`OwnerNotSystemOwned`, 6028, and
+ * `OwnerHasData`, 6029: the claim's checks of its accounts, before any call
+ * into DLMM Pro) comes back as "owner_not_wallet", where the wallet changed
+ * after `readPayout` read it. These two numbers lie among DLMM Pro's own, so
+ * they are read only by their name and their number together, as Anchor
+ * logs Bench's errors: a simulation without logs that fails with one of
+ * them is any other refusal ("simulation_failed").
  */
 async function simulateClaim(
   transaction: Base64EncodedWireTransaction,
@@ -443,6 +469,17 @@ async function simulateClaim(
       logs.some((line) =>
         line.includes(`Error Code: ${name}. Error Number: ${code}.`)
       ));
+  /** Bench's own error by its name and its number together: for the numbers DLMM Pro's errors share. */
+  const loggedAs = (name: string, code: number) =>
+    refusal === code &&
+    !!logs?.some((line) =>
+      line.includes(`Error Code: ${name}. Error Number: ${code}.`)
+    );
+  if (
+    loggedAs("OwnerNotSystemOwned", BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED) ||
+    loggedAs("OwnerHasData", BENCH_ERROR__OWNER_HAS_DATA)
+  )
+    throw ownerNotWallet();
   if (refusedWith("NothingToClaim", BENCH_ERROR__NOTHING_TO_CLAIM))
     throw nothingToClaim();
   if (refusedWith("OwnerBelowRent", BENCH_ERROR__OWNER_BELOW_RENT))

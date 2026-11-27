@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import "./test-env";
 import {
+  allowPullKeyApproval,
+  allowPullKeyRelay,
   allowTrustedSaleApproval,
   allowTrustedSaleRelay,
   createInFlight,
@@ -20,6 +22,16 @@ describe("rate limit", () => {
     for (let i = 0; i < 20; i++)
       expect(allowTrustedSaleRelay(member)).toBe(true);
     expect(allowTrustedSaleRelay(member)).toBe(false);
+  });
+
+  test("Bench's approvals of a pull key: 10 per member, counted apart from the relay's", () => {
+    const member = "33333333-4444-4555-8666-777777777777";
+    for (let i = 0; i < 10; i++)
+      expect(allowPullKeyApproval(member)).toBe(true);
+    expect(allowPullKeyApproval(member)).toBe(false);
+    expect(allowPullKeyApproval("another-member")).toBe(true);
+    // The relay's budget is the relay's own.
+    expect(allowPullKeyRelay(member)).toBe(true);
   });
 
   test("allows the limit per key and window, then refuses until the window ends", () => {

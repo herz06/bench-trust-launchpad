@@ -22,8 +22,10 @@
  * - **Pull liquidity**: the one place the passkey is asked for. Not while the
  *   token's pool is paused (DLMM Pro refuses), not without a passkey
  *   (Settings), not where no SOL is behind the token, not while the owner's
- *   wallet holds less than the pull costs it (its rent minimum, the fee and
- *   Jito's tip: the owner pays them, decided 2026-11-13), not before the code
+ *   wallet isn't a plain wallet any more (the pull would pay nothing into
+ *   it: its SOL would stay in the token's SOL vault), not while it holds
+ *   less than the pull costs it (its rent minimum, the fee and Jito's tip:
+ *   the owner pays them, decided 2026-11-13), not before the code
  *   a pull needs is loaded, and only from what was read less than 45 seconds
  *   before it starts (a blockhash lasts about a minute): a pull that would
  *   start from an older read starts nothing, and the page reads again.
@@ -196,6 +198,15 @@ export type ClaimBox =
 export const CLAIM_OPENED_TEXT =
   "Your pool was opened to everyone, so it earns you no more fees. What was already waiting for you can still be claimed.";
 
+/**
+ * What the claim's control says where the owner's wallet isn't a plain
+ * wallet any more (claim-fees/preview.ts: "owner_not_wallet"): the program
+ * pays a claim into none other, and Bench names no other wallet to pay
+ * instead (decided 2026-11-26).
+ */
+export const WALLET_NOT_PLAIN_CLAIM_TEXT =
+  "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Your fees stay where they are, and Bench has no way yet to pay them to another wallet.";
+
 /** The backend's reason a claim isn't offered, in plain words (claim-fees/preview.ts: claimRefusal). */
 export function claimRefusalText(
   refusal: NonNullable<Claimable["refusal"]>,
@@ -203,6 +214,8 @@ export function claimRefusalText(
   claimable: Pick<Claimable, "owner" | "walletLamports" | "rentMinimum">
 ): string {
   switch (refusal) {
+    case "owner_not_wallet":
+      return WALLET_NOT_PLAIN_CLAIM_TEXT;
     case "nothing_to_claim":
       return "No fees to claim right now.";
     case "owner_below_rent":
@@ -252,11 +265,26 @@ export type PullBox =
   /** No SOL behind the token right now (after a pull, until someone buys): nothing to pull. */
   | { kind: "nothing" }
   /**
+   * The owner's wallet isn't a plain wallet any more (app/lib/chain/plain-
+   * wallet.ts): a pull would pay nothing into it, and its SOL would stay in
+   * the token's SOL vault (the audit's finding S003, 2026-11-26). Nothing is
+   * asked of the passkey.
+   */
+  | { kind: "wallet_not_plain" }
+  /**
    * The owner's wallet holds less than `needs`: its rent minimum, the
    * pull's fee and, with `tip`, Jito's tip, which the owner pays. Nothing
    * is asked of the passkey until it holds that much.
    */
   | { kind: "wallet_short"; needs: bigint; tip: boolean };
+
+/**
+ * What the pull's control says where the owner's wallet isn't a plain
+ * wallet any more (`PullBox` "wallet_not_plain"). Bench names no other
+ * wallet to pay instead (decided 2026-11-26).
+ */
+export const WALLET_NOT_PLAIN_PULL_TEXT =
+  "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. A pull would leave its SOL in your token's vault, and Bench has no way yet to pay it to another wallet.";
 
 /** What the pull's control says while the token's pool is paused (`PullBox` "paused"). */
 export const PULL_PAUSED_TEXT =
@@ -299,6 +327,8 @@ export function pullBoxText(
       return "A pull is approved with your passkey: set it up for pulls first.";
     case "nothing":
       return "There is no SOL behind your token right now, so there is nothing to pull.";
+    case "wallet_not_plain":
+      return WALLET_NOT_PLAIN_PULL_TEXT;
     case "wallet_short":
       return pullWalletShortText(box, words.least);
     case "loading":
@@ -349,6 +379,9 @@ export function pullBoxOf(input: {
         input.marketPulls !== null && input.marketPulls < input.readiness.pulls;
       if (stale || input.trustedLamports === 0n) return { kind: "nothing" };
       const pull = input.readiness.input;
+      // Said before what the wallet holds: no SOL put in would make the pull
+      // pay into it.
+      if (!pull.walletPlain) return { kind: "wallet_not_plain" };
       const needs = walletNeedsFor(pull);
       if (pull.walletLamports < needs)
         return {

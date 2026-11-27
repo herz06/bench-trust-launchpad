@@ -22,6 +22,7 @@
  * checks the same ones before it pays for a transaction. `claimRefusal` is
  * the rule both use for a claim that isn't made.
  */
+import { isPlainWallet, type WalletAccount } from "../chain/plain-wallet";
 import { benchShare } from "./claimable";
 
 export type FeePreview = {
@@ -66,17 +67,22 @@ export function previewFees(input: FeePreviewInput): FeePreview {
 }
 
 /**
- * Whether a wallet that holds `walletLamports` can be paid `payout`: Solana
- * refuses a payment that leaves a wallet below its rent minimum, so an empty
- * one can't be paid less than that. The program refuses such a claim
- * (`OwnerBelowRent`), and nothing moves.
+ * Whether the owner's wallet, `wallet` as the chain has it, can be paid
+ * `payout`. Bench's program pays SOL only into a plain wallet
+ * (../chain/plain-wallet.ts; the audit's finding S003, 2026-11-26), and
+ * Solana refuses a payment that leaves a wallet below its rent minimum, so
+ * an empty one can't be paid less than that. The program refuses any other
+ * claim (`OwnerNotSystemOwned`, `OwnerHasData`, `OwnerBelowRent`), and
+ * nothing moves.
  */
 export function walletCanTake(
   payout: bigint,
-  walletLamports: bigint,
+  wallet: WalletAccount,
   rentMinimum: bigint
 ): boolean {
-  return walletLamports + payout >= rentMinimum;
+  return (
+    isPlainWallet(wallet) && (wallet?.lamports ?? 0n) + payout >= rentMinimum
+  );
 }
 
 /**
@@ -88,6 +94,13 @@ export const CLAIM_MIN_PAYOUT_LAMPORTS = 10_000n;
 
 /** Why Bench doesn't relay a claim; the codes of `POST /api/claim-fees/prepare`. */
 export type ClaimRefusal =
+  /**
+   * The owner's wallet isn't a plain wallet any more (../chain/plain-
+   * wallet.ts): the program pays a claim into none other (its
+   * `OwnerNotSystemOwned` and `OwnerHasData`), so the fees stay in the
+   * position, and what waits stays in the token's SOL vault.
+   */
+  | "owner_not_wallet"
   /** No fees, and nothing waiting for the owner (the program's `NothingToClaim`). */
   | "nothing_to_claim"
   /** The payout would leave the owner's wallet below its rent minimum (the program's `OwnerBelowRent`). */
@@ -104,18 +117,21 @@ export type ClaimRefusal =
   | "claims_ended";
 
 /**
- * Why a claim that would pay `payout` into a wallet holding `walletLamports`
- * is refused, or null if Bench relays it. One rule for the owner's page and
- * for Bench's backend, in the order the backend answers.
+ * Why a claim that would pay `payout` into the owner's wallet, `wallet` as
+ * the chain has it (null where nothing lives), is refused, or null if Bench
+ * relays it. One rule for the owner's page and for Bench's backend, in the
+ * order the backend answers. A wallet that isn't plain comes first, as the
+ * program checks it before anything else: no fees, and nothing the wallet
+ * holds, would make that claim go through.
  */
 export function claimRefusal(
   payout: bigint,
-  walletLamports: bigint,
+  wallet: WalletAccount,
   rentMinimum: bigint
 ): ClaimRefusal | null {
+  if (!isPlainWallet(wallet)) return "owner_not_wallet";
   if (payout === 0n) return "nothing_to_claim";
-  if (!walletCanTake(payout, walletLamports, rentMinimum))
-    return "owner_below_rent";
+  if (!walletCanTake(payout, wallet, rentMinimum)) return "owner_below_rent";
   if (payout < CLAIM_MIN_PAYOUT_LAMPORTS) return "below_minimum";
   return null;
 }

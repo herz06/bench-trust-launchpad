@@ -18,6 +18,7 @@ use anchor_lang::AccountsClose;
 use super::payout::{close_orders, move_lamports};
 use crate::error::BenchError;
 use crate::events::{FillBookClosed, OrderRevealed, RefundPaid, SaleFilled};
+use crate::wallet::is_plain_wallet;
 use crate::fill::{
     fill_curve_m, is_orders_of, orders_size, seal_of, write_orders_header, Orders,
     FILL_ORDERS_DISCRIMINATOR, NO_LIMIT,
@@ -250,6 +251,9 @@ pub fn handle_claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
     let mint = ticket.mint;
     let depositor = ticket.depositor;
     let wallet = ctx.accounts.wallet.to_account_info();
+    // Only into a plain wallet (the audit's finding S003, 2026-11-26): the
+    // refund keeps waiting otherwise.
+    require!(is_plain_wallet(&wallet), BenchError::WalletNotPlain);
     let wallet_minimum = Rent::get()?.minimum_balance(wallet.data_len());
     require!(
         wallet.lamports().saturating_add(refund) >= wallet_minimum,

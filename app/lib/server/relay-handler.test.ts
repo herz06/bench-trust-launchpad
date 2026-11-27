@@ -23,7 +23,11 @@ import {
 } from "@solana/kit";
 import "./test-env";
 import { encodeV1, parseV1 } from "../testing/v1-wire";
-import { pullKeyTransaction } from "../turnkey/test-transactions";
+import {
+  pullKeyTransaction,
+  TEST_APPROVAL_EXPIRES_AT,
+  TEST_APPROVAL_KEY,
+} from "../turnkey/test-transactions";
 import type { RelayRpc, SentPullKeyChange } from "./pull-key-relay";
 import {
   handleRelayRequest,
@@ -142,6 +146,10 @@ function deps(
         address: payerAddress,
         sign: (message) => signBytes(payer.privateKey, message),
       },
+      // Bench's approval in a first key and a replacement
+      // (test-transactions.ts), current by this clock.
+      approvalSigner: async () => TEST_APPROVAL_KEY,
+      chainTime: async () => TEST_APPROVAL_EXPIRES_AT - 240n,
       rpc: {
         simulate: rpc.simulate ?? LANDING.simulate,
         send: async (wire) => {
@@ -506,6 +514,24 @@ describe("POST /api/pull-keys/relay", () => {
   });
 });
 
+describe("the size of a first key and a replacement", () => {
+  test("Bench's approval first (274 bytes more) still fits the route's 4,096 base64 characters, with room for client data well past what browsers send", async () => {
+    // Measured 2026-11-27 with the standard client data: a first key is 954
+    // bytes, 1,272 base64 characters (680 before the approval); a
+    // replacement 920, 1,228 (646 before). The route takes 4,096
+    // characters, 3,072 bytes.
+    for (const [body, bytes] of [
+      [await register(), 954],
+      [await replace(), 920],
+    ] as const) {
+      expect(getBase64Encoder().encode(body.transaction).length).toBe(bytes);
+      expect(body.transaction.length).toBe(4 * Math.ceil(bytes / 3));
+      // Room for 2,000 bytes more of client data.
+      expect(4 * Math.ceil((bytes + 2_000) / 3)).toBeLessThanOrEqual(4096);
+    }
+  });
+});
+
 describe("a first passkey only after both steps of the sign-up", () => {
   test("a member who hasn't finished signing up: 403 not_set_up, nothing is sent, and their terms aren't read", async () => {
     const newcomer = deps({
@@ -713,7 +739,7 @@ describe("every answer", () => {
 });
 
 describe("the route", () => {
-  test("reads the terms as they stand now, and hands both kinds of replacement to the notice, with Next's after", () => {
+  test("reads the terms as they stand now, hands both kinds of replacement to the notice, with Next's after, and checks Bench's approval against its key and the chain's clock", () => {
     const source = readFileSync(
       path.resolve(import.meta.dir, "../../api/pull-keys/relay/route.ts"),
       "utf8"
@@ -724,6 +750,8 @@ describe("the route", () => {
       "const notice = passkeyReplacementNotice(after);",
       "replacementStarted: notice.landed,",
       "replacementUnconfirmed: notice.unconfirmed,",
+      "approvalSigner: async () => (await approvalSigner()).address,",
+      "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
     ])
       expect(source).toContain(wiring);
     expect(source).toContain('import { after } from "next/server";');

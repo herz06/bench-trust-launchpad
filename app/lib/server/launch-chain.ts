@@ -713,7 +713,8 @@ const REFUND_WAITING_BASE58 = getBase58Decoder().decode(
 /**
  * Every ticket whose refund waits in it, of any token, in address order:
  * the payout paid its tokens, and its wallet couldn't take the refund then
- * (it would have held less than its rent minimum). Found by the seal, at
+ * (it would have held less than its rent minimum, or it wasn't a plain
+ * wallet any more: app/lib/chain/plain-wallet.ts). Found by the seal, at
  * offset 89 of a ticket.
  */
 export async function listWaitingRefunds(

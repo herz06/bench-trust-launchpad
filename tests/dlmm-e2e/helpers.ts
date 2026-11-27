@@ -100,7 +100,16 @@ import { dlmmTemplateArguments } from "@/app/lib/dlmm/bench-settings";
 import { benchPoolOf } from "@/app/lib/dlmm/pool";
 import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
 import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
-import { approvalExpiry, pullKeyChallenge } from "@/app/lib/pull-keys/encoding";
+import {
+  approvalExpiry,
+  KEY_APPROVAL_LIFETIME,
+  KeyApprovalStep,
+  pullKeyChallenge,
+} from "@/app/lib/pull-keys/encoding";
+import {
+  approvalInstruction,
+  signKeyApproval,
+} from "@/app/lib/server/approval-signer";
 import { createSoftwarePasskey } from "@/app/lib/pull-keys/software-passkey.dev";
 import { buildRegisterPullKeyTransaction } from "@/app/lib/pull-keys/transactions";
 import type { MessageSigner } from "@/app/lib/server/bench-payer";
@@ -658,7 +667,12 @@ export async function createDlmmWorld(name: string) {
     return mint;
   }
 
-  /** The owner registers a passkey as their pull key, through Bench's builder and relay; returns the passkey. */
+  /**
+   * The owner registers a passkey as their pull key, through Bench's builder
+   * and relay, with Bench's approval of it signed by the surfnet's approval
+   * key (since 2026-11-26; Bench's own route gives one only for a sign-in
+   * passkey, which a software passkey here isn't); returns the passkey.
+   */
   async function registerPullKey(ownerId: string) {
     const [global] = await findGlobalPda();
     const settings = (await fetchGlobal(rpc, global, atConfirmed)).data;
@@ -679,6 +693,16 @@ export async function createDlmmWorld(name: string) {
       ),
       expiresAt
     );
+    const approval = await signKeyApproval(
+      {
+        programId: BENCH_PROGRAM_ADDRESS,
+        owner: walletOf(ownerId),
+        key: passkey.publicKey,
+        step: KeyApprovalStep.FirstKey,
+        expiresAt: (await chainNow()) + BigInt(KEY_APPROVAL_LIFETIME),
+      },
+      approvalKey
+    );
     const unsigned = await buildRegisterPullKeyTransaction(
       {
         programId: BENCH_PROGRAM_ADDRESS,
@@ -687,7 +711,13 @@ export async function createDlmmWorld(name: string) {
         lifetime: (await rpc.getLatestBlockhash(atConfirmed).send()).value,
         estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
       },
-      { key: passkey.publicKey, proof }
+      {
+        key: passkey.publicKey,
+        proof,
+        benchApproval: {
+          instructionData: Uint8Array.from(approvalInstruction(approval).data!),
+        },
+      }
     );
     const { signature } = await relayPullKeyTransaction(
       { memberId: ownerId, transaction: await signAsMember(ownerId, unsigned) },
@@ -696,6 +726,8 @@ export async function createDlmmWorld(name: string) {
         benchPayer: payer,
         rpc: createRelayRpc(rpcUrl),
         allow: () => true,
+        approvalSigner: async () => approvalKey.address,
+        chainTime: chainNow,
       }
     );
     sent.push(signature);

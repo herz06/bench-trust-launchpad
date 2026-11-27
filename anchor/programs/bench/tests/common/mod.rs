@@ -13,7 +13,7 @@ pub mod launchpad;
 pub mod payouts;
 pub mod pulls;
 
-use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
+use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
 use bench::{ClientData, PasskeyApproval, PullKeys, TokenNumber, TokenState};
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
 use litesvm::LiteSVM;
@@ -641,12 +641,62 @@ impl Env {
         sign_challenge(signer, &challenge, expires_at, opts)
     }
 
+    /// Names the tests' approval key (`test_approver`) in the global
+    /// settings unless one is named already, as the admin does before
+    /// go-live. Written directly, so no fee changes a balance a test
+    /// measures. Nothing to do without global settings.
+    pub fn ensure_test_approver(&mut self) {
+        self.write_test_approver(false);
+    }
+
+    /// The tests' approval key in the global settings, in place of whichever
+    /// one is there (a copy of devnet's settings names devnet's).
+    pub fn set_test_approver(&mut self) {
+        self.write_test_approver(true);
+    }
+
+    fn write_test_approver(&mut self, replace: bool) {
+        let address = global_pda();
+        let Some(mut account) = self.svm.get_account(&address) else {
+            return;
+        };
+        if account.data.is_empty() {
+            return;
+        }
+        let mut global = bench::Global::try_deserialize(&mut account.data.as_slice()).unwrap();
+        if global.has_approval_signer() && !replace {
+            return;
+        }
+        global.approval_signer = test_approver().pubkey();
+        let mut data = Vec::new();
+        global.try_serialize(&mut data).unwrap();
+        assert_eq!(data.len(), account.data.len());
+        account.data = data;
+        self.svm.set_account(address, account).unwrap();
+    }
+
+    /// Bench's approval of `key` as `owner`'s pull key for `step`, as Bench's
+    /// backend gives it: signed by the tests' approval key, valid 240 s.
+    pub fn key_approval_ix(&mut self, owner: &Pubkey, key: &[u8; 33], step: u8) -> Instruction {
+        self.key_approval_ix_in(owner, key, step, 240)
+    }
+
+    /// The same, valid `expires_in` seconds from now.
+    pub fn key_approval_ix_in(&mut self, owner: &Pubkey, key: &[u8; 33], step: u8, expires_in: i64) -> Instruction {
+        self.ensure_test_approver();
+        let message = key_approval_preimage(&PROGRAM_ID, owner, key, step, self.now() + expires_in);
+        signed_ed25519_ix(&test_approver(), &message)
+    }
+
     // ---------------------------------------------------------- happy paths
 
+    /// The first key: Bench's approval, the new key's proof, then the
+    /// registration.
     pub fn register(&mut self, owner: &Keypair, passkey: &SoftPasskey) -> TxResult {
+        let approval_ix = self.key_approval_ix(&owner.pubkey(), &passkey.key(), FIRST_KEY);
         let (proof_ix, proof) = self.proof(passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
         let ix = register_ix(&self.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
-        self.send(&[proof_ix, ix], &[owner])
+        self.send(&[approval_ix, proof_ix, ix], &[owner])
     }
 
     pub fn add(&mut self, owner: &Keypair, approver: &SoftPasskey, new: &SoftPasskey) -> TxResult {
@@ -664,11 +714,13 @@ impl Env {
         self.send(&[approval_ix, ix], &[owner])
     }
 
+    /// A replacement: Bench's approval, the replacement's proof, then the start.
     pub fn start_recovery(&mut self, owner: &Keypair, new: &SoftPasskey) -> TxResult {
         let o = owner.pubkey();
+        let approval_ix = self.key_approval_ix(&o, &new.key(), REPLACEMENT);
         let (proof_ix, proof) = self.proof(new, &o, &new.key(), &Opts::default());
         let ix = start_recovery_ix(&o, new.key(), proof);
-        self.send(&[proof_ix, ix], &[owner])
+        self.send(&[approval_ix, proof_ix, ix], &[owner])
     }
 
     /// Cancels with `approver`; only Bench's payer signs the transaction.
@@ -946,6 +998,141 @@ pub fn allocate_ix(account: &Pubkey, space: u64) -> Instruction {
     }
 }
 
+/// The deprecated RecentBlockhashes sysvar, which the nonce instructions still name.
+pub const RECENT_BLOCKHASHES_ID: Pubkey = anchor_lang::prelude::pubkey!("SysvarRecentB1ockHashes11111111111111111111");
+
+/// The System Program's `InitializeNonceAccount`: `nonce`, 80 bytes of the
+/// System Program's and rent-exempt, becomes a nonce account that
+/// `authority` advances.
+pub fn initialize_nonce_ix(nonce: &Pubkey, authority: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*nonce, false),
+            AccountMeta::new_readonly(RECENT_BLOCKHASHES_ID, false),
+            AccountMeta::new_readonly(RENT_SYSVAR_ID, false),
+        ],
+        data: [6u32.to_le_bytes().as_slice(), authority.as_ref()].concat(),
+    }
+}
+
+/// The System Program's `AdvanceNonceAccount`, signed by `authority`: the
+/// instruction a durable-nonce transaction starts with.
+pub fn advance_nonce_ix(nonce: &Pubkey, authority: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*nonce, false),
+            AccountMeta::new_readonly(RECENT_BLOCKHASHES_ID, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data: 4u32.to_le_bytes().to_vec(),
+    }
+}
+
+/// The System Program's `WithdrawNonceAccount` (tag 5): `authority` takes
+/// `lamports` out of the nonce account `nonce` to `to`. Everything taken out
+/// closes the account.
+pub fn withdraw_nonce_ix(nonce: &Pubkey, to: &Pubkey, authority: &Pubkey, lamports: u64) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*nonce, false),
+            AccountMeta::new(*to, false),
+            AccountMeta::new_readonly(RECENT_BLOCKHASHES_ID, false),
+            AccountMeta::new_readonly(RENT_SYSVAR_ID, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data: [5u32.to_le_bytes().as_slice(), &lamports.to_le_bytes()].concat(),
+    }
+}
+
+/// A new nonce account at `nonce`, which signs, that `authority` advances;
+/// Bench's payer pays for it.
+pub fn create_nonce_account(env: &mut Env, nonce: &Keypair, authority: &Pubkey) {
+    let lamports = env.rent_exempt(80);
+    let create = Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(env.payer.pubkey(), true), AccountMeta::new(nonce.pubkey(), true)],
+        data: [
+            0u32.to_le_bytes().as_slice(),
+            &lamports.to_le_bytes(),
+            &80u64.to_le_bytes(),
+            SYSTEM_PROGRAM_ID.as_ref(),
+        ]
+        .concat(),
+    };
+    ok(env.send(&[create, initialize_nonce_ix(&nonce.pubkey(), authority)], &[nonce]));
+}
+
+/// The value a nonce account stores (bytes 40..72 of its state): what a
+/// durable-nonce transaction gives as its blockhash.
+pub fn stored_nonce(env: &Env, nonce: &Pubkey) -> solana_sdk::hash::Hash {
+    let data = env.svm.get_account(nonce).unwrap().data;
+    solana_sdk::hash::Hash::new_from_array(data[40..72].try_into().unwrap())
+}
+
+/// `ixs` as a durable-nonce transaction: `AdvanceNonceAccount` first and the
+/// stored nonce as its blockhash, as a signature made long ago and sent now
+/// would be. Bench's payer pays and is the nonce's authority.
+pub fn send_on_nonce(env: &mut Env, nonce: &Pubkey, ixs: &[Instruction], signers: &[&Keypair]) -> TxResult {
+    let payer = env.payer.insecure_clone();
+    let mut all = vec![advance_nonce_ix(nonce, &payer.pubkey())];
+    all.extend_from_slice(ixs);
+    let mut keys: Vec<&Keypair> = vec![&payer];
+    keys.extend_from_slice(signers);
+    let blockhash = stored_nonce(env, nonce);
+    let tx = Transaction::new_signed_with_payer(&all, Some(&payer.pubkey()), &keys, blockhash);
+    let result = env.svm.send_transaction(tx);
+    env.svm.expire_blockhash();
+    result
+}
+
+/// The ways a wallet's own key can make its account something else than a
+/// plain wallet, an account of the System Program without data (the audit's
+/// finding S003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPlain {
+    /// Handed to another program (`Assign`).
+    HandedAway,
+    /// Given data (`Allocate`).
+    WithData,
+    /// Made a nonce account (`Allocate`, then `InitializeNonceAccount`) that
+    /// someone else advances and withdraws from.
+    NonceAccount,
+}
+
+pub const NOT_PLAIN: [NotPlain; 3] = [NotPlain::HandedAway, NotPlain::WithData, NotPlain::NonceAccount];
+
+/// `wallet` makes its own account `how`, with one signature; Bench's payer
+/// pays the fee. The wallet first holds the rent minimum of what it becomes,
+/// as it would have to.
+pub fn make_not_plain(env: &mut Env, wallet: &Keypair, how: NotPlain) {
+    let address = wallet.pubkey();
+    let size = match how {
+        NotPlain::HandedAway => 0,
+        NotPlain::WithData => 8,
+        NotPlain::NonceAccount => 80,
+    };
+    let minimum = env.rent_exempt(size);
+    let mut account = env.svm.get_account(&address).unwrap_or_default();
+    if account.lamports < minimum {
+        account.lamports = minimum;
+        env.svm.set_account(address, account).unwrap();
+    }
+    let ixs = match how {
+        NotPlain::HandedAway => vec![assign_ix(&address, &Pubkey::new_unique())],
+        NotPlain::WithData => vec![allocate_ix(&address, 8)],
+        NotPlain::NonceAccount => vec![allocate_ix(&address, 80), initialize_nonce_ix(&address, &Pubkey::new_unique())],
+    };
+    ok(env.send(&ixs, &[wallet]));
+    let account = env.svm.get_account(&address).unwrap();
+    assert!(
+        !(account.owner == SYSTEM_PROGRAM_ID && account.data.is_empty()),
+        "{how:?} left a plain wallet"
+    );
+}
+
 /// The same instruction with account `from` swapped for `to`, keeping its flags.
 pub fn with_account(mut ix: Instruction, from: &Pubkey, to: &Pubkey) -> Instruction {
     let mut found = false;
@@ -1084,6 +1271,33 @@ pub fn signed_ed25519_ix(signer: &Keypair, message: &[u8]) -> Instruction {
     let signature = signer.sign_message(message);
     let signature: [u8; 64] = signature.as_ref().try_into().unwrap();
     ed25519_ix(ed25519_data(&signer.pubkey().to_bytes(), &signature, message, 1, 0xFFFF))
+}
+
+// ------------------------------------------------------------------ key approvals
+
+/// The tests' approval key, Bench's backend's in production. It approves
+/// deposits (`Launchpad`) and pull keys alike.
+pub fn test_approver() -> Keypair {
+    Keypair::new_from_array(sha256(b"bench-test-approval-key"))
+}
+
+/// The steps Bench approves a pull key for, as its approval signs them: the
+/// first key (`register_pull_key`) and a replacement (`start_pull_key_recovery`).
+pub const FIRST_KEY: u8 = 1;
+pub const REPLACEMENT: u8 = 2;
+
+/// Bench's approval of a pull key, built here independently of the program:
+/// `"bench-keyapproval-v1" ‖ program id ‖ owner ‖ key ‖ step ‖ expires_at (i64 LE)`.
+pub fn key_approval_preimage(program: &Pubkey, owner: &Pubkey, key: &[u8; 33], step: u8, expires_at: i64) -> Vec<u8> {
+    [
+        b"bench-keyapproval-v1".as_slice(),
+        program.as_ref(),
+        owner.as_ref(),
+        key,
+        &[step],
+        &expires_at.to_le_bytes(),
+    ]
+    .concat()
 }
 
 pub fn set_approval_signer_ix(admin: &Pubkey, approval_signer: &Pubkey) -> Instruction {

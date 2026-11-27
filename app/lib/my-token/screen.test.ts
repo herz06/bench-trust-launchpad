@@ -22,6 +22,8 @@ import {
   pullBoxOf,
   pullWalletShortText,
   RETIRED_TOKEN_TEXT,
+  WALLET_NOT_PLAIN_CLAIM_TEXT,
+  WALLET_NOT_PLAIN_PULL_TEXT,
   type MyTokenView,
 } from "./screen";
 
@@ -79,6 +81,7 @@ const INPUT: PullInput = {
   chainTime: BigInt(NOW),
   // Enough for the pull's fee and the wallet's minimum.
   walletLamports: 1_000_000_000n,
+  walletPlain: true,
   walletMinimum: 650_240n,
   dlmm: DLMM,
 };
@@ -371,6 +374,17 @@ describe("the claim's control", () => {
     });
   });
 
+  test("a wallet that isn't a plain wallet any more: the backend's reason in plain words, whatever is owed", () => {
+    for (const owner of [0n, 9_000n, 10_000_000n])
+      expect(
+        claimBoxOf(
+          live,
+          claimable({ payable: false, refusal: "owner_not_wallet", owner }),
+          money
+        )
+      ).toEqual({ kind: "refused", why: WALLET_NOT_PLAIN_CLAIM_TEXT });
+  });
+
   test("a pool DLMM Pro opened: claims have ended, in plain words", () => {
     expect(
       claimBoxOf(
@@ -637,6 +651,37 @@ describe("the pull's control", () => {
     ).toMatchObject({ kind: "wallet_short" });
   });
 
+  test("not while the owner's wallet isn't a plain wallet any more: whatever it holds, said before a short wallet; nothing to pull is still said first", () => {
+    const box = (over: Partial<PullInput>, trustedLamports = 1n) =>
+      pullBoxOf({
+        view: live,
+        readiness: readyWith(over),
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports,
+        marketPulls: null,
+        prepared: true,
+      });
+    expect(box({ walletPlain: true })).toEqual({ kind: "offer" });
+    for (const walletLamports of [1_000_000_000n, 0n])
+      expect(box({ walletPlain: false, walletLamports })).toEqual({
+        kind: "wallet_not_plain",
+      });
+    // Said before the page is ready too, so the owner learns it at once.
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: readyWith({ walletPlain: false }),
+        loadedAt: at,
+        nowMs: at + PULL_INPUT_MAX_AGE_MS + 1,
+        trustedLamports: 1n,
+        marketPulls: null,
+        prepared: false,
+      })
+    ).toEqual({ kind: "wallet_not_plain" });
+    expect(box({ walletPlain: false }, 0n)).toEqual({ kind: "nothing" });
+  });
+
   test('a pool Meteora paused: its own state, whatever "trusted with", the wallet or the page\'s readiness say; switched on again, the usual boxes', () => {
     for (const trustedLamports of [0n, 1n, null])
       for (const prepared of [true, false])
@@ -759,6 +804,7 @@ describe("what the page says in the approved words", () => {
       pullBoxText({ kind: "nothing" }, words),
       pullBoxText({ kind: "loading" }, words),
       pullBoxText({ kind: "wallet_short", needs: 7n, tip: false }, words),
+      pullBoxText({ kind: "wallet_not_plain" }, words),
     ];
     expect(others).not.toContain(PULL_PAUSED_TEXT);
     expect(new Set(others).size).toBe(others.length);
@@ -771,6 +817,21 @@ describe("what the page says in the approved words", () => {
       "A pull is approved with your passkey: set it up for pulls first."
     );
     expect(others[5]).toContain("7 lamports");
+    expect(others[6]).toBe(WALLET_NOT_PLAIN_PULL_TEXT);
+  });
+
+  test("a wallet that isn't a plain wallet any more, word for word: where the SOL stays, and that it can't go to another wallet for now; nothing that alarms", () => {
+    expect(WALLET_NOT_PLAIN_CLAIM_TEXT).toBe(
+      "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Your fees stay where they are, and Bench has no way yet to pay them to another wallet."
+    );
+    expect(WALLET_NOT_PLAIN_PULL_TEXT).toBe(
+      "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. A pull would leave its SOL in your token's vault, and Bench has no way yet to pay it to another wallet."
+    );
+    for (const text of [
+      WALLET_NOT_PLAIN_CLAIM_TEXT,
+      WALLET_NOT_PLAIN_PULL_TEXT,
+    ])
+      expect(text).not.toMatch(/attack|stolen|hack|compromis|danger|!/i);
   });
 });
 

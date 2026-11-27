@@ -5,17 +5,23 @@
  * a node's, a browser's or a device's words can hold anything.
  *
  * A change runs in three stages: the passkey and the transaction
- * ("preparing"), the wallet's signature ("signing", not for stopping a
+ * ("preparing"; for a first key and a replacement, Bench's approval of the
+ * key too), the wallet's signature ("signing", not for stopping a
  * replacement), and Bench's relay ("confirming"). What a failure means
  * follows from the stage it came in:
  * - while preparing, nothing was signed by the wallet and nothing was sent.
  *   The device may have made a new passkey that is now registered nowhere:
- *   it does no harm and can be deleted on the device.
+ *   it does no harm and can be deleted on the device. Bench may have said
+ *   no to approving the key (client.ts: KeyApprovalError).
  * - while signing, nothing was sent;
  * - at the relay, Bench either refused before sending, which its codes
  *   say, or the change may have been sent and may still land.
  */
-import { PasskeyChangeError, type PasskeyStage } from "./client";
+import {
+  KeyApprovalError,
+  PasskeyChangeError,
+  type PasskeyStage,
+} from "./client";
 import { FRAMED_APPROVAL_REFUSAL } from "./encoding";
 import {
   TransactionSimulationError,
@@ -63,7 +69,9 @@ export async function runPasskeyAction(
 /**
  * The relay's answers that say nothing changed: it refused before it sent
  * anything (app/lib/server/relay-handler.ts, pull-key-relay.ts; also while
- * another change of the member's is on its way, `change_pending`), its RPC
+ * another change of the member's is on its way, `change_pending`, and for
+ * Bench's approval of a first key or a replacement, `missing_approval`,
+ * `bad_approval`, `approval_expired` and `approval_unavailable`), its RPC
  * didn't answer the simulation (`simulation_unavailable`), or the change
  * landed and the program refused it (`failed_on_chain`). Any other answer
  * at that stage, and no answer at all, leaves open whether the change was
@@ -82,14 +90,25 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "wrong_wallet",
   "rate_limited",
   "change_pending",
+  "missing_approval",
+  "bad_approval",
+  "approval_expired",
+  "approval_unavailable",
   "simulation_failed",
   "simulation_unavailable",
   "failed_on_chain",
 ]);
-/** Of those, the ones another try may get past: nothing was changed, and a new try is built from a fresh read. */
+/**
+ * Of those, and of Bench's refusals to approve a key, the ones another try
+ * may get past: nothing was changed, and a new try is built from a fresh
+ * read, with a new approval of Bench's.
+ */
 const PASSING_REFUSALS: ReadonlySet<string> = new Set([
   "simulation_unavailable",
   "failed_on_chain",
+  "approval_expired",
+  "approval_unavailable",
+  "unavailable",
 ]);
 
 /** The program's refusals a member can do something about, by the name its log gives them. */
@@ -107,6 +126,25 @@ const PROGRAM_REFUSALS: Readonly<Record<string, string>> = {
     "The device didn't confirm that it was you, with a PIN, a fingerprint or a face.",
   ApprovalTooLong:
     "This device's clock is ahead of the network's, so the passkey's approval would last too long. Set the clock right, then try again.",
+  // Bench's approval of a first key or a replacement (since 2026-11-26).
+  MissingKeyApproval:
+    "The change didn't carry Bench's approval of the passkey.",
+  BadKeyApproval: "Bench's approval in the change isn't one for this change.",
+  BadApprovalSignature: "Bench's approval in the change can't be read.",
+  ApprovalNotForThisKey:
+    "Bench's approval in the change is for another passkey.",
+  ApprovalNotForThisWallet:
+    "Bench's approval in the change is for another wallet.",
+  WrongApprovalSigner:
+    "Bench's approval in the change isn't signed with Bench's current key.",
+  ApprovalSignerNotSet:
+    "Bench can't approve passkeys for pulls on this network yet.",
+  KeyApprovalExpired:
+    "Bench's approval of the passkey ran out before the change arrived.",
+  KeyApprovalTooLong:
+    "Bench's approval of the passkey would last too long by the network's clock.",
+  DurableNonceRefused:
+    "This change can't be kept to be sent later: it must arrive while its signatures are fresh.",
 };
 /** The refusals of the program that another try, with a new approval, gets past. */
 const PASSING_PROGRAM_REFUSALS: ReadonlySet<string> = new Set([
@@ -114,6 +152,10 @@ const PASSING_PROGRAM_REFUSALS: ReadonlySet<string> = new Set([
   "ApprovalExpired",
   "PasskeyNotVerified",
   "ApprovalTooLong",
+  // A new try asks Bench for a new approval: in time, and with its key.
+  "KeyApprovalExpired",
+  "KeyApprovalTooLong",
+  "WrongApprovalSigner",
 ]);
 
 /** The device's refusals as webauthn.ts words them: fixed sentences of this repo's own. */
@@ -143,7 +185,10 @@ function programRefusalIn(logs: readonly string[] | undefined): string | null {
 /**
  * How a failed change ended:
  * - `own`: this page's own refusal, before anything was asked of anyone;
- * - `refused`: Bench said no before anything was sent, with its code;
+ * - `refused`: Bench said no before anything was sent, with its code: its
+ *   relay, or its approval of a first key or a replacement (client.ts:
+ *   KeyApprovalError), this page's check of that approval included
+ *   (`wrong_approval`);
  * - `program`: the program would refuse the transaction (found while its
  *   budget was measured, or by Bench's relay): `name` is the program's own
  *   name for the reason, null if it gave none;
@@ -175,6 +220,7 @@ const OWN: ReadonlySet<string> = new Set([
   "last_passkey",
   "not_registered",
   "no_replacement",
+  "not_sign_in_passkey",
 ]);
 
 /** What the device's answer was where it signed with a passkey this wallet doesn't have. */
@@ -189,6 +235,13 @@ export function passkeyFailureOf(error: unknown): PasskeyFailure {
   // The device answered, with a passkey that isn't one of this wallet's.
   if (code === "unknown_passkey")
     return { kind: "device", sentence: UNKNOWN_PASSKEY };
+  // Bench didn't approve the key, or its approval didn't hold up: while
+  // preparing, before the wallet signed. An answer that can't be read is
+  // Bench out of reach.
+  if (cause instanceof KeyApprovalError)
+    return cause.code === "request_failed"
+      ? { kind: "unreachable" }
+      : { kind: "refused", code: cause.code };
   if (stage === "confirming") {
     if (code === "simulation_failed")
       return {
@@ -231,6 +284,10 @@ function isNetworkFailure(cause: unknown): boolean {
 
 const NOTHING = "Nothing was changed.";
 
+/** Why Bench approves no other passkey for a first key or a replacement, in the words a member reads. */
+const SIGN_IN_PASSKEYS_ONLY =
+  "Bench approves only one of your sign-in passkeys for pulls.";
+
 function ownText(code: string): string {
   switch (code) {
     case "already_set_up":
@@ -245,6 +302,8 @@ function ownText(code: string): string {
       return "The only passkey can't be removed.";
     case "no_replacement":
       return "No replacement is waiting.";
+    case "not_sign_in_passkey":
+      return SIGN_IN_PASSKEYS_ONLY;
     default:
       return "That passkey doesn't approve pulls for this wallet.";
   }
@@ -268,6 +327,22 @@ function refusalText(code: string): string {
       return "The network didn't answer, so the change wasn't sent.";
     case "failed_on_chain":
       return "The network refused the change when it arrived.";
+    // Bench's approval of the key (POST /api/pull-keys/approval), and the
+    // relay's check of it.
+    case "not_sign_in_passkey":
+      return SIGN_IN_PASSKEYS_ONLY;
+    case "unavailable":
+      return "Bench can't approve passkeys for pulls right now. Try again in a minute.";
+    case "wrong_approval":
+      return "Bench's approval didn't fit this passkey, so your wallet signed nothing.";
+    case "missing_approval":
+      return "The change didn't carry Bench's approval of the passkey.";
+    case "bad_approval":
+      return "Bench's approval in the change didn't fit this passkey.";
+    case "approval_expired":
+      return "Bench's approval of the passkey ran out before the change was sent. Try again.";
+    case "approval_unavailable":
+      return "Bench couldn't check its approval of the passkey right now. Try again in a minute.";
     default:
       return "Bench couldn't take this change.";
   }

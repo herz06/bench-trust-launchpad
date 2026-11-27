@@ -172,6 +172,37 @@ describe("loadClaimable", () => {
     });
   });
 
+  test("a wallet that isn't plain any more isn't paid, whatever is owed and whatever it holds: by its program and data", async () => {
+    const { load, chain, token, accounts, wallet } =
+      await dlmmTokenOwing(20_000_000n);
+    chain.set(accounts.saleVault, wallet(RENT + 3n * RENT));
+    chain.set(token.owner, wallet(5n * RENT));
+    expect(await load()).toMatchObject({ refusal: null, payable: true });
+    // The three ways a signature of the wallet's key can change it: handed
+    // to another program, given data, made a nonce account.
+    for (const changed of [
+      {
+        owner: BENCH_PROGRAM_ADDRESS,
+        lamports: 5n * RENT,
+        data: new Uint8Array(),
+      },
+      { owner: SYSTEM_PROGRAM, lamports: 5n * RENT, data: new Uint8Array(10) },
+      { owner: SYSTEM_PROGRAM, lamports: 5n * RENT, data: new Uint8Array(80) },
+    ]) {
+      chain.set(token.owner, changed);
+      expect(await load()).toEqual({
+        fees: 20_000_000n,
+        bench: 10_000_000n,
+        waiting: 3n * RENT,
+        owner: 10_000_000n + 3n * RENT,
+        walletLamports: 5n * RENT,
+        rentMinimum: RENT,
+        refusal: "owner_not_wallet",
+        payable: false,
+      });
+    }
+  });
+
   test("nothing owed and nothing waiting isn't payable", async () => {
     const { load, chain, token, wallet } = await dlmmTokenOwing(0n);
     chain.set(token.owner, wallet(RENT));

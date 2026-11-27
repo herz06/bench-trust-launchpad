@@ -1,7 +1,8 @@
 /**
  * The pull-key transactions decode back to exactly the shape the relay accepts:
- * a version 1 message with its budget in the config, fee payer bench_payer, the
- * secp256r1 check(s) first, one Bench instruction last, the right signers, and
+ * a version 1 message with its budget in the config, fee payer bench_payer,
+ * Bench's approval of the key first for register and start recovery, the
+ * secp256r1 check(s), one Bench instruction last, the right signers, and
  * empty signatures. No network (a stand-in measures the budget):
  *   bun test app/lib/pull-keys
  */
@@ -30,6 +31,7 @@ import {
   parseStartPullKeyRecoveryInstruction,
 } from "../../generated/bench";
 import {
+  ED25519_PROGRAM_ADDRESS,
   hexToBytes,
   SECP256R1_PROGRAM_ADDRESS,
   secp256r1InstructionData,
@@ -45,6 +47,7 @@ import {
   loadedDataBudget,
   TransactionSimulationError,
   TransactionTooLargeError,
+  type BenchKeyApproval,
   type EstimateResourceLimits,
   type PullKeyTransactionContext,
 } from "./transactions";
@@ -80,6 +83,12 @@ const context: PullKeyTransactionContext = {
 const newKey = hexToBytes(vectors.passkey.publicKeyHex);
 const registeredKey = hexToBytes(vectors.keyChange.add.keyHex);
 const expiresAt = BigInt(vectors.pullKeyProof.expiresAt);
+/** Bench's approval of the key, as the route answers it: the program's golden Ed25519 instruction. */
+const benchApproval: BenchKeyApproval = {
+  instructionData: hexToBytes(
+    vectors.keyApproval.firstKey.ed25519InstructionDataHex
+  ),
+};
 
 /** A passkey signature in transaction form (the bytes needn't verify for these structural tests). */
 function signed(
@@ -114,11 +123,15 @@ function decode(wire: string) {
   };
 }
 
-/** Budget, fee payer, signers, empty signatures, and the secp256r1 checks before the Bench instruction. */
+/**
+ * Budget, fee payer, signers, empty signatures, and before the Bench
+ * instruction Bench's approval (where given), then the secp256r1 checks.
+ */
 function expectShape(
   decoded: ReturnType<typeof decode>,
   checks: SignedPasskeyApproval[],
-  signers: string[]
+  signers: string[],
+  approval?: BenchKeyApproval
 ) {
   expect(decoded.message.config).toEqual({
     computeUnitLimit: computeUnitBudget(MEASURED.computeUnitLimit),
@@ -135,28 +148,41 @@ function expectShape(
     )
   ).toBe(true);
   expect(decoded.compiled.lifetimeToken).toBe(context.lifetime.blockhash);
-  expect(decoded.instructions).toHaveLength(checks.length + 1);
+  const first = approval ? 1 : 0;
+  expect(decoded.instructions).toHaveLength(first + checks.length + 1);
+  if (approval) {
+    const [check] = decoded.instructions;
+    expect(check.programAddress).toBe(ED25519_PROGRAM_ADDRESS);
+    expect(check.accounts ?? []).toHaveLength(0);
+    expect(Uint8Array.from(check.data!)).toEqual(
+      Uint8Array.from(approval.instructionData)
+    );
+  }
   checks.forEach((check, index) => {
-    const instruction = decoded.instructions[index];
+    const instruction = decoded.instructions[first + index];
     expect(instruction.programAddress).toBe(SECP256R1_PROGRAM_ADDRESS);
     expect(instruction.accounts ?? []).toHaveLength(0);
     expect(new Uint8Array(instruction.data!)).toEqual(
       secp256r1InstructionData(check.signature)
     );
   });
-  const bench = decoded.instructions[checks.length];
+  const bench = decoded.instructions[first + checks.length];
   expect(bench.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
   return bench as Parameters<typeof parseRegisterPullKeyInstruction>[0];
 }
 
 describe("pull-key transactions", () => {
-  test("register: the new key's proof, then register_pull_key signed by bench_payer and the wallet", async () => {
+  test("register: Bench's approval of the key, the new key's proof, then register_pull_key signed by bench_payer and the wallet", async () => {
     const proof = signed(newKey);
     const decoded = decode(
-      await buildRegisterPullKeyTransaction(context, { key: newKey, proof })
+      await buildRegisterPullKeyTransaction(context, {
+        key: newKey,
+        proof,
+        benchApproval,
+      })
     );
     const parsed = parseRegisterPullKeyInstruction(
-      expectShape(decoded, [proof], [benchPayer, owner])
+      expectShape(decoded, [proof], [benchPayer, owner], benchApproval)
     );
     expect(parsed.accounts.payer.address).toBe(benchPayer);
     expect(parsed.accounts.owner.address).toBe(owner);
@@ -203,13 +229,17 @@ describe("pull-key transactions", () => {
     expect(parsed.data.approval.expiresAt).toBe(expiresAt);
   });
 
-  test("start recovery: the replacement's proof, signed by bench_payer and the wallet", async () => {
+  test("start recovery: Bench's approval of the replacement, its proof, signed by bench_payer and the wallet", async () => {
     const proof = signed(newKey);
     const decoded = decode(
-      await buildStartPullKeyRecoveryTransaction(context, { newKey, proof })
+      await buildStartPullKeyRecoveryTransaction(context, {
+        newKey,
+        proof,
+        benchApproval,
+      })
     );
     const parsed = parseStartPullKeyRecoveryInstruction(
-      expectShape(decoded, [proof], [benchPayer, owner])
+      expectShape(decoded, [proof], [benchPayer, owner], benchApproval)
     );
     expect(parsed.accounts.owner.address).toBe(owner);
     expect(new Uint8Array(parsed.data.newKey)).toEqual(newKey);
@@ -239,6 +269,7 @@ describe("pull-key transactions", () => {
       buildRegisterPullKeyTransaction(other, {
         key: newKey,
         proof: signed(newKey),
+        benchApproval,
       })
     ).rejects.toThrow(/generated for/);
   });

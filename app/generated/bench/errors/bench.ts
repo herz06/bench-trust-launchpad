@@ -221,17 +221,33 @@ export const BENCH_ERROR__REFUND_NOT_WAITING = 0x17d4; // 6100
 export const BENCH_ERROR__WALLET_BELOW_RENT = 0x17d5; // 6101
 /** FillBookInUse: This fill book belongs to the token's current close */
 export const BENCH_ERROR__FILL_BOOK_IN_USE = 0x17d6; // 6102
+/** DurableNonceRefused: This step can't be in a durable-nonce transaction: it must land while its signatures are fresh */
+export const BENCH_ERROR__DURABLE_NONCE_REFUSED = 0x17d7; // 6103
+/** MissingKeyApproval: No Ed25519 approval by Bench directly before the new passkey's proof */
+export const BENCH_ERROR__MISSING_KEY_APPROVAL = 0x17d8; // 6104
+/** BadKeyApproval: The approval isn't Bench's approval of a pull key for this step and this program */
+export const BENCH_ERROR__BAD_KEY_APPROVAL = 0x17d9; // 6105
+/** ApprovalNotForThisKey: The approval is for another passkey */
+export const BENCH_ERROR__APPROVAL_NOT_FOR_THIS_KEY = 0x17da; // 6106
+/** KeyApprovalExpired: Bench's approval of the passkey has expired */
+export const BENCH_ERROR__KEY_APPROVAL_EXPIRED = 0x17db; // 6107
+/** KeyApprovalTooLong: Bench's approval of the passkey is valid for too long */
+export const BENCH_ERROR__KEY_APPROVAL_TOO_LONG = 0x17dc; // 6108
+/** WalletNotPlain: The wallet must be a plain wallet: an account of the System Program without data */
+export const BENCH_ERROR__WALLET_NOT_PLAIN = 0x17dd; // 6109
 
 export type BenchError =
   | typeof BENCH_ERROR__ALREADY_FILLED
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
   | typeof BENCH_ERROR__APPROVAL_EXPIRED
+  | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_KEY
   | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN
   | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_WALLET
   | typeof BENCH_ERROR__APPROVAL_SIGNER_NOT_SET
   | typeof BENCH_ERROR__APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__BAD_APPROVAL_MESSAGE
   | typeof BENCH_ERROR__BAD_APPROVAL_SIGNATURE
+  | typeof BENCH_ERROR__BAD_KEY_APPROVAL
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__BAD_REVEAL_DATA
@@ -245,6 +261,7 @@ export type BenchError =
   | typeof BENCH_ERROR__DLMM_NOT_ON_FLOOR
   | typeof BENCH_ERROR__DLMM_POOL_MOVED
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
+  | typeof BENCH_ERROR__DURABLE_NONCE_REFUSED
   | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
   | typeof BENCH_ERROR__FILL_BOOK_FULL
@@ -257,12 +274,15 @@ export type BenchError =
   | typeof BENCH_ERROR__INVALID_ORIGIN
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__INVALID_TREASURY
+  | typeof BENCH_ERROR__KEY_APPROVAL_EXPIRED
+  | typeof BENCH_ERROR__KEY_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__LAST_PULL_KEY
   | typeof BENCH_ERROR__LAUNCHES_ALREADY_OPEN
   | typeof BENCH_ERROR__LAUNCHES_NOT_OPEN
   | typeof BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET
   | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
   | typeof BENCH_ERROR__MISSING_APPROVAL
+  | typeof BENCH_ERROR__MISSING_KEY_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__NO_PENDING_ADMIN
   | typeof BENCH_ERROR__NO_PENDING_BENCH_PAYER
@@ -309,6 +329,7 @@ export type BenchError =
   | typeof BENCH_ERROR__UNEXPECTED_DLMM_POOL
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WALLET_BELOW_RENT
+  | typeof BENCH_ERROR__WALLET_NOT_PLAIN
   | typeof BENCH_ERROR__WRONG_AMM
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
@@ -333,12 +354,14 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__ALREADY_FILLED]: `The sale's orders are filled already`,
     [BENCH_ERROR__APPROVAL_ALREADY_USED]: `This approval was already used: each deposit needs a new one`,
     [BENCH_ERROR__APPROVAL_EXPIRED]: `The passkey approval has expired`,
+    [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_KEY]: `The approval is for another passkey`,
     [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN]: `The approval is for another token`,
     [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_WALLET]: `The approval is for another wallet`,
     [BENCH_ERROR__APPROVAL_SIGNER_NOT_SET]: `The admin hasn't set the approval signer yet`,
     [BENCH_ERROR__APPROVAL_TOO_LONG]: `The passkey approval is valid for too long`,
     [BENCH_ERROR__BAD_APPROVAL_MESSAGE]: `The approval isn't a Bench deposit approval for this program`,
     [BENCH_ERROR__BAD_APPROVAL_SIGNATURE]: `The Ed25519 instruction must verify exactly one signature, all inside itself`,
+    [BENCH_ERROR__BAD_KEY_APPROVAL]: `The approval isn't Bench's approval of a pull key for this step and this program`,
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BAD_REVEAL_DATA]: `One level and one secret for each ticket`,
@@ -352,6 +375,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
     [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
+    [BENCH_ERROR__DURABLE_NONCE_REFUSED]: `This step can't be in a durable-nonce transaction: it must land while its signatures are fresh`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__FILL_BOOK_FULL]: `The fill book is at its full size already`,
@@ -364,12 +388,15 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__INVALID_TREASURY]: `The treasury can't be the zero address or the account the fees collect in`,
+    [BENCH_ERROR__KEY_APPROVAL_EXPIRED]: `Bench's approval of the passkey has expired`,
+    [BENCH_ERROR__KEY_APPROVAL_TOO_LONG]: `Bench's approval of the passkey is valid for too long`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
     [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
     [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
     [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the template yet`,
     [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so every pool has its two tokens in the same order`,
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
+    [BENCH_ERROR__MISSING_KEY_APPROVAL]: `No Ed25519 approval by Bench directly before the new passkey's proof`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_PENDING_ADMIN]: `No new admin waits to confirm`,
     [BENCH_ERROR__NO_PENDING_BENCH_PAYER]: `No new payer waits to confirm`,
@@ -416,6 +443,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__UNEXPECTED_DLMM_POOL]: `The DLMM Pro pool isn't what Bench created: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
     [BENCH_ERROR__WALLET_BELOW_RENT]: `The wallet would hold less than its rent minimum: it needs some SOL first`,
+    [BENCH_ERROR__WALLET_NOT_PLAIN]: `The wallet must be a plain wallet: an account of the System Program without data`,
     [BENCH_ERROR__WRONG_AMM]: `The token's launch record isn't DLMM Pro's: it is from before DLMM Pro became Bench's only AMM, and the token is retired`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,

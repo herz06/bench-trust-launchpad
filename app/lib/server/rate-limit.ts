@@ -56,6 +56,15 @@ export const allowPullKeyRelay = createRateLimiter(10, 10 * 60_000);
 export const pullKeyRelayInFlight = createInFlight();
 
 /**
+ * Bench's approvals of a pull key (POST /api/pull-keys/approval,
+ * pull-key-approval.ts): 10 per member per 10 minutes, counted apart from
+ * the relay's. A member asks for one only for a first pull key or a
+ * replacement, once its passkey has proved itself, so the limit only stops
+ * floods of the approval key's signatures.
+ */
+export const allowPullKeyApproval = createRateLimiter(10, 10 * 60_000);
+
+/**
  * Trusted-sale approvals (a deposit prepared with Bench's signature): 20 per
  * member per 10 minutes. Depositing, taking it back and depositing again is
  * allowed at once (no cooldown), so the limit only stops floods.

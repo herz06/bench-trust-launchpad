@@ -13,6 +13,7 @@ use anchor_lang::AccountsClose;
 use anchor_spl::token::{self, CloseAccount, Token, TokenAccount, Transfer};
 
 use crate::events::{PaidOut, PayoutCompleted, RefundWaiting};
+use crate::wallet::is_plain_wallet;
 use crate::fill::{is_orders_of, tokens_of, Orders};
 use crate::state::{FillBook, FillPhase, Global, LaunchRecord, Ticket, TokenState};
 use crate::{
@@ -54,10 +55,13 @@ struct Paid<'info> {
 ///   in one batch is paid once;
 /// - `launch_record.unpaid_tickets` goes down by one.
 ///
-/// A refund the wallet can't take now (it would hold less than its rent
-/// minimum, as an emptied wallet would) waits in the ticket: its amount
-/// becomes the refund, its seal `REFUND_WAITING`, and `claim_refund` pays it
-/// later. The ticket counts as paid.
+/// A refund the wallet can't take now waits in the ticket: its amount becomes
+/// the refund, its seal `REFUND_WAITING`, and `claim_refund` pays it later.
+/// The ticket counts as paid. A wallet can't take it when it would hold less
+/// than its rent minimum, as an emptied wallet would, or when it isn't a
+/// plain wallet any more (`wallet::is_plain_wallet`; the audit's finding
+/// S003, 2026-11-26), since another program, or a nonce's authority, could
+/// then take what's paid into it.
 ///
 /// Order matters: every transfer by a call (CPI) comes first; only then do
 /// lamports move directly (the refunds out of the fill book, the paid
@@ -123,7 +127,9 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
                 .amount
                 .checked_sub(filled)
                 .ok_or(BenchError::Overflow)?;
-            let waits = refund > 0 && wallet.lamports().saturating_add(refund) < wallet_minimum;
+            let waits = refund > 0
+                && (!is_plain_wallet(wallet)
+                    || wallet.lamports().saturating_add(refund) < wallet_minimum);
 
             // Paid from here on: the ticket is written back first, so the
             // same ticket named again reads as empty or as waiting.

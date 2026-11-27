@@ -7,10 +7,15 @@
  *                        | { status: "expired" }
  *                        | { status: "unknown", signature }
  *
- * 0. The owner's wallet pays the pull's fee and, where pulls go through
+ * 0. The program pays a pull's SOL only into a plain wallet
+ *    (../chain/plain-wallet.ts; the audit's finding S003, 2026-11-26): into
+ *    any other it pays nothing, and the SOL stays in the token's SOL vault.
+ *    Where the page's read found the owner's wallet isn't one any more, the
+ *    pull stops here, before the passkey is asked (`wallet_not_plain`). The
+ *    owner's wallet also pays the pull's fee and, where pulls go through
  *    Jito, its tip (decided 2026-11-13). Where the page's read found it
- *    holding less than that and its rent minimum, the pull stops here,
- *    before the passkey is asked (`wallet_short`).
+ *    holding less than that and its rent minimum, the pull stops here too
+ *    (`wallet_short`).
  * 1. The passkey approves exactly this pull: a WebAuthn assertion over the
  *    pull's challenge (the token, the owner's pull-keys counter, an expiry
  *    four minutes after the chain's clock as the page read it).
@@ -101,6 +106,12 @@ export type PullInput = {
   chainTime: bigint;
   /** What the owner's wallet held then, in lamports: it pays the pull's fee and tip. */
   walletLamports: bigint;
+  /**
+   * Whether the owner's wallet was a plain wallet then: an account of the
+   * System Program without data (../chain/plain-wallet.ts). The program
+   * pays a pull's SOL into no other; it stays in the token's SOL vault.
+   */
+  walletPlain: boolean;
   /** The rent minimum of a wallet on the cluster: the owner's must keep it. */
   walletMinimum: bigint;
   /**
@@ -275,7 +286,14 @@ export async function pullLiquidity(
 ): Promise<PullOutcome> {
   const { config } = input;
 
-  // 0. The owner's wallet pays: without enough, nothing is asked of anyone.
+  // 0. A pull that would pay the owner nothing, or that their wallet can't
+  //    pay for: nothing is asked of anyone.
+  if (!input.walletPlain)
+    throw new PullRequestError(
+      "wallet_not_plain",
+      "Your wallet can't receive SOL from Bench any more: a pull's SOL would stay in your token's vault",
+      0
+    );
   const needs = walletNeedsFor(input);
   if (input.walletLamports < needs)
     throw new PullRequestError(

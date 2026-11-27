@@ -33,6 +33,7 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
+  BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findSaleVaultPda,
@@ -133,6 +134,8 @@ type FakeRpc = TrustedSaleDependencies["rpc"] & {
   /** The RPC doesn't answer the simulation. */
   simulateFails?: boolean;
   simulationError?: unknown;
+  /** A failed simulation's logs; `["Program log: refused"]` unless a test says otherwise. */
+  simulationLogs?: string[] | null;
   sendFails?: boolean;
   /** The confirmation doesn't come in time. */
   confirmFails?: boolean;
@@ -151,7 +154,13 @@ function fakeRpc(): FakeRpc {
       rpc.simulations.push(transaction);
       if (rpc.simulateFails) throw new Error("fetch failed: rpc-secret");
       return rpc.simulationError
-        ? { err: rpc.simulationError, logs: ["Program log: refused"] }
+        ? {
+            err: rpc.simulationError,
+            logs:
+              rpc.simulationLogs === undefined
+                ? ["Program log: refused"]
+                : rpc.simulationLogs,
+          }
         : { err: null, logs: ["Program log: Instruction: PresaleDeposit"] };
     },
     async send(transaction) {
@@ -580,6 +589,46 @@ describe("prepare", () => {
     await writeTicket(other.address, 3_000_000n, NOW + 100n);
     await refused(withdraw(buyerMember()), "no_ticket");
   });
+
+  test("a withdrawal into a wallet that isn't a plain wallet any more is refused before anything is signed: by its program and data, whatever it holds", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const withdraw = () =>
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        { action: "withdraw", mint: MINT },
+        deps()
+      );
+    // Handed to another program, given data, made a nonce account.
+    for (const [owner, size] of [
+      [BENCH_PROGRAM_ADDRESS, 0],
+      [SYSTEM, 10],
+      [SYSTEM, 80],
+    ] as const) {
+      chain.set({
+        address: buyer.address,
+        owner,
+        lamports: 1_000_000_000n,
+        executable: false,
+        data: new Uint8Array(size),
+      });
+      const error = await refused(withdraw(), "wallet_not_plain");
+      expect(error.status).toBe(409);
+      expect(error.message).toContain("Your deposit stays in the sale");
+      expect(error.message).not.toContain(buyer.address);
+    }
+    expect(rpc.simulations).toHaveLength(0);
+    // A plain wallet, holding SOL or nothing at all, takes it back.
+    chain.set({
+      address: buyer.address,
+      owner: SYSTEM,
+      lamports: 1_000_000_000n,
+      executable: false,
+      data: new Uint8Array(),
+    });
+    expect((await withdraw()).transaction).toBeString();
+    chain.accounts.delete(buyer.address);
+    expect((await withdraw()).transaction).toBeString();
+  });
 });
 
 // ---------------------------------------------------------------- the relay
@@ -974,10 +1023,68 @@ describe("relay", () => {
     }
   });
 
+  test("a take-back the program refuses for a wallet that isn't a plain wallet any more: said as such, 409, with nothing signed or sent; by the error's number, and its name where there are logs", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    // The program refuses it in simulation: the wallet changed after
+    // prepare read it.
+    const signed = await signAs(transaction, buyer);
+    const anchorLine = (name: string) =>
+      `Program log: AnchorError thrown in programs/bench/src/instructions/trusted_sale.rs:1. Error Code: ${name}. Error Number: ${BENCH_ERROR__WALLET_NOT_PLAIN}. Error Message: refused.`;
+    expect(BENCH_ERROR__WALLET_NOT_PLAIN).toBe(6109);
+    for (const [custom, logs] of [
+      [BENCH_ERROR__WALLET_NOT_PLAIN, [anchorLine("WalletNotPlain")]],
+      [BigInt(BENCH_ERROR__WALLET_NOT_PLAIN), [anchorLine("WalletNotPlain")]],
+      // An RPC that sends no logs along: the number is all there is, and a
+      // take-back calls no other program with such numbers.
+      [BENCH_ERROR__WALLET_NOT_PLAIN, null],
+    ] as const) {
+      rpc = fakeRpc();
+      rpc.simulationError = { InstructionError: [0, { Custom: custom }] };
+      rpc.simulationLogs = logs === null ? null : [...logs];
+      const error = await refused(
+        relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+        "wallet_not_plain"
+      );
+      expect(error.status).toBe(409);
+      expect(error.logs).toBeUndefined();
+      expect(rpc.simulations).toHaveLength(1);
+      expect(rpc.sends).toHaveLength(0);
+      expect(rpc.confirmed).toHaveLength(0);
+    }
+    // Logs that name another error: whatever that is, it isn't this one.
+    rpc = fakeRpc();
+    rpc.simulationError = {
+      InstructionError: [0, { Custom: BENCH_ERROR__WALLET_NOT_PLAIN }],
+    };
+    rpc.simulationLogs = [anchorLine("SomethingElse")];
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "simulation_failed"
+    );
+    // A deposit never meets it: the same number on one is any other refusal.
+    const deposit = await signAs(await preparedDeposit(), buyer);
+    rpc = fakeRpc();
+    rpc.simulationError = {
+      InstructionError: [1, { Custom: BENCH_ERROR__WALLET_NOT_PLAIN }],
+    };
+    rpc.simulationLogs = [anchorLine("WalletNotPlain")];
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), deposit, deps()),
+      "simulation_failed"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
   test("each code's status", () => {
     expect(TRUSTED_SALE_STATUS).toMatchObject({
       relay_pending: 409,
       approval_used: 409,
+      wallet_not_plain: 409,
       simulation_unavailable: 503,
       simulation_failed: 422,
       send_failed: 502,

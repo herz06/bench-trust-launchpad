@@ -4,8 +4,9 @@
  * browser builds the pull "from the pool data the token page already
  * loads"): the owner's token, its launch record with the pool, the owner's
  * pull keys with their counter, a recent blockhash, the chain's clock, and
- * what the owner's wallet holds against what it must keep (it pays the
- * pull's fee and tip).
+ * the owner's wallet: what it holds against what it must keep (it pays the
+ * pull's fee and tip), and whether it is still a plain wallet, the only
+ * kind the program pays a pull into (../chain/plain-wallet.ts).
  *
  *   loadPullInput(reader, config, owner) → { status: "ready", input } | …
  *
@@ -46,6 +47,7 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { RetiredTokenError, venueOf } from "../amm/venue";
+import { isPlainWallet } from "../chain/plain-wallet";
 import { decodeDlmmPool, type DlmmPool } from "../dlmm/accounts";
 import {
   dlmmPoolAccountsOf,
@@ -331,7 +333,8 @@ export async function loadPullInput(
 
   // The chain's clock with the blockhash: an approval made from this read
   // counts its expiry from it. The owner's wallet, which pays the pull's fee
-  // and tip, and what it must keep. The pool too.
+  // and tip and is paid the pull's SOL, with its program and data, and what
+  // it must keep. The pool too.
   const [pullKeys, lifetime, chainTime, wallet, walletMinimum, dlmmPool] =
     await Promise.all([
       readPullKeysState(reader, programId, owner),
@@ -363,6 +366,7 @@ export async function loadPullInput(
       lifetime,
       chainTime,
       walletLamports: wallet?.lamports ?? 0n,
+      walletPlain: isPlainWallet(wallet),
       walletMinimum,
       dlmm,
     },

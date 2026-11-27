@@ -102,7 +102,13 @@ beforeAll(async () => {
   close = {
     program: BENCH_PROGRAM_ADDRESS,
     data: anchorDiscriminator("close_sale"),
-    accounts: [wallet, global, tokenState, pullKeys],
+    accounts: [
+      wallet,
+      global,
+      tokenState,
+      pullKeys,
+      address("Sysvar1nstructions1111111111111111111111111"),
+    ],
     free: [],
     notMember: [],
   };

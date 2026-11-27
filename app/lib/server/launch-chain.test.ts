@@ -110,7 +110,7 @@ describe("effectivePhase", () => {
 });
 
 describe("the close, launch and payout instructions", () => {
-  test("close_sale: the owner signs for their own token and pull keys", async () => {
+  test("close_sale: the owner signs for their own token and pull keys, with the Instructions sysvar", async () => {
     const instruction = await buildCloseSaleInstruction(OWNER);
     expect(instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
     expect(startsWith(instruction.data ?? [], CLOSE_SALE_DISCRIMINATOR)).toBe(
@@ -127,6 +127,10 @@ describe("the close, launch and payout instructions", () => {
       [global, AccountRole.READONLY],
       [tokenState, AccountRole.WRITABLE],
       [pullKeys, AccountRole.READONLY],
+      [
+        address("Sysvar1nstructions1111111111111111111111111"),
+        AccountRole.READONLY,
+      ],
     ]);
   });
 
