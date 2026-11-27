@@ -54,7 +54,19 @@ export type ConnectionsOverview = {
     to: { xHandle: string; name: string | null; avatarUrl: string | null };
   }>;
   /** This member's connections, the newest first. */
-  connected: Array<{ at: number; person: ConnectionsPerson }>;
+  connected: Array<{
+    at: number;
+    person: ConnectionsPerson;
+    /**
+     * Where this connection has said that they are closing their trusted
+     * sale soon (app/lib/closing-soon/types.ts): until when the signal
+     * shows, in Unix seconds; null where none is active. Only a
+     * connection's own row carries it: an invite's sender never does.
+     * The page also draws it only while their token isn't live
+     * (app/lib/closing-soon/screen.ts).
+     */
+    closingSoonUntil: number | null;
+  }>;
 };
 
 /** What `GET /api/connections` answers: the lists, and when Bench read them. */

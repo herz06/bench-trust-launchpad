@@ -3,7 +3,8 @@ import "server-only";
 /**
  * Bench's mails, sent through Resend: the code that confirms an email
  * address, and the notices that an invitation is waiting, that an account's
- * email address was changed, and that a replacement of passkeys was started.
+ * email address was changed, that a replacement of passkeys was started,
+ * and that a connection is closing their trusted sale soon.
  *
  * - **`send` never throws.** A mail that didn't go out must not undo what
  *   led to it: the answer is true or false, and the caller decides what to
@@ -24,13 +25,25 @@ import "server-only";
  *   module's and, where Resend answered, its status as a number. What Resend
  *   or the network said is dropped, since it could repeat the key, the
  *   address or the mail itself, and a mail can carry a code.
+ * - **Many mails at once go through Resend's batch endpoint** (`sendEach`):
+ *   up to 100 in a request, each its own mail to its own address, one
+ *   request after the other, so a large fan-out takes few of the team's
+ *   requests a second (10 by default) from the codes that go out meanwhile.
+ *   Each batch follows the rules above, and a batch that wasn't sent is one
+ *   fixed line with its size (`[mail] batch of 100 not sent: timeout`).
  */
 
 /** Resend's API for sending one mail. */
 export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
+/** Resend's API for sending up to 100 mails in one request, each its own mail. */
+export const RESEND_BATCH_URL = "https://api.resend.com/emails/batch";
+/** The most mails one batch request carries: Resend's limit. */
+export const MAIL_BATCH_SIZE = 100;
 
 /** How long Resend gets to take a mail. */
 export const MAIL_TIMEOUT_MS = 5_000;
+/** How long Resend gets to take a batch of mails. */
+export const MAIL_BATCH_TIMEOUT_MS = 10_000;
 /** The wait after a 429 that names no usable one. */
 export const MAIL_RETRY_WAIT_MS = 1_000;
 /** The longest wait after a 429, whatever it asks for: someone is waiting for the answer. */
@@ -45,6 +58,17 @@ export type Mailer = {
    * an address, a subject or a mail's text.
    */
   send(mail: Mail): Promise<boolean>;
+};
+
+/** A mailer that also sends many mails at once. */
+export type BulkMailer = Mailer & {
+  /**
+   * Sends each mail as its own, through Resend's batch endpoint, up to 100
+   * in a request and one request after the other. How many of them Resend
+   * took, or, where there is no key and an outbox, the outbox kept. Never
+   * throws. Never logs an address, a subject or a mail's text.
+   */
+  sendEach(mails: readonly Mail[]): Promise<number>;
 };
 
 /** Why a mail wasn't sent. Fixed words and a status: nothing of the mail, the request or the answer. */
@@ -77,6 +101,14 @@ function notSent(failure: Failure): false {
   return false;
 }
 
+/** Notes that a batch of `size` mails wasn't sent, and answers so. */
+const batchNotSent =
+  (size: number) =>
+  (failure: Failure): false => {
+    console.error(`[mail] batch of ${size} not sent: ${failure}`);
+    return false;
+  };
+
 export function createMailer(deps: {
   /** Resend's API key; "" for none. */
   apiKey: string;
@@ -88,12 +120,15 @@ export function createMailer(deps: {
   fetch?: typeof fetch;
   /** Default: `MAIL_TIMEOUT_MS`. */
   timeoutMs?: number;
+  /** Default: `MAIL_BATCH_TIMEOUT_MS`. */
+  batchTimeoutMs?: number;
   /** Default: a timer. */
   sleep?: (ms: number) => Promise<void>;
-}): Mailer {
+}): BulkMailer {
   const { apiKey, from, outbox } = deps;
   const fetchImpl = deps.fetch ?? fetch;
   const timeoutMs = deps.timeoutMs ?? MAIL_TIMEOUT_MS;
+  const batchTimeoutMs = deps.batchTimeoutMs ?? MAIL_BATCH_TIMEOUT_MS;
   const sleep =
     deps.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -119,6 +154,60 @@ export function createMailer(deps: {
       redirect: "error",
     });
 
+  /** One request to Resend for a batch of mails, each its own: one address each. */
+  const postBatch = (mails: readonly Mail[]) =>
+    fetchImpl(RESEND_BATCH_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      // Field by field, as above.
+      body: JSON.stringify(
+        mails.map((mail) => ({
+          from,
+          to: [mail.to],
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+        }))
+      ),
+      signal: AbortSignal.timeout(batchTimeoutMs),
+      redirect: "error",
+    });
+
+  /**
+   * A request, and once more after a 429: whether Resend took it. Rejects
+   * where fetch does; the caller turns that into a fixed line.
+   */
+  async function delivered(
+    request: () => Promise<Response>,
+    failed: (failure: Failure) => false
+  ): Promise<boolean> {
+    let response = await request();
+    if (statusOf(response) === 429) {
+      // Too many requests in this second: once more, a little later.
+      const wait = retryWaitMs(response);
+      drop(response);
+      await sleep(wait);
+      response = await request();
+    }
+    drop(response);
+    if (!response.ok) return failed(`rejected ${statusOf(response)}`);
+    return true;
+  }
+
+  /** One batch, never more than `MAIL_BATCH_SIZE`: whether Resend took it. Never throws. */
+  async function sendBatch(mails: readonly Mail[]): Promise<boolean> {
+    const failed = batchNotSent(mails.length);
+    try {
+      return await delivered(() => postBatch(mails), failed);
+    } catch (error) {
+      // No answer. The error's text is dropped.
+      return failed(timedOut(error) ? "timeout" : "unreachable");
+    }
+  }
+
   return {
     async send(mail) {
       try {
@@ -128,21 +217,42 @@ export function createMailer(deps: {
           return true;
         }
         if (!from) return notSent("not_configured");
-        let response = await post(mail);
-        if (statusOf(response) === 429) {
-          // Too many requests in this second: once more, a little later.
-          const wait = retryWaitMs(response);
-          drop(response);
-          await sleep(wait);
-          response = await post(mail);
-        }
-        drop(response);
-        if (!response.ok) return notSent(`rejected ${statusOf(response)}`);
-        return true;
+        return await delivered(() => post(mail), notSent);
       } catch (error) {
         // No answer, or an outbox that failed. The error's text is dropped.
         return notSent(timedOut(error) ? "timeout" : "unreachable");
       }
+    },
+
+    async sendEach(mails) {
+      if (mails.length === 0) return 0;
+      if (!apiKey) {
+        if (!outbox) {
+          notSent("not_configured");
+          return 0;
+        }
+        let kept = 0;
+        try {
+          for (const mail of mails) {
+            outbox.add(mail);
+            kept += 1;
+          }
+        } catch {
+          // An outbox that fails takes none of the rest either: one line.
+          notSent("unreachable");
+        }
+        return kept;
+      }
+      if (!from) {
+        notSent("not_configured");
+        return 0;
+      }
+      let taken = 0;
+      for (let start = 0; start < mails.length; start += MAIL_BATCH_SIZE) {
+        const batch = mails.slice(start, start + MAIL_BATCH_SIZE);
+        if (await sendBatch(batch)) taken += batch.length;
+      }
+      return taken;
     },
   };
 }
@@ -225,6 +335,29 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
   </body>
 </html>`;
   return { to, subject, text, html };
+}
+
+/**
+ * Tells a connection of an owner that the owner is closing their trusted
+ * sale soon (docs/creator-withdrawal-model.md, Closing the trusted sale,
+ * rule 7), without saying who (decided 2026-11-27): they sign in to see,
+ * where the owner's picture has a green circle in their Connections for 3
+ * days. Like the invitation's, it names nobody, no handle and no token, and
+ * links to Bench's own address alone: the same mail for every connection.
+ */
+export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: "A connection is closing their trusted sale soon",
+    preview: "Sign in to Bench to see who.",
+    heading: "A trusted sale is closing soon",
+    paragraphs: [
+      "A connection of yours on Bench is closing their trusted sale soon.",
+      "Sign in to see who: for the next 3 days, their picture has a green circle in your Connections.",
+    ],
+    button: { label: "Open Connections", href: input.appUrl },
+    footer: "You get this email because you are connected with them on Bench.",
+  });
 }
 
 /** Bench's Settings page, under Bench's address: where both notices below lead. */

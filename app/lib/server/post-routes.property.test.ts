@@ -40,6 +40,10 @@ import {
 } from "./close-sale-handlers";
 import type { CloseSaleDependencies } from "./close-sale-relay";
 import {
+  handleAnnounceClosingSoon,
+  type ClosingSoonHandlerDependencies,
+} from "./closing-soon-handlers";
+import {
   handleAccept,
   handleInvite,
   type ConnectionsHandlerDependencies,
@@ -776,6 +780,51 @@ describe("POST /api/profile/publish", () => {
             touches,
             documented: (body) => hasExactly(body, []),
             allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(150)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- closing soon
+
+describe("POST /api/my-token/closing-soon/announce", () => {
+  test(
+    "anything but {} is a 4xx, and presses and mails nothing",
+    async () => {
+      const touches = untouched();
+      const deps: ClosingSoonHandlerDependencies = {
+        sameOrigin: () => true,
+        member: async () => ({ id: ME, xUserId: "1001", setUp: true }),
+        isNetworkMember: async () => true,
+        allow: () => true,
+        memberWallet: async () =>
+          "C5xBzwzBf4borMcPaChggaLCQZSmh2zGTqL8h5nZHJom" as Address,
+        saleOf: async () => ({ kind: "open", launchesOpen: true }),
+        recipients: async () => ["mira@member.example"],
+        press: async () => {
+          touches.sent += 1;
+          return { activated: true, until: new Date(1_794_400_000_000) };
+        },
+        until: async () => null,
+        mail: () => {
+          touches.sent += 1;
+        },
+        now: () => 1_794_140_800_000,
+      };
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleAnnounceClosingSoon(request, deps),
+            path: "/api/my-token/closing-soon/announce",
+            touches,
+            documented: (body) => hasExactly(body, []),
+            // The press, and its mails.
+            allowedTouches: () => ({ sent: 2 }),
           })
         ),
         propertyOptions(150)

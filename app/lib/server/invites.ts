@@ -1,5 +1,10 @@
 import "server-only";
-import { connectionRequests, connections, users } from "@bench-network/db";
+import {
+  closingSoon,
+  connectionRequests,
+  connections,
+  users,
+} from "@bench-network/db";
 import {
   aliasedTable,
   and,
@@ -11,6 +16,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { CLOSING_SOON_SECONDS } from "../closing-soon/types";
 import type {
   ConnectionsLimits,
   ConnectionsOverview,
@@ -435,11 +441,17 @@ function personOf(member: {
  * their token number (docs/connections-and-approvals.md, section 1, item
  * 2). A phase-1 invite that was ignored still waits from its sender's side
  * and is listed there; to the invited person it shows nothing.
+ *
+ * A connection who has said, less than 3 days before `now`, that they are
+ * closing their trusted sale soon carries until when that shows
+ * (closing-soon.ts; docs/creator-withdrawal-model.md, Closing the trusted
+ * sale, rule 7). Only connections' rows do: an invite's sender isn't one.
  */
 export async function connectionsOverview(
   me: InviteMember,
   limits: ConnectionsLimits,
-  database: Database = db
+  database: Database = db,
+  now: Date = new Date()
 ): Promise<ConnectionsOverview> {
   const sender = aliasedTable(users, "sender");
   const other = aliasedTable(users, "other");
@@ -497,7 +509,11 @@ export async function connectionsOverview(
       .orderBy(desc(connectionRequests.createdAt), desc(connectionRequests.id))
       .limit(listSize(limits.sent)),
     database
-      .select({ createdAt: connections.createdAt, person: person(other) })
+      .select({
+        createdAt: connections.createdAt,
+        person: person(other),
+        closingSoonAt: closingSoon.activatedAt,
+      })
       .from(connections)
       .innerJoin(
         other,
@@ -507,6 +523,17 @@ export async function connectionsOverview(
             eq(other.id, connections.userBId)
           ),
           and(eq(connections.userBId, me.id), eq(other.id, connections.userAId))
+        )
+      )
+      // Only a signal that is still active: one that has ended says nothing.
+      .leftJoin(
+        closingSoon,
+        and(
+          eq(closingSoon.userId, other.id),
+          gt(
+            closingSoon.activatedAt,
+            new Date(now.getTime() - CLOSING_SOON_SECONDS * 1000)
+          )
         )
       )
       .where(connectedWhere)
@@ -546,6 +573,9 @@ export async function connectionsOverview(
     connected: connected.map((row) => ({
       at: seconds(row.createdAt),
       person: personOf(row.person),
+      closingSoonUntil: row.closingSoonAt
+        ? seconds(row.closingSoonAt) + CLOSING_SOON_SECONDS
+        : null,
     })),
   };
 }

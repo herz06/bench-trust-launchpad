@@ -136,7 +136,7 @@ describe("the route file", () => {
   const codeOf = (source: string) =>
     source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-  test("the one file under /api/my-token hands every GET to its handler with this server's dependencies, and answers nothing of its own", () => {
+  test("the holders' file under /api/my-token hands every GET to its handler with this server's dependencies, and answers nothing of its own", () => {
     const found: string[] = [];
     const walk = (directory: string) => {
       for (const name of readdirSync(directory)) {
@@ -146,9 +146,17 @@ describe("the route file", () => {
       }
     };
     walk(path.join(ROOT, "app/api/my-token"));
-    expect(found).toEqual(["app/api/my-token/holders/route.ts"]);
+    // Beside it, only the two "closing soon" routes, whose files
+    // closing-soon-runtime.test.ts holds to the same.
+    expect(found.sort()).toEqual([
+      "app/api/my-token/closing-soon/announce/route.ts",
+      "app/api/my-token/closing-soon/route.ts",
+      "app/api/my-token/holders/route.ts",
+    ]);
 
-    const source = codeOf(readFileSync(path.join(ROOT, found[0]), "utf8"));
+    const source = codeOf(
+      readFileSync(path.join(ROOT, "app/api/my-token/holders/route.ts"), "utf8")
+    );
     expect(
       [...source.matchAll(/\breturn\b[^;]*;/g)].map(([statement]) =>
         statement.replace(/\s+/g, " ")
