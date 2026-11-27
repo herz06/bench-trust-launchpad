@@ -1506,6 +1506,12 @@ Details and exact values live in the files above.
     - **Still to do:** `.env.turnkey-test` to the new profile, and the audit brief's commit.
     - **Not in this step:** a way to name another payout wallet; a key of its own for key approvals; H019; a defect pass over the new checks (as steps 12 and 15 had), to do before the audit starts.
 
+17. **"Closing soon"** (decided 2026-11-27, not built yet: the next step; `creator-withdrawal-model.md`, Closing the trusted sale, rule 7). The user: "This button should be something to signal that the owner intends to close the trusted sale soon." App only: no program change.
+    - **The button:** on My Token while the sale is open, where "Pull liquidity" appears after the launch; pressing it asks to confirm.
+    - **The mail:** to each of the owner's connections, saying that a connection is closing their trusted sale soon.
+    - **The circle:** a small green circle around the owner's profile picture in their connections' Connections tab. Only the owner's connections see it.
+    - **How long:** 3 days from the press; it can't be taken back early; once it has ended, the owner can press again (once per 3 days). The close ends it, since the token is then live.
+
 ## Questions for Meteora
 
 1. A **Bench-dedicated DAMM v2 dynamic config** with `pool_creator_authority` = our program PDA, supporting a concentrated range (custom minimum, global maximum), single-sided token-A launch, `OnlyB` fees, the Fee Market Cap Scheduler and permanent locks. **Devnet config created 2026-11-08:** `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (authority: the devnet program's PDA, seed `damm_pool_creator`). **Verified on devnet 2026-11-08** (`spike/scripts/12-config-pool.ts`): the PDA creates pools through it with our range, scheduler, `OnlyB` and permanent locks, signing from a test program at the devnet program ID. The mainnet config comes later, once the program is final. **Moot since step 12's second release:** Bench no longer launches on DAMM v2.
