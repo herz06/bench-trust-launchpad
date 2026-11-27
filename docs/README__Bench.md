@@ -57,7 +57,7 @@ Any X account can sign up. Getting into the network takes an invitation (see Con
 
 **Restriction:** Only accounts that have received at least one invitation from someone in the network can open this page, accept invitations and invite others. Until then its tab, and My Token on the profile, carry a small lock, and say on hover or a tap that an invite unlocks them. The first invitation unlocks it for good, even before it's accepted. Founders start the network. Everyone else can still sign up and trade live tokens.
 
-Users can send connection requests to other X accounts, up to 20 a day; accepting them has no limit. These invitations are permanent and reveal their token number and how much money they are trusted with to the person they invite.
+Users can send connection requests to other X accounts, up to 20 a day; accepting them has no limit. These invitations are permanent. An invitation shows the person who sent it (their picture, name and X handle) and nothing of their token: whose token it is shows only once the two are connected.
 
 Connections can be accepted or ignored. Only Accept is an action. When an invitation is accepted it becomes a connection. Connections are permanent and cannot be removed. Each connection is listed with their Bench and X handles, whether their token is Live or in its Trusted Sale, when you connected, what you hold of their token and what they hold of yours, and a button to their token (Trade, or Deposit while its sale runs). A connection who has announced that they will close their trusted sale soon (My Token, Announce Close) has a small green circle around their picture for 3 days, or until their token is live, and is listed first meanwhile; hovering it says "Closing their trusted sale soon".
 
@@ -65,7 +65,7 @@ Users that are connected with each other see who is behind each other's token (e
 
 ### 3. Trade
 
-All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, to people they invited, or to everyone once the person has set their profile to public or has pulled liquidity.
+All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, or to everyone once the person has set their profile to public or has pulled liquidity.
 
 The number of connections of a person is visible, as is how much money they are trusted with. An owner who has pulled liquidity is marked for good by a red circle around their image, here and on the token's page.
 
@@ -121,7 +121,7 @@ The Settings page is reached from the drop down menu. It holds three things:
 
 The leaderboard ranks everyone who holds live Bench tokens or has a deposit in a trusted sale by their portfolio value, the highest first: the tokens at the market's price, and a deposit at what was deposited, as My Portfolio counts them, in dollars. Each row shows the rank, who it is, the portfolio value, the number of the wallet's own token, and how much that token is trusted with. It shows 25 rows at a time, and more on request.
 
-Who is behind a row shows as on the Trade page: only to their connections, to people they invited, to themselves, or to everyone once their profile is public or they have pulled liquidity. Otherwise the row shows the wallet's address, with its token number where it owns a Bench token: anyone can read that link from the chain, and it doesn't say who the person is. Bench never sends a name with a wallet or a token number; the viewer's browser puts it there, from what that viewer may see.
+Who is behind a row shows as on the Trade page: only to their connections, to themselves, or to everyone once their profile is public or they have pulled liquidity. Otherwise the row shows the wallet's address, with its token number where it owns a Bench token: anyone can read that link from the chain, and it doesn't say who the person is. Bench never sends a name with a wallet or a token number; the viewer's browser puts it there, from what that viewer may see.
 
 A signed-in member's own row is pinned on top, also while they hold nothing that counts. Their own browser works it out: what they hold is worth what My Portfolio says, and their place is where that stands among the values of the ranking, which every visitor gets alike. No request names their wallet, so Bench isn't told which row is theirs.
 
