@@ -6,10 +6,26 @@ import useSWR from "swr";
 import { address } from "@solana/kit";
 import { claimFees } from "@/app/lib/claim-fees/client";
 import {
+  announceClosingSoon,
+  ClosingSoonRequestError,
+} from "@/app/lib/closing-soon/client";
+import {
+  alreadyAnnouncedText,
+  announcedText,
+  CLOSING_SOON_BUTTON,
+  CLOSING_SOON_CONFIRM_TEXT,
+  CLOSING_SOON_CONFIRM_TITLE,
+  CLOSING_SOON_DONE,
+  CLOSING_SOON_TITLE,
+  closingSoonBoxOf,
+  closingSoonBoxText,
+} from "@/app/lib/closing-soon/screen";
+import {
   closeTrustedSale,
   CloseSaleRequestError,
   type CloseSaleOutcome,
 } from "@/app/lib/close-sale/client";
+import { useClosingSoon } from "@/app/lib/hooks/use-closing-soon";
 import { useMarketToken } from "@/app/lib/hooks/use-market";
 import {
   useClaimable,
@@ -77,7 +93,10 @@ import { useTransactionPopup } from "./transaction-popup-provider";
  * The owner's profile and My Token (docs/docs-index.md, step 9, part 7):
  * the token's figures, closing the trusted sale, claiming fees, publishing
  * the profile and pulling the liquidity, and below them the token's holders
- * (or the sale's participants).
+ * (or the sale's participants). While the sale is open, the slot that holds
+ * Pull liquidity after the launch holds "Closing soon": the owner tells
+ * their connections that they mean to close (docs/creator-withdrawal-model.md,
+ * Closing the trusted sale, rule 7; app/lib/closing-soon/screen.ts).
  *
  * Everything a pull is built from is read by the owner's own browser when
  * the page opens and every 20 seconds (app/lib/hooks/use-my-token.ts). From
@@ -390,10 +409,13 @@ function MyTokenSection({
     live ? { mint: live.mint, pool: live.pool, dlmm: live.dlmm } : null
   );
   const [asking, setAsking] = useState<
-    "close" | "publish" | "publish_again" | "pull" | null
+    "close" | "publish" | "publish_again" | "pull" | "closing_soon" | null
   >(null);
   const [publishing, setPublishing] = useState(false);
-  const busy = popup.busy || publishing;
+  const [announcing, setAnnouncing] = useState(false);
+  const busy = popup.busy || publishing || announcing;
+  const saleRuns = view.kind === "sale" && view.phase !== "closed";
+  const closingSoon = useClosingSoon(saleRuns, wallet);
 
   const close = closeBoxOf({
     view,
@@ -414,6 +436,14 @@ function MyTokenSection({
     prepared,
   });
   const publish = publishBoxOf(me.published, live?.pulls ?? 0);
+  const soon = closingSoonBoxOf({
+    view,
+    launchesOpen: read.launchesOpen,
+    until: closingSoon.until,
+    nowSeconds: Math.floor(now / 1000),
+  });
+  /** A moment of the signal's, as the close box writes one: in the reader's own time zone. */
+  const soonTime = (seconds: number) => closableTime(BigInt(seconds));
 
   if (view.kind === "none")
     return (
@@ -561,6 +591,33 @@ function MyTokenSection({
         void refreshMarket();
         void refreshHoldings();
       });
+  }
+
+  /** The press, once confirmed: nothing on-chain, so no pop-up of the transactions'. */
+  async function runAnnounce() {
+    setAsking(null);
+    setAnnouncing(true);
+    try {
+      const done = await announceClosingSoon();
+      closingSoon.set(done.until);
+      toast(announcedText(done.mailed));
+    } catch (cause) {
+      const refused = cause instanceof ClosingSoonRequestError ? cause : null;
+      if (refused?.code === "already_active" && refused.until !== null) {
+        // Another tab or press got there first: its signal shows.
+        closingSoon.set(refused.until);
+        toast(alreadyAnnouncedText(refused.until, soonTime));
+      } else {
+        if (refused?.code === "sale_not_open") void refresh();
+        toast(
+          refused && refused.code !== "request_failed"
+            ? refused.message
+            : "Your connections couldn't be told right now. Try again in a moment."
+        );
+      }
+    } finally {
+      setAnnouncing(false);
+    }
   }
 
   async function runPublish() {
@@ -738,6 +795,24 @@ function MyTokenSection({
             {publish.kind === "offer" ? "Publish profile" : "Public"}
           </button>
         </div>
+        {soon && (
+          <div className="ctl">
+            <b>{CLOSING_SOON_TITLE}</b>
+            <p>{closingSoonBoxText(soon, soonTime)}</p>
+            {soon.kind !== "launches_closed" && (
+              <button
+                type="button"
+                className={`btn ${soon.kind === "active" ? "done" : "primary"}`}
+                disabled={busy || soon.kind !== "offer"}
+                onClick={() => setAsking("closing_soon")}
+              >
+                {soon.kind === "active"
+                  ? CLOSING_SOON_DONE
+                  : CLOSING_SOON_BUTTON}
+              </button>
+            )}
+          </div>
+        )}
         {pull && (
           <div className="ctl">
             <b>Pull liquidity</b>
@@ -849,6 +924,30 @@ function MyTokenSection({
             onClick={() => void runPublish()}
           >
             Publish for good
+          </button>
+        </div>
+      </Modal>
+      <Modal
+        open={asking === "closing_soon"}
+        onClose={() => setAsking(null)}
+        title={CLOSING_SOON_CONFIRM_TITLE}
+      >
+        <p>{CLOSING_SOON_CONFIRM_TEXT}</p>
+        <div className="modal-acts">
+          <button
+            type="button"
+            className="btn rd"
+            onClick={() => setAsking(null)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary rd"
+            disabled={announcing}
+            onClick={() => void runAnnounce()}
+          >
+            {CLOSING_SOON_BUTTON}
           </button>
         </div>
       </Modal>
