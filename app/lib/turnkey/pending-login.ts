@@ -10,8 +10,13 @@ import { safeReturnTo } from "../return-to";
 
 export const PENDING_LOGIN_KEY = "bench-x-sign-in";
 export const PENDING_LOGIN_TTL_MS = 10 * 60 * 1000;
-/** X OAuth 2.0 scopes, as phase 1 asks for them. */
-export const X_SCOPES = "users.read tweet.read offline.access";
+/**
+ * X OAuth 2.0 scopes: read access alone. Phase 1 also asked for
+ * `offline.access`, a refresh token Bench never uses that would outlive the
+ * sign-in (the second review's H-07; dropped 2026-11-27 after a sign-in
+ * without it went through on Turnkey's test organization).
+ */
+export const X_SCOPES = "users.read tweet.read";
 
 /** What the server's /api/auth/config hands the browser. */
 export type AuthConfig = {
