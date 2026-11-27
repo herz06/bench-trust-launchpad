@@ -6,9 +6,13 @@
 mod common;
 
 use anchor_lang::error::ErrorCode as AnchorError;
+use anchor_lang::{AccountDeserialize, AccountSerialize};
 use bench::BenchError;
 use common::*;
-use solana_sdk::signature::{Keypair, Signer};
+use solana_sdk::{
+    pubkey::Pubkey,
+    signature::{Keypair, Signer},
+};
 
 fn registered(env: &mut Env) -> (Keypair, SoftPasskey) {
     let owner = Keypair::new();
@@ -304,4 +308,63 @@ fn key_changes_leave_a_pending_recovery_alone() {
     assert_eq!(pull_keys.registered(), &[k2.key()]);
     assert_eq!(pull_keys.recovery_key, r.key());
     assert_eq!(pull_keys.recovery_started_at, NOW);
+}
+
+/// The replacement path's refusals the first review's fixes added and no test
+/// pinned (the second review's T18, 2026-11-27): no approval key named, an
+/// approval valid for too long, one for another owner's wallet, and one that
+/// isn't directly before the replacement's proof.
+#[test]
+fn a_start_refuses_every_approval_but_benchs_for_exactly_this_replacement() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    let start = |env: &mut Env| {
+        let (proof_ix, proof) = env.proof(&r, &o, &r.key(), &Opts::default());
+        (proof_ix, start_recovery_ix(&o, r.key(), proof))
+    };
+
+    // Valid for longer than the program allows.
+    let too_long = env.key_approval_ix_in(&o, &r.key(), REPLACEMENT, bench::MAX_KEY_APPROVAL_LIFETIME + 1);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[too_long, proof_ix, ix], &[&owner]), 2, BenchError::KeyApprovalTooLong);
+    // Bench's approval of the same key, for another owner's wallet.
+    let elsewhere = env.key_approval_ix(&Keypair::new().pubkey(), &r.key(), REPLACEMENT);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[elsewhere, proof_ix, ix], &[&owner]), 2, BenchError::ApprovalNotForThisWallet);
+    // The right approval, but not directly before the proof: after it, or
+    // with another instruction between.
+    let approval = env.key_approval_ix(&o, &r.key(), REPLACEMENT);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(env.send(&[proof_ix.clone(), approval.clone(), ix.clone()], &[&owner]), 2, BenchError::MissingKeyApproval);
+    let between = solana_sdk::instruction::Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            solana_sdk::instruction::AccountMeta::new(o, true),
+            solana_sdk::instruction::AccountMeta::new(o, false),
+        ],
+        data: [2u32.to_le_bytes().as_slice(), &0u64.to_le_bytes()].concat(),
+    };
+    fails_bench(env.send(&[approval, between, proof_ix, ix], &[&owner]), 3, BenchError::MissingKeyApproval);
+    // No approval key named in the settings: nothing Bench signs counts.
+    let mut account = env.svm.get_account(&global_pda()).unwrap();
+    let mut global = bench::Global::try_deserialize(&mut account.data.as_slice()).unwrap();
+    global.approval_signer = Pubkey::default();
+    let mut data = Vec::new();
+    global.try_serialize(&mut data).unwrap();
+    account.data = data;
+    env.svm.set_account(global_pda(), account).unwrap();
+    let message = key_approval_preimage(&PROGRAM_ID, &o, &r.key(), REPLACEMENT, env.now() + 240);
+    let (proof_ix, ix) = start(&mut env);
+    fails_bench(
+        env.send(&[signed_ed25519_ix(&test_approver(), &message), proof_ix, ix], &[&owner]),
+        2,
+        BenchError::ApprovalSignerNotSet,
+    );
+
+    let pull_keys = env.pull_keys(&o).unwrap();
+    assert!(!pull_keys.recovery_pending());
+    assert_eq!(pull_keys.registered(), &[k1.key()]);
+    assert_eq!(pull_keys.counter, 0);
 }
