@@ -16,10 +16,14 @@ import { createRelayRpc } from "./relay-rpc";
  * started (docs/connections-and-approvals.md, Wallet authority 4: "Bench
  * emails the member when one starts").
  *
- * A replacement needs the wallet alone, which is its point: it is for
- * someone who lost every passkey. So whoever holds a member's X account
- * can start one. It takes effect only after 7 days, and any passkey still
- * held can stop it: the mail is what lets the member know in time.
+ * A replacement needs no registered passkey, which is its point: it is for
+ * someone who lost every passkey. It needs the wallet and, since
+ * 2026-11-26, Bench's approval of the new passkey, which Bench gives only
+ * for one of the member's sign-in passkeys, so whoever starts one first
+ * holds a sign-in passkey of the member's: their own, or one that replaced
+ * theirs after its own 7 days. It takes effect only after 7 days, and any
+ * passkey still held can stop it: the mail is what lets the member know in
+ * time.
  *
  * - It goes out once the replacement has landed, to the member's confirmed
  *   address, never to one a change of address waits for. A member without

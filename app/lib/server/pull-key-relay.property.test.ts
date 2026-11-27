@@ -31,6 +31,11 @@ import {
 } from "@/app/generated/bench";
 import { propertyOptions } from "../property-testing";
 import {
+  keyApprovalMessage,
+  KeyApprovalStep,
+  type KeyApprovalTerms,
+} from "../pull-keys/encoding";
+import {
   anchorDiscriminator,
   createSurvey,
   describeOutcome,
@@ -67,6 +72,7 @@ import {
   wellFormed,
   type TestKey,
 } from "../testing/v1-wire";
+import { approvalInstruction, signKeyApproval } from "./approval-signer";
 import {
   RelayError,
   relayPullKeyTransaction,
@@ -77,9 +83,11 @@ import {
  * The pull-key relay against an independent statement of what it allows
  * (docs/connections-and-approvals.md, Wallet authority; the relay's own
  * comments). A signed-in member builds one of the five pull-key changes as
- * their browser does, changes it in any way the catalogue knows, signs it
- * again with their own wallet (or not), and sends it. Bench's payer must sign
- * and the RPC see exactly what the statement allows; everything else is
+ * their browser does, with Bench's approval of the key for a first key and a
+ * replacement (theirs, or one of another key, wallet, step or time, or of a
+ * key that isn't Bench's), changes it in any way the catalogue knows, signs
+ * it again with their own wallet (or not), and sends it. Bench's payer must
+ * sign and the RPC see exactly what the statement allows; everything else is
  * refused with a 4xx and one of the relay's codes, before anything is signed.
  */
 
@@ -97,13 +105,22 @@ const SYSTEM = address("11111111111111111111111111111111");
 
 type Kind = "register" | "add" | "remove" | "start" | "cancel";
 
-/** Each change: Anchor's name, its passkey checks, whether the wallet signs, its accounts. */
+/** The chain's clock, as the relay reads it: Bench's approval must be current by it. */
+const NOW = 1_899_999_000n;
+/** The longest a key approval may be valid for, from that clock (program: MAX_KEY_APPROVAL_LIFETIME). */
+const KEY_APPROVAL_CAP = 300n;
+
+/**
+ * Each change: Anchor's name, its passkey checks, whether the wallet signs,
+ * the step Bench's approval names (null: it takes none), its accounts.
+ */
 const KINDS: Record<
   Kind,
   {
     name: string;
     passkeys: number;
     walletSigns: boolean;
+    benchApproval: KeyApprovalStep | null;
     /** The data after the discriminator: a key (33) and passkey approvals. */
     key: boolean;
     approvals: number;
@@ -114,6 +131,7 @@ const KINDS: Record<
     name: "register_pull_key",
     passkeys: 1,
     walletSigns: true,
+    benchApproval: KeyApprovalStep.FirstKey,
     key: true,
     approvals: 1,
     accounts: (c) => [
@@ -129,6 +147,7 @@ const KINDS: Record<
     name: "add_pull_key",
     passkeys: 2,
     walletSigns: true,
+    benchApproval: null,
     key: true,
     approvals: 2,
     accounts: (c) => [c.wallet, c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
@@ -137,6 +156,7 @@ const KINDS: Record<
     name: "remove_pull_key",
     passkeys: 1,
     walletSigns: true,
+    benchApproval: null,
     key: true,
     approvals: 1,
     accounts: (c) => [c.wallet, c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
@@ -145,6 +165,7 @@ const KINDS: Record<
     name: "start_pull_key_recovery",
     passkeys: 1,
     walletSigns: true,
+    benchApproval: KeyApprovalStep.Replacement,
     key: true,
     approvals: 1,
     accounts: (c) => [c.wallet, c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
@@ -153,6 +174,7 @@ const KINDS: Record<
     name: "cancel_pull_key_recovery",
     passkeys: 1,
     walletSigns: false,
+    benchApproval: null,
     key: false,
     approvals: 1,
     accounts: (c) => [c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
@@ -164,7 +186,47 @@ type Expected = {
   wallet: Address;
   global: Address;
   pullKeys: Address;
+  /** Bench's approval key. */
+  approvalKey: Address;
 };
+
+/**
+ * An Ed25519 check's data read as the program reads it (precompile.rs:
+ * own_signature): exactly one signature, every part inside the instruction
+ * and within its data. Null for anything else.
+ */
+function readCheck(data: Uint8Array) {
+  if (data.length < 16 || data[0] !== 1) return null;
+  const u16 = (at: number) => data[at] | (data[at + 1] << 8);
+  if (u16(4) !== 0xffff || u16(8) !== 0xffff || u16(14) !== 0xffff) return null;
+  const [signature, key, message, length] = [u16(2), u16(6), u16(10), u16(12)];
+  if (signature + 64 > data.length || key + 32 > data.length) return null;
+  if (message + length > data.length) return null;
+  return {
+    signature: data.slice(signature, signature + 64),
+    key: addressAt(data.slice(key, key + 32)),
+    message: data.slice(message, message + length),
+  };
+}
+
+/** A key approval's 126 bytes: "bench-keyapproval-v1", program, owner, key, step, expires_at (i64 LE). */
+function readKeyTerms(message: Uint8Array) {
+  if (message.length !== 126) return null;
+  if (
+    new TextDecoder().decode(message.subarray(0, 20)) !== "bench-keyapproval-v1"
+  )
+    return null;
+  return {
+    program: addressAt(message.slice(20, 52)),
+    owner: addressAt(message.slice(52, 84)),
+    key: message.slice(84, 117),
+    step: message[117],
+    expiresAt: new DataView(message.buffer, message.byteOffset).getBigInt64(
+      118,
+      true
+    ),
+  };
+}
 
 /**
  * A passkey approval in Borsh: expires_at (i64), then the client data's
@@ -203,13 +265,19 @@ const no = (why: string): Verdict => ({ allowed: false, why });
 /**
  * What the relay may sign, from the docs and its comments: a version 1
  * transaction a cluster can take, paid by Bench's payer, its budget set and
- * within the caps and nothing else in its config; the passkey checks (each a
- * secp256r1 check of exactly one signature, without accounts), then exactly
- * one of the five pull-key instructions of Bench's program for the member's
- * own wallet, read in full, with as many passkey checks as it needs and
- * exactly its accounts; no other account; signers exactly Bench's payer and,
- * but for a cancel, the wallet; nothing writable but the payer and the
- * member's pull keys; and the wallet's signature valid.
+ * within the caps and nothing else in its config; for a first key and a
+ * replacement, Bench's approval first (exactly one Ed25519 check, without
+ * accounts, of one signature all inside it, by Bench's approval key and
+ * valid, over a key approval of this program for the member's wallet, the
+ * key the instruction registers and its step, current by the chain's clock
+ * and at most 300 seconds ahead of it), and for the other changes none; the
+ * passkey checks (each a secp256r1 check of exactly one signature, without
+ * accounts), then exactly one of the five pull-key instructions of Bench's
+ * program for the member's own wallet, read in full, with as many passkey
+ * checks as it needs and exactly its accounts; no other account; signers
+ * exactly Bench's payer and, but for a cancel, the wallet; nothing writable
+ * but the payer and the member's pull keys; and the wallet's signature
+ * valid.
  */
 async function allowed(
   wire: Uint8Array,
@@ -235,23 +303,49 @@ async function allowed(
   if (accounts[0] !== c.payer) return no("fee payer");
 
   const programOf = (i: number) => accounts[tx.instructions[i].program];
+  let i = 0;
+  const approvals: (typeof tx.instructions)[number][] = [];
+  while (i < tx.instructions.length && programOf(i) === ED25519_PROGRAM) {
+    approvals.push(tx.instructions[i]);
+    i += 1;
+  }
   let checks = 0;
-  while (
-    checks < tx.instructions.length &&
-    programOf(checks) === SECP256R1_PROGRAM
-  ) {
-    const check = tx.instructions[checks];
+  while (i < tx.instructions.length && programOf(i) === SECP256R1_PROGRAM) {
+    const check = tx.instructions[i];
     if (check.accounts.length) return no("a passkey check with accounts");
     if (check.data[0] !== 1) return no("a passkey check of other than one");
     checks += 1;
+    i += 1;
   }
-  if (checks !== tx.instructions.length - 1) return no("instructions");
-  const bench = tx.instructions[checks];
-  if (programOf(checks) !== BENCH_PROGRAM_ADDRESS) return no("program");
+  if (i !== tx.instructions.length - 1) return no("instructions");
+  const bench = tx.instructions[i];
+  if (programOf(i) !== BENCH_PROGRAM_ADDRESS) return no("program");
   const kind = kindOfData(bench.data);
   if (!kind) return no("instruction data");
   const shape = KINDS[kind];
   if (checks !== shape.passkeys) return no("passkey checks");
+  const step = shape.benchApproval;
+  if (approvals.length !== (step === null ? 0 : 1))
+    return no("Bench's approvals");
+  if (step !== null) {
+    const [check] = approvals;
+    if (check.accounts.length) return no("an approval with accounts");
+    const approval = readCheck(check.data);
+    if (!approval) return no("approval layout");
+    if (approval.key !== c.approvalKey) return no("approval key");
+    if (!(await signedBy(approval.key, approval.signature, approval.message)))
+      return no("approval signature");
+    const terms = readKeyTerms(approval.message);
+    if (!terms) return no("approval message");
+    if (terms.program !== BENCH_PROGRAM_ADDRESS) return no("approval program");
+    if (terms.owner !== c.wallet) return no("approval wallet");
+    // The key the instruction registers: right after its discriminator.
+    if (!sameBytes(terms.key, bench.data.subarray(8, 41)))
+      return no("approval for another passkey");
+    if (terms.step !== step) return no("approval step");
+    if (terms.expiresAt < NOW || terms.expiresAt > NOW + KEY_APPROVAL_CAP)
+      return no("approval time");
+  }
   if (kind === "register" && !setUp)
     return no("a first passkey before the sign-up");
   const want = shape.accounts(c);
@@ -266,6 +360,7 @@ async function allowed(
     c.payer,
     BENCH_PROGRAM_ADDRESS,
     SECP256R1_PROGRAM as Address,
+    ...(step === null ? [] : [ED25519_PROGRAM as Address]),
   ]);
   if (accounts.some((account) => !allowedAccounts.has(account)))
     return no("an account it doesn't use");
@@ -304,6 +399,9 @@ const MEMBER = "6f1c7a9e-0b1d-4c55-9a51-6f7f3f0b8a10";
 let payerKey: TestKey;
 let member: TestKey;
 let other: TestKey;
+/** Bench's approval key, and one that isn't it. */
+let approvalKey: TestKey;
+let notTheApprovalKey: TestKey;
 let expected: Expected;
 let otherPullKeys: Address;
 let context: ChangeContext;
@@ -312,6 +410,8 @@ beforeAll(async () => {
   payerKey = await testKey(1);
   member = await testKey(2);
   other = await testKey(3);
+  approvalKey = await testKey(4);
+  notTheApprovalKey = await testKey(5);
   const [global] = await findGlobalPda();
   const [pullKeys] = await findPullKeysPda({ owner: member.address });
   [otherPullKeys] = await findPullKeysPda({ owner: other.address });
@@ -320,6 +420,7 @@ beforeAll(async () => {
     wallet: member.address,
     global,
     pullKeys,
+    approvalKey: approvalKey.address,
   };
   const programs = [
     SYSTEM,
@@ -367,6 +468,8 @@ function bench(setUp = true) {
   const deps: RelayDependencies = {
     memberWallet: async (id) => (id === MEMBER ? member.address : null),
     benchPayer: payer,
+    approvalSigner: async () => approvalKey.address,
+    chainTime: async () => NOW,
     allow: () => true,
     isSetUp: async () => setUp,
     rpc: {
@@ -434,10 +537,39 @@ const check = fc.record({
   message: fc.uint8Array({ minLength: 37, maxLength: 120 }),
 });
 
+/**
+ * Bench's approval a first key or a replacement carries: theirs (mostly), or
+ * one that is off in one way, as a member's own client could send it with
+ * an approval Bench gave for something else, or one of its own making.
+ */
+const benchApprovalOdd = fc.oneof(
+  { weight: 12, arbitrary: fc.constant("theirs" as const) },
+  {
+    weight: 1,
+    arbitrary: fc.constantFrom(
+      "none" as const,
+      "another step" as const,
+      "another passkey" as const,
+      "another wallet" as const,
+      "another program" as const,
+      "expired" as const,
+      "valid for too long" as const,
+      "at the window's edge" as const,
+      "another approval key" as const,
+      "a signature that doesn't verify" as const
+    ),
+  }
+);
+
 /** What may vary in a member's own change: which, its keys and approvals, the checks, the budget, the blockhash. */
 const changeOfTheirs = fc.record({
   kind: fc.constantFrom<Kind>("register", "add", "remove", "start", "cancel"),
-  key: bytes(33),
+  // A compressed key's first byte: only such a key gets Bench's approval.
+  key: bytes(33).map((key) => {
+    key[0] = 2 + (key[0] & 1);
+    return key;
+  }),
+  benchApproval: benchApprovalOdd,
   approvals: fc.tuple(approval, approval),
   checks: fc.tuple(check, check),
   computeUnitLimit: fc.integer({ min: 1, max: CU_CAP }),
@@ -455,6 +587,47 @@ const changeOfTheirs = fc.record({
 
 type ChangeOfTheirs =
   typeof changeOfTheirs extends fc.Arbitrary<infer T> ? T : never;
+
+/** Bench's approval for the change `input` builds, as its `benchApproval` says; null for none. */
+async function benchApprovalFor(
+  input: ChangeOfTheirs
+): Promise<Instruction | null> {
+  const step = KINDS[input.kind].benchApproval;
+  if (step === null || input.benchApproval === "none") return null;
+  const odd = input.benchApproval;
+  const otherKey = Uint8Array.from(input.key);
+  otherKey[32] ^= 1;
+  const terms: KeyApprovalTerms = {
+    programId:
+      odd === "another program" ? other.address : BENCH_PROGRAM_ADDRESS,
+    owner: odd === "another wallet" ? other.address : member.address,
+    key: odd === "another passkey" ? otherKey : input.key,
+    step:
+      odd === "another step"
+        ? step === KeyApprovalStep.FirstKey
+          ? KeyApprovalStep.Replacement
+          : KeyApprovalStep.FirstKey
+        : step,
+    expiresAt:
+      odd === "expired"
+        ? NOW - 1n
+        : odd === "valid for too long"
+          ? NOW + KEY_APPROVAL_CAP + 1n
+          : odd === "at the window's edge"
+            ? NOW + KEY_APPROVAL_CAP
+            : NOW + 240n,
+  };
+  const by = recordingSigner(
+    odd === "another approval key" ? notTheApprovalKey : approvalKey
+  );
+  const signed = await signKeyApproval(terms, by);
+  if (odd === "a signature that doesn't verify")
+    signed.message = keyApprovalMessage({
+      ...terms,
+      expiresAt: terms.expiresAt + 1n,
+    });
+  return approvalInstruction(signed);
+}
 
 async function build(input: ChangeOfTheirs): Promise<Uint8Array> {
   const owner = createNoopSigner(member.address);
@@ -506,6 +679,8 @@ async function build(input: ChangeOfTheirs): Promise<Uint8Array> {
   const checks = input.checks
     .slice(0, KINDS[input.kind].passkeys)
     .map(passkeyCheck);
+  const approval = await benchApprovalFor(input);
+  if (approval) checks.unshift(approval);
   const message = pipe(
     createTransactionMessage({ version: 1 }),
     (m) => setTransactionMessageFeePayer(payerKey.address, m),
@@ -590,7 +765,7 @@ async function oneCase(
       ? await sentAsSigned(seen.sent, wire, payerKey.address)
       : null);
   if (!wrong) return null;
-  const report = `${wrong}: ${input.kind} setUp=${input.setUp} ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
+  const report = `${wrong}: ${input.kind} setUp=${input.setUp} benchApproval=${input.benchApproval} ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
   survey.note(
     `${wrong} | ${change.kind} | ${verdict.why} | ${outcome.kind === "refused" ? outcome.code : outcome.kind}`,
     report
@@ -657,11 +832,18 @@ describe("the pull-key relay, against what it may sign", () => {
             verdict.allowed ? "accepted" : "refused"
           );
           // Only raw client data too long for a transaction makes one too
-          // large, and only a first passkey asks for the sign-up.
+          // large, only a first passkey asks for the sign-up, and only a
+          // first key or a replacement carries Bench's approval, which may
+          // be off.
+          const approvalOff =
+            KINDS[input.kind].benchApproval !== null &&
+            input.benchApproval !== "theirs" &&
+            input.benchApproval !== "at the window's edge";
           expect(
             verdict.allowed ||
               verdict.why === "too large" ||
-              verdict.why === "a first passkey before the sign-up"
+              verdict.why === "a first passkey before the sign-up" ||
+              approvalOff
           ).toBe(true);
         }),
         propertyOptions(80)

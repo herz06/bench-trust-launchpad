@@ -1,9 +1,11 @@
 import { after } from "next/server";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import { approvalSigner } from "@/app/lib/server/approval-signer";
 import { benchPayer } from "@/app/lib/server/bench-payer";
 import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
 import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
+import { chainClock } from "@/app/lib/server/pull-key-approval";
 import {
   allowPullKeyRelay,
   pullKeyRelayInFlight,
@@ -29,7 +31,12 @@ async function devMembers() {
   return null;
 }
 
-/** Relays a member's pull-key transaction (relay-handler.ts, pull-key-relay.ts). */
+/**
+ * Relays a member's pull-key transaction (relay-handler.ts, pull-key-relay.ts).
+ * A first key's or a replacement's approval is checked against Bench's
+ * approval key and the chain's clock, each read only for those two: the
+ * other changes never wait on the approval key.
+ */
 export async function POST(request: Request) {
   const notice = passkeyReplacementNotice(after);
   return handleRelayRequest(request, {
@@ -42,6 +49,8 @@ export async function POST(request: Request) {
       memberWallet: (id) => memberWallet(id),
       benchPayer: await benchPayer(),
       rpc: createRelayRpc(serverEnv.SOLANA_RPC_URL),
+      approvalSigner: async () => (await approvalSigner()).address,
+      chainTime: chainClock(serverEnv.SOLANA_RPC_URL),
       allow: allowPullKeyRelay,
       inFlight: pullKeyRelayInFlight,
     }),

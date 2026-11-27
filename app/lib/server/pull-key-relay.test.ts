@@ -32,6 +32,7 @@ import {
 } from "@solana/kit";
 import { SECRET_RPC_URL } from "./test-env";
 import {
+  BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findPullKeysPda,
   getAddPullKeyInstructionAsync,
@@ -41,6 +42,13 @@ import {
   getSetPasskeyOriginInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
 } from "@/app/generated/bench";
+import { KeyApprovalStep, type KeyApprovalTerms } from "../pull-keys/encoding";
+import {
+  approvalInstruction,
+  ED25519_PROGRAM_ADDRESS,
+  signApproval,
+  signKeyApproval,
+} from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 import {
   checkPullKeyTransaction,
@@ -87,13 +95,25 @@ let memberKeys: CryptoKeyPair;
 let wallet: Address;
 let otherKeys: CryptoKeyPair;
 let otherWallet: Address;
+/** Bench's approval key, and a key that isn't it. */
+let approvalKey: MessageSigner;
+let notTheApprovalKey: MessageSigner;
+
+/** The chain's clock, as the relay reads it. */
+const CHAIN_NOW = 1_899_999_000n;
+
+async function signerOf(keys: CryptoKeyPair): Promise<MessageSigner> {
+  return {
+    address: await getAddressFromPublicKey(keys.publicKey),
+    sign: (message) => signBytes(keys.privateKey, message),
+  };
+}
 
 beforeAll(async () => {
   payerKeys = await generateKeyPair();
-  payer = {
-    address: await getAddressFromPublicKey(payerKeys.publicKey),
-    sign: (message) => signBytes(payerKeys.privateKey, message),
-  };
+  payer = await signerOf(payerKeys);
+  approvalKey = await signerOf(await generateKeyPair());
+  notTheApprovalKey = await signerOf(await generateKeyPair());
   memberKeys = await generateKeyPair();
   wallet = await getAddressFromPublicKey(memberKeys.publicKey);
   otherKeys = await generateKeyPair();
@@ -106,7 +126,12 @@ const approval = {
   expiresAt: 1_900_000_000n,
   clientData: { __kind: "Standard" as const },
 };
-const passkey = (fill: number) => new Uint8Array(33).fill(fill);
+/** A compressed key from a fill byte: 0x02 or 0x03 first, as the program stores keys. */
+const passkey = (fill: number) => {
+  const key = new Uint8Array(33).fill(fill);
+  key[0] = 2 + (fill % 2);
+  return key;
+};
 /**
  * Stands in for a passkey check of one signature (its first byte); the
  * relay counts them, the precompile verifies them.
@@ -158,6 +183,50 @@ const cancelRecovery = async (owner = wallet) =>
     pullKeys: (await findPullKeysPda({ owner }))[0],
     approval,
   });
+
+/**
+ * Bench's approval of a key, as POST /api/pull-keys/approval signs it
+ * (approval-signer.ts): by default of register()'s key for the first key,
+ * for the member's wallet and this program, 240 seconds ahead of the
+ * chain's clock, signed with Bench's approval key.
+ */
+async function benchApproval(
+  terms: Partial<KeyApprovalTerms> = {},
+  by: MessageSigner = approvalKey
+): Promise<Instruction> {
+  return approvalInstruction(
+    await signKeyApproval(
+      {
+        programId: BENCH_PROGRAM_ADDRESS,
+        owner: wallet,
+        key: passkey(2),
+        step: KeyApprovalStep.FirstKey,
+        expiresAt: CHAIN_NOW + 240n,
+        ...terms,
+      },
+      by
+    )
+  );
+}
+/** Bench's approval of startRecovery()'s key, as a replacement. */
+const replacementApproval = (terms: Partial<KeyApprovalTerms> = {}) =>
+  benchApproval({
+    key: passkey(4),
+    step: KeyApprovalStep.Replacement,
+    ...terms,
+  });
+/** A first key as the browser builds it: Bench's approval, the key's proof, register_pull_key. */
+const registering = async (owner = wallet) => [
+  await benchApproval(),
+  secp256r1(),
+  await register(owner),
+];
+/** A replacement as the browser builds it. */
+const replacing = async (owner = wallet) => [
+  await replacementApproval(),
+  secp256r1(),
+  await startRecovery(owner),
+];
 
 /** The instruction with one account's role changed. */
 function withRole(
@@ -217,6 +286,8 @@ function setup(overrides: Partial<RelayDependencies> = {}) {
   const deps: RelayDependencies = {
     memberWallet: async (memberId) => (memberId === MEMBER ? wallet : null),
     benchPayer: payer,
+    approvalSigner: async () => approvalKey.address,
+    chainTime: async () => CHAIN_NOW,
     allow: () => true,
     signAsMember: async (_memberId, _wallet, message) =>
       signBytes(memberKeys.privateKey, message),
@@ -258,14 +329,10 @@ async function refusal(promise: Promise<unknown>) {
 
 describe("the relay accepts exactly the five pull-key changes", () => {
   const cases: Array<[PullKeyAction, () => Promise<Instruction[]>, boolean]> = [
-    ["registerPullKey", async () => [secp256r1(), await register()], true],
+    ["registerPullKey", () => registering(), true],
     ["addPullKey", async () => [secp256r1(1), secp256r1(2), await add()], true],
     ["removePullKey", async () => [secp256r1(), await remove()], true],
-    [
-      "startPullKeyRecovery",
-      async () => [secp256r1(), await startRecovery()],
-      true,
-    ],
+    ["startPullKeyRecovery", () => replacing(), true],
     [
       "cancelPullKeyRecovery",
       async () => [secp256r1(), await cancelRecovery()],
@@ -316,7 +383,7 @@ describe("the relay accepts exactly the five pull-key changes", () => {
   }
 
   test("with the budget at the caps", async () => {
-    const atTheCaps = wire([secp256r1(), await register()], payer.address, {
+    const atTheCaps = wire(await registering(), payer.address, {
       computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: MAX_LOADED_ACCOUNTS_DATA_SIZE,
     });
@@ -416,14 +483,14 @@ describe("the relay refuses everything else", () => {
   });
 
   test("another wallet, or another wallet's pull-keys account", async () => {
-    for (const instruction of [
-      await register(otherWallet),
-      await startRecovery(otherWallet),
-      await cancelRecovery(otherWallet),
+    for (const instructions of [
+      await registering(otherWallet),
+      await replacing(otherWallet),
+      [secp256r1(), await cancelRecovery(otherWallet)],
     ]) {
-      expect(
-        (await refusal(relay(wire([secp256r1(), instruction])))).code
-      ).toBe("wrong_wallet");
+      expect((await refusal(relay(wire(instructions)))).code).toBe(
+        "wrong_wallet"
+      );
     }
   });
 
@@ -776,7 +843,7 @@ describe("around the checks", () => {
   test("a failed simulation returns its logs and sends nothing", async () => {
     let sent = 0;
     const error = await refusal(
-      relay(wire([secp256r1(), await register()]), {
+      relay(wire(await registering()), {
         rpc: {
           simulate: async () => ({
             err: { InstructionError: [1, { Custom: 6000 }] },
@@ -874,7 +941,7 @@ describe("around the checks", () => {
       },
     ];
     for (const { rpc, code, status, message, mayLand } of cases) {
-      const transaction = wire([secp256r1(), await startRecovery()]);
+      const transaction = wire(await replacing());
       const simulated: string[] = [];
       const handedOn: string[] = [];
       const { deps } = setup({
@@ -927,6 +994,10 @@ describe("around the checks", () => {
       wrong_wallet: 403,
       rate_limited: 429,
       change_pending: 409,
+      missing_approval: 400,
+      bad_approval: 400,
+      approval_expired: 400,
+      approval_unavailable: 503,
       simulation_failed: 422,
       simulation_unavailable: 503,
       send_failed: 502,
@@ -951,6 +1022,7 @@ describe("around the checks", () => {
       action: "cancelPullKeyRecovery",
       ownerSigns: false,
       blockhash: LIFETIME.blockhash,
+      approval: null,
     });
   });
 });
@@ -1225,7 +1297,7 @@ describe("a first passkey only after the sign-up", () => {
       relayPullKeyTransaction(
         {
           memberId: MEMBER,
-          transaction: wire([secp256r1(), await register()]),
+          transaction: wire(await registering()),
         },
         deps
       )
@@ -1245,7 +1317,7 @@ describe("a first passkey only after the sign-up", () => {
   test("a member who is set up: relayed as before", async () => {
     const { deps, calls, noted } = watched(async () => true);
     const result = await relayPullKeyTransaction(
-      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      { memberId: MEMBER, transaction: wire(await registering()) },
       deps
     );
     expect(result.action).toBe("registerPullKey");
@@ -1257,7 +1329,7 @@ describe("a first passkey only after the sign-up", () => {
     const changes: Array<() => Promise<Instruction[]>> = [
       async () => [secp256r1(1), secp256r1(2), await add()],
       async () => [secp256r1(), await remove()],
-      async () => [secp256r1(), await startRecovery()],
+      () => replacing(),
       async () => [secp256r1(), await cancelRecovery()],
     ];
     for (const build of changes) {
@@ -1290,7 +1362,7 @@ describe("a first passkey only after the sign-up", () => {
     const { deps, calls } = watched(undefined);
     expect(deps.isSetUp).toBeUndefined();
     await relayPullKeyTransaction(
-      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      { memberId: MEMBER, transaction: wire(await registering()) },
       deps
     );
     expect(calls.sent).toBe(1);
@@ -1301,7 +1373,7 @@ describe("a first passkey only after the sign-up", () => {
       throw new Error("the database is down");
     });
     const error = await relayPullKeyTransaction(
-      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      { memberId: MEMBER, transaction: wire(await registering()) },
       deps
     ).then(
       () => null,
@@ -1312,6 +1384,308 @@ describe("a first passkey only after the sign-up", () => {
     expect([noted.signedByPayer, calls.simulated.length, calls.sent]).toEqual([
       0, 0, 0,
     ]);
+  });
+});
+
+// ---- Bench's approval of a first key or a replacement ---------------------------------
+
+describe("Bench's approval of a first key or a replacement", () => {
+  /** The relay's surroundings, noting whether Bench's payer signed and what was asked of the approval's key and clock. */
+  function noting(overrides: Partial<RelayDependencies> = {}) {
+    const noted = { signedByPayer: 0, askedKey: 0, askedClock: 0 };
+    const { deps, calls } = setup({
+      benchPayer: {
+        address: payer.address,
+        sign: (message) => {
+          noted.signedByPayer += 1;
+          return payer.sign(message);
+        },
+      },
+      approvalSigner: async () => {
+        noted.askedKey += 1;
+        return approvalKey.address;
+      },
+      chainTime: async () => {
+        noted.askedClock += 1;
+        return CHAIN_NOW;
+      },
+      ...overrides,
+    });
+    return { deps, calls, noted };
+  }
+  /** Refused with `code` and a message like `message`, before Bench's payer signed or anything was simulated or sent. */
+  async function refusedUnsent(
+    instructions: Instruction[],
+    code: RelayErrorCode,
+    message: RegExp,
+    overrides: Partial<RelayDependencies> = {}
+  ) {
+    const { deps, calls, noted } = noting(overrides);
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire(instructions) },
+        deps
+      )
+    );
+    expect({ code: error.code, message: error.message }).toEqual({
+      code,
+      message: expect.stringMatching(message),
+    });
+    expect([noted.signedByPayer, calls.simulated.length, calls.sent]).toEqual([
+      0, 0, 0,
+    ]);
+    return error;
+  }
+
+  test("goes first, directly before the key's proof: the transaction is [Ed25519, secp256r1, the Bench instruction]", async () => {
+    const { deps, calls } = setup();
+    await relayPullKeyTransaction(
+      { memberId: MEMBER, transaction: wire(await registering()) },
+      deps
+    );
+    const relayed = decode(calls.sentWires[0]);
+    expect(relayed.messageBytes).toEqual(
+      decode(wire(await registering())).messageBytes
+    );
+  });
+
+  test("none: missing_approval, for the first key and for a replacement", async () => {
+    await refusedUnsent(
+      [secp256r1(), await register()],
+      "missing_approval",
+      /registerPullKey needs Bench's approval of the passkey/
+    );
+    await refusedUnsent(
+      [secp256r1(), await startRecovery()],
+      "missing_approval",
+      /startPullKeyRecovery needs Bench's approval/
+    );
+  });
+
+  test("anywhere but first, twice, or with accounts: bad_transaction", async () => {
+    const approval = await benchApproval();
+    const withAccounts: Instruction = {
+      ...approval,
+      accounts: [{ address: otherWallet, role: AccountRole.READONLY }],
+    };
+    for (const [instructions, message] of [
+      [
+        [secp256r1(), approval, await register()],
+        /must end with exactly one Bench instruction/,
+      ],
+      [
+        [approval, await benchApproval(), secp256r1(), await register()],
+        /takes exactly one approval of Bench's/,
+      ],
+      [
+        [withAccounts, secp256r1(), await register()],
+        /approval check has accounts/,
+      ],
+    ] as const)
+      await refusedUnsent([...instructions], "bad_transaction", message);
+  });
+
+  test("on a change a registered key approves: bad_transaction, it takes none", async () => {
+    const approval = await benchApproval();
+    for (const instructions of [
+      [approval, secp256r1(1), secp256r1(2), await add()],
+      [approval, secp256r1(), await remove()],
+      [approval, secp256r1(), await cancelRecovery()],
+    ])
+      await refusedUnsent(
+        instructions,
+        "bad_transaction",
+        /takes no approval of Bench's/
+      );
+  });
+
+  test("not Bench's for this program, this wallet, this key and this step: bad_approval", async () => {
+    const otherKey = passkey(6);
+    const deposit = approvalInstruction(
+      await signApproval(
+        {
+          wallet,
+          mint: otherWallet,
+          expiresAt: CHAIN_NOW + 240n,
+          seal: new Uint8Array(32).fill(5),
+        },
+        approvalKey
+      )
+    );
+    const cases: Array<[Instruction[], RegExp]> = [
+      [
+        [await benchApproval({ step: KeyApprovalStep.Replacement })],
+        /another step/,
+      ],
+      [[await benchApproval({ owner: otherWallet })], /another wallet/],
+      [[await benchApproval({ key: otherKey })], /another passkey/],
+      [[await benchApproval({ programId: otherWallet })], /another program/],
+      [[deposit], /isn't Bench's approval of a key/],
+      [[await benchApproval({}, notTheApprovalKey)], /approval key/],
+    ];
+    for (const [[approval], message] of cases)
+      await refusedUnsent(
+        [approval, secp256r1(), await register()],
+        "bad_approval",
+        message
+      );
+    // A replacement's approval names its own step and key.
+    await refusedUnsent(
+      [await benchApproval(), secp256r1(), await startRecovery()],
+      "bad_approval",
+      /another passkey|another step/
+    );
+    await refusedUnsent(
+      [
+        await replacementApproval({ step: KeyApprovalStep.FirstKey }),
+        secp256r1(),
+        await startRecovery(),
+      ],
+      "bad_approval",
+      /another step/
+    );
+  });
+
+  test("a check that isn't one signature of its own, or whose signature doesn't verify: bad_approval", async () => {
+    const good = Uint8Array.from((await benchApproval()).data!);
+    const edited = (edit: (data: Uint8Array, view: DataView) => void) => {
+      const data = Uint8Array.from(good);
+      edit(data, new DataView(data.buffer));
+      return { programAddress: ED25519_PROGRAM_ADDRESS, data } as Instruction;
+    };
+    for (const check of [
+      edited((d) => (d[0] = 2)),
+      edited((_, v) => v.setUint16(14, 0, true)),
+      edited((_, v) => v.setUint16(12, 127, true)),
+    ])
+      await refusedUnsent(
+        [check, secp256r1(), await register()],
+        "bad_approval",
+        /one signature of its own/
+      );
+    // One byte of the signature changed: the terms still read right.
+    await refusedUnsent(
+      [edited((d) => (d[48] ^= 1)), secp256r1(), await register()],
+      "bad_approval",
+      /signature is invalid/
+    );
+  });
+
+  test("its time: current by the chain's clock, and at most 300 seconds ahead of it; one that ran out is approval_expired", async () => {
+    await refusedUnsent(
+      [
+        await benchApproval({ expiresAt: CHAIN_NOW - 1n }),
+        secp256r1(),
+        await register(),
+      ],
+      "approval_expired",
+      /has expired; ask for a new one/
+    );
+    await refusedUnsent(
+      [
+        await benchApproval({ expiresAt: CHAIN_NOW + 301n }),
+        secp256r1(),
+        await register(),
+      ],
+      "bad_approval",
+      /valid for too long/
+    );
+    // The window's edges pass, held to the chain's clock, not the server's.
+    for (const expiresAt of [CHAIN_NOW, CHAIN_NOW + 300n]) {
+      const { deps, calls } = setup();
+      await relayPullKeyTransaction(
+        {
+          memberId: MEMBER,
+          transaction: wire([
+            await benchApproval({ expiresAt }),
+            secp256r1(),
+            await register(),
+          ]),
+        },
+        deps
+      );
+      expect(calls.sent).toBe(1);
+    }
+  });
+
+  test("Bench's approval key or the chain's clock unreadable: approval_unavailable, and nothing signed or sent", async () => {
+    const broken = async () => {
+      throw new Error(`no answer from ${SECRET}`);
+    };
+    for (const overrides of [
+      { approvalSigner: broken },
+      { chainTime: broken },
+    ]) {
+      const error = await refusedUnsent(
+        await registering(),
+        "approval_unavailable",
+        /nothing was sent/,
+        overrides
+      );
+      expect(error.status).toBe(503);
+      expect(error.message).not.toContain(SECRET);
+    }
+  });
+
+  test("adding, removing and cancelling never ask for the approval key or the chain's clock", async () => {
+    for (const instructions of [
+      [secp256r1(1), secp256r1(2), await add()],
+      [secp256r1(), await remove()],
+      [secp256r1(), await cancelRecovery()],
+    ]) {
+      const { deps, calls, noted } = noting({
+        approvalSigner: async () => {
+          throw new Error("asked for the approval key");
+        },
+        chainTime: async () => {
+          throw new Error("asked for the chain's clock");
+        },
+      });
+      await relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire(instructions) },
+        deps
+      );
+      expect(calls.sent).toBe(1);
+      expect([noted.askedKey, noted.askedClock]).toEqual([0, 0]);
+    }
+  });
+
+  test("checked before the sign-up is asked about and before the member's signature", async () => {
+    const asked: string[] = [];
+    const { deps } = noting({
+      isSetUp: async (memberId) => {
+        asked.push(memberId);
+        return true;
+      },
+      signAsMember: async (_memberId, _wallet, message) => {
+        asked.push("signature");
+        return signBytes(memberKeys.privateKey, message);
+      },
+    });
+    await refusal(
+      relayPullKeyTransaction(
+        {
+          memberId: MEMBER,
+          transaction: wire([
+            await benchApproval({ key: passkey(6) }),
+            secp256r1(),
+            await register(),
+          ]),
+        },
+        deps
+      )
+    );
+    expect(asked).toEqual([]);
+  });
+
+  test("an approval of another wallet's change: the accounts say so first, wrong_wallet", async () => {
+    for (const instructions of [
+      await registering(otherWallet),
+      await replacing(otherWallet),
+    ])
+      expect((await refusal(relay(wire(instructions)))).code).toBe(
+        "wrong_wallet"
+      );
   });
 });
 

@@ -20,6 +20,7 @@ import {
   type Base64EncodedWireTransaction,
   type Blockhash,
   type Decoder,
+  type Instruction,
   type ReadonlyUint8Array,
   type Signature,
   type SignatureBytes,
@@ -42,6 +43,17 @@ import {
   getRemovePullKeyInstructionDataDecoder,
   getStartPullKeyRecoveryInstructionDataDecoder,
 } from "@/app/generated/bench";
+import {
+  KeyApprovalStep,
+  MAX_KEY_APPROVAL_LIFETIME,
+  readKeyApprovalMessage,
+  sameKey,
+} from "../pull-keys/encoding";
+import {
+  ED25519_PROGRAM_ADDRESS,
+  isApprovalSignatureValid,
+  readApprovalInstruction,
+} from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 
 /**
@@ -53,6 +65,15 @@ import type { MessageSigner } from "./bench-payer";
  * ride along on Bench's payer. One change per member goes through at a time.
  * A change it handed on without seeing it land can be followed afterwards
  * (`followSentChange`).
+ *
+ * The first key and a replacement carry Bench's approval of the new key
+ * (since 2026-11-26, the audit's findings H003 and H002): an Ed25519
+ * instruction by Bench's approval key directly before the key's proof,
+ * which POST /api/pull-keys/approval gives only for one of the member's
+ * sign-in passkeys (pull-key-approval.ts). The relay holds it to what the
+ * program checks, as the trusted-sale relay holds a deposit's
+ * (trusted-sale-relay.ts): Bench's key, this program, the member's wallet,
+ * this key and this step, current by the chain's clock, and signed.
  */
 
 export const SECP256R1_PROGRAM_ADDRESS = address(
@@ -112,7 +133,14 @@ export type PullKeyAction =
  * member who hasn't finished signing up or hasn't accepted the terms as they
  * stand now, before anything is signed or sent. `change_pending` refuses a
  * change while an earlier one of the member's is still on its way through
- * the relay, before anything is read.
+ * the relay, before anything is read. Four refuse a first key or a
+ * replacement for Bench's approval of the key, before anything is signed or
+ * sent: `missing_approval`, none directly before the key's proof;
+ * `bad_approval`, one that isn't Bench's for this program, the member's
+ * wallet, this key and this step, or that is valid for too long or whose
+ * signature doesn't verify; `approval_expired`, one whose time ran out (a
+ * new one can be asked for); and `approval_unavailable`, the approval key
+ * or the chain's clock couldn't be read to check it.
  */
 export type RelayErrorCode =
   | "bad_request"
@@ -125,6 +153,10 @@ export type RelayErrorCode =
   | "wrong_wallet"
   | "rate_limited"
   | "change_pending"
+  | "missing_approval"
+  | "bad_approval"
+  | "approval_expired"
+  | "approval_unavailable"
   | "simulation_failed"
   | "simulation_unavailable"
   | "send_failed"
@@ -142,6 +174,10 @@ export const STATUS: Record<RelayErrorCode, number> = {
   wrong_wallet: 403,
   rate_limited: 429,
   change_pending: 409,
+  missing_approval: 400,
+  bad_approval: 400,
+  approval_expired: 400,
+  approval_unavailable: 503,
   simulation_failed: 422,
   simulation_unavailable: 503,
   send_failed: 502,
@@ -158,8 +194,11 @@ export type SentPullKeyChange = {
   signature: Signature;
   /**
    * Its recent blockhash: it can land while this is valid. A pull-key change
-   * never runs on a durable nonce, since nothing but its passkey checks may
-   * come before its Bench instruction (checkPullKeyTransaction).
+   * never runs on a durable nonce, since nothing but Bench's approval and
+   * its passkey checks may come before its Bench instruction
+   * (checkPullKeyTransaction), never the nonce advance a durable nonce needs
+   * first (and the program refuses one for the first key and a
+   * replacement).
    */
   blockhash: Blockhash;
 };
@@ -185,6 +224,8 @@ export class RelayError extends Error {
 
 const badTransaction = (message: string) =>
   new RelayError("bad_transaction", message);
+const badApproval = (message: string) =>
+  new RelayError("bad_approval", message);
 
 /** The accounts a member's pull-key instruction must use, derived on the server. */
 export type ExpectedAccounts = {
@@ -203,6 +244,15 @@ type Shape = {
   passkeySignatures: number;
   /** Whether the member's wallet signs (cancelling needs only a passkey). */
   ownerSigns: boolean;
+  /**
+   * The first key and a replacement: Bench's approval, first in the
+   * transaction, must name this step and the key the instruction's data
+   * registers. Null for the changes a registered key approves.
+   */
+  benchApproval: {
+    step: KeyApprovalStep;
+    key: (data: ReadonlyUint8Array) => ReadonlyUint8Array;
+  } | null;
   data: () => Decoder<unknown>;
   /** The instruction's accounts, in order. */
   accounts: (expected: ExpectedAccounts) => readonly Address[];
@@ -221,6 +271,11 @@ const SHAPES: readonly Shape[] = [
     discriminator: REGISTER_PULL_KEY_DISCRIMINATOR,
     passkeySignatures: 1,
     ownerSigns: true,
+    benchApproval: {
+      step: KeyApprovalStep.FirstKey,
+      key: (data) =>
+        getRegisterPullKeyInstructionDataDecoder().decode(data).key,
+    },
     data: getRegisterPullKeyInstructionDataDecoder,
     accounts: (e) => [
       e.benchPayer,
@@ -236,6 +291,7 @@ const SHAPES: readonly Shape[] = [
     discriminator: ADD_PULL_KEY_DISCRIMINATOR,
     passkeySignatures: 2,
     ownerSigns: true,
+    benchApproval: null,
     data: getAddPullKeyInstructionDataDecoder,
     accounts: keyChangeAccounts,
   },
@@ -244,6 +300,7 @@ const SHAPES: readonly Shape[] = [
     discriminator: REMOVE_PULL_KEY_DISCRIMINATOR,
     passkeySignatures: 1,
     ownerSigns: true,
+    benchApproval: null,
     data: getRemovePullKeyInstructionDataDecoder,
     accounts: keyChangeAccounts,
   },
@@ -252,6 +309,11 @@ const SHAPES: readonly Shape[] = [
     discriminator: START_PULL_KEY_RECOVERY_DISCRIMINATOR,
     passkeySignatures: 1,
     ownerSigns: true,
+    benchApproval: {
+      step: KeyApprovalStep.Replacement,
+      key: (data) =>
+        getStartPullKeyRecoveryInstructionDataDecoder().decode(data).newKey,
+    },
     data: getStartPullKeyRecoveryInstructionDataDecoder,
     accounts: keyChangeAccounts,
   },
@@ -260,6 +322,7 @@ const SHAPES: readonly Shape[] = [
     discriminator: CANCEL_PULL_KEY_RECOVERY_DISCRIMINATOR,
     passkeySignatures: 1,
     ownerSigns: false,
+    benchApproval: null,
     data: getCancelPullKeyRecoveryInstructionDataDecoder,
     accounts: (e) => [e.global, e.pullKeys, INSTRUCTIONS_SYSVAR_ADDRESS],
   },
@@ -386,22 +449,46 @@ function checkBudget(config: V1TransactionConfig | undefined) {
 }
 
 /**
+ * Bench's approval of a key as a transaction carries it, its terms checked
+ * (checkPullKeyTransaction): the signing key, the signature and the 126-byte
+ * message the precompile verifies, and the expiry the message names. Who
+ * signed it, whether it is still current and whether its signature verifies
+ * are the relay's to check next (`checkBenchApproval`).
+ */
+export type CarriedKeyApproval = {
+  signer: Address;
+  signature: SignatureBytes;
+  message: Uint8Array;
+  expiresAt: bigint;
+};
+
+/**
  * Checks that a transaction is exactly one pull-key change for the expected
  * member: a version 1 message a cluster can read as kit does
  * (`malformedV1Message`), paid by bench_payer, whose config sets both
- * resource limits within the caps; the passkey checks (secp256r1
- * instructions of one signature each); then one Bench pull-key instruction
- * with exactly the expected accounts.
+ * resource limits within the caps; for the first key and a replacement,
+ * Bench's approval of the key (one Ed25519 instruction); the passkey checks
+ * (secp256r1 instructions of one signature each); then one Bench pull-key
+ * instruction with exactly the expected accounts.
  * Nothing else, ComputeBudget instructions included. The only signers are
  * bench_payer and, except for cancelling a recovery, the member's wallet.
- * Returns which change it is, whether the wallet signs it, and its recent
- * blockhash.
+ * Bench's approval must verify exactly one signature, all of it inside the
+ * instruction, over a key approval for this program, the member's wallet,
+ * the key the instruction registers and its step (approval.rs:
+ * check_key_approval_message). Returns which change it is, whether the
+ * wallet signs it, its recent blockhash, and the approval it carries (null
+ * for a change that takes none).
  */
 export function checkPullKeyTransaction(
   transaction: Transaction,
   expected: ExpectedAccounts,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
-): { action: PullKeyAction; ownerSigns: boolean; blockhash: Blockhash } {
+): {
+  action: PullKeyAction;
+  ownerSigns: boolean;
+  blockhash: Blockhash;
+  approval: CarriedKeyApproval | null;
+} {
   let compiled;
   try {
     compiled = getCompiledTransactionMessageDecoder().decode(
@@ -440,12 +527,20 @@ export function checkPullKeyTransaction(
     throw badTransaction("The fee payer must be Bench's payer");
   checkBudget(message.config);
 
-  // The passkey checks, then exactly one Bench instruction, last. Each check
-  // verifies exactly one signature, as the program requires
-  // (passkey.rs: load_passkey_signature): every signature in it costs
-  // bench_payer a fee.
+  // Bench's approval where the change takes one, the passkey checks, then
+  // exactly one Bench instruction, last. Each check verifies exactly one
+  // signature, as the program requires (approval.rs, passkey.rs:
+  // own_signature): every signature in it costs bench_payer a fee.
   const instructions = message.instructions;
   let i = 0;
+  const approvals: Instruction[] = [];
+  while (
+    i < instructions.length &&
+    instructions[i].programAddress === ED25519_PROGRAM_ADDRESS
+  ) {
+    approvals.push(instructions[i]);
+    i += 1;
+  }
   let passkeySignatures = 0;
   while (
     i < instructions.length &&
@@ -463,7 +558,7 @@ export function checkPullKeyTransaction(
     instructions[i].programAddress !== programAddress
   ) {
     throw badTransaction(
-      "The transaction must end with exactly one Bench instruction, after its passkey checks"
+      "The transaction must end with exactly one Bench instruction, after Bench's approval and its passkey checks"
     );
   }
   const benchInstruction = instructions[i];
@@ -486,6 +581,7 @@ export function checkPullKeyTransaction(
       `${shape.action} needs exactly ${shape.passkeySignatures} passkey check(s) directly before it`
     );
   }
+  const approvalCheck = approvalCheckOf(approvals, shape);
 
   // The accounts: the member's wallet and PDA from the database, nothing else.
   const want = shape.accounts(expected);
@@ -512,6 +608,7 @@ export function checkPullKeyTransaction(
     expected.benchPayer,
     programAddress,
     SECP256R1_PROGRAM_ADDRESS,
+    ...(shape.benchApproval ? [ED25519_PROGRAM_ADDRESS] : []),
   ]);
   if (accounts.some((account) => !allowed.has(account))) {
     throw badTransaction(
@@ -548,10 +645,78 @@ export function checkPullKeyTransaction(
   return {
     action: shape.action,
     ownerSigns: shape.ownerSigns,
-    // A recent blockhash: the first instruction is a passkey check, never
-    // the nonce advance a durable nonce would need.
+    // A recent blockhash: the first instruction is Bench's approval or a
+    // passkey check, never the nonce advance a durable nonce would need.
     blockhash: compiled.lifetimeToken as Blockhash,
+    approval:
+      approvalCheck &&
+      carriedApproval(
+        approvalCheck,
+        shape,
+        data,
+        expected.wallet,
+        programAddress
+      ),
   };
+}
+
+/**
+ * The Ed25519 instruction that carries Bench's approval, from those that
+ * come first (`approvals`): exactly one, without accounts, where `shape`
+ * takes one; none where it doesn't.
+ */
+function approvalCheckOf(
+  approvals: readonly Instruction[],
+  shape: Shape
+): Instruction | null {
+  if (!shape.benchApproval) {
+    if (approvals.length)
+      throw badTransaction(`${shape.action} takes no approval of Bench's`);
+    return null;
+  }
+  if (approvals.length === 0)
+    throw new RelayError(
+      "missing_approval",
+      `${shape.action} needs Bench's approval of the passkey directly before its proof`
+    );
+  if (approvals.length > 1)
+    throw badTransaction(
+      `${shape.action} takes exactly one approval of Bench's`
+    );
+  const [check] = approvals;
+  if (check.accounts?.length)
+    throw badTransaction("Bench's approval check has accounts");
+  return check;
+}
+
+/**
+ * Bench's approval as `check` carries it, its terms held to the change:
+ * exactly one signature, all inside the instruction; a key approval of this
+ * program, for the member's `wallet`, the key the instruction's `data`
+ * registers and the shape's step.
+ */
+function carriedApproval(
+  check: Instruction,
+  shape: Shape,
+  data: ReadonlyUint8Array,
+  wallet: Address,
+  programAddress: Address
+): CarriedKeyApproval {
+  const wanted = shape.benchApproval!;
+  const signed = readApprovalInstruction(check.data ?? new Uint8Array());
+  if (!signed)
+    throw badApproval("Bench's approval check isn't one signature of its own");
+  const terms = readKeyApprovalMessage(signed.message);
+  if (!terms) throw badApproval("The approval isn't Bench's approval of a key");
+  if (terms.programId !== programAddress)
+    throw badApproval("The approval is for another program");
+  if (terms.owner !== wallet)
+    throw badApproval("The approval is for another wallet");
+  if (!sameKey(terms.key, Uint8Array.from(wanted.key(data))))
+    throw badApproval("The approval is for another passkey");
+  if (terms.step !== wanted.step)
+    throw badApproval("The approval is for another step");
+  return { ...signed, expiresAt: terms.expiresAt };
 }
 
 /** The RPC calls the relay makes; tests replace them. */
@@ -570,6 +735,20 @@ export type RelayDependencies = {
   /** Fee payer of every pull-key change; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
   rpc: RelayRpc;
+  /**
+   * The address of Bench's approval key (approval-signer.ts:
+   * approvalSigner), which must have signed the approval a first key and a
+   * replacement carry. Asked only for those two, once the transaction is
+   * checked: adding, removing and cancelling never wait on it.
+   */
+  approvalSigner(): Promise<Address>;
+  /**
+   * The chain's clock now, in Unix seconds (pull-key-approval.ts:
+   * chainClock): the approval of a first key or a replacement must be
+   * current by it and last at most 300 seconds more, as the program
+   * holds it to its own clock. Asked only for those two.
+   */
+  chainTime(): Promise<bigint>;
   /** Rate limit per member. */
   allow(memberId: string): boolean;
   /**
@@ -640,6 +819,43 @@ export async function relayPullKeyTransaction(
   }
 }
 
+/**
+ * What the relay checks of Bench's approval besides its terms (those are
+ * checkPullKeyTransaction's): signed with Bench's approval key, current by
+ * the chain's clock and valid for at most MAX_KEY_APPROVAL_LIFETIME seconds
+ * more, as the program requires (approval.rs: check_key_approval_expiry),
+ * and its signature valid.
+ */
+async function checkBenchApproval(
+  approval: CarriedKeyApproval,
+  deps: Pick<RelayDependencies, "approvalSigner" | "chainTime">
+): Promise<void> {
+  let signer: Address;
+  let now: bigint;
+  try {
+    [signer, now] = await Promise.all([
+      deps.approvalSigner(),
+      deps.chainTime(),
+    ]);
+  } catch {
+    throw new RelayError(
+      "approval_unavailable",
+      "Bench can't check its approval of the passkey right now; nothing was sent"
+    );
+  }
+  if (approval.signer !== signer)
+    throw badApproval("The approval isn't signed with Bench's approval key");
+  if (approval.expiresAt < now)
+    throw new RelayError(
+      "approval_expired",
+      "Bench's approval of the passkey has expired; ask for a new one"
+    );
+  if (approval.expiresAt > now + BigInt(MAX_KEY_APPROVAL_LIFETIME))
+    throw badApproval("The approval is valid for too long");
+  if (!(await isApprovalSignatureValid(approval)))
+    throw badApproval("The approval's signature is invalid");
+}
+
 /** The relay itself, for the member's own `wallet` (relayPullKeyTransaction). */
 async function relayOwnChange(
   request: { memberId: string; transaction: string },
@@ -652,11 +868,12 @@ async function relayOwnChange(
     findGlobalPda({ programAddress }),
     findPullKeysPda({ owner: wallet }, { programAddress }),
   ]);
-  const { action, ownerSigns, blockhash } = checkPullKeyTransaction(
+  const { action, ownerSigns, blockhash, approval } = checkPullKeyTransaction(
     transaction,
     { benchPayer: deps.benchPayer.address, wallet, global, pullKeys },
     programAddress
   );
+  if (approval) await checkBenchApproval(approval, deps);
 
   // A first passkey only after both steps of the sign-up.
   if (

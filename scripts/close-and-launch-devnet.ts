@@ -178,12 +178,19 @@ import { solToLamports, TOTAL_SUPPLY } from "../app/lib/launch-template";
 import { tokenMarketCapLamports } from "../app/lib/market/numbers";
 import {
   approvalExpiry,
+  KEY_APPROVAL_LIFETIME,
+  KeyApprovalStep,
   pullKeyChallenge,
   sameKey,
 } from "../app/lib/pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
 import { createPullChainReader, readChainTime } from "../app/lib/pull/chain";
 import { buildRegisterPullKeyTransaction } from "../app/lib/pull-keys/transactions";
+import {
+  approvalInstruction,
+  approvalSigner,
+  signKeyApproval,
+} from "../app/lib/server/approval-signer";
 import { benchPayer } from "../app/lib/server/bench-payer";
 import {
   createSenderRpc,
@@ -222,6 +229,7 @@ import {
   type LauncherDependencies,
 } from "../app/lib/server/launcher";
 import { createLauncherDependencies } from "../app/lib/server/launcher-runtime";
+import { chainClock } from "../app/lib/server/pull-key-approval";
 import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
 import { createRelayRpc } from "../app/lib/server/relay-rpc";
 import {
@@ -699,7 +707,11 @@ function reasonOf(error: unknown): string {
 
 /**
  * The owner's pull key: the software passkey derived from their X id,
- * registered through Bench's own builder and relay if they have none.
+ * registered through Bench's own builder and relay if they have none. A
+ * generated member has no sign-in passkey for POST /api/pull-keys/approval
+ * to approve, so Bench's approval of the key (since 2026-11-26) is signed
+ * here with this environment's approval key (approvalSigner(): its keypair
+ * file on devnet), as that route would sign it, and goes first.
  */
 async function ensurePullKey(
   owner: GeneratedMember,
@@ -723,9 +735,8 @@ async function ensurePullKey(
     return true;
   }
   // From the cluster's clock, which the program holds the expiry to.
-  const expiresAt = approvalExpiry(
-    await readChainTime(createPullChainReader(rpcUrl))
-  );
+  const chainNow = await readChainTime(createPullChainReader(rpcUrl));
+  const expiresAt = approvalExpiry(chainNow);
   const proof = await passkey.approve(
     pullKeyChallenge(
       BENCH_PROGRAM_ADDRESS,
@@ -736,6 +747,17 @@ async function ensurePullKey(
     expiresAt
   );
   try {
+    const approvalKey = await approvalSigner();
+    const approval = await signKeyApproval(
+      {
+        programId: BENCH_PROGRAM_ADDRESS,
+        owner: wallet,
+        key: passkey.publicKey,
+        step: KeyApprovalStep.FirstKey,
+        expiresAt: chainNow + BigInt(KEY_APPROVAL_LIFETIME),
+      },
+      approvalKey
+    );
     const unsigned = await buildRegisterPullKeyTransaction(
       {
         programId: BENCH_PROGRAM_ADDRESS,
@@ -744,7 +766,13 @@ async function ensurePullKey(
         lifetime: (await rpc.getLatestBlockhash(confirmed).send()).value,
         estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
       },
-      { key: passkey.publicKey, proof }
+      {
+        key: passkey.publicKey,
+        proof,
+        benchApproval: {
+          instructionData: Uint8Array.from(approvalInstruction(approval).data!),
+        },
+      }
     );
     const { signature } = await relayPullKeyTransaction(
       { memberId: owner.id, transaction: await signAsMember(owner, unsigned) },
@@ -752,6 +780,8 @@ async function ensurePullKey(
         memberWallet: (memberId) => memberWallet(memberId),
         benchPayer: payer,
         rpc: createRelayRpc(rpcUrl),
+        approvalSigner: async () => approvalKey.address,
+        chainTime: chainClock(rpcUrl),
         allow: () => true,
       }
     );

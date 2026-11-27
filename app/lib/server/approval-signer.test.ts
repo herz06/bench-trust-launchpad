@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   address,
+  createKeyPairFromPrivateKeyBytes,
   generateKeyPair,
   getAddressDecoder,
   getAddressEncoder,
@@ -16,6 +17,12 @@ import {
 } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import {
+  hexToBytes,
+  keyApprovalMessage,
+  KeyApprovalStep,
+  readKeyApprovalMessage,
+} from "../pull-keys/encoding";
 import { fromHex, sealOf, toHex } from "../trusted-sale/seal";
 import {
   APPROVAL_DOMAIN,
@@ -33,6 +40,7 @@ import {
   readApprovalInstruction,
   readApprovalMessage,
   signApproval,
+  signKeyApproval,
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 
@@ -419,21 +427,159 @@ describe("the Ed25519 instruction", () => {
     expect(readApprovalInstruction(good.subarray(0, 15))).toBeNull();
   });
 
-  test("refuses to build from anything but a 153-byte message and a 64-byte signature", async () => {
+  test("refuses to build from anything but a deposit's 153-byte or a pull key's 126-byte message, and a 64-byte signature", async () => {
     const key = await testKey();
     const approval = await signApproval(TERMS, key);
-    for (const length of [121, 152])
+    for (const length of [121, 125, 127, 152])
       expect(() =>
         approvalInstruction({
           ...approval,
           message: approval.message.subarray(0, length),
         })
-      ).toThrow(/153 bytes/);
+      ).toThrow(/153 bytes \(a deposit's\) or 126 bytes \(a pull key's\)/);
+    expect(() =>
+      approvalInstruction({
+        ...approval,
+        message: Uint8Array.from([...approval.message, 0]),
+      })
+    ).toThrow(/153 bytes/);
     expect(() =>
       approvalInstruction({
         ...approval,
         signature: approval.signature.subarray(0, 63) as never,
       })
     ).toThrow(/64 bytes/);
+  });
+
+  test("a pull key's approval in the same layout, its 126 bytes last; read back to the same parts", async () => {
+    const key = await testKey();
+    const approval = await signKeyApproval(KEY_TERMS, key);
+    const data = Uint8Array.from(approvalInstruction(approval).data!);
+    expect(data.length).toBe(16 + 32 + 64 + 126);
+    const view = new DataView(data.buffer);
+    expect(
+      [2, 4, 6, 8, 10, 12, 14].map((at) => view.getUint16(at, true))
+    ).toEqual([48, 0xffff, 16, 0xffff, 112, 126, 0xffff]);
+    expect(readApprovalInstruction(data)).toEqual({
+      signer: key.address,
+      signature: Uint8Array.from(approval.signature) as never,
+      message: approval.message,
+    });
+    // What it is stays the reader's to tell: no deposit's approval.
+    expect(readApprovalMessage(approval.message)).toBeNull();
+  });
+});
+
+/** A pull key's approval: the vectors' owner and passkey, the first key. */
+const KEY_TERMS = {
+  programId: BENCH_PROGRAM_ADDRESS,
+  owner: address(vectors.keyApproval.owner),
+  key: hexToBytes(vectors.keyApproval.keyHex),
+  step: KeyApprovalStep.FirstKey,
+  expiresAt: BigInt(vectors.keyApproval.expiresAt),
+};
+
+/** The vectors' test approval key (depositApproval.testApprovalSecretHex), as a signer. */
+async function vectorApprovalKey(): Promise<MessageSigner> {
+  const keys = await createKeyPairFromPrivateKeyBytes(
+    Uint8Array.from(
+      Buffer.from(vectors.depositApproval.testApprovalSecretHex, "hex")
+    )
+  );
+  return {
+    address: await getAddressFromPublicKey(keys.publicKey),
+    sign: (message) => signBytes(keys.privateKey, message),
+  };
+}
+
+describe("a pull key's approval", () => {
+  test("signed by the vectors' approval key: the program's golden signature and Ed25519 instruction, byte for byte", async () => {
+    const key = await vectorApprovalKey();
+    expect(key.address).toBe(
+      address(vectors.depositApproval.approvalPublicKey)
+    );
+    const approval = await signKeyApproval(KEY_TERMS, key);
+    const first = vectors.keyApproval.firstKey;
+    expect(Buffer.from(approval.message).toString("hex")).toBe(
+      first.messageHex
+    );
+    // Ed25519 signs deterministically: the same key, the same bytes.
+    expect(Buffer.from(approval.signature).toString("hex")).toBe(
+      first.signatureHex
+    );
+    expect(
+      Buffer.from(approvalInstruction(approval).data!).toString("hex")
+    ).toBe(first.ed25519InstructionDataHex);
+    expect(approval).toMatchObject({ ...KEY_TERMS, signer: key.address });
+    expect(await isApprovalSignatureValid(approval)).toBe(true);
+    expect(
+      nodeVerifies(approval.message, approval.signature, key.address)
+    ).toBe(true);
+  });
+
+  test("the replacement's message is the vector's; it names its step, so neither signature fits the other", async () => {
+    const key = await vectorApprovalKey();
+    const replacement = await signKeyApproval(
+      { ...KEY_TERMS, step: KeyApprovalStep.Replacement },
+      key
+    );
+    expect(Buffer.from(replacement.message).toString("hex")).toBe(
+      vectors.keyApproval.replacement.messageHex
+    );
+    const first = await signKeyApproval(KEY_TERMS, key);
+    expect(
+      await isApprovalSignatureValid({
+        ...first,
+        message: replacement.message,
+      })
+    ).toBe(false);
+    expect(readKeyApprovalMessage(replacement.message)?.step).toBe(
+      KeyApprovalStep.Replacement
+    );
+  });
+
+  test("a change of any term fails the signature: another owner, key, program or expiry", async () => {
+    const key = await testKey();
+    const approval = await signKeyApproval(KEY_TERMS, key);
+    const other = (seed: number) =>
+      getAddressDecoder().decode(new Uint8Array(32).fill(seed));
+    const otherKey = Uint8Array.from(KEY_TERMS.key);
+    otherKey[32] ^= 1;
+    for (const changed of [
+      { owner: other(4) },
+      { key: otherKey },
+      { programId: other(5) },
+      { expiresAt: KEY_TERMS.expiresAt + 1n },
+    ])
+      expect(
+        await isApprovalSignatureValid({
+          ...approval,
+          message: keyApprovalMessage({ ...KEY_TERMS, ...changed }),
+        })
+      ).toBe(false);
+  });
+
+  test("never signs a key or a step the program refuses", async () => {
+    const signed: Uint8Array[] = [];
+    const key = await testKey();
+    const noting: MessageSigner = {
+      address: key.address,
+      sign: (message) => (signed.push(message), key.sign(message)),
+    };
+    const uncompressed = Uint8Array.from(KEY_TERMS.key);
+    uncompressed[0] = 0x04;
+    await expect(
+      signKeyApproval({ ...KEY_TERMS, key: uncompressed }, noting)
+    ).rejects.toThrow(/33-byte/);
+    await expect(
+      signKeyApproval({ ...KEY_TERMS, step: 0 as KeyApprovalStep }, noting)
+    ).rejects.toThrow(/first key or a replacement/);
+    expect(signed).toHaveLength(0);
+  });
+
+  test("without a key given, this environment's approval key, which test-env.ts doesn't set", async () => {
+    await expect(signKeyApproval(KEY_TERMS)).rejects.toThrow(
+      /APPROVAL_SIGNER_KEYPAIR_PATH is not set/
+    );
   });
 });

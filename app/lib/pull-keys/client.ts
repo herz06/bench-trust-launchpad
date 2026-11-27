@@ -7,8 +7,8 @@
  *   setUpPasskey(input)        the first passkey (register_pull_key)
  *   addPasskey(input)          another one (add_pull_key)
  *   removePasskey(input, key)  remove_pull_key; never the last
- *   startReplacement(input)    every passkey lost: a new one that takes
- *                              effect after 7 days (start_pull_key_recovery)
+ *   startReplacement(input)    every passkey lost: one that takes effect
+ *                              after 7 days (start_pull_key_recovery)
  *   cancelReplacement(input)   stops a replacement (cancel_pull_key_recovery)
  *
  * Each builds one transaction here, has a passkey approve it, has the
@@ -24,6 +24,16 @@
  *   sign-in passkeys, app/lib/passkeys/wire.ts), setting up, adding and a
  *   replacement create nothing. That passkey signs the proof, in a prompt
  *   that offers it alone, and becomes the pull key as it is.
+ * - **The first key and a replacement are a sign-in passkey, with Bench's
+ *   approval** (since 2026-11-26, the audit's findings H003 and H002): the
+ *   program takes them only with Bench's approval of the key, which Bench
+ *   gives only for one of the member's sign-in passkeys, so the wallet's
+ *   signature alone gives nobody a pull key. Both need `existing`. Once the
+ *   passkey has proved itself, Bench is asked (POST /api/pull-keys/approval,
+ *   `fetchKeyApproval`), and its approval is held to its terms before the
+ *   wallet signs: it must name this program, this wallet, this key and this
+ *   step, and be valid now by the chain's clock. It goes first in the
+ *   transaction.
  * - **A change of existing keys is approved by one of them:** adding and
  *   removing need the wallet too; cancelling a replacement needs a passkey
  *   alone, so a member who has lost their X account can still stop a
@@ -55,6 +65,7 @@ import {
   type FetchLike,
   type PullKeysState,
 } from "../pull/client";
+import { approvalMessageOf } from "../trusted-sale/approval";
 import {
   approvalExpiry,
   base64url,
@@ -63,9 +74,12 @@ import {
   findSigningKey,
   fromBase64url,
   hexToBytes,
+  KeyApprovalStep,
   KeyChangeAction,
   keyChangeChallenge,
+  MAX_KEY_APPROVAL_LIFETIME,
   pullKeyChallenge,
+  readKeyApprovalMessage,
   RECOVERY_DELAY,
   sameKey,
   signedMessage,
@@ -78,6 +92,7 @@ import {
   buildRegisterPullKeyTransaction,
   buildRemovePullKeyTransaction,
   buildStartPullKeyRecoveryTransaction,
+  type BenchKeyApproval,
   type EstimateResourceLimits,
   type PullKeyTransactionContext,
 } from "./transactions";
@@ -141,7 +156,9 @@ export type PasskeyChangeInput = {
   userName: string;
   /**
    * For setting up, adding and a replacement: the passkey to register, one
-   * the member already has. Nothing is created then; it proves itself.
+   * the member already has (one of their sign-in passkeys). Nothing is
+   * created then; it proves itself. Setting up and a replacement need it:
+   * Bench approves no other key for them.
    */
   existing?: ExistingPasskey;
 };
@@ -186,6 +203,8 @@ export type PasskeyClientDeps = {
  * - `not_registered`: the key to remove isn't one of the wallet's, or the
  *   passkey that approved isn't;
  * - `no_replacement`: nothing to cancel;
+ * - `not_sign_in_passkey`: a first key or a replacement without one of the
+ *   member's sign-in passkeys (`existing`): Bench approves no other;
  * - `wrong_program`: the config names another program than this page's;
  * - `request_failed`: Bench gave no answer that can be read.
  */
@@ -198,6 +217,23 @@ export class PasskeyChangeError extends Error {
   ) {
     super(message);
     this.name = "PasskeyChangeError";
+  }
+}
+
+/**
+ * Bench gave no approval of the key (POST /api/pull-keys/approval), or its
+ * approval doesn't hold up: thrown while preparing, once the passkey has
+ * proved itself and before the wallet signs anything, so nothing was
+ * signed or sent. `code` is the route's (app/lib/server/pull-key-approval.ts:
+ * `not_sign_in_passkey`, `not_set_up`, `rate_limited`, `unavailable`, ...),
+ * `wrong_approval` for an approval this page's check refused
+ * (`fetchKeyApproval`), or `request_failed` for an answer that can't be
+ * read.
+ */
+export class KeyApprovalError extends PasskeyChangeError {
+  constructor(code: string, message: string, status = 0) {
+    super(code, message, status);
+    this.name = "KeyApprovalError";
   }
 }
 
@@ -449,6 +485,125 @@ async function proofOf(
   });
 }
 
+/** The step as POST /api/pull-keys/approval names it. */
+const STEP_NAMES: Record<KeyApprovalStep, "first_key" | "replacement"> = {
+  [KeyApprovalStep.FirstKey]: "first_key",
+  [KeyApprovalStep.Replacement]: "replacement",
+};
+
+/**
+ * Bench's approval of `key` as `wallet`'s first pull key or a replacement of
+ * its keys (POST /api/pull-keys/approval; docs/connections-and-approvals.md,
+ * Wallet authority 2 and 4), which Bench gives only for one of the member's
+ * sign-in passkeys. Before anything is built with it, it is held to its
+ * terms as the program reads them (anchor/programs/bench/src/approval.rs):
+ * an Ed25519 check of exactly one signature, all inside it
+ * (trusted-sale/approval.ts: approvalMessageOf), over a key approval that
+ * names this program, this wallet, this key and this step
+ * (encoding.ts: readKeyApprovalMessage), valid now by the chain's clock and
+ * for at most MAX_KEY_APPROVAL_LIFETIME seconds more. Its key and its
+ * signature are the program's and the precompile's to check: an approval
+ * signed with another key fails on the chain, and changes nothing.
+ * Anything else is refused as `wrong_approval`, and nothing is signed.
+ */
+export async function fetchKeyApproval(
+  input: {
+    programId: Address;
+    wallet: Address;
+    key: Uint8Array;
+    step: KeyApprovalStep;
+  },
+  deps: {
+    fetch?: FetchLike;
+    /** The chain's clock now, read once Bench has answered (pull/chain.ts: readChainTime). */
+    chainTime(): Promise<bigint>;
+  }
+): Promise<BenchKeyApproval> {
+  const response = await (deps.fetch ?? defaultFetch)(
+    "/api/pull-keys/approval",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        step: STEP_NAMES[input.step],
+        key: bytesToHex(input.key),
+      }),
+      cache: "no-store",
+    }
+  );
+  const answer = (await response.json().catch(() => null)) as {
+    instructionData?: unknown;
+    error?: { code?: string; message?: string };
+  } | null;
+  if (!response.ok || typeof answer?.instructionData !== "string")
+    throw new KeyApprovalError(
+      answer?.error?.code ?? "request_failed",
+      answer?.error?.message ?? `Bench answered ${response.status}`,
+      response.status
+    );
+  const wrong = (why: string) =>
+    new KeyApprovalError(
+      "wrong_approval",
+      `Bench's approval isn't one for this passkey: ${why}`,
+      response.status
+    );
+  let instructionData: Uint8Array;
+  try {
+    instructionData = Uint8Array.from(
+      getBase64Encoder().encode(answer.instructionData)
+    );
+  } catch {
+    throw wrong("it can't be read");
+  }
+  const message = approvalMessageOf(instructionData);
+  if (!message) throw wrong("it isn't a check of one signature of its own");
+  const terms = readKeyApprovalMessage(message);
+  if (!terms || terms.programId !== input.programId)
+    throw wrong("it isn't one of this program's key approvals");
+  if (terms.owner !== input.wallet) throw wrong("it is for another wallet");
+  if (!sameKey(terms.key, input.key)) throw wrong("it is for another passkey");
+  if (terms.step !== input.step) throw wrong("it is for another step");
+  // The program's window, by the chain's clock as it is now.
+  const now = await deps.chainTime();
+  if (terms.expiresAt < now)
+    throw wrong("it has expired by the network's clock");
+  if (terms.expiresAt > now + BigInt(MAX_KEY_APPROVAL_LIFETIME))
+    throw wrong("it would last longer than the program allows");
+  return { instructionData };
+}
+
+/** Bench's approval of the key a change registers, asked once its proof is made (`fetchKeyApproval`). */
+function benchApprovalOf(
+  w: Working,
+  passkey: ExistingPasskey,
+  step: KeyApprovalStep
+): Promise<BenchKeyApproval> {
+  return fetchKeyApproval(
+    {
+      programId: w.input.config.programId,
+      wallet: w.input.wallet,
+      key: passkey.publicKey,
+      step,
+    },
+    { fetch: w.fetch, chainTime: () => w.chain.chainTime() }
+  );
+}
+
+/**
+ * The passkey a first key or a replacement registers: one of the member's
+ * sign-in passkeys, which nothing creates. Bench approves no other key for
+ * those two, so a passkey made here for pulls alone is refused before the
+ * device is asked anything.
+ */
+function signInPasskeyOf(input: PasskeyChangeInput): ExistingPasskey {
+  if (!input.existing)
+    throw new PasskeyChangeError(
+      "not_sign_in_passkey",
+      "Bench approves only one of your sign-in passkeys for pulls"
+    );
+  return input.existing;
+}
+
 /** An existing passkey that is one of the wallet's keys already is neither added nor a replacement. */
 function refuseRegistered(w: Working): void {
   const { existing } = w.input;
@@ -573,8 +728,9 @@ async function send(
 }
 
 /**
- * The member's first passkey: a new one, or their `existing` one. The
- * wallet signs; Bench pays the keys' account.
+ * The member's first passkey: their `existing` one, a sign-in passkey. It
+ * proves itself, Bench approves it, and the wallet signs; Bench pays the
+ * keys' account.
  */
 export async function setUpPasskey(
   input: PasskeyChangeInput,
@@ -585,21 +741,25 @@ export async function setUpPasskey(
       "already_set_up",
       "A passkey is set up already"
     );
+  const passkey = signInPasskeyOf(input);
   const w = await working(input, deps);
   w.stage("preparing");
-  const { created, passkey } = await keyToRegister(w);
   const proof = await proofOf(w, passkey);
-  return rememberOnceLanded(
+  // Asked once the prompt is over: the approval's minutes are left for the
+  // wallet's signature and the landing.
+  const benchApproval = await benchApprovalOf(
     w,
-    created,
-    send(
-      w,
-      await buildRegisterPullKeyTransaction(await contextOf(w), {
-        key: passkey.publicKey,
-        proof,
-      }),
-      true
-    )
+    passkey,
+    KeyApprovalStep.FirstKey
+  );
+  return send(
+    w,
+    await buildRegisterPullKeyTransaction(await contextOf(w), {
+      key: passkey.publicKey,
+      proof,
+      benchApproval,
+    }),
+    true
   );
 }
 
@@ -677,9 +837,10 @@ export async function removePasskey(
 }
 
 /**
- * Every passkey lost: a new one, or the member's `existing` one, set with
- * the wallet alone, that becomes the only passkey 7 days from now. Starting
- * again replaces a pending replacement and restarts the 7 days.
+ * Every passkey lost: the member's `existing` one, a sign-in passkey, set
+ * with the wallet and Bench's approval and no passkey of the old ones, that
+ * becomes the only passkey 7 days from now. Starting again replaces a
+ * pending replacement and restarts the 7 days.
  */
 export async function startReplacement(
   input: PasskeyChangeInput,
@@ -687,22 +848,24 @@ export async function startReplacement(
 ): Promise<{ signature: string }> {
   if (!input.state)
     throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
+  const passkey = signInPasskeyOf(input);
   const w = await working(input, deps);
   refuseRegistered(w);
   w.stage("preparing");
-  const { created, passkey } = await keyToRegister(w);
   const proof = await proofOf(w, passkey);
-  return rememberOnceLanded(
+  const benchApproval = await benchApprovalOf(
     w,
-    created,
-    send(
-      w,
-      await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
-        newKey: passkey.publicKey,
-        proof,
-      }),
-      true
-    )
+    passkey,
+    KeyApprovalStep.Replacement
+  );
+  return send(
+    w,
+    await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
+      newKey: passkey.publicKey,
+      proof,
+      benchApproval,
+    }),
+    true
   );
 }
 

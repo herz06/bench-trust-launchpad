@@ -6,6 +6,8 @@
  * - a version 1 message, fee payer `bench_payer`, a recent blockhash
  * - both resource limits in the message config (v1 budgets zero for an unset
  *   limit), measured by simulation plus headroom; no ComputeBudget instructions
+ * - for register and start recovery, Bench's approval of the new key first
+ *   (an Ed25519 check, since 2026-11-26: POST /api/pull-keys/approval)
  * - the secp256r1 check(s), then exactly one Bench instruction:
  *   register 1 (the new key's proof), add 2 (a registered key's approval, then
  *   the new key's proof), remove / start recovery / cancel recovery 1
@@ -44,9 +46,21 @@ import {
   getStartPullKeyRecoveryInstructionAsync,
 } from "../../generated/bench";
 import {
+  ED25519_PROGRAM_ADDRESS,
   getSecp256r1Instruction,
   type SignedPasskeyApproval,
 } from "./encoding";
+
+/**
+ * Bench's approval of a key for the first key or a replacement, as POST
+ * /api/pull-keys/approval answers it: the Ed25519 check's data, signed by
+ * Bench's approval key (client.ts holds it to its terms before the wallet
+ * signs). The program reads it directly before the new key's proof.
+ */
+export type BenchKeyApproval = {
+  /** The Ed25519 precompile instruction's data. */
+  instructionData: Uint8Array;
+};
 
 /** Measures a transaction's compute units and loaded account data by simulating it. */
 export type EstimateResourceLimits = ReturnType<
@@ -127,7 +141,9 @@ async function build(
   benchInstruction: (signers: {
     payer: ReturnType<typeof createNoopSigner>;
   }) => Promise<Instruction>,
-  checks: readonly SignedPasskeyApproval[]
+  checks: readonly SignedPasskeyApproval[],
+  /** Bench's approval of the key: first, so directly before the new key's proof. */
+  benchApproval?: BenchKeyApproval
 ): Promise<Base64EncodedWireTransaction> {
   if (context.programId !== BENCH_PROGRAM_ADDRESS) {
     throw new Error(
@@ -144,6 +160,15 @@ async function build(
     (m) =>
       appendTransactionMessageInstructions(
         [
+          ...(benchApproval
+            ? [
+                {
+                  programAddress: ED25519_PROGRAM_ADDRESS,
+                  accounts: [],
+                  data: benchApproval.instructionData,
+                },
+              ]
+            : []),
           ...checks.map((check) => getSecp256r1Instruction(check.signature)),
           instruction,
         ],
@@ -176,10 +201,17 @@ async function build(
   return getBase64EncodedWireTransaction(compileTransaction(budgeted));
 }
 
-/** The owner's first pull key: the wallet signs, and the new passkey's proof sits directly before. */
+/**
+ * The owner's first pull key: the wallet signs, Bench's approval of the key
+ * comes first, and the new passkey's proof sits directly before.
+ */
 export function buildRegisterPullKeyTransaction(
   context: PullKeyTransactionContext,
-  input: { key: Uint8Array; proof: SignedPasskeyApproval }
+  input: {
+    key: Uint8Array;
+    proof: SignedPasskeyApproval;
+    benchApproval: BenchKeyApproval;
+  }
 ): Promise<Base64EncodedWireTransaction> {
   return build(
     context,
@@ -190,7 +222,8 @@ export function buildRegisterPullKeyTransaction(
         key: input.key,
         proof: input.proof.approval,
       }),
-    [input.proof]
+    [input.proof],
+    input.benchApproval
   );
 }
 
@@ -233,10 +266,18 @@ export function buildRemovePullKeyTransaction(
   );
 }
 
-/** Every passkey lost: the wallet alone sets a replacement, which takes effect after 7 days. */
+/**
+ * Every passkey lost: the wallet, with Bench's approval of the replacement
+ * (first) and its proof (directly before), sets a replacement, which takes
+ * effect after 7 days.
+ */
 export function buildStartPullKeyRecoveryTransaction(
   context: PullKeyTransactionContext,
-  input: { newKey: Uint8Array; proof: SignedPasskeyApproval }
+  input: {
+    newKey: Uint8Array;
+    proof: SignedPasskeyApproval;
+    benchApproval: BenchKeyApproval;
+  }
 ): Promise<Base64EncodedWireTransaction> {
   return build(
     context,
@@ -246,7 +287,8 @@ export function buildStartPullKeyRecoveryTransaction(
         newKey: input.newKey,
         proof: input.proof.approval,
       }),
-    [input.proof]
+    [input.proof],
+    input.benchApproval
   );
 }
 

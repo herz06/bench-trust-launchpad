@@ -1,11 +1,12 @@
 /**
  * Byte encodings for Bench's pull keys, the passkeys that approve a pull and
- * key changes (docs/connections-and-approvals.md, Wallet authority).
+ * key changes (docs/connections-and-approvals.md, Wallet authority), and for
+ * Bench's approval of a first key or a replacement (since 2026-11-26).
  *
  * They mirror the program's passkey checks (anchor/programs/bench/src/passkey.rs)
- * and are tested against its golden vectors
- * (anchor/programs/bench/tests/fixtures/vectors.json). No Node-only APIs: this
- * runs in browsers, Node and Bun.
+ * and its key approvals (approval.rs), and are tested against its golden
+ * vectors (anchor/programs/bench/tests/fixtures/vectors.json). No Node-only
+ * APIs: this runs in browsers, Node and Bun.
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
@@ -16,9 +17,11 @@ import {
 } from "@noble/hashes/utils.js";
 import {
   address,
+  getAddressDecoder,
   getAddressEncoder,
   type Address,
   type Instruction,
+  type ReadonlyUint8Array,
 } from "@solana/kit";
 import type {
   ClientDataArgs,
@@ -59,6 +62,40 @@ export const MAX_APPROVAL_LIFETIME = 300;
 export const APPROVAL_LIFETIME = 240;
 /** A recovery replaces the keys this long after it starts (program: `RECOVERY_DELAY`). */
 export const RECOVERY_DELAY = 604_800;
+
+/** Solana's Ed25519 signature-verification precompile: Bench's approvals reach the program as one. */
+export const ED25519_PROGRAM_ADDRESS = address(
+  "Ed25519SigVerify111111111111111111111111111"
+);
+/**
+ * Domain of Bench's approval of a pull key (program: `KEY_APPROVAL_DOMAIN`;
+ * since 2026-11-26, the audit's findings H003 and H002).
+ */
+export const KEY_APPROVAL_DOMAIN = "bench-keyapproval-v1";
+/** A key approval's message: the domain (20), program id and owner (32 each), the key (33), the step (1), `expires_at` (8). */
+export const KEY_APPROVAL_MESSAGE_LENGTH = 126;
+/**
+ * The steps Bench approves a key for, as signed in the approval (program:
+ * `KEY_APPROVAL_FIRST_KEY`, `KEY_APPROVAL_REPLACEMENT`).
+ */
+export const KeyApprovalStep = {
+  /** The owner's first pull key: `register_pull_key`. */
+  FirstKey: 1,
+  /** A replacement of their keys: `start_pull_key_recovery`. */
+  Replacement: 2,
+} as const;
+export type KeyApprovalStep =
+  (typeof KeyApprovalStep)[keyof typeof KeyApprovalStep];
+/** The program refuses a key approval valid for longer than this, by its clock (program: `MAX_KEY_APPROVAL_LIFETIME`). */
+export const MAX_KEY_APPROVAL_LIFETIME = 300;
+/**
+ * How far ahead of the chain's clock Bench's backend issues a key approval:
+ * 4 minutes, room for the wallet's signature and the landing, since Bench is
+ * asked only once the passkey's prompt is over. The minute left of the
+ * program's 300 seconds keeps a reading of the clock a little ahead of the
+ * cluster inside them, as for the passkeys' own approvals.
+ */
+export const KEY_APPROVAL_LIFETIME = 240;
 
 /** Chrome adds this member to clientDataJSON about one time in five, to discourage template matching. */
 export const CHROME_EXTRA_MEMBER =
@@ -790,4 +827,101 @@ export function toSignedApproval(input: {
 /** Whether two keys are the same (keys from the chain and from the browser). */
 export function sameKey(a: Uint8Array, b: Uint8Array): boolean {
   return bytesEqual(a, b);
+}
+
+// ---------------------------------------------------------------- Bench's approval of a key
+
+/**
+ * What Bench's approval of a pull key names (docs/connections-and-approvals.md,
+ * Wallet authority 2 and 4; anchor/programs/bench/src/approval.rs:
+ * key_approval_message). The owner's first key (`register_pull_key`) and a
+ * replacement of their keys (`start_pull_key_recovery`) need it since
+ * 2026-11-26: Bench's backend signs one only for one of the member's
+ * sign-in passkeys, so the wallet's signature alone, such as one from a
+ * copied signing session, gives nobody a pull key.
+ */
+export type KeyApprovalTerms = {
+  programId: Address;
+  /** The owner of the keys: the member's own wallet. */
+  owner: Address;
+  /** The key approved, compressed (33 bytes). */
+  key: Uint8Array;
+  step: KeyApprovalStep;
+  /** Unix seconds, on the chain's clock: valid until then. */
+  expiresAt: bigint;
+};
+
+const KEY_APPROVAL_DOMAIN_BYTES = utf8ToBytes(KEY_APPROVAL_DOMAIN);
+/** Where each part of a key approval sits. */
+const KEY_APPROVAL_PROGRAM_AT = KEY_APPROVAL_DOMAIN_BYTES.length;
+const KEY_APPROVAL_OWNER_AT = KEY_APPROVAL_PROGRAM_AT + 32;
+const KEY_APPROVAL_KEY_AT = KEY_APPROVAL_OWNER_AT + 32;
+const KEY_APPROVAL_STEP_AT = KEY_APPROVAL_KEY_AT + PASSKEY_LEN;
+const KEY_APPROVAL_EXPIRY_AT = KEY_APPROVAL_STEP_AT + 1;
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
+
+const isKeyApprovalStep = (value: number): value is KeyApprovalStep =>
+  value === KeyApprovalStep.FirstKey || value === KeyApprovalStep.Replacement;
+
+/**
+ * `"bench-keyapproval-v1" ‖ program id ‖ owner ‖ key ‖ step ‖ expires_at`
+ * (`expires_at` an i64, little-endian): the 126 bytes Bench's approval key
+ * signs, and that the program reads from the Ed25519 instruction directly
+ * before the new key's proof.
+ */
+export function keyApprovalMessage(terms: KeyApprovalTerms): Uint8Array {
+  const { key, step, expiresAt } = terms;
+  assertPasskey(key);
+  if (!isKeyApprovalStep(step))
+    throw new Error("a key approval is for the first key or a replacement");
+  if (
+    typeof expiresAt !== "bigint" ||
+    expiresAt < I64_MIN ||
+    expiresAt > I64_MAX
+  )
+    throw new Error("expiresAt must be an i64 (bigint)");
+  const message = concatBytes(
+    KEY_APPROVAL_DOMAIN_BYTES,
+    addressBytes(terms.programId),
+    addressBytes(terms.owner),
+    key,
+    Uint8Array.of(step),
+    i64le(expiresAt)
+  );
+  if (message.length !== KEY_APPROVAL_MESSAGE_LENGTH)
+    throw new Error("a key approval's message is 126 bytes");
+  return message;
+}
+
+/**
+ * The terms a key approval's message names, read as the program reads them
+ * (approval.rs: check_key_approval_message); null for anything that isn't a
+ * key approval of either step: another length or domain (a deposit's
+ * approval included), or a step the program knows none of.
+ */
+export function readKeyApprovalMessage(
+  message: ReadonlyUint8Array
+): KeyApprovalTerms | null {
+  if (message.length !== KEY_APPROVAL_MESSAGE_LENGTH) return null;
+  if (!KEY_APPROVAL_DOMAIN_BYTES.every((byte, i) => message[i] === byte))
+    return null;
+  const step = message[KEY_APPROVAL_STEP_AT];
+  if (!isKeyApprovalStep(step)) return null;
+  const bytes = Uint8Array.from(message);
+  const decoder = getAddressDecoder();
+  return {
+    programId: decoder.decode(
+      bytes.subarray(KEY_APPROVAL_PROGRAM_AT, KEY_APPROVAL_OWNER_AT)
+    ),
+    owner: decoder.decode(
+      bytes.subarray(KEY_APPROVAL_OWNER_AT, KEY_APPROVAL_KEY_AT)
+    ),
+    key: bytes.slice(KEY_APPROVAL_KEY_AT, KEY_APPROVAL_STEP_AT),
+    step,
+    expiresAt: new DataView(bytes.buffer).getBigInt64(
+      KEY_APPROVAL_EXPIRY_AT,
+      true
+    ),
+  };
 }

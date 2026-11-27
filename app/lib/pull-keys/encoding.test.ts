@@ -11,6 +11,10 @@ import {
   BENCH_PROGRAM_ADDRESS,
   getClientDataEncoder,
   getPasskeyApprovalEncoder,
+  KEY_APPROVAL_DOMAIN as PROGRAM_KEY_APPROVAL_DOMAIN,
+  KEY_APPROVAL_FIRST_KEY,
+  KEY_APPROVAL_REPLACEMENT,
+  MAX_KEY_APPROVAL_LIFETIME as PROGRAM_MAX_KEY_APPROVAL_LIFETIME,
 } from "../../generated/bench";
 import {
   APPROVAL_LIFETIME,
@@ -22,14 +26,22 @@ import {
   compressSpki,
   decompressKey,
   derToLowS,
+  ED25519_PROGRAM_ADDRESS,
   findSigningKey,
   FRAMED_APPROVAL_REFUSAL,
   fromBase64url,
   MAX_APPROVAL_LIFETIME,
   hexToBytes,
+  KEY_APPROVAL_DOMAIN,
+  KEY_APPROVAL_LIFETIME,
+  KEY_APPROVAL_MESSAGE_LENGTH,
+  keyApprovalMessage,
+  KeyApprovalStep,
   KeyChangeAction,
   keyChangeChallenge,
   keyChangeChallengePreimage,
+  MAX_KEY_APPROVAL_LIFETIME,
+  readKeyApprovalMessage,
   publicKeyFromAttestationObject,
   pullChallenge,
   pullChallengePreimage,
@@ -446,5 +458,114 @@ describe("an approval's expiry", () => {
     const expiry = approvalExpiry();
     const after = BigInt(Math.floor(Date.now() / 1000));
     expect(expiry >= before + 240n && expiry <= after + 240n).toBe(true);
+  });
+});
+
+describe("Bench's approval of a key", () => {
+  const vector = vectors.keyApproval;
+  const terms = {
+    programId,
+    owner: address(vector.owner),
+    key: hexToBytes(vector.keyHex),
+    expiresAt: BigInt(vector.expiresAt),
+  };
+
+  test("the program's constants: its domain, its steps and its longest lifetime", () => {
+    expect(utf8(KEY_APPROVAL_DOMAIN)).toEqual(
+      Uint8Array.from(PROGRAM_KEY_APPROVAL_DOMAIN)
+    );
+    expect<number>(KeyApprovalStep.FirstKey).toBe(KEY_APPROVAL_FIRST_KEY);
+    expect<number>(KeyApprovalStep.Replacement).toBe(KEY_APPROVAL_REPLACEMENT);
+    expect(BigInt(MAX_KEY_APPROVAL_LIFETIME)).toBe(
+      PROGRAM_MAX_KEY_APPROVAL_LIFETIME
+    );
+    // Issued 4 minutes ahead: a minute inside the program's limit.
+    expect(KEY_APPROVAL_LIFETIME).toBe(240);
+    expect(MAX_KEY_APPROVAL_LIFETIME - KEY_APPROVAL_LIFETIME).toBe(60);
+    expect(ED25519_PROGRAM_ADDRESS).toBe(
+      address("Ed25519SigVerify111111111111111111111111111")
+    );
+  });
+
+  test("the vector is of the vectors' owner and passkey", () => {
+    expect(vector.owner).toBe(vectors.owner);
+    expect(vector.keyHex).toBe(vectors.passkey.publicKeyHex);
+  });
+
+  test.each([
+    ["firstKey", KeyApprovalStep.FirstKey],
+    ["replacement", KeyApprovalStep.Replacement],
+  ] as const)(
+    "the 126 bytes of the program's golden vector: %s",
+    (name, step) => {
+      expect(vector[name].step).toBe(step);
+      const message = keyApprovalMessage({ ...terms, step });
+      expect(message.length).toBe(KEY_APPROVAL_MESSAGE_LENGTH);
+      expect(bytesToHex(message)).toBe(vector[name].messageHex);
+      // And read back to the same terms.
+      expect(readKeyApprovalMessage(message)).toEqual({ ...terms, step });
+    }
+  );
+
+  test("its layout: the domain, the program, the owner, the key, the step, then expires_at as an i64, little-endian", () => {
+    const message = keyApprovalMessage({
+      ...terms,
+      step: KeyApprovalStep.Replacement,
+      expiresAt: -2n,
+    });
+    expect(new TextDecoder().decode(message.subarray(0, 20))).toBe(
+      "bench-keyapproval-v1"
+    );
+    expect(message.subarray(84, 117)).toEqual(terms.key);
+    expect(message[117]).toBe(2);
+    expect([...message.subarray(118)]).toEqual([
+      0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ]);
+  });
+
+  test("reads nothing that isn't a key approval of either step", () => {
+    const message = keyApprovalMessage({
+      ...terms,
+      step: KeyApprovalStep.FirstKey,
+    });
+    expect(readKeyApprovalMessage(message.subarray(0, 125))).toBeNull();
+    expect(readKeyApprovalMessage(Uint8Array.from([...message, 0]))).toBeNull();
+    const domain = message.slice();
+    domain[19] ^= 1;
+    expect(readKeyApprovalMessage(domain)).toBeNull();
+    for (const step of [0, 3, 255]) {
+      const other = message.slice();
+      other[117] = step;
+      expect(readKeyApprovalMessage(other)).toBeNull();
+    }
+    // A deposit's approval, whatever it names.
+    expect(
+      readKeyApprovalMessage(hexToBytes(vectors.depositApproval.messageHex))
+    ).toBeNull();
+  });
+
+  test("refuses to write a key that isn't one, a step the program doesn't know, or an expiry that isn't an i64", () => {
+    const step = KeyApprovalStep.FirstKey;
+    expect(() =>
+      keyApprovalMessage({ ...terms, step, key: terms.key.slice(1) })
+    ).toThrow(/33-byte/);
+    const uncompressed = terms.key.slice();
+    uncompressed[0] = 0x04;
+    expect(() =>
+      keyApprovalMessage({ ...terms, step, key: uncompressed })
+    ).toThrow(/33-byte/);
+    expect(() =>
+      keyApprovalMessage({ ...terms, step: 3 as KeyApprovalStep })
+    ).toThrow(/first key or a replacement/);
+    expect(() =>
+      keyApprovalMessage({ ...terms, step, expiresAt: 2n ** 63n })
+    ).toThrow(/i64/);
+    expect(() =>
+      keyApprovalMessage({
+        ...terms,
+        step,
+        expiresAt: 1_800_000_120 as unknown as bigint,
+      })
+    ).toThrow(/i64/);
   });
 });
