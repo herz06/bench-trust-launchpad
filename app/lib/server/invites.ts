@@ -22,6 +22,7 @@ import type {
   ConnectionsLimits,
   ConnectionsOverview,
   ConnectionsPerson,
+  InviteSender,
 } from "../connections/types";
 import { db, type Database } from "./db";
 import { MEMBER_ID } from "./member-sql";
@@ -434,14 +435,31 @@ function personOf(member: {
   };
 }
 
+/** What an invite shows of its sender to the person invited: who they are, nothing of their token. */
+function senderOf(member: {
+  xHandle: string;
+  name: string | null;
+  xName: string | null;
+  xAvatarUrl: string | null;
+}): InviteSender {
+  return {
+    xHandle: member.xHandle,
+    name: member.name ?? member.xName,
+    avatarUrl: largerAvatar(member.xAvatarUrl),
+  };
+}
+
 /**
  * What the Connections page lists for `me`: the newest rows of each list,
  * as many as `limits` asks for, and each list's full size.
  *
- * An invite shows its sender to the invited person before they accept, with
- * their token number (docs/connections-and-approvals.md, section 1, item
- * 2). A phase-1 invite that was ignored still waits from its sender's side
- * and is listed there; to the invited person it shows nothing.
+ * An invite shows who sent it to the invited person, and nothing of the
+ * sender's token: not its number, where it stands, what it is trusted with
+ * or whether it was pulled (decided 2026-11-27,
+ * docs/connections-and-approvals.md, section 1, item 2). Whose token it is
+ * shows once the two are connected. A phase-1 invite that was ignored still
+ * waits from its sender's side and is listed there; to the invited person
+ * it shows nothing.
  *
  * A connection who has said, less than 3 days before `now`, that they are
  * closing their trusted sale soon carries until when that shows
@@ -492,7 +510,13 @@ export async function connectionsOverview(
       .select({
         requestId: connectionRequests.id,
         createdAt: connectionRequests.createdAt,
-        from: person(sender),
+        // Who they are, and not their token's number.
+        from: {
+          xHandle: sender.xHandle,
+          name: sender.name,
+          xName: sender.xName,
+          xAvatarUrl: sender.xAvatarUrl,
+        },
       })
       .from(connectionRequests)
       .innerJoin(sender, eq(sender.id, connectionRequests.fromUserId))
@@ -567,7 +591,7 @@ export async function connectionsOverview(
     received: received.map((row) => ({
       requestId: row.requestId,
       at: seconds(row.createdAt),
-      from: personOf(row.from),
+      from: senderOf(row.from),
     })),
     sent: sent.map((row) => ({
       requestId: row.requestId,

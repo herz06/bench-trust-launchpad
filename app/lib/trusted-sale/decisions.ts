@@ -34,15 +34,14 @@ export type SalePhaseName = "open" | "closed" | "lapsed";
  * - `visitor`: nobody is signed in;
  * - `owner`: the sale is the member's own;
  * - `connection`: the member is connected with the owner: they may deposit;
- * - `invited`: the owner has invited the member, who hasn't accepted yet;
- * - `stranger`: anyone else. `ownerKnown` says whether the page may show
+ * - `stranger`: anyone else, also someone the owner has invited (an invite
+ *   says nothing of the sender's token, decided 2026-11-27). `ownerKnown` says whether the page may show
  *   who the owner is (they are public), so that it can point to them.
  */
 export type SaleViewer =
   | { kind: "visitor" }
   | { kind: "owner" }
   | { kind: "connection" }
-  | { kind: "invited" }
   | { kind: "stranger"; ownerKnown: boolean };
 
 export function saleViewerOf(input: {
@@ -59,7 +58,6 @@ export function saleViewerOf(input: {
   if (myTokenNumber === number || owner?.relation === "self")
     return { kind: "owner" };
   if (owner?.relation === "connection") return { kind: "connection" };
-  if (owner?.relation === "invited_you") return { kind: "invited" };
   return { kind: "stranger", ownerKnown: owner !== undefined };
 }
 
@@ -226,7 +224,7 @@ export function depositPlan(input: {
  * - `visitor`: nobody is signed in.
  * - `loading`: the signed-in viewer's own lists of people haven't come yet:
  *   until they have, the page can't tell a connection from a stranger.
- * - `owner`, `invited`, `stranger`: as `SaleViewer` says.
+ * - `owner`, `stranger`: as `SaleViewer` says.
  * - For a connection: `no_wallet` (theirs is still being created),
  *   `reading` (their own side of the sale hasn't been read, or the last
  *   read failed), `unconfirmed` (the chain doesn't keep this sale's mint
@@ -239,7 +237,6 @@ export type DepositBox =
   | { kind: "visitor" }
   | { kind: "loading" }
   | { kind: "owner" }
-  | { kind: "invited" }
   | { kind: "stranger"; ownerKnown: boolean }
   | { kind: "no_wallet" }
   | { kind: "reading" }
@@ -275,7 +272,6 @@ export function depositBoxOf(input: {
   if (viewer.kind === "visitor") return { kind: "visitor" };
   if (!input.peopleLoaded) return { kind: "loading" };
   if (viewer.kind === "owner") return { kind: "owner" };
-  if (viewer.kind === "invited") return { kind: "invited" };
   if (viewer.kind === "stranger")
     return { kind: "stranger", ownerKnown: viewer.ownerKnown };
   if (!input.hasWallet) return { kind: "no_wallet" };

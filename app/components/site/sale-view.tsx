@@ -286,14 +286,6 @@ function DepositBox({
           <BoxLink href="/profile">Go to Profile</BoxLink>
         </BoxNote>
       );
-    case "invited":
-      return (
-        <BoxNote
-          text={`${owner ? `@${handleOf(owner)}` : "This token's owner"} has invited you. Accept the invitation on the Connections page, and you can deposit.`}
-        >
-          <BoxLink href="/">Go to Connections</BoxLink>
-        </BoxNote>
-      );
     case "stranger":
       return (
         <BoxNote

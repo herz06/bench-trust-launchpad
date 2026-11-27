@@ -413,9 +413,7 @@ run("invites: sending, accepting, and what the page lists", () => {
           appDb
         );
         expect(page.received).toHaveLength(1);
-        expect(page.received[0].from.tokenNumber).toBe(
-          members.lena.tokenNumber
-        );
+        expect(page.received[0].from.xHandle).toBe("lena");
       }
       const mine = await ownerDb
         .select({ id: connectionRequests.id })
@@ -617,7 +615,7 @@ run("invites: sending, accepting, and what the page lists", () => {
   describe("what the Connections page lists", () => {
     const everything = { received: 1_000, sent: 1_000, connected: 1_000 };
 
-    test("invites received show who sent them, with their token number; nothing else of the sender", async () => {
+    test("invites received show who sent them, and nothing of their token or their Bench account", async () => {
       await ownerDb
         .update(users)
         .set({
@@ -632,10 +630,10 @@ run("invites: sending, accepting, and what the page lists", () => {
       const page = await connectionsOverview(guest, everything, appDb);
       expect(page.totals).toEqual({ received: 1, sent: 0, connected: 0 });
       expect(page.received).toHaveLength(1);
+      // Who sent it: the picture, the name and the X handle (decided
+      // 2026-11-27). Not their token's number, nor their Bench handle.
       expect(page.received[0].from).toEqual({
-        tokenNumber: members.lena.tokenNumber,
         xHandle: "lena",
-        benchHandle: "lena.b",
         name: "Lena B",
         avatarUrl: "https://pbs.twimg.com/lena_200x200.jpg",
       });
@@ -644,6 +642,8 @@ run("invites: sending, accepting, and what the page lists", () => {
         "from",
         "requestId",
       ]);
+      expect(JSON.stringify(page.received)).not.toContain("tokenNumber");
+      expect(JSON.stringify(page.received)).not.toContain("lena.b");
       expect(JSON.stringify(page)).not.toContain("lena@example.com");
       expect(JSON.stringify(page)).not.toContain(members.lena.id);
     });

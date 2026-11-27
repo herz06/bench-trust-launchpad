@@ -44,9 +44,7 @@ const OVERVIEW: ConnectionsOverviewPayload = {
       requestId: "33333333-3333-4333-8333-333333333333",
       at: 1_762_800_000,
       from: {
-        tokenNumber: 9,
         xHandle: "herz0g",
-        benchHandle: "herz0g",
         name: "Herzog",
         avatarUrl: null,
       },
