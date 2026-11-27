@@ -31,6 +31,7 @@ import {
   getDlmmSettingsSize,
   getFillBookDecoder,
   getFillBookSize,
+  getClaimTokensInstruction,
   getCloseSaleInstructionAsync,
   getGlobalDecoder,
   getGlobalSize,
@@ -180,6 +181,56 @@ export async function buildPayoutInstruction(
       ]),
     ],
   };
+}
+
+/**
+ * `claim_tokens` (the second review's H-04): the tokens that wait in
+ * `ticket` of `owner`'s token `mint`, paid into `destination`, its
+ * depositor's associated token account, which anyone may send: the
+ * depositor doesn't sign (a claim into any other account of theirs would
+ * need them to). `benchPayer`, the one the settings name, gets the ticket's
+ * rent back, and the payout vault's after the last claim. The depositor is
+ * named for the program to check that their wallet is still the System
+ * Program's.
+ */
+export async function buildClaimTokensInstruction(
+  input: {
+    benchPayer: Address;
+    owner: Address;
+    mint: Address;
+    ticket: Address;
+    depositor: Address;
+    destination: Address;
+  },
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Instruction> {
+  const [global] = await findGlobalPda({ programAddress });
+  const [tokenState] = await findTokenStatePda(
+    { owner: input.owner },
+    { programAddress }
+  );
+  const mint = getAddressEncoder().encode(input.mint);
+  const ofMint = async (seed: ReadonlyUint8Array) => {
+    const [found] = await getProgramDerivedAddress({
+      programAddress,
+      seeds: [seed, mint],
+    });
+    return found;
+  };
+  return getClaimTokensInstruction(
+    {
+      global,
+      benchPayer: input.benchPayer,
+      tokenState,
+      launchRecord: await ofMint(LAUNCH_SEED),
+      payoutVault: await ofMint(PAYOUT_VAULT_SEED),
+      tokenVault: await ofMint(TOKEN_VAULT_SEED),
+      ticket: input.ticket,
+      depositor: input.depositor,
+      destination: input.destination,
+    },
+    { programAddress }
+  );
 }
 
 /**
@@ -833,6 +884,58 @@ export async function listWaitingRefunds(
   );
 }
 
+/** Tokens that wait in a ticket for `claim_tokens` (the second review's H-04). */
+export type WaitingTokens = {
+  address: Address;
+  mint: Address;
+  depositor: Address;
+  /** The tokens that wait, in base units. */
+  tokens: bigint;
+  /** A refund that waits beside them, in lamports; 0 for none. */
+  refund: bigint;
+};
+
+/**
+ * Every ticket whose tokens wait, of any token, in the byte order of their
+ * addresses: the payout couldn't pay them into the depositor's associated
+ * token account (it wasn't there, was held by another wallet, or had a
+ * delegate or a close authority, or the wallet wasn't the System Program's
+ * any more), and they wait in the payout vault for `claim_tokens`. Found by
+ * the seal's prefix of 24 bytes of 0xFE at offset 89, each read again: the
+ * seal must still say so (app/lib/chain/ticket-seal.ts).
+ */
+export async function listWaitingTokens(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<WaitingTokens[]> {
+  const tickets = await readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getTicketSize(),
+    TICKET_DISCRIMINATOR,
+    { offset: TICKET_SEAL_OFFSET, bytes: TOKENS_WAITING_PREFIX }
+  );
+  const decoder = getTicketDecoder();
+  return inAddressOrder(
+    tickets.flatMap(({ address, data }) => {
+      const ticket = decoder.decode(data);
+      const tokens = tokensWaitingIn(ticket.seal);
+      return tokens === null
+        ? []
+        : [
+            {
+              address,
+              mint: ticket.mint,
+              depositor: ticket.depositor,
+              tokens,
+              refund: ticket.amount,
+            },
+          ];
+    }),
+    (waiting) => waiting.address
+  );
+}
+
 /** Every close's fill book, of any token (step 15): the settle job closes those of closes that lapsed. */
 export async function listFillBooks(
   rpcUrl: string,
@@ -858,7 +961,11 @@ export type Deposit = { mint: Address; depositor: Address; amount: bigint };
  * leaderboard counts a wallet's trusted-sale deposits at what was deposited
  * (docs/docs-index.md, step 9, part 9). Found and read again like the empty
  * tickets (`readAccountsOfKind`); a ticket of a sale that launched and isn't
- * paid out yet still holds its deposit, as it does on My Portfolio.
+ * paid out yet still holds its deposit, as it does on My Portfolio. What
+ * waits in a ticket after its payout is no deposit, as on My Portfolio too
+ * (app/lib/portfolio/holdings.ts): a refund (REFUND_WAITING), or tokens,
+ * with a refund beside them or not (the second review's H-04);
+ * app/lib/chain/ticket-seal.ts says which by the seal.
  */
 export async function listDeposits(
   rpcUrl: string,
@@ -876,7 +983,12 @@ export async function listDeposits(
   const decoder = getTicketDecoder();
   return tickets
     .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
-    .filter(({ ticket }) => ticket.amount > 0n)
+    .filter(
+      ({ ticket }) =>
+        ticket.amount > 0n &&
+        !refundWaits(ticket.seal) &&
+        tokensWaitingIn(ticket.seal) === null
+    )
     .sort((a, b) => (a.address < b.address ? -1 : 1))
     .map(({ ticket }) => ({
       mint: ticket.mint,

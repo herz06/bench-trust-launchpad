@@ -18,11 +18,13 @@ import {
   getProgramDerivedAddress,
   getPublicKeyFromAddress,
   getTransactionDecoder,
+  none,
   pipe,
   setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signBytes,
+  some,
   verifySignature,
   type Address,
   type Blockhash,
@@ -33,9 +35,11 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
+  AccountState,
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   findAssociatedTokenPda,
   getCreateAssociatedTokenIdempotentInstruction,
+  getTokenEncoder,
 } from "@solana-program/token";
 import {
   BENCH_ERROR__WALLET_NOT_PLAIN,
@@ -1490,6 +1494,108 @@ describe("relay: each deposit's approval goes to the network once", () => {
 });
 
 // ---------------------------------------------------------------- the member's own token account (H-11)
+
+/** `wallet`'s token account of `mint` at its associated address, held by `holder`, with a delegate or a close authority where asked. */
+async function writeTokenAccount(
+  wallet: Address,
+  options: {
+    holder?: Address;
+    delegate?: Address;
+    closeAuthority?: Address;
+    mint?: Address;
+  } = {}
+) {
+  const mint = options.mint ?? MINT;
+  chain.set({
+    address: await ataOf(wallet, mint),
+    owner: TOKEN_PROGRAM_ADDRESS,
+    lamports: rentFor(165),
+    executable: false,
+    data: Uint8Array.from(
+      getTokenEncoder().encode({
+        mint,
+        owner: options.holder ?? wallet,
+        amount: 0n,
+        delegate: options.delegate ? some(options.delegate) : none(),
+        state: AccountState.Initialized,
+        isNative: none(),
+        delegatedAmount: options.delegate ? 5n : 0n,
+        closeAuthority: options.closeAuthority
+          ? some(options.closeAuthority)
+          : none(),
+      })
+    ),
+  });
+}
+
+describe("a deposit whose token account was handed to another wallet (round 2 of H-11)", () => {
+  test("prepare refuses it with its own code, before anything is stored or signed", async () => {
+    await writeTokenAccount(buyer.address, { holder: other.address });
+    const error = await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(2_000_000n),
+        deps()
+      ),
+      "token_account_handed_away"
+    );
+    expect(error.status).toBe(409);
+    expect(error.message).toContain("held by another wallet");
+    expect(error.message).not.toContain(buyer.address);
+    expect(error.message).not.toContain(other.address);
+    expect(levels.rows.size).toBe(0);
+    expect(approvalKey.signed).toHaveLength(0);
+  });
+
+  test("an account of the member's with a delegate or a close authority still takes a deposit: the payout parks its tokens", async () => {
+    for (const permission of [
+      { delegate: stranger.address },
+      { closeAuthority: stranger.address },
+    ]) {
+      await writeTokenAccount(buyer.address, permission);
+      const { transaction } = await prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(2_000_000n),
+        deps()
+      );
+      expect(
+        (
+          await relayTrustedSaleTransaction(
+            buyerMember(),
+            await signAs(transaction, buyer),
+            deps()
+          )
+        ).action
+      ).toBe("deposit");
+    }
+    // The member's own account, open already: the same.
+    await writeTokenAccount(buyer.address);
+    expect(
+      (
+        await prepareTrustedSaleTransaction(
+          buyerMember(),
+          depositOf(2_000_000n),
+          deps()
+        )
+      ).transaction
+    ).toBeString();
+  });
+
+  test("handed away after it was prepared: the relay refuses it before the simulation", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    await writeTokenAccount(buyer.address, { holder: other.address });
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "token_account_handed_away"
+    );
+    expect(error.status).toBe(409);
+    expect([
+      payer.signed.length,
+      rpc.simulations.length,
+      rpc.sends.length,
+    ]).toEqual([0, 0, 0]);
+  });
+});
 
 describe("relay: a deposit opens the member's own token account, paid by their wallet (the second review's H-11)", () => {
   /** The buyer's deposit with `creation` in its first place (null: none), signed by the buyer. */

@@ -172,6 +172,8 @@ export async function writeTicket(
     depositor: Address;
     amount: bigint;
     programAddress?: Address;
+    /** The ticket's seal: all zero (an order without a limit) by default. */
+    seal?: Uint8Array;
   }
 ): Promise<Address> {
   const programAddress = fields.programAddress ?? BENCH_PROGRAM_ADDRESS;
@@ -187,7 +189,7 @@ export async function writeTicket(
       amount: fields.amount,
       lastApprovalExpiresAt: 1_800_000_400n,
       bump,
-      seal: new Uint8Array(32),
+      seal: fields.seal ?? new Uint8Array(32),
     })
   );
   chain.set({

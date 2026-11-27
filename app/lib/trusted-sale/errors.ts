@@ -87,6 +87,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "no_ticket",
   "simulation_failed",
   "wallet_not_plain",
+  "token_account_handed_away",
 ]);
 
 /**
@@ -183,6 +184,11 @@ function refusalText(action: SaleAction, code: string): string {
       return deposit
         ? "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account."
         : "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Your deposit stays in the sale, and Bench has no way yet to pay it to another wallet.";
+    // The member's account of the token was handed to another wallet (the
+    // second review's H-11: a deposit opens it, and can't open one that is
+    // someone else's). Only its holder now can give it back or close it.
+    case "token_account_handed_away":
+      return "Your account of this token is held by another wallet now, so a deposit can't open it. Only that wallet can hand it back or close it.";
     case "relay_pending":
       return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
     case "approval_used":

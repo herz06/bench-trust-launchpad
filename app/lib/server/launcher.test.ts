@@ -60,7 +60,12 @@ import {
   BENCH_ERROR__REVEAL_CLOSED,
   BENCH_ERROR__REVEAL_PENDING,
   BENCH_ERROR__SALE_NOT_CLOSED,
+  BENCH_ERROR__DESTINATION_NOT_CLEAN,
+  BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR,
+  BENCH_ERROR__TOKENS_NOT_WAITING,
+  BENCH_ERROR__TOKENS_STILL_WAITING,
   BENCH_ERROR__TOO_MANY_ORDERS,
+  BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED,
   BENCH_ERROR__WALLET_BELOW_RENT,
   BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_ERROR__WRONG_FILL_ORDERS,
@@ -70,6 +75,7 @@ import {
   BENCH_ERROR__WRONG_SEAL,
   BENCH_PROGRAM_ADDRESS,
   CLAIM_REFUND_DISCRIMINATOR,
+  CLAIM_TOKENS_DISCRIMINATOR,
   CLOSE_LAPSE,
   CLOSE_STALE_FILL_BOOK_DISCRIMINATOR,
   CLOSE_TICKET_DISCRIMINATOR,
@@ -179,6 +185,7 @@ import {
   type DlmmLaunchCheck,
 } from "./dlmm-launch-chain";
 import {
+  buildClaimTokensInstruction,
   buildPayoutInstruction,
   type EmptyTicket,
   type SaleSummary,
@@ -187,6 +194,9 @@ import {
 } from "./launch-chain";
 import {
   checkSettlePreflight,
+  CLAIM_COMPUTE_UNITS_BASE,
+  CLAIM_COMPUTE_UNITS_PER_CLAIM,
+  CLAIMS_PER_TRANSACTION,
   DLMM_LAUNCH_RESERVE_LAMPORTS,
   fillPreparationLamports,
   fillTransactions,
@@ -215,6 +225,7 @@ import {
   TICKET_DUE_MARGIN_SECONDS,
   settleSales,
   simulateLaunch,
+  unclaimableReason,
   verifyLaunch,
   type LauncherDependencies,
   type SettleDependencies,
@@ -431,6 +442,7 @@ type Kind =
   | "reveal-orders"
   | "fill-orders"
   | "claim-refund"
+  | "claim-tokens"
   | "close-stale-fill-book";
 
 type SentInstruction = {
@@ -505,6 +517,8 @@ async function decodeSent(wire: Base64EncodedWireTransaction): Promise<Sent> {
         kind = "fill-orders";
       else if (startsWith(data, CLAIM_REFUND_DISCRIMINATOR))
         kind = "claim-refund";
+      else if (startsWith(data, CLAIM_TOKENS_DISCRIMINATOR))
+        kind = "claim-tokens";
       else if (startsWith(data, CLOSE_STALE_FILL_BOOK_DISCRIMINATOR))
         kind = "close-stale-fill-book";
       else throw new Error("A Bench instruction the launcher never sends");
@@ -590,17 +604,6 @@ function takesPayout(ledger: Ledger, at: Address, depositor: Address) {
   );
 }
 
-/** The tokens that wait for `mint`'s tickets (the program's `launch_record.parked_tokens`). */
-function parkedOf(ledger: Ledger, mint: Address): bigint {
-  let parked = 0n;
-  for (const at of ledger.keys()) {
-    const ticket = readTicketAt(ledger, at);
-    if (ticket?.mint !== mint) continue;
-    parked += tokensWaitingIn(ticket.seal) ?? 0n;
-  }
-  return parked;
-}
-
 /** `payout`, as payout.rs does it (since H-04: tokens park where the account can't take them). */
 async function runPayout(
   ledger: Ledger,
@@ -643,6 +646,7 @@ async function runPayout(
   let trace = 1;
   let units = 15_000n;
   let unpaid = record.unpaidTickets;
+  let parked = record.parkedTokens;
   let left = vault.amount;
   let refunds = book.refunds;
   const paid: Address[] = [];
@@ -678,7 +682,9 @@ async function runPayout(
         (ledger.get(wallet)?.lamports ?? 0n) + refund < WALLET_MINIMUM);
     // Only the depositor's associated token account: another address fails
     // the batch. One that can't take the tokens (missing, held by another
-    // wallet, a delegate or a close authority on it) parks them (H-04).
+    // wallet, a delegate or a close authority on it) parks them (H-04), and
+    // so does a wallet that isn't the System Program's any more (a multisig
+    // of SPL Token's acts for it then).
     let parks = false;
     if (tokens > 0n) {
       const [associated] = await findAssociatedTokenPda({
@@ -688,7 +694,10 @@ async function runPayout(
       });
       if (destination !== associated)
         throw custom(6064, "WrongPayoutDestination");
-      parks = !takesPayout(ledger, destination, ticket.depositor);
+      parks =
+        !takesPayout(ledger, destination, ticket.depositor) ||
+        (ledger.get(wallet)?.owner ?? SYSTEM_PROGRAM) !== SYSTEM_PROGRAM;
+      if (parks) parked += tokens;
     }
     // Written first, so the same ticket named again is paid once.
     setData(
@@ -727,13 +736,16 @@ async function runPayout(
     ledger,
     recordAddress,
     Uint8Array.from(
-      getLaunchRecordEncoder().encode({ ...record, unpaidTickets: unpaid })
+      getLaunchRecordEncoder().encode({
+        ...record,
+        unpaidTickets: unpaid,
+        parkedTokens: parked,
+      })
     )
   );
   if (unpaid === 0) {
     // The flooring dust joins the unsold tokens, and the vault closes,
     // unless tokens wait in it (H-04): then it keeps them, open.
-    const parked = parkedOf(ledger, state.mint);
     const dust = left - parked;
     if (dust > 0n) {
       const unsold = readTokenAt(ledger, tokenVault);
@@ -781,7 +793,7 @@ async function runCloseTicket(
   if (ticket.amount !== 0n) throw custom(6048, "TicketNotEmpty");
   // Kept for its tokens' claim (H-04).
   if (tokensWaitingIn(ticket.seal) !== null)
-    throw custom(TOKENS_STILL_WAITING, "TokensStillWaiting");
+    throw custom(BENCH_ERROR__TOKENS_STILL_WAITING, "TokensStillWaiting");
   if (env.now <= ticket.lastApprovalExpiresAt)
     throw custom(6049, "TicketApprovalLive");
   credit(ledger, benchPayer, ledger.get(ticketAddress)?.lamports ?? 0n);
@@ -1360,8 +1372,6 @@ const FILL_BOOK_RENT = rentFor(getFillBookSize());
 /** A wallet without data: the least it may hold. */
 const WALLET_MINIMUM = rentFor(0);
 const REFUND_WAITING_SEAL = new Uint8Array(32).fill(0xff);
-/** The new program's refusal to close a ticket whose tokens wait (H-04); its number isn't in the client yet. */
-const TOKENS_STILL_WAITING = 6_200;
 
 /** What this chain's fill takes for `orders` orders stopped in one call. */
 const fillUnits = (orders: number) => 30_000n + 1_800n * BigInt(orders);
@@ -1733,6 +1743,111 @@ async function runClaimRefund(
   return { trace: 1, units: 8_000n };
 }
 
+/**
+ * `claim_tokens`, as payout.rs does it (H-04): the tokens that wait in a
+ * ticket, into a clean token account of its depositor's: their associated
+ * one by anyone, another only with their signature. The ticket closes, or
+ * keeps a refund that waits beside them as REFUND_WAITING; the last claim
+ * after the last payout empties the payout vault into the token vault and
+ * closes it.
+ */
+async function runClaimTokens(
+  ledger: Ledger,
+  [
+    ,
+    benchPayer,
+    stateAddress,
+    recordAddress,
+    payoutVault,
+    tokenVault,
+    ticketAddress,
+    depositor,
+    destination,
+  ]: Address[],
+  signers: readonly Address[]
+): Promise<Ran> {
+  const global = await settingsOf(ledger);
+  if (global.benchPayer !== benchPayer)
+    throw custom(BENCH_ERROR__NOT_BENCH_PAYER, "NotBenchPayer");
+  const state = readState(ledger, stateAddress);
+  const record = readRecord(ledger, recordAddress);
+  const ticket = readTicketAt(ledger, ticketAddress);
+  const vault = readTokenAt(ledger, payoutVault);
+  if (!state || !record || !ticket || !vault)
+    throw custom(3012, "AccountNotInitialized");
+  if (state.mint !== ticket.mint)
+    throw custom(BENCH_ERROR__WRONG_MINT, "WrongMint");
+  // The token's accounts at the addresses their seeds give, as Anchor
+  // checks them (the ticket's aren't: tests place tickets where they like,
+  // as the fake payout takes them).
+  const [stateAt] = await findTokenStatePda({ owner: state.owner });
+  const at = await benchAddressesOf(state.mint);
+  if (
+    stateAddress !== stateAt ||
+    recordAddress !== at.launchRecord ||
+    payoutVault !== at.payoutVault ||
+    tokenVault !== at.tokenVault
+  )
+    throw custom(2006, "ConstraintSeeds");
+  if (depositor !== ticket.depositor)
+    throw custom(BENCH_ERROR__WRONG_PAYOUT_WALLET, "WrongPayoutWallet");
+  if ((ledger.get(depositor)?.owner ?? SYSTEM_PROGRAM) !== SYSTEM_PROGRAM)
+    throw custom(BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED, "WalletNotSystemOwned");
+  const to = readTokenAt(ledger, destination);
+  if (!to) throw custom(3012, "AccountNotInitialized");
+  if (to.mint !== ticket.mint || !takesPayout(ledger, destination, depositor))
+    throw custom(BENCH_ERROR__DESTINATION_NOT_CLEAN, "DestinationNotClean");
+  const [associated] = await findAssociatedTokenPda({
+    owner: depositor,
+    mint: ticket.mint,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+  if (destination !== associated && !signers.includes(depositor))
+    throw custom(
+      BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR,
+      "OtherAccountNeedsDepositor"
+    );
+  // The handler's own check, after the accounts'.
+  const tokens = tokensWaitingIn(ticket.seal);
+  if (tokens === null)
+    throw custom(BENCH_ERROR__TOKENS_NOT_WAITING, "TokensNotWaiting");
+  setTokenAmount(ledger, payoutVault, vault.amount - tokens);
+  setTokenAmount(ledger, destination, to.amount + tokens);
+  const parked = record.parkedTokens - tokens;
+  setData(
+    ledger,
+    recordAddress,
+    Uint8Array.from(
+      getLaunchRecordEncoder().encode({ ...record, parkedTokens: parked })
+    )
+  );
+  let trace = 2;
+  if (parked === 0n && record.unpaidTickets === 0) {
+    const left = vault.amount - tokens;
+    if (left > 0n) {
+      const unsold = readTokenAt(ledger, tokenVault);
+      setTokenAmount(ledger, tokenVault, (unsold?.amount ?? 0n) + left);
+      trace += 1;
+    }
+    credit(ledger, benchPayer, ledger.get(payoutVault)?.lamports ?? 0n);
+    ledger.delete(payoutVault);
+    trace += 1;
+  }
+  if (ticket.amount > 0n)
+    setData(
+      ledger,
+      ticketAddress,
+      Uint8Array.from(
+        getTicketEncoder().encode({ ...ticket, seal: REFUND_WAITING_SEAL })
+      )
+    );
+  else {
+    credit(ledger, benchPayer, ledger.get(ticketAddress)?.lamports ?? 0n);
+    ledger.delete(ticketAddress);
+  }
+  return { trace, units: 22_000n };
+}
+
 /** `close_stale_fill_book`: the book of a close that lapsed or that a newer close replaced. */
 async function runCloseStaleFillBook(
   ledger: Ledger,
@@ -1835,17 +1950,23 @@ async function runTransaction(
                           )
                         : instruction.kind === "claim-refund"
                           ? await runClaimRefund(work, instruction.accounts)
-                          : instruction.kind === "close-stale-fill-book"
-                            ? await runCloseStaleFillBook(
+                          : instruction.kind === "claim-tokens"
+                            ? await runClaimTokens(
                                 work,
                                 instruction.accounts,
-                                env
+                                sent.signers
                               )
-                            : await runCloseTicket(
-                                work,
-                                instruction.accounts,
-                                env
-                              );
+                            : instruction.kind === "close-stale-fill-book"
+                              ? await runCloseStaleFillBook(
+                                  work,
+                                  instruction.accounts,
+                                  env
+                                )
+                              : await runCloseTicket(
+                                  work,
+                                  instruction.accounts,
+                                  env
+                                );
       trace += ran.trace;
       units += ran.units;
     } catch (error) {
@@ -2917,12 +3038,13 @@ async function holdings(w: AnyWorld, sale: BenchSale) {
  * (the first audit's H023), worked out here apart from the launcher's own.
  */
 function inByteOrder(addresses: readonly Address[]): Address[] {
-  const bytesOf = (at: Address) => Array.from(getAddressEncoder().encode(at));
-  return [...addresses].sort((a, b) => {
-    const [x, y] = [bytesOf(a), bytesOf(b)];
-    for (let i = 0; i < 32; i++) if (x[i] !== y[i]) return x[i] - y[i];
-    return 0;
-  });
+  return [...addresses].sort(byteOrder);
+}
+/** Two addresses' order by their 32 bytes. */
+function byteOrder(a: Address, b: Address): number {
+  const [x, y] = [a, b].map((at) => getAddressEncoder().encode(at));
+  for (let i = 0; i < 32; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
 }
 
 /**
@@ -4241,6 +4363,25 @@ function job(w: AnyWorld, overrides: Partial<SettleDependencies> = {}) {
         }))
         .sort((a, b) => (a.address < b.address ? -1 : 1));
     },
+    listWaitingTokens: async () => {
+      note("list waiting tokens");
+      return scan(w, readTicketAt)
+        .flatMap(({ at, value }) => {
+          const tokens = tokensWaitingIn(value.seal);
+          return tokens === null
+            ? []
+            : [
+                {
+                  address: at,
+                  mint: value.mint,
+                  depositor: value.depositor,
+                  tokens,
+                  refund: value.amount,
+                },
+              ];
+        })
+        .sort((a, b) => byteOrder(a.address, b.address));
+    },
     listFillBooks: async () => {
       note("list fill books");
       return scan(w, readBookAt)
@@ -4369,12 +4510,14 @@ describe("settleSales: run", () => {
 
     // The order: each list is read when its turn comes. The live token's
     // launch sent three before the job started: its book's opening, its
-    // reveals and the launch.
+    // reveals and the launch. Each launched token is paid right after its
+    // own launch, before the next one's: the live token after both.
     expect(j.calls).toEqual([
       "list closed sales (after 3 sends)",
-      "list unpaid launches (after 9 sends)",
+      "list unpaid launches (after 11 sends)",
       "list empty tickets (after 12 sends)",
       "list waiting refunds (after 13 sends)",
+      "list waiting tokens (after 13 sends)",
       "list fill books (after 13 sends)",
       "list live tokens (after 13 sends)",
     ]);
@@ -4383,10 +4526,10 @@ describe("settleSales: run", () => {
       "open-fill-book",
       "reveal-orders",
       "dlmm-launch",
+      "payout",
       "open-fill-book",
       "reveal-orders",
       "dlmm-launch",
-      "payout",
       "payout",
       "payout",
       "close-ticket",
@@ -4437,6 +4580,11 @@ describe("settleSales: run", () => {
       notPlainRefunds: 0,
       refundsPaid: 0,
       refundClaimFailures: 0,
+      waitingTokens: 0,
+      claimableTokens: 0,
+      tokensClaimed: 0,
+      tokenClaimFailures: 0,
+      unclaimableTokens: {},
       staleFillBooks: 0,
       fillBooksClosed: 0,
       fillBookCloseFailures: 0,
@@ -4476,6 +4624,7 @@ describe("settleSales: run", () => {
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] ticket closes: closed 1, failed 0",
       "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
+      "[settle-sales] waiting tokens: 0 (claimable now 0)",
       "[settle-sales] fill books: 0 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
@@ -4525,22 +4674,25 @@ describe("settleSales: run", () => {
     expectCountsOnly(j.lines);
   });
 
-  test("--max-sol: it stops between two launches, by what bench_payer's balance went down", async () => {
+  test("--max-sol: it stops between two launches, by what bench_payer's balance went down, the first token paid out right after its launch", async () => {
     const b = await busyWorld();
     const j = job(b.w);
     const report = await j.run({ mode: "run", maxLamports: 50_000_000n });
-    // One launch cost 0.034 SOL; a second could take it to 0.072.
+    // One launch cost 0.034 SOL; a second could take it to 0.072. The first
+    // is paid out before the second is weighed.
     expect(report).toMatchObject({
       ok: false,
       stopped: "--max-sol reached",
       launched: 1,
-      unpaidTokens: 0,
-      ticketsPaid: 0,
+      unpaidTokens: 1,
+      payoutsComplete: 1,
+      ticketsPaid: 2,
     });
     expect(kindsOf(b.landed())).toEqual([
       "open-fill-book",
       "reveal-orders",
       "dlmm-launch",
+      "payout",
     ]);
     expect(report.spentLamports! <= 50_000_000n).toBe(true);
     expect(j.lines).toContain(
@@ -4813,6 +4965,49 @@ describe("settleSales: run", () => {
     expect(w.rpc.sends).toHaveLength(sends);
   });
 
+  test("a payout right after its launch that halts the job (the RPC stops answering it): the next sale isn't launched", async () => {
+    const b = await busyWorld();
+    b.w.rpc.options.beforeSimulation = (sent) => {
+      if (isPayout(sent)) throw new Error("down");
+    };
+    const report = await job(b.w).run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "the RPC didn't answer",
+      launched: 1,
+      payoutFailures: { "rpc-error": 1 },
+    });
+    expect(kindsOf(b.landed())).toEqual([
+      "open-fill-book",
+      "reveal-orders",
+      "dlmm-launch",
+    ]);
+  });
+
+  test("a token whose payouts the cluster refuses right after its launch in the run: counted once, and not paid again in the same run", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-2", {
+      deposits: RECORDED_TWENTY,
+    });
+    w.rpc.options.simulationError = (sent) =>
+      isPayout(sent) ? { InstructionError: [0, { Custom: 6000 }] } : null;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      launched: 1,
+      unpaidTokens: 1,
+      unpaidTickets: 20,
+      payoutFailures: { refused: 1 },
+      ticketsPaid: 0,
+    });
+    expect(w.record(sale)?.unpaidTickets).toBe(20);
+    expect(j.lines).toContain(
+      "[settle-sales] tokens with unpaid tickets: 1 (20 tickets)"
+    );
+    expectCountsOnly(j.lines);
+  });
+
   test("a token whose payouts the cluster refuses is counted, and doesn't hold up the others", async () => {
     const w = await launchWorld();
     const refused = await w.addRecordedSale("launch-2", {
@@ -5017,6 +5212,435 @@ describe("settleSales: run", () => {
   });
 });
 
+// ------------------------------------------------- the claims of tokens that wait
+
+/** The tickets and token accounts the claims of a transaction name, in order. */
+function claimsOf(sent: Sent) {
+  return sent.instructions
+    .filter((instruction) => instruction.kind === "claim-tokens")
+    .map((instruction) => ({
+      ticket: instruction.accounts[6],
+      depositor: instruction.accounts[7],
+      destination: instruction.accounts[8],
+    }));
+}
+const isClaim = (sent: Sent) =>
+  sent.instructions.some((instruction) => instruction.kind === "claim-tokens");
+
+/**
+ * Live tokens whose depositors' tokens all parked at their payout: their
+ * token accounts were gone. `reopen` opens one again, clean, as their
+ * wallet would. The first token has twenty depositors, more than one
+ * transaction of claims takes; the second, of another recorded run, three.
+ */
+async function parkedWorld() {
+  const w = await launchWorld();
+  const twenty = await w.addRecordedSale("launch-2", {
+    deposits: RECORDED_TWENTY,
+  });
+  const three = await w.addRecordedSale("launch-3", {
+    deposits: RECORDED_DEPOSITS,
+  });
+  const shares = new Map<Address, bigint[]>();
+  for (const sale of [twenty, three]) {
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    shares.set(
+      sale.mint,
+      await sharesOf(w, sale, w.record(sale)!.tokensBought)
+    );
+    for (const depositor of sale.depositors)
+      spoil(
+        w,
+        await ataOf(depositor, sale.mint),
+        "missing",
+        depositor,
+        sale.mint
+      );
+    expect(await payOutToken(sale, w.deps)).toEqual({
+      status: "complete",
+      paid: sale.depositors.length,
+    });
+  }
+  const reopen = async (sale: BenchSale, i: number) =>
+    w.chain.set({
+      address: await ataOf(sale.depositors[i], sale.mint),
+      owner: TOKEN_PROGRAM_ADDRESS,
+      lamports: TOKEN_ACCOUNT_RENT,
+      executable: false,
+      data: tokenAccountData({
+        mint: sale.mint,
+        owner: sale.depositors[i],
+        amount: 0n,
+      }),
+    });
+  return { w, twenty, three, shares, reopen };
+}
+
+describe("unclaimableReason: what keeps a claim from paying tokens that wait (H-04)", () => {
+  test("only into the depositor's associated account, theirs, with no delegate and no close authority, while their wallet is the System Program's; else the first reason that applies", async () => {
+    const depositor = (await generateKeyPairSigner()).address;
+    const mint = (await generateKeyPairSigner()).address;
+    const plain = { owner: SYSTEM_PROGRAM };
+    const account = (
+      fields: Partial<Parameters<typeof tokenAccountData>[0]> = {}
+    ) => ({
+      owner: TOKEN_PROGRAM_ADDRESS,
+      data: tokenAccountData({ mint, owner: depositor, amount: 7n, ...fields }),
+    });
+    const reason = (
+      wallet: { owner: Address } | null,
+      held: { owner: Address; data: Uint8Array } | null
+    ) => unclaimableReason({ wallet, account: held, depositor, mint });
+
+    expect(reason(plain, account())).toBeNull();
+    // A wallet that isn't there is the System Program's, as the runtime
+    // has it: emptied, it still takes tokens.
+    expect(reason(null, account())).toBeNull();
+    // Handed to another program, SPL Token's (a multisig) or any other.
+    expect(reason({ owner: TOKEN_PROGRAM_ADDRESS }, account())).toBe(
+      "wallet-not-system"
+    );
+    expect(reason({ owner: BENCH_PROGRAM_ADDRESS }, account())).toBe(
+      "wallet-not-system"
+    );
+    expect(reason(plain, null)).toBe("no-account");
+    // Something else at the address: no token account of the mint.
+    expect(
+      reason(plain, { owner: SYSTEM_PROGRAM, data: new Uint8Array(0) })
+    ).toBe("no-account");
+    expect(
+      reason(plain, { owner: TOKEN_PROGRAM_ADDRESS, data: new Uint8Array(82) })
+    ).toBe("no-account");
+    expect(reason(plain, account({ mint: STRANGER }))).toBe("no-account");
+    expect(reason(plain, account({ owner: STRANGER }))).toBe("handed-away");
+    expect(reason(plain, account({ delegate: STRANGER }))).toBe("delegate");
+    expect(reason(plain, account({ closeAuthority: STRANGER }))).toBe(
+      "close-authority"
+    );
+    // A delegate or close authority of the depositor's own is someone too.
+    expect(reason(plain, account({ delegate: depositor }))).toBe("delegate");
+    // The first that applies, in this order.
+    expect(reason({ owner: TOKEN_PROGRAM_ADDRESS }, null)).toBe(
+      "wallet-not-system"
+    );
+    expect(
+      reason(plain, account({ owner: STRANGER, delegate: STRANGER }))
+    ).toBe("handed-away");
+    expect(
+      reason(plain, account({ delegate: STRANGER, closeAuthority: STRANGER }))
+    ).toBe("delegate");
+  });
+});
+
+describe("settleSales: the tokens that wait (H-04)", () => {
+  test("claimed where a claim can pay them now: each token's own, 18 to a transaction, in the tickets' byte order, sent by bench_payer alone without a priority fee; each depositor gets their share, the tickets close, and the last claim closes the payout vault", async () => {
+    expect(CLAIMS_PER_TRANSACTION).toBe(18);
+    const { w, twenty, three, shares, reopen } = await parkedWorld();
+    for (const sale of [twenty, three])
+      for (const i of sale.depositors.keys()) await reopen(sale, i);
+    const before = w.balance();
+    const rent = [twenty, three].reduce(
+      (sum, sale) =>
+        sum +
+        BigInt(sale.tickets.length) * TICKET_RENT +
+        (w.chain.accounts.get(sale.a.payoutVault)?.lamports ?? 0n),
+      0n
+    );
+    const sends = w.rpc.sends.length;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      waitingTokens: 23,
+      claimableTokens: 23,
+      tokensClaimed: 23,
+      tokenClaimFailures: 0,
+      unclaimableTokens: {},
+    });
+    expect(j.lines).toContain(
+      "[settle-sales] waiting tokens: 23 (claimable now 23)"
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] token claims: claimed 23, failed 0"
+    );
+    expectCountsOnly(j.lines);
+
+    const claims = w.rpc.sends.slice(sends).filter(isClaim);
+    // A transaction's claims are of one token (the third account of each
+    // names its token state): 18 and 2 of the first one's, 3 of the other's.
+    const ofSale = (sale: BenchSale) =>
+      claims.filter((sent) =>
+        sent.instructions.every(
+          (instruction) => instruction.accounts[2] === sale.state
+        )
+      );
+    expect(ofSale(twenty).map((sent) => claimsOf(sent).length)).toEqual([
+      18, 2,
+    ]);
+    expect(ofSale(three).map((sent) => claimsOf(sent).length)).toEqual([3]);
+    expect(claims).toHaveLength(3);
+    for (const sent of claims) {
+      expect(sent.signers).toEqual([w.payer.address]);
+      expect(sent.feePayer).toBe(w.payer.address);
+      expect(sent.config.priorityFeeLamports).toBeUndefined();
+      const n = claimsOf(sent).length;
+      expect(sent.config.computeUnitLimit).toBe(
+        CLAIM_COMPUTE_UNITS_BASE + CLAIM_COMPUTE_UNITS_PER_CLAIM * n
+      );
+      expect(sent.config.loadedAccountsDataSizeLimit).toBe(
+        PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT
+      );
+      // Eight accounts all of a token's claims share (bench_payer, the
+      // program, the settings, the token state, the record, the two vaults,
+      // SPL Token), three of each claim's own.
+      expect(sent.accounts).toBe(8 + 3 * n);
+      expect(sent.accounts).toBeLessThanOrEqual(MAX_TRANSACTION_ACCOUNTS);
+    }
+    // Each token's claims apart, in its tickets' byte order; into each
+    // depositor's associated account, unsigned by them.
+    for (const sale of [twenty, three]) {
+      const named = ofSale(sale).flatMap(claimsOf);
+      expect(named.map((claim) => claim.ticket)).toEqual(
+        inByteOrder(sale.tickets)
+      );
+      for (const claim of named) {
+        const i = sale.tickets.indexOf(claim.ticket);
+        expect(claim.depositor).toBe(sale.depositors[i]);
+        expect(claim.destination).toBe(
+          await ataOf(sale.depositors[i], sale.mint)
+        );
+      }
+      expect(await holdings(w, sale)).toEqual(shares.get(sale.mint)!);
+      for (const ticket of sale.tickets)
+        expect(w.chain.accounts.has(ticket)).toBe(false);
+      expect(w.chain.accounts.has(sale.a.payoutVault)).toBe(false);
+      expect(w.record(sale)!.parkedTokens).toBe(0n);
+    }
+    // The tickets' and the vaults' rent came back, less three fees.
+    expect(w.balance() - before).toBe(rent - 3n * LAMPORTS_PER_SIGNATURE);
+    // Nothing waits any more.
+    const again = w.rpc.sends.length;
+    expect(await job(w).run(RUN)).toMatchObject({
+      ok: true,
+      waitingTokens: 0,
+      claimableTokens: 0,
+    });
+    expect(w.rpc.sends).toHaveLength(again);
+  });
+
+  test("the others wait for their depositor, counted by what keeps them, and nothing is sent for them, run after run; once they put it right, the next run claims them", async () => {
+    const { w, twenty, shares, reopen } = await parkedWorld();
+    const sale = twenty;
+    // All but the first opened again; three of those spoiled again.
+    const ways = ["missing", "held", "delegate", "close authority"] as const;
+    for (const i of sale.depositors.keys()) if (i > 0) await reopen(sale, i);
+    for (const [i, how] of ways.entries())
+      if (how !== "missing")
+        spoil(
+          w,
+          await ataOf(sale.depositors[i], sale.mint),
+          how,
+          sale.depositors[i],
+          sale.mint
+        );
+    // A fifth's wallet went to another program; their account is clean.
+    w.chain.set({
+      address: sale.depositors[4],
+      owner: BENCH_PROGRAM_ADDRESS,
+      lamports: SOL,
+      executable: false,
+      data: new Uint8Array(0),
+    });
+    // The other token's three wait too, all for want of an account.
+    const sends = w.rpc.sends.length;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      waitingTokens: 23,
+      claimableTokens: 15,
+      tokensClaimed: 15,
+      tokenClaimFailures: 0,
+      unclaimableTokens: {
+        "no-account": 4,
+        "handed-away": 1,
+        delegate: 1,
+        "close-authority": 1,
+        "wallet-not-system": 1,
+      },
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] waiting tokens: 23 (claimable now 15; waiting for their depositor: no-account 4, handed-away 1, delegate 1, close-authority 1, wallet-not-system 1)"
+    );
+    expectCountsOnly(j.lines);
+    const claims = w.rpc.sends.slice(sends).filter(isClaim);
+    expect(claims.map((sent) => claimsOf(sent).length)).toEqual([15]);
+    const share = shares.get(sale.mint)!;
+    const waiting = share.slice(0, 5).reduce((sum, n) => sum + n, 0n);
+    // Their tokens wait in the vault, which stays open for them.
+    expect(w.record(sale)!.parkedTokens).toBe(waiting);
+    expect(readTokenAt(w.chain.accounts, sale.a.payoutVault)?.amount).toBe(
+      waiting
+    );
+    for (const i of [0, 1, 2, 3, 4])
+      expect(
+        tokensWaitingIn(readTicketAt(w.chain.accounts, sale.tickets[i])!.seal)
+      ).toBe(share[i]);
+
+    // Run after run: nothing sent, nothing failed.
+    for (let run = 0; run < 2; run++) {
+      const before = w.rpc.sends.length;
+      expect(await job(w).run(RUN)).toMatchObject({
+        ok: true,
+        waitingTokens: 8,
+        claimableTokens: 0,
+        tokenClaimFailures: 0,
+      });
+      expect(w.rpc.sends.length - before).toBe(0);
+    }
+
+    // They put it right: the account opened, handed back, the delegate
+    // revoked, the close authority taken off. The wallet stays another
+    // program's: its tokens keep waiting.
+    for (const i of [0, 1, 2, 3]) await reopen(sale, i);
+    const later = await job(w).run(RUN);
+    expect(later).toMatchObject({
+      ok: true,
+      waitingTokens: 8,
+      claimableTokens: 4,
+      tokensClaimed: 4,
+      unclaimableTokens: { "no-account": 3, "wallet-not-system": 1 },
+    });
+    for (const i of [0, 1, 2, 3])
+      expect(await w.held(sale, sale.depositors[i])).toBe(share[i]);
+    expect(w.record(sale)!.parkedTokens).toBe(share[4]);
+    expect(w.chain.accounts.has(sale.a.payoutVault)).toBe(true);
+  });
+
+  test("a dry run counts them and what their claims would cost, and sends nothing", async () => {
+    const { w, twenty, three, reopen } = await parkedWorld();
+    const sends = w.rpc.sends.length;
+    const none = await job(w).run({ mode: "dry-run" });
+    expect(none).toMatchObject({
+      ok: true,
+      waitingTokens: 23,
+      claimableTokens: 0,
+      tokensClaimed: 0,
+      unclaimableTokens: { "no-account": 23 },
+    });
+    for (const sale of [twenty, three])
+      for (const i of sale.depositors.keys()) await reopen(sale, i);
+    const j = job(w);
+    const all = await j.run({ mode: "dry-run" });
+    expect(all).toMatchObject({
+      ok: true,
+      waitingTokens: 23,
+      claimableTokens: 23,
+      tokensClaimed: 0,
+      unclaimableTokens: {},
+    });
+    // Three transactions: 18 and 2 of the first token's, 3 of the other's.
+    expect(all.estimatedLamports! - none.estimatedLamports!).toBe(
+      3n * LAMPORTS_PER_SIGNATURE
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] waiting tokens: 23 (claimable now 23)"
+    );
+    expect(w.rpc.sends).toHaveLength(sends);
+  });
+
+  test("a transaction of claims the cluster refuses is sent again claim by claim: the others are claimed, the refused one counts as a failure; three in a row halt the job", async () => {
+    const { w, three, reopen } = await parkedWorld();
+    for (const i of three.depositors.keys()) await reopen(three, i);
+    const [refused] = inByteOrder(three.tickets).slice(1);
+    w.rpc.options.simulationError = (sent) =>
+      claimsOf(sent).some((claim) => claim.ticket === refused)
+        ? { InstructionError: [0, { Custom: 6000 }] }
+        : null;
+    const report = await job(w).run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      claimableTokens: 3,
+      tokensClaimed: 2,
+      tokenClaimFailures: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(w.chain.accounts.has(refused)).toBe(true);
+    for (const ticket of three.tickets)
+      if (ticket !== refused) expect(w.chain.accounts.has(ticket)).toBe(false);
+
+    // Every claim refused: the third in a row halts the job.
+    const second = await parkedWorld();
+    const all = second.w;
+    for (const i of second.twenty.depositors.keys())
+      await second.reopen(second.twenty, i);
+    all.rpc.options.simulationError = (sent) =>
+      isClaim(sent) ? { InstructionError: [0, { Custom: 6000 }] } : null;
+    const j = job(all);
+    const halted = await j.run(RUN);
+    expect(halted).toMatchObject({
+      ok: false,
+      stopped: "claiming waiting tokens keeps failing",
+      tokensClaimed: 0,
+      tokenClaimFailures: TICKET_CLOSE_FAILURE_LIMIT,
+    });
+    // The transaction of 18, then its first three alone.
+    expect(
+      all.rpc.simulations.filter(isClaim).map((sent) => claimsOf(sent).length)
+    ).toEqual([18, 1, 1, 1]);
+    expect(j.lines).toContain(
+      "[settle-sales] token claims: claimed 0, failed 3"
+    );
+  });
+
+  test("a claim that someone else makes meanwhile fails ours, harmlessly: the others are claimed, and theirs is no failure", async () => {
+    const { w, three, shares, reopen } = await parkedWorld();
+    for (const i of three.depositors.keys()) await reopen(three, i);
+    const [first] = inByteOrder(three.tickets);
+    const i = three.tickets.indexOf(first);
+    w.rpc.options.beforeSimulation = async (sent) => {
+      if (!isClaim(sent)) return;
+      w.rpc.options.beforeSimulation = undefined;
+      // The depositor claims their own, into their associated account.
+      const instruction = await buildClaimTokensInstruction({
+        benchPayer: w.payer.address,
+        owner: three.owner,
+        mint: three.mint,
+        ticket: first,
+        depositor: three.depositors[i],
+        destination: await ataOf(three.depositors[i], three.mint),
+      });
+      await runClaimTokens(
+        w.chain.accounts,
+        (instruction.accounts ?? []).map((account) => account.address),
+        [three.depositors[i]]
+      );
+    };
+    const report = await job(w).run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      claimableTokens: 3,
+      tokensClaimed: 2,
+      tokenClaimFailures: 0,
+    });
+    expect(await holdings(w, three)).toEqual(shares.get(three.mint)!);
+    expect(w.chain.accounts.has(three.a.payoutVault)).toBe(false);
+  });
+
+  test("a claim whose confirmation never shows: that it landed is read from its tickets, and it isn't signed again", async () => {
+    const { w, three, shares, reopen } = await parkedWorld();
+    for (const i of three.depositors.keys()) await reopen(three, i);
+    w.rpc.options = { hideStatus: true, blockhashLifetime: 1 };
+    const blockhashes = w.rpc.blockhashes;
+    const report = await job(w).run(RUN);
+    w.rpc.options = {};
+    expect(report).toMatchObject({ ok: true, tokensClaimed: 3 });
+    expect(w.rpc.blockhashes - blockhashes).toBe(1);
+    expect(await holdings(w, three)).toEqual(shares.get(three.mint)!);
+  });
+});
+
 describe("settleSales: dry run", () => {
   test("lists what a run would do, simulates each launch, and sends nothing", async () => {
     const b = await busyWorld();
@@ -5059,6 +5683,11 @@ describe("settleSales: dry run", () => {
       simulations: { ok: 2, failed: 0, beforeTheFill: 2 },
       unpaidTokens: 1,
       unpaidTickets: 2,
+      waitingTokens: 0,
+      claimableTokens: 0,
+      tokensClaimed: 0,
+      tokenClaimFailures: 0,
+      unclaimableTokens: {},
       payoutsComplete: 0,
       payoutsIncomplete: 0,
       payoutFailures: {},
@@ -5097,6 +5726,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
+      "[settle-sales] waiting tokens: 0 (claimable now 0)",
       // The live token's: launched, its payouts not done.
       "[settle-sales] fill books: 1 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
@@ -5158,6 +5788,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
       "[settle-sales] waiting refunds: 0 (payable now 0, not plain 0)",
+      "[settle-sales] waiting tokens: 0 (claimable now 0)",
       "[settle-sales] fill books: 0 (stale 0)",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
@@ -5763,6 +6394,7 @@ describe("settleSales: collections on DLMM Pro", () => {
       "list unpaid launches",
       "list empty tickets",
       "list waiting refunds",
+      "list waiting tokens",
       "list fill books",
       "list live tokens",
     ]);
@@ -8733,6 +9365,75 @@ function fillShares(
 const lamportsOf = (w: AnyWorld, at: Address) =>
   w.chain.accounts.get(at)?.lamports ?? 0n;
 
+/**
+ * Three orders of the recorded run (launch-3): one without a limit, and two
+ * that stop at the same level, each with a refund: 1,000 lamports for an
+ * emptied wallet (it can't take them), 0.1 SOL for a wallet with SOL.
+ * Neither of the two can take tokens: one's account is gone, the other's
+ * has a delegate. After the launch and the payout, the emptied wallet's
+ * refund waits beside its tokens (`small`); the other's was paid, and only
+ * its tokens wait (`large`).
+ */
+async function besideARefund() {
+  const w = await launchWorld();
+  const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+  const level = (presale / 15n) * 3n;
+  // Two orders that stop at `level`, a third of it each beside the order
+  // without a limit, with a refund each: 1,000 lamports for an emptied
+  // wallet (it can't take them), 0.1 SOL for a wallet with SOL. The fill
+  // buys the recorded sale.
+  const sale = await recordedTokenSale(w, "launch-3", [
+    presale - (2n * level) / 3n,
+    level / 3n + 1_000n,
+    level / 3n + SOL / 10n,
+  ]);
+  const sealed = [];
+  for (const [index, secret] of [
+    [1, new Uint8Array(32).fill(5)],
+    [2, new Uint8Array(32).fill(6)],
+  ] as const)
+    sealed.push({
+      seal: await sealTicket(w, sale, index, level, secret),
+      level,
+      secret,
+    });
+  const deps = { ...w.deps, ...keptLevels(sealed).deps };
+  credit(w.chain.accounts, sale.depositors[2], SOL);
+  // Neither of the two can take tokens: one's account is gone, the
+  // other's has a delegate.
+  spoil(
+    w,
+    await ataOf(sale.depositors[1], sale.mint),
+    "missing",
+    sale.depositors[1],
+    sale.mint
+  );
+  spoil(
+    w,
+    await ataOf(sale.depositors[2], sale.mint),
+    "delegate",
+    sale.depositors[2],
+    sale.mint
+  );
+  expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
+  expect(await payOutToken(sale, deps)).toEqual({
+    status: "complete",
+    paid: 3,
+  });
+  const [, small, large] = sale.tickets.map((at) =>
+    readTicketAt(w.chain.accounts, at)
+  );
+  // The emptied wallet's refund waits beside its tokens; the other was paid.
+  expect(small!.amount).toBe(1_000n);
+  expect(tokensWaitingIn(small!.seal)! > 0n).toBe(true);
+  expect(large!.amount).toBe(0n);
+  expect(tokensWaitingIn(large!.seal)! > 0n).toBe(true);
+  expect(lamportsOf(w, sale.depositors[1])).toBe(0n);
+  expect(lamportsOf(w, sale.depositors[2])).toBe(SOL + SOL / 10n);
+  expect(w.record(sale)!.unpaidTickets).toBe(0);
+  return { w, sale, deps, small: small!, large: large! };
+}
+
 describe("the fill before the launch (step 15)", () => {
   test("what preparing a fill takes: the book's opening in steps of 10,240 bytes, four a transaction, the reveals 40 a transaction, and the fills of a book too large for the launch's", async () => {
     expect(fillTransactions(1)).toBe(2);
@@ -9040,63 +9741,7 @@ describe("the fill before the launch (step 15)", () => {
   });
 
   test("tokens that park beside a refund (H-04): the refund is paid at once where the wallet can take it, else it waits with them; the settle job pays it and keeps the ticket for the tokens", async () => {
-    const w = await launchWorld();
-    const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
-    const level = (presale / 15n) * 3n;
-    // Two orders that stop at `level`, a third of it each beside the order
-    // without a limit, with a refund each: 1,000 lamports for an emptied
-    // wallet (it can't take them), 0.1 SOL for a wallet with SOL. The fill
-    // buys the recorded sale.
-    const sale = await recordedTokenSale(w, "launch-3", [
-      presale - (2n * level) / 3n,
-      level / 3n + 1_000n,
-      level / 3n + SOL / 10n,
-    ]);
-    const sealed = [];
-    for (const [index, secret] of [
-      [1, new Uint8Array(32).fill(5)],
-      [2, new Uint8Array(32).fill(6)],
-    ] as const)
-      sealed.push({
-        seal: await sealTicket(w, sale, index, level, secret),
-        level,
-        secret,
-      });
-    const deps = { ...w.deps, ...keptLevels(sealed).deps };
-    credit(w.chain.accounts, sale.depositors[2], SOL);
-    // Neither of the two can take tokens: one's account is gone, the
-    // other's has a delegate.
-    spoil(
-      w,
-      await ataOf(sale.depositors[1], sale.mint),
-      "missing",
-      sale.depositors[1],
-      sale.mint
-    );
-    spoil(
-      w,
-      await ataOf(sale.depositors[2], sale.mint),
-      "delegate",
-      sale.depositors[2],
-      sale.mint
-    );
-    expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
-    expect(await payOutToken(sale, deps)).toEqual({
-      status: "complete",
-      paid: 3,
-    });
-    const [, small, large] = sale.tickets.map((at) =>
-      readTicketAt(w.chain.accounts, at)
-    );
-    // The emptied wallet's refund waits beside its tokens; the other was paid.
-    expect(small!.amount).toBe(1_000n);
-    expect(tokensWaitingIn(small!.seal)! > 0n).toBe(true);
-    expect(large!.amount).toBe(0n);
-    expect(tokensWaitingIn(large!.seal)! > 0n).toBe(true);
-    expect(lamportsOf(w, sale.depositors[1])).toBe(0n);
-    expect(lamportsOf(w, sale.depositors[2])).toBe(SOL + SOL / 10n);
-    expect(w.record(sale)!.unpaidTickets).toBe(0);
-
+    const { w, sale, deps, small } = await besideARefund();
     // The settle job lists the waiting one, pays it once the wallet can
     // take it, and keeps the ticket, emptied, for the tokens' claim; no
     // ticket of the two is closed as empty. The claim's confirmation never
@@ -9114,6 +9759,10 @@ describe("the fill before the launch (step 15)", () => {
       refundsPaid: 1,
       emptyTickets: 0,
       ticketCloseFailures: 0,
+      // Their tokens wait on: one account is gone, one has a delegate.
+      waitingTokens: 2,
+      claimableTokens: 0,
+      unclaimableTokens: { "no-account": 1, delegate: 1 },
     });
     expect(lamportsOf(w, sale.depositors[1])).toBe(SOL + 1_000n);
     const after = readTicketAt(w.chain.accounts, sale.tickets[1]);
@@ -9125,8 +9774,102 @@ describe("the fill before the launch (step 15)", () => {
       ok: true,
       waitingRefunds: 0,
       emptyTickets: 0,
+      waitingTokens: 2,
+      claimableTokens: 0,
     });
     expect(w.rpc.sends).toHaveLength(sends);
+  });
+
+  test("tokens and a refund that wait together (H-04): the job pays the refund first, then claims the tokens, which closes the ticket; the last claim closes the payout vault", async () => {
+    const { w, sale, deps, small, large } = await besideARefund();
+    // The emptied wallet gets SOL and opens its account again; the other
+    // revokes its delegate.
+    credit(w.chain.accounts, sale.depositors[1], SOL);
+    for (const i of [1, 2])
+      w.chain.set({
+        address: await ataOf(sale.depositors[i], sale.mint),
+        owner: TOKEN_PROGRAM_ADDRESS,
+        lamports: TOKEN_ACCOUNT_RENT,
+        executable: false,
+        data: tokenAccountData({
+          mint: sale.mint,
+          owner: sale.depositors[i],
+          amount: 0n,
+        }),
+      });
+    const landed = w.rpc.landed.length;
+    const report = await job(w, kept(deps)).run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      refundsPaid: 1,
+      waitingTokens: 2,
+      claimableTokens: 2,
+      tokensClaimed: 2,
+    });
+    // The refund first, then one transaction with both claims.
+    expect(kindsOf(w.rpc.landed.slice(landed))).toEqual([
+      "claim-refund",
+      "claim-tokens",
+    ]);
+    expect(lamportsOf(w, sale.depositors[1])).toBe(SOL + 1_000n);
+    for (const [i, ticket] of [
+      [1, small],
+      [2, large],
+    ] as const) {
+      expect(w.chain.accounts.has(sale.tickets[i])).toBe(false);
+      expect(await w.held(sale, sale.depositors[i])).toBe(
+        tokensWaitingIn(ticket.seal)
+      );
+    }
+    expect(w.chain.accounts.has(sale.a.payoutVault)).toBe(false);
+  });
+
+  test("tokens a claim can pay beside a refund the wallet can't take yet (H-04): the claim pays the tokens and leaves the ticket with the refund alone, REFUND_WAITING; a later run pays that", async () => {
+    const { w, sale, deps, small } = await besideARefund();
+    // Someone opens the emptied wallet's account for it: anyone may.
+    w.chain.set({
+      address: await ataOf(sale.depositors[1], sale.mint),
+      owner: TOKEN_PROGRAM_ADDRESS,
+      lamports: TOKEN_ACCOUNT_RENT,
+      executable: false,
+      data: tokenAccountData({
+        mint: sale.mint,
+        owner: sale.depositors[1],
+        amount: 0n,
+      }),
+    });
+    expect(w.chain.accounts.has(sale.depositors[1])).toBe(false);
+    const report = await job(w, kept(deps)).run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      waitingRefunds: 1,
+      claimableRefunds: 0,
+      refundsPaid: 0,
+      waitingTokens: 2,
+      claimableTokens: 1,
+      tokensClaimed: 1,
+      unclaimableTokens: { delegate: 1 },
+    });
+    expect(await w.held(sale, sale.depositors[1])).toBe(
+      tokensWaitingIn(small.seal)
+    );
+    const left = readTicketAt(w.chain.accounts, sale.tickets[1])!;
+    expect(left.amount).toBe(1_000n);
+    expect(toHex(Uint8Array.from(left.seal))).toBe(toHex(REFUND_WAITING_SEAL));
+    // The other's tokens still wait: the vault stays open for them.
+    expect(w.chain.accounts.has(sale.a.payoutVault)).toBe(true);
+
+    // The wallet gets SOL: the next run pays the refund, and the ticket closes.
+    credit(w.chain.accounts, sale.depositors[1], SOL);
+    expect(await job(w, kept(deps)).run(RUN)).toMatchObject({
+      ok: true,
+      waitingRefunds: 1,
+      refundsPaid: 1,
+      waitingTokens: 1,
+      tokensClaimed: 0,
+    });
+    expect(lamportsOf(w, sale.depositors[1])).toBe(SOL + 1_000n);
+    expect(w.chain.accounts.has(sale.tickets[1])).toBe(false);
   });
 
   test("a refund to a wallet that isn't a plain wallet any more waits in its ticket, whatever the wallet holds; the settle job leaves each such one, run after run, sends nothing for it and doesn't halt, and pays the payable one beside them", async () => {
@@ -9186,9 +9929,14 @@ describe("the fill before the launch (step 15)", () => {
     ] as const) {
       const waiting = readTicketAt(w.chain.accounts, sale.tickets[index])!;
       expect(waiting.amount).toBe(refund);
-      expect(toHex(Uint8Array.from(waiting.seal))).toBe(
-        toHex(REFUND_WAITING_SEAL)
-      );
+      // A wallet handed to another program isn't the System Program's: its
+      // tokens wait too, beside the refund (a multisig of SPL Token's could
+      // act for it). The other two got their tokens.
+      if (index === 1) expect(tokensWaitingIn(waiting.seal)! > 0n).toBe(true);
+      else
+        expect(toHex(Uint8Array.from(waiting.seal))).toBe(
+          toHex(REFUND_WAITING_SEAL)
+        );
     }
     for (const index of [1, 2, 3])
       expect(lamportsOf(w, sale.depositors[index])).toBe(SOL);
@@ -9231,10 +9979,18 @@ describe("the fill before the launch (step 15)", () => {
         notPlainRefunds: 3,
         refundsPaid: payable,
         refundClaimFailures: 0,
+        // The tokens of the wallet handed to another program: no claim
+        // pays them, and nothing is sent for them.
+        waitingTokens: 1,
+        claimableTokens: 0,
+        unclaimableTokens: { "wallet-not-system": 1 },
       });
       expect(report.stopped).toBeUndefined();
       expect(j.lines).toContain(
         `[settle-sales] waiting refunds: ${waiting} (payable now ${payable}, not plain 3)`
+      );
+      expect(j.lines).toContain(
+        "[settle-sales] waiting tokens: 1 (claimable now 0; waiting for their depositor: wallet-not-system 1)"
       );
       expect(j.lines).toContain("[settle-sales] fill books: 0 (stale 0)");
       expect(w.rpc.sends.length - sends).toBe(payable);

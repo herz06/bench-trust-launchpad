@@ -14,6 +14,7 @@ import {
 import { RetiredTokenError, venueOf } from "../amm/venue";
 import { isPlainWallet } from "../chain/plain-wallet";
 import { refundWaits, tokensWaitingIn } from "../chain/ticket-seal";
+import { decodeTokenAccount } from "../chain/token-account";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
@@ -72,6 +73,7 @@ import {
   type Reveal,
 } from "./fill-chain";
 import {
+  buildClaimTokensInstruction,
   buildPayoutInstruction,
   effectivePhase,
   inAddressOrder,
@@ -86,6 +88,7 @@ import {
   type UnpaidLaunch,
   type UnpaidTicket,
   type WaitingRefund,
+  type WaitingTokens,
 } from "./launch-chain";
 import {
   COLLECT_MIN_LAMPORTS,
@@ -309,6 +312,82 @@ export const PAYOUT_REFUSAL_LIMIT = 16;
  */
 export const PAYOUT_BATCH_COST_LAMPORTS =
   LAMPORTS_PER_SIGNATURE + PAYOUT_PRIORITY_FEE.maxLamports;
+
+/**
+ * Claims of tokens that wait per transaction (`claim_tokens`, the second
+ * review's H-04, sent by the settle job). Claims of one token share seven
+ * accounts (the global settings, bench_payer, the token state, the launch
+ * record, the payout vault, the token vault and SPL Token) and name three of
+ * their own (the ticket, the depositor, their associated token account).
+ * With the fee payer (bench_payer, which the claims name too) and Bench's
+ * program, 8 + 3 × 18 = 62 of the 64 accounts a transaction may name (63
+ * where the settings name another payer than the sender's). A claim makes
+ * one transfer, and the last after the last payout two calls more (the rest
+ * to the token vault, the vault's close): 38 of the trace's 64 entries.
+ */
+export const CLAIMS_PER_TRANSACTION = 18;
+/**
+ * A claim transaction's budget: a claim does a payout's work for one ticket
+ * (the address check, the transfer, the ticket), so as a payout's, and the
+ * vault's close at the end.
+ */
+export const CLAIM_COMPUTE_UNITS_BASE = PAYOUT_COMPUTE_UNITS_BASE;
+export const CLAIM_COMPUTE_UNITS_PER_CLAIM = PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR;
+
+/**
+ * Why no claim can pay a ticket's tokens that wait yet (H-04); what the
+ * depositor's own actions put right (the pages offer them):
+ * - `no-account`: their associated token account of the mint isn't there;
+ * - `handed-away`: it is held by another wallet;
+ * - `delegate`: someone else may move tokens out of it (Revoke takes that
+ *   back);
+ * - `close-authority`: someone else can close it;
+ * - `wallet-not-system`: their wallet isn't the System Program's any more:
+ *   the program pays such a wallet's tokens nowhere (WalletNotSystemOwned).
+ */
+export type UnclaimableReason =
+  | "no-account"
+  | "handed-away"
+  | "delegate"
+  | "close-authority"
+  | "wallet-not-system";
+/** The reasons in the order the job lists them. */
+const UNCLAIMABLE_REASONS: readonly UnclaimableReason[] = [
+  "no-account",
+  "handed-away",
+  "delegate",
+  "close-authority",
+  "wallet-not-system",
+];
+
+const SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111" as Address;
+
+/**
+ * Why a claim nobody but Bench's payer signs can't pay tokens that wait for
+ * `depositor` into their associated token account of `mint` (`account`, as
+ * read; `wallet`, their wallet), or null where it can: payout.rs's
+ * claim_tokens rules. The wallet must still be the System Program's (one
+ * that isn't there counts as one: the runtime gives it to the System
+ * Program); the account must be there, the depositor's, with no delegate
+ * and no close authority.
+ */
+export function unclaimableReason(input: {
+  wallet: { owner: Address } | null;
+  account: { owner: Address; data: Uint8Array } | null;
+  depositor: Address;
+  mint: Address;
+}): UnclaimableReason | null {
+  const { wallet, account, depositor, mint } = input;
+  if (wallet && wallet.owner !== SYSTEM_PROGRAM_ADDRESS)
+    return "wallet-not-system";
+  if (!account || account.owner !== TOKEN_PROGRAM_ADDRESS) return "no-account";
+  const held = decodeTokenAccount(account.data);
+  if (!held || held.mint !== mint) return "no-account";
+  if (held.owner !== depositor) return "handed-away";
+  if (held.delegate !== null) return "delegate";
+  if (held.closeAuthority !== null) return "close-authority";
+  return null;
+}
 
 /**
  * How long a launch or a payout batch is resent before this attempt gives up
@@ -1840,6 +1919,8 @@ export type SettleDependencies = LauncherDependencies & {
   listLiveTokens(): Promise<TokenRef[]>;
   /** Every ticket whose refund waits in it (launch-chain.ts: listWaitingRefunds). */
   listWaitingRefunds(): Promise<WaitingRefund[]>;
+  /** Every ticket whose tokens wait in it (launch-chain.ts: listWaitingTokens). */
+  listWaitingTokens(): Promise<WaitingTokens[]>;
   /** Every close's fill book (launch-chain.ts: listFillBooks). */
   listFillBooks(): Promise<{ address: Address; book: FillBook }[]>;
   /** One line of output. */
@@ -1905,6 +1986,22 @@ export type SettleReport = {
   notPlainRefunds: number;
   refundsPaid: number;
   refundClaimFailures: number;
+  /**
+   * Tickets whose tokens wait (H-04), those a claim can pay now (into the
+   * depositor's associated token account, theirs and clean, while their
+   * wallet is the System Program's), the ones claimed, and the claim
+   * transactions that failed.
+   */
+  waitingTokens: number;
+  claimableTokens: number;
+  tokensClaimed: number;
+  tokenClaimFailures: number;
+  /**
+   * The waiting tokens no claim can pay yet, by what keeps them
+   * (`UnclaimableReason`): the depositor's own actions put that right, so
+   * the job sends nothing for them, and they never make the run fail.
+   */
+  unclaimableTokens: Counts<UnclaimableReason>;
   /** Fill books of closes that lapsed or were replaced, and those closed (their rent back to bench_payer). */
   staleFillBooks: number;
   fillBooksClosed: number;
@@ -2029,17 +2126,24 @@ export async function checkSettlePreflight(
  * follow-up left unfinished, in this order.
  *
  *   a. Launches every sale that is closed and whose close hasn't lapsed, the
- *      oldest close first. That includes the second step of a launch whose
- *      first step landed alone, by anyone. A sale that can't launch at all
- *      (`pool-taken`, `too-many-calls`: LaunchFailureKind) is counted under
- *      that name in every run while its close stands: the job has no
- *      memory, and the name is what tells a person to look. Nothing is sent
- *      for it: a taken pool is read from the chain, and too many calls are
- *      the node's answer to a simulation.
- *   b. Pays out every live token whose launch record still counts unpaid
- *      tickets (those launched in a. included).
+ *      oldest close first, and pays out each one's depositors right after
+ *      its own launch, before the next sale's (a token's payout waits on
+ *      nothing but its launch: the owner's note on H023). That includes the
+ *      second step of a launch whose first step landed alone, by anyone. A
+ *      sale that can't launch at all (`pool-taken`, `too-many-calls`:
+ *      LaunchFailureKind) is counted under that name in every run while its
+ *      close stands: the job has no memory, and the name is what tells a
+ *      person to look. Nothing is sent for it: a taken pool is read from the
+ *      chain, and too many calls are the node's answer to a simulation.
+ *   b. Pays out every other live token whose launch record still counts
+ *      unpaid tickets.
  *   c. Closes the empty tickets whose last approval expired at least a minute
- *      ago; their rent goes back to bench_payer.
+ *      ago; their rent goes back to bench_payer. Then pays the refunds that
+ *      wait in tickets where the wallet can take them now, and the tokens
+ *      that wait (H-04) where a claim can pay them now: into the
+ *      depositor's associated token account, theirs and clean, while their
+ *      wallet is the System Program's. The others wait for their depositor
+ *      and are counted by what keeps them.
  *   d. Collects Bench's half of the trading fees of every live token where
  *      that half has reached 0.01 SOL (`dlmm_collect_fees`). The owner's
  *      half then waits in the token's SOL vault for their next claim or
@@ -2098,6 +2202,11 @@ export async function settleSales(
     notPlainRefunds: 0,
     refundsPaid: 0,
     refundClaimFailures: 0,
+    waitingTokens: 0,
+    claimableTokens: 0,
+    tokensClaimed: 0,
+    tokenClaimFailures: 0,
+    unclaimableTokens: {},
     staleFillBooks: 0,
     fillBooksClosed: 0,
     fillBookCloseFailures: 0,
@@ -2179,6 +2288,8 @@ export async function settleSales(
   let dueTickets: EmptyTicket[] = [];
   /** The waiting refunds a run would pay, and the stale books it would close. */
   let claimable: WaitingRefund[] = [];
+  /** The waiting tokens a run would claim, with the account each goes into. */
+  let claimableTokens: (WaitingTokens & { destination: Address })[] = [];
   let stale: { owner: Address; book: FillBook }[] = [];
   /** The live tokens to collect Bench's half of the fees from. */
   let collectable: Address[] = [];
@@ -2254,31 +2365,43 @@ export async function settleSales(
         halt("a launch failed unexpectedly");
         break;
       }
-      if (outcome.status === "launched") {
-        report.launched++;
-        nowLive.push(sale);
+      if (outcome.status === "launched") report.launched++;
+      else if (outcome.status === "already-live") report.alreadyLive++;
+      else {
+        // Waiting for the buyers' own reveals is no problem: the next run
+        // after the deadline fills with what was revealed.
+        if (outcome.kind !== "reveal-pending") problems++;
+        count(report.launchFailures, outcome.kind);
+        // Live all the same where only the read-back failed: its
+        // depositors are paid out as any other's.
+        if (outcome.kind === "read-back-failed")
+          for (const check of outcome.checks ?? [])
+            count(report.failedChecks, check);
+      }
+      if (outcome.status === "failed" && outcome.kind !== "read-back-failed") {
+        const reason = STOP_REASONS[outcome.kind];
+        if (reason) {
+          halt(reason);
+          break;
+        }
         continue;
       }
-      if (outcome.status === "already-live") {
-        report.alreadyLive++;
-        nowLive.push(sale);
-        continue;
+      nowLive.push(sale);
+      // Its depositors are paid right away, before the next sale's launch:
+      // a token's payout waits on nothing but its own launch (the owner's
+      // note on H023: as fast as possible). A record a lagging node doesn't
+      // show yet is left for b., which reads it again.
+      const record = await step("reading a launch record", () =>
+        readLaunchRecord(deps.accounts, sale.mint, programAddress)
+      );
+      if (record === undefined) break;
+      if (record) readInLaunches.add(sale.mint);
+      if (record && record.unpaidTickets > 0) {
+        report.unpaidTokens++;
+        report.unpaidTickets += record.unpaidTickets;
+        await payToken(sale);
       }
-      // Waiting for the buyers' own reveals is no problem: the next run
-      // after the deadline fills with what was revealed.
-      if (outcome.kind !== "reveal-pending") problems++;
-      count(report.launchFailures, outcome.kind);
-      if (outcome.kind === "read-back-failed") {
-        for (const check of outcome.checks ?? [])
-          count(report.failedChecks, check);
-        // Live all the same: its depositors are paid out below.
-        nowLive.push(sale);
-      }
-      const reason = STOP_REASONS[outcome.kind];
-      if (reason) {
-        halt(reason);
-        break;
-      }
+      if (halted()) break;
     }
     say(
       `launches: launched ${report.launched}, already live ${report.alreadyLive}, failed ${total(report.launchFailures)}`
@@ -2289,7 +2412,44 @@ export async function settleSales(
       say(`read-back failed: ${listed(report.failedChecks)}`);
   }
 
-  // b. Every live token whose launch record still counts unpaid tickets.
+  /**
+   * The tokens whose launch record a. read right after their launch, and
+   * paid out where it counted unpaid tickets: b. leaves them.
+   */
+  const readInLaunches = new Set<Address>();
+
+  /**
+   * One token's payouts, counted in the report, each batch asked of
+   * `affords`. A failure the next token would meet too halts the job.
+   */
+  async function payToken(token: TokenRef): Promise<void> {
+    let outcome: PayoutOutcome;
+    try {
+      outcome = await payOutToken(token, deps, { approveBatch: affords });
+    } catch {
+      problems++;
+      count(report.payoutFailures, "unexpected-error");
+      halt("a payout failed unexpectedly");
+      return;
+    }
+    report.ticketsPaid += outcome.paid;
+    if (outcome.status === "complete") report.payoutsComplete++;
+    else if (outcome.status === "incomplete") {
+      problems++;
+      report.payoutsIncomplete++;
+      report.ticketsStuck += outcome.stuck;
+    } else if (outcome.status === "failed") {
+      problems++;
+      count(report.payoutFailures, outcome.kind);
+      const reason = STOP_REASONS[outcome.kind];
+      if (reason) halt(reason);
+    }
+    // "stopped": `affords` said no, and said why.
+  }
+
+  // b. Every other live token whose launch record still counts unpaid
+  //    tickets: those a. didn't launch, or launched while the node didn't
+  //    show their record yet.
   async function payouts() {
     const unpaid = await step(
       "listing the live tokens with unpaid tickets",
@@ -2298,10 +2458,12 @@ export async function settleSales(
     if (!unpaid) return;
     const owners = new Map(nowLive.map((sale) => [sale.mint, sale.owner]));
     const known = new Set(unpaid.map((launch) => launch.mint));
-    const toPay: UnpaidLaunch[] = [...unpaid];
+    const toPay: UnpaidLaunch[] = unpaid.filter(
+      (launch) => !readInLaunches.has(launch.mint)
+    );
     // A token that went live in this run may not be listed yet: its record says.
     for (const sale of nowLive) {
-      if (known.has(sale.mint)) continue;
+      if (known.has(sale.mint) || readInLaunches.has(sale.mint)) continue;
       const record = await step("reading a launch record", () =>
         readLaunchRecord(deps.accounts, sale.mint, programAddress)
       );
@@ -2310,10 +2472,11 @@ export async function settleSales(
         toPay.push({ mint: sale.mint, unpaidTickets: record.unpaidTickets });
     }
     unpaidPerToken = toPay.map((launch) => launch.unpaidTickets);
-    report.unpaidTokens = toPay.length;
-    report.unpaidTickets = unpaidPerToken.reduce((sum, n) => sum + n, 0);
+    // With those a. paid right after their launch.
+    report.unpaidTokens += toPay.length;
+    report.unpaidTickets += unpaidPerToken.reduce((sum, n) => sum + n, 0);
     say(
-      `tokens with unpaid tickets: ${toPay.length} (${report.unpaidTickets} tickets)`
+      `tokens with unpaid tickets: ${report.unpaidTokens} (${report.unpaidTickets} tickets)`
     );
     if (dryRun) return;
 
@@ -2332,30 +2495,7 @@ export async function settleSales(
         }
         owner = token.owner;
       }
-      let outcome: PayoutOutcome;
-      try {
-        outcome = await payOutToken({ owner, mint: launch.mint }, deps, {
-          approveBatch: affords,
-        });
-      } catch {
-        problems++;
-        count(report.payoutFailures, "unexpected-error");
-        halt("a payout failed unexpectedly");
-        break;
-      }
-      report.ticketsPaid += outcome.paid;
-      if (outcome.status === "complete") report.payoutsComplete++;
-      else if (outcome.status === "incomplete") {
-        problems++;
-        report.payoutsIncomplete++;
-        report.ticketsStuck += outcome.stuck;
-      } else if (outcome.status === "failed") {
-        problems++;
-        count(report.payoutFailures, outcome.kind);
-        const reason = STOP_REASONS[outcome.kind];
-        if (reason) halt(reason);
-      }
-      // "stopped": `affords` said no, and said why.
+      await payToken({ owner, mint: launch.mint });
       if (halted()) break;
     }
     say(
@@ -2490,13 +2630,180 @@ export async function settleSales(
       );
   }
 
-  // TODO(H-04 claim sweep, next round: it needs the client regenerated with
-  // `claim_tokens`): c2b. The tickets whose tokens wait (their seal's 0xFE
-  // prefix, app/lib/chain/ticket-seal.ts: tokensWaitingIn), listed as the
-  // waiting refunds are, and for each whose depositor's associated token
-  // account is open and clean now (held by the depositor, no delegate, no
-  // close authority), a `claim_tokens` into it; one with a refund beside it
-  // after that refund. Counted in the report, never halting the job.
+  // c2b. The tokens that wait in their tickets (H-04), where a claim can
+  //      pay them now: into the depositor's associated token account, which
+  //      is theirs and clean, while their wallet is the System Program's.
+  //      After the refunds: a refund beside them is paid first, so the
+  //      claim closes the ticket.
+  async function claims() {
+    const waiting = await step("listing the waiting tokens", () =>
+      deps.listWaitingTokens()
+    );
+    if (!waiting) return;
+    claimableTokens = [];
+    const unclaimable: Counts<UnclaimableReason> = {};
+    // Each depositor's wallet and associated account, 50 tickets to a read.
+    for (let i = 0; i < waiting.length; i += 50) {
+      const some = waiting.slice(i, i + 50);
+      const destinations = await Promise.all(
+        some.map(async ({ depositor, mint }) => {
+          const [found] = await findAssociatedTokenPda({
+            owner: depositor,
+            mint,
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          });
+          return found;
+        })
+      );
+      const read = await step("reading the depositors' accounts", () =>
+        deps.accounts.getAccounts(
+          some.flatMap(({ depositor }, k) => [depositor, destinations[k]])
+        )
+      );
+      if (read === undefined) return;
+      for (const [k, entry] of some.entries()) {
+        const reason = unclaimableReason({
+          wallet: read[2 * k],
+          account: read[2 * k + 1],
+          depositor: entry.depositor,
+          mint: entry.mint,
+        });
+        if (reason) count(unclaimable, reason);
+        else claimableTokens.push({ ...entry, destination: destinations[k] });
+      }
+    }
+    report.waitingTokens = waiting.length;
+    report.claimableTokens = claimableTokens.length;
+    for (const reason of UNCLAIMABLE_REASONS)
+      if (unclaimable[reason])
+        report.unclaimableTokens[reason] = unclaimable[reason];
+    const waitingForThem = total(report.unclaimableTokens);
+    say(
+      `waiting tokens: ${waiting.length} (claimable now ${claimableTokens.length}${waitingForThem > 0 ? `; waiting for their depositor: ${listed(report.unclaimableTokens)}` : ""})`
+    );
+    if (dryRun || claimableTokens.length === 0) return;
+    await claimAll(claimableTokens);
+    say(
+      `token claims: claimed ${report.tokensClaimed}, failed ${report.tokenClaimFailures}`
+    );
+  }
+
+  /**
+   * The claims, CLAIMS_PER_TRANSACTION of one token to a transaction. One
+   * that fails (a ticket claimed by its depositor meanwhile, say, or an
+   * account they changed) is sent again claim by claim; a claim whose
+   * tokens don't wait any more by then was made by someone else, and isn't
+   * this run's failure. TICKET_CLOSE_FAILURE_LIMIT failures in a row halt
+   * the job.
+   */
+  async function claimAll(
+    claimable: readonly (WaitingTokens & { destination: Address })[]
+  ): Promise<void> {
+    let failedInARow = 0;
+    /** Counts a failure; true where the job halts on it. */
+    const failedOnce = () => {
+      problems++;
+      report.tokenClaimFailures++;
+      if (++failedInARow < TICKET_CLOSE_FAILURE_LIMIT) return false;
+      halt("claiming waiting tokens keeps failing");
+      return true;
+    };
+    for (const [mint, ofMint] of byMint(claimable)) {
+      // The token's vault names its token state, and that names the owner.
+      const token = await step("reading a live token", () =>
+        findBenchToken(deps.accounts, mint, programAddress)
+      );
+      if (token === undefined) return;
+      if (token === null) {
+        if (failedOnce()) return;
+        continue;
+      }
+      for (let i = 0; i < ofMint.length; i += CLAIMS_PER_TRANSACTION) {
+        const some = ofMint.slice(i, i + CLAIMS_PER_TRANSACTION);
+        if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
+        if ((await sendClaims(token.owner, some)) === "landed") {
+          report.tokensClaimed += some.length;
+          failedInARow = 0;
+          continue;
+        }
+        // Each claim alone, unless it was alone already.
+        for (const one of some) {
+          if (some.length > 1) {
+            if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
+            if ((await sendClaims(token.owner, [one])) === "landed") {
+              report.tokensClaimed++;
+              failedInARow = 0;
+              continue;
+            }
+          }
+          // Not this run's failure where someone else claimed them meanwhile.
+          if ((await stillWaits(one)) && failedOnce()) return;
+        }
+      }
+    }
+  }
+
+  /** Whether tokens still wait in `waiting`'s ticket; a ticket that can't be read counts as waiting. */
+  async function stillWaits(waiting: WaitingTokens): Promise<boolean> {
+    try {
+      const ticket = await readTicket(
+        deps.accounts,
+        waiting.address,
+        programAddress
+      );
+      return ticket !== null && tokensWaitingIn(ticket.seal) !== null;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Waiting tokens by their mint, in the order they came (the tickets' byte order). */
+  function byMint<T extends { mint: Address }>(items: readonly T[]) {
+    const groups = new Map<Address, T[]>();
+    for (const item of items) {
+      const group = groups.get(item.mint);
+      if (group) group.push(item);
+      else groups.set(item.mint, [item]);
+    }
+    return groups;
+  }
+
+  /**
+   * One transaction of claims of one token's waiting tokens, sent by
+   * bench_payer without a priority fee; "landed" once none of their tickets
+   * holds tokens that wait any more (closed, or keeping a refund that waits).
+   */
+  async function sendClaims(
+    owner: Address,
+    some: readonly (WaitingTokens & { destination: Address })[]
+  ): Promise<"landed" | "failed"> {
+    return sendUpkeep({
+      build: () =>
+        Promise.all(
+          some.map((waiting) =>
+            buildClaimTokensInstruction(
+              {
+                benchPayer: payer,
+                owner,
+                mint: waiting.mint,
+                ticket: waiting.address,
+                depositor: waiting.depositor,
+                destination: waiting.destination,
+              },
+              programAddress
+            )
+          )
+        ),
+      computeUnitLimit:
+        CLAIM_COMPUTE_UNITS_BASE + CLAIM_COMPUTE_UNITS_PER_CLAIM * some.length,
+      loadedAccountsDataSizeLimit: PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      // The claims land together or not at all.
+      landed: async () => {
+        for (const waiting of some) if (await stillWaits(waiting)) return false;
+        return true;
+      },
+    });
+  }
 
   // c3. The fill books of closes that lapsed or were replaced.
   async function fillBooks() {
@@ -2581,16 +2888,25 @@ export async function settleSales(
     landed: () => Promise<boolean>,
     ordersBytes = 0
   ): Promise<"landed" | "failed"> {
+    return sendUpkeep({
+      build: async () => [await build()],
+      computeUnitLimit: 60_000,
+      loadedAccountsDataSizeLimit:
+        FILL_LOADED_ACCOUNTS_DATA_SIZE_BASE + ordersBytes,
+      landed,
+    });
+  }
+
+  /** One transaction of upkeep, bench_payer's alone, without a priority fee. */
+  async function sendUpkeep(
+    transaction: Omit<BenchTransaction, "instructions" | "signers"> & {
+      build(): Promise<Instruction[]>;
+    }
+  ): Promise<"landed" | "failed"> {
+    const { build, ...rest } = transaction;
     try {
       const sent = await sendBenchTransaction(
-        {
-          instructions: [await build()],
-          signers: [],
-          computeUnitLimit: 60_000,
-          loadedAccountsDataSizeLimit:
-            FILL_LOADED_ACCOUNTS_DATA_SIZE_BASE + ordersBytes,
-          landed,
-        },
+        { ...rest, instructions: await build(), signers: [] },
         deps.sender,
         sendOptions(deps)
       );
@@ -2765,10 +3081,17 @@ export async function settleSales(
       preparation += lamports;
       if (lamports > largestPreparation) largestPreparation = lamports;
     }
+    // The claims of waiting tokens, CLAIMS_PER_TRANSACTION of one token to
+    // a transaction.
+    let claimTransactions = 0;
+    for (const ofMint of byMint(claimableTokens).values())
+      claimTransactions += Math.ceil(ofMint.length / CLAIMS_PER_TRANSACTION);
     let cost =
       BigInt(due.length) * DLMM_LAUNCH_RESERVE_LAMPORTS +
       preparation +
-      BigInt(dueTickets.length + claimable.length + stale.length) *
+      BigInt(
+        dueTickets.length + claimable.length + stale.length + claimTransactions
+      ) *
         LAMPORTS_PER_SIGNATURE +
       BigInt(collectable.length) * COLLECT_COST +
       (sweepDue ? LAMPORTS_PER_SIGNATURE : 0n);
@@ -2796,7 +3119,7 @@ export async function settleSales(
   if (!halted()) await payouts();
   if (!halted()) await tickets();
   if (!halted()) await refunds();
-  // TODO(H-04 claim sweep): the parked tokens' claims go here (c2b above).
+  if (!halted()) await claims();
   if (!halted()) await fillBooks();
   if (!halted()) await collections();
   if (!halted()) await fees();
@@ -2823,11 +3146,13 @@ export async function settleSales(
 
 // ---------------------------------------------------------------- the command line
 
-export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: launches every closed sale, pays out
-the depositors of every live token, and closes the empty tickets whose approval
-has expired. Then the fees: it collects Bench's half from every live token
-where that half has reached 0.01 SOL (dlmm_collect_fees), and forwards Bench's
-share to the treasury once 0.05 SOL has collected.
+export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: launches every closed sale and pays
+out its depositors right after, pays out the depositors of every other live
+token, closes the empty tickets whose approval has expired, and pays the
+refunds and the tokens that wait where their depositor can take them now. Then
+the fees: it collects Bench's half from every live token where that half has
+reached 0.01 SOL (dlmm_collect_fees), and forwards Bench's share to the
+treasury once 0.05 SOL has collected.
 
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>

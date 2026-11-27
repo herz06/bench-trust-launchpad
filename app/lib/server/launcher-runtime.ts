@@ -10,6 +10,7 @@ import {
   listUnpaidLaunches,
   listUnpaidTickets,
   listWaitingRefunds,
+  listWaitingTokens,
 } from "./launch-chain";
 import type { LauncherDependencies, SettleDependencies } from "./launcher";
 import { createAccountReader } from "./token-chain";
@@ -68,6 +69,7 @@ export async function createSettleDependencies(
     listEmptyTickets: () => listEmptyTickets(rpcUrl),
     listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
     listWaitingRefunds: () => listWaitingRefunds(rpcUrl),
+    listWaitingTokens: () => listWaitingTokens(rpcUrl),
     listFillBooks: () => listFillBooks(rpcUrl),
     print: options.print,
   };

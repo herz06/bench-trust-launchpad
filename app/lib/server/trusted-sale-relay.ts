@@ -59,6 +59,7 @@ import {
   signApproval,
 } from "./approval-signer";
 import { isPlainWallet } from "../chain/plain-wallet";
+import { decodeTokenAccount } from "../chain/token-account";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { sealOf } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
@@ -255,7 +256,13 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
  * the approval checks' codes.) And `wallet_not_plain`: a take-back into a
  * wallet that isn't a plain wallet any more, which the program refuses
  * (`WalletNotPlain`), said by prepare before anything is signed, or by the
- * relay from the simulation. Nothing was sent.
+ * relay from the simulation. Nothing was sent. And
+ * `token_account_handed_away`: the member's own token account of the token
+ * (the one a deposit opens, H-11) is there and held by another wallet,
+ * which classic SPL Token allows: the associated token program refuses to
+ * open it again, so the deposit would fail. Said by prepare before anything
+ * is stored or signed, and by the relay before the simulation. Nothing was
+ * sent.
  */
 export type TrustedSaleErrorCode =
   | DepositRefusalCode
@@ -268,6 +275,7 @@ export type TrustedSaleErrorCode =
   | "not_confirmed"
   | "failed_on_chain"
   | "wallet_not_plain"
+  | "token_account_handed_away"
   | "signed_out"
   | "rate_limited";
 
@@ -283,6 +291,7 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   not_confirmed: 504,
   failed_on_chain: 422,
   wallet_not_plain: 409,
+  token_account_handed_away: 409,
 };
 
 export class TrustedSaleError extends Error {
@@ -300,6 +309,30 @@ export class TrustedSaleError extends Error {
 
 const badTransaction = (message: string) =>
   new TrustedSaleError("bad_transaction", message);
+
+const tokenAccountHandedAway = () =>
+  new TrustedSaleError(
+    "token_account_handed_away",
+    "Your account of this token is held by another wallet now, so a deposit can't open it. Only that wallet can hand it back or close it"
+  );
+
+/**
+ * Refuses a deposit whose token account is there and held by another
+ * wallet (`token_account_handed_away`): the associated token program's
+ * idempotent creation fails on it (InvalidOwner), and so would the deposit.
+ * An account with a delegate or a close authority is the member's still:
+ * the deposit goes, and the payout parks its tokens (H-04).
+ */
+async function refuseHandedAway(
+  deps: Pick<TrustedSaleDependencies, "accounts">,
+  tokenAccount: Address,
+  wallet: Address
+): Promise<void> {
+  const account = await deps.accounts.getAccount(tokenAccount);
+  if (!account || account.owner !== TOKEN_PROGRAM_ADDRESS) return;
+  const held = decodeTokenAccount(account.data);
+  if (held && held.owner !== wallet) throw tokenAccountHandedAway();
+}
 
 const walletNotPlain = () =>
   new TrustedSaleError(
@@ -459,6 +492,13 @@ export async function prepareTrustedSaleTransaction(
     );
     if (!access.ok) throw new TrustedSaleError(access.code, access.message);
     const mint = access.token.mint;
+    // The member's token account of this mint, which the deposit opens: one
+    // another wallet holds can't be opened, so nothing is stored or signed.
+    const tokenAccountAddress = await depositorTokenAccount(
+      access.wallet,
+      mint
+    );
+    await refuseHandedAway(deps, tokenAccountAddress, access.wallet);
     const ticket = await findTicketAddress(mint, access.wallet, programAddress);
     const existing = await readTicket(deps.accounts, ticket, programAddress);
     let expiresAt: bigint;
@@ -512,7 +552,7 @@ export async function prepareTrustedSaleTransaction(
     // so the approval stays directly before presale_deposit.
     const tokenAccount = getCreateAssociatedTokenIdempotentInstruction({
       payer: createNoopSigner(access.wallet),
-      ata: await depositorTokenAccount(access.wallet, mint),
+      ata: tokenAccountAddress,
       owner: access.wallet,
       mint,
     });
@@ -820,6 +860,8 @@ async function checkTrustedSaleTransaction(
     // wallet (H-11): exactly the idempotent creation, nothing else.
     tokenAccount = await depositorTokenAccount(wallet, mint);
     checkTokenAccountCreation(creation, { wallet, mint, tokenAccount });
+    // Handed to another wallet since it was prepared: the creation would fail.
+    await refuseHandedAway(deps, tokenAccount, wallet);
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
     want = [
       wallet,
