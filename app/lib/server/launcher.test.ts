@@ -1276,7 +1276,8 @@ async function runDlmmLaunch(
         lastPullAt: 0n,
         amm: AMM_DLMM_PRO,
         filledTotal: buy,
-        reserved: new Uint8Array(42),
+        parkedTokens: 0n,
+        reserved: new Uint8Array(34),
       })
     )
   );

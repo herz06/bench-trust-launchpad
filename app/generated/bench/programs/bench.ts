@@ -70,6 +70,7 @@ import {
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
   getClaimRefundInstructionAsync,
+  getClaimTokensInstructionAsync,
   getCloseSaleInstructionAsync,
   getCloseStaleFillBookInstructionAsync,
   getCloseTicketInstructionAsync,
@@ -103,6 +104,7 @@ import {
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
   parseClaimRefundInstruction,
+  parseClaimTokensInstruction,
   parseCloseSaleInstruction,
   parseCloseStaleFillBookInstruction,
   parseCloseTicketInstruction,
@@ -136,6 +138,7 @@ import {
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
   type ClaimRefundAsyncInput,
+  type ClaimTokensAsyncInput,
   type CloseSaleAsyncInput,
   type CloseStaleFillBookAsyncInput,
   type CloseTicketAsyncInput,
@@ -155,6 +158,7 @@ import {
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
   type ParsedClaimRefundInstruction,
+  type ParsedClaimTokensInstruction,
   type ParsedCloseSaleInstruction,
   type ParsedCloseStaleFillBookInstruction,
   type ParsedCloseTicketInstruction,
@@ -367,6 +371,8 @@ export enum BenchEvent {
   TemplateFrozen,
   TicketClosed,
   TokenCreated,
+  TokensClaimed,
+  TokensWaiting,
   TreasurySet,
   TreasurySwept,
   Withdrawn,
@@ -732,6 +738,28 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([25, 128, 244, 55, 241, 136, 200, 91])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.TokensClaimed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([39, 136, 250, 32, 110, 4, 156, 96])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.TokensWaiting;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([69, 231, 163, 135, 254, 194, 109, 166])
       ),
       0
@@ -772,6 +800,7 @@ export enum BenchInstruction {
   AddPullKey,
   CancelPullKeyRecovery,
   ClaimRefund,
+  ClaimTokens,
   CloseSale,
   CloseStaleFillBook,
   CloseTicket,
@@ -860,6 +889,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.ClaimRefund;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([108, 216, 210, 231, 0, 212, 42, 64])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.ClaimTokens;
   }
   if (
     containsBytes(
@@ -1194,6 +1234,9 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.ClaimRefund;
     } & ParsedClaimRefundInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.ClaimTokens;
+    } & ParsedClaimTokensInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.CloseSale;
     } & ParsedCloseSaleInstruction<TProgram>)
   | ({
@@ -1316,6 +1359,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.ClaimRefund,
         ...parseClaimRefundInstruction(instruction),
+      };
+    }
+    case BenchInstruction.ClaimTokens: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.ClaimTokens,
+        ...parseClaimTokensInstruction(instruction),
       };
     }
     case BenchInstruction.CloseSale: {
@@ -1578,6 +1628,11 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getClaimRefundInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimTokens: (
+    input: ClaimTokensAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getClaimTokensInstructionAsync> &
+    SelfPlanAndSendFunctions;
   closeSale: (
     input: CloseSaleAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1790,6 +1845,14 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getClaimRefundInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          claimTokens: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimTokensInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })

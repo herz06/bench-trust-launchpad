@@ -295,7 +295,8 @@ export async function writeDlmmLiveToken(
       lastPullAt: fields.lastPullAt ?? 0n,
       amm: fields.amm ?? AMM_DLMM_PRO,
       filledTotal: 0n,
-      reserved: new Uint8Array(42),
+      parkedTokens: 0n,
+      reserved: new Uint8Array(34),
     })
   );
   chain.set({

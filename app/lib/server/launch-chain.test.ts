@@ -280,7 +280,8 @@ function launchRecordData(fields: {
       lastPullAt: fields.restartPending ? 1_800_001_000n : 0n,
       amm: fields.amm ?? AMM_DLMM_PRO,
       filledTotal: 0n,
-      reserved: new Uint8Array(42),
+      parkedTokens: 0n,
+      reserved: new Uint8Array(34),
     })
   );
 }

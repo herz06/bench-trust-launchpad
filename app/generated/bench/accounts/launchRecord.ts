@@ -114,6 +114,13 @@ export type LaunchRecord = {
    * (`TokenState.presale_total`). Taken from `reserved`.
    */
   filledTotal: bigint;
+  /**
+   * Tokens the payout set aside in the payout vault for tickets whose
+   * token account couldn't take them, until `claim_tokens` pays them (the
+   * second review's H-04, 2026-11-27). The payout vault stays open while
+   * any wait. Taken from `reserved`: 0 in every record from before.
+   */
+  parkedTokens: bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -172,6 +179,13 @@ export type LaunchRecordArgs = {
    * (`TokenState.presale_total`). Taken from `reserved`.
    */
   filledTotal: number | bigint;
+  /**
+   * Tokens the payout set aside in the payout vault for tickets whose
+   * token account couldn't take them, until `claim_tokens` pays them (the
+   * second review's H-04, 2026-11-27). The payout vault stays open while
+   * any wait. Taken from `reserved`: 0 in every record from before.
+   */
+  parkedTokens: number | bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -195,7 +209,8 @@ export function getLaunchRecordEncoder(): FixedSizeEncoder<LaunchRecordArgs> {
       ["lastPullAt", getI64Encoder()],
       ["amm", getU8Encoder()],
       ["filledTotal", getU64Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 42)],
+      ["parkedTokens", getU64Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 34)],
     ]),
     (value) => ({ ...value, discriminator: LAUNCH_RECORD_DISCRIMINATOR })
   );
@@ -219,7 +234,8 @@ export function getLaunchRecordDecoder(): FixedSizeDecoder<LaunchRecord> {
     ["lastPullAt", getI64Decoder()],
     ["amm", getU8Decoder()],
     ["filledTotal", getU64Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 42)],
+    ["parkedTokens", getU64Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 34)],
   ]);
 }
 

@@ -235,6 +235,20 @@ export const BENCH_ERROR__KEY_APPROVAL_EXPIRED = 0x17db; // 6107
 export const BENCH_ERROR__KEY_APPROVAL_TOO_LONG = 0x17dc; // 6108
 /** WalletNotPlain: The wallet must be a plain wallet: an account of the System Program without data */
 export const BENCH_ERROR__WALLET_NOT_PLAIN = 0x17dd; // 6109
+/** TemplateNotFrozen: Freeze the template before opening launches */
+export const BENCH_ERROR__TEMPLATE_NOT_FROZEN = 0x17de; // 6110
+/** VaultNotIntact: The token vault must be held by the token state, with no delegate and no close authority */
+export const BENCH_ERROR__VAULT_NOT_INTACT = 0x17df; // 6111
+/** TokensNotWaiting: No tokens wait in this ticket */
+export const BENCH_ERROR__TOKENS_NOT_WAITING = 0x17e0; // 6112
+/** TokensStillWaiting: Tokens still wait in this ticket: claim them first */
+export const BENCH_ERROR__TOKENS_STILL_WAITING = 0x17e1; // 6113
+/** DestinationNotClean: The account must be the depositor's own token account of this mint, with no delegate and no close authority */
+export const BENCH_ERROR__DESTINATION_NOT_CLEAN = 0x17e2; // 6114
+/** OtherAccountNeedsDepositor: Only the depositor can have their tokens paid into an account other than their associated one */
+export const BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR = 0x17e3; // 6115
+/** WalletNotSystemOwned: The depositor's wallet isn't an account of the System Program any more: another program, or a token multisig, could act for it */
+export const BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED = 0x17e4; // 6116
 
 export type BenchError =
   | typeof BENCH_ERROR__ALREADY_FILLED
@@ -258,6 +272,7 @@ export type BenchError =
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
+  | typeof BENCH_ERROR__DESTINATION_NOT_CLEAN
   | typeof BENCH_ERROR__DLMM_NOT_ON_FLOOR
   | typeof BENCH_ERROR__DLMM_POOL_MOVED
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
@@ -301,6 +316,7 @@ export type BenchError =
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__ODD_PAYOUT_ACCOUNTS
+  | typeof BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR
   | typeof BENCH_ERROR__OVERFLOW
   | typeof BENCH_ERROR__OWNER_BELOW_RENT
   | typeof BENCH_ERROR__OWNER_CANT_DEPOSIT
@@ -320,16 +336,21 @@ export type BenchError =
   | typeof BENCH_ERROR__SALE_NOT_OPEN
   | typeof BENCH_ERROR__SUPPLY_NOT_IN_POOL
   | typeof BENCH_ERROR__TEMPLATE_IS_FROZEN
+  | typeof BENCH_ERROR__TEMPLATE_NOT_FROZEN
   | typeof BENCH_ERROR__TICKET_APPROVAL_LIVE
   | typeof BENCH_ERROR__TICKET_NOT_EMPTY
+  | typeof BENCH_ERROR__TOKENS_NOT_WAITING
+  | typeof BENCH_ERROR__TOKENS_STILL_WAITING
   | typeof BENCH_ERROR__TOO_MANY_ORDERS
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__TREASURY_BELOW_RENT
   | typeof BENCH_ERROR__TREASURY_NOT_SET
   | typeof BENCH_ERROR__UNEXPECTED_DLMM_POOL
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
+  | typeof BENCH_ERROR__VAULT_NOT_INTACT
   | typeof BENCH_ERROR__WALLET_BELOW_RENT
   | typeof BENCH_ERROR__WALLET_NOT_PLAIN
+  | typeof BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED
   | typeof BENCH_ERROR__WRONG_AMM
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
@@ -372,6 +393,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
+    [BENCH_ERROR__DESTINATION_NOT_CLEAN]: `The account must be the depositor's own token account of this mint, with no delegate and no close authority`,
     [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
     [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
@@ -415,6 +437,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in threes: a ticket, its depositor's wallet and token account`,
+    [BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR]: `Only the depositor can have their tokens paid into an account other than their associated one`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
     [BENCH_ERROR__OWNER_BELOW_RENT]: `The owner's wallet would hold less than its rent minimum: claim again once more has collected`,
     [BENCH_ERROR__OWNER_CANT_DEPOSIT]: `The owner can't deposit into their own trusted sale`,
@@ -434,16 +457,21 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
     [BENCH_ERROR__SUPPLY_NOT_IN_POOL]: `The pool didn't take the full supply`,
     [BENCH_ERROR__TEMPLATE_IS_FROZEN]: `The template is frozen`,
+    [BENCH_ERROR__TEMPLATE_NOT_FROZEN]: `Freeze the template before opening launches`,
     [BENCH_ERROR__TICKET_APPROVAL_LIVE]: `The ticket's last approval hasn't expired yet`,
     [BENCH_ERROR__TICKET_NOT_EMPTY]: `The ticket still holds a deposit`,
+    [BENCH_ERROR__TOKENS_NOT_WAITING]: `No tokens wait in this ticket`,
+    [BENCH_ERROR__TOKENS_STILL_WAITING]: `Tokens still wait in this ticket: claim them first`,
     [BENCH_ERROR__TOO_MANY_ORDERS]: `More orders than the fill book has room for`,
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
     [BENCH_ERROR__UNEXPECTED_DLMM_POOL]: `The DLMM Pro pool isn't what Bench created: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
+    [BENCH_ERROR__VAULT_NOT_INTACT]: `The token vault must be held by the token state, with no delegate and no close authority`,
     [BENCH_ERROR__WALLET_BELOW_RENT]: `The wallet would hold less than its rent minimum: it needs some SOL first`,
     [BENCH_ERROR__WALLET_NOT_PLAIN]: `The wallet must be a plain wallet: an account of the System Program without data`,
+    [BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED]: `The depositor's wallet isn't an account of the System Program any more: another program, or a token multisig, could act for it`,
     [BENCH_ERROR__WRONG_AMM]: `The token's launch record isn't DLMM Pro's: it is from before DLMM Pro became Bench's only AMM, and the token is retired`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,

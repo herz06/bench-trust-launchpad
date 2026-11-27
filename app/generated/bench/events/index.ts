@@ -38,6 +38,8 @@ export * from "./saleReopened";
 export * from "./templateFrozen";
 export * from "./ticketClosed";
 export * from "./tokenCreated";
+export * from "./tokensClaimed";
+export * from "./tokensWaiting";
 export * from "./treasurySet";
 export * from "./treasurySwept";
 export * from "./withdrawn";
