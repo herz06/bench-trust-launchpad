@@ -434,6 +434,16 @@ fn refuses_an_approval_of_something_else() {
         ),
         // A deposit approval for the owner's wallet is no key approval.
         (approval_preimage(&PROGRAM_ID, &owner.pubkey(), &elsewhere, expires_at), BenchError::BadKeyApproval),
+        // The same 126 bytes under another domain: whatever else Bench's
+        // approval key may sign one day at that length isn't a key approval.
+        (
+            {
+                let mut message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, expires_at);
+                message[0] ^= 1;
+                message
+            },
+            BenchError::BadKeyApproval,
+        ),
     ];
     for (message, error) in cases {
         fails_bench(attempt(&mut env, message), 2, error);

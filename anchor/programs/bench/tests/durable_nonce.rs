@@ -17,6 +17,7 @@ use common::dlmm::{send_v1_on_nonce, send_v1_signed};
 use common::launchpad::*;
 use common::*;
 use solana_sdk::{
+    instruction::Instruction,
     pubkey::Pubkey,
     signature::{Keypair, Signer},
 };
@@ -223,6 +224,21 @@ fn other_first_instructions_are_fine() {
     let mut pad = closable();
     let owner = pad.owner.insecure_clone();
     ok(pad.env.send(&[filler_ix(), close_sale_ix(&owner.pubkey())], &[&owner]));
+    assert_eq!(pad.state().phase, SalePhase::Closed);
+
+    // Another program's first instruction whose data starts as
+    // `AdvanceNonceAccount`'s does: the compute budget's
+    // SetLoadedAccountsDataSizeLimit (tag 4) of 64 MiB is 4, 0, 0, 0, 4. Only
+    // the System Program's makes a durable nonce.
+    let mut pad = closable();
+    let owner = pad.owner.insecure_clone();
+    let lookalike = Instruction {
+        program_id: anchor_lang::prelude::pubkey!("ComputeBudget111111111111111111111111111111"),
+        accounts: vec![],
+        data: [vec![4u8], (64u32 * 1024 * 1024).to_le_bytes().to_vec()].concat(),
+    };
+    assert_eq!(&lookalike.data[..4], &[4, 0, 0, 0]);
+    ok(pad.env.send(&[lookalike, close_sale_ix(&owner.pubkey())], &[&owner]));
     assert_eq!(pad.state().phase, SalePhase::Closed);
 
     // A System Program transfer first, before a first key.
