@@ -150,6 +150,7 @@ fn claim_into_vault(
 /// and liquidity are what they were (`before`). Returns the lamports claimed.
 fn claim_from_pool(c: &Claim, before: &BenchPool, state_seeds: &[&[u8]]) -> Result<u64> {
     let token_state = c.token_state.to_account_info();
+    let token_state_key = c.token_state.key();
     let pool = Pool {
         program: &c.dlmm_program,
         event_authority: &c.dlmm_event_authority,
@@ -174,7 +175,7 @@ fn claim_from_pool(c: &Claim, before: &BenchPool, state_seeds: &[&[u8]]) -> Resu
         [&c.tick_array_lower, &c.tick_array_upper],
         &[state_seeds],
     )?;
-    let before_claim = balances(&c.token_vault, &c.pull_wsol)?;
+    let before_claim = balances(&c.token_vault, &c.pull_wsol, &token_state_key)?;
     pool.claim_fee(
         &position,
         &c.memo_program,
@@ -183,7 +184,7 @@ fn claim_from_pool(c: &Claim, before: &BenchPool, state_seeds: &[&[u8]]) -> Resu
         &c.pull_wsol,
         &[state_seeds],
     )?;
-    let after_claim = balances(&c.token_vault, &c.pull_wsol)?;
+    let after_claim = balances(&c.token_vault, &c.pull_wsol, &token_state_key)?;
     took_at_most(before_claim, after_claim, 0, 0)?;
     let fees_claimed = after_claim
         .1
@@ -396,7 +397,13 @@ pub struct DlmmClaimFees<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     /// The token's SOL vault: where the fees are unwrapped, and what is the
@@ -492,7 +499,13 @@ pub struct DlmmCollectFees<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     /// The token's SOL vault: where the fees are unwrapped, and where the

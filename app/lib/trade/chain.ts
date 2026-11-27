@@ -28,11 +28,9 @@
  */
 import {
   createSolanaRpc,
-  getAddressDecoder,
   getAddressEncoder,
   getBase64Encoder,
   getProgramDerivedAddress,
-  getU64Decoder,
   type Address,
   type Blockhash,
   type ReadonlyUint8Array,
@@ -56,6 +54,13 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { venueOf, type DlmmVenue, type TokenVenue } from "../amm/venue";
+import { isPlainWallet } from "../chain/plain-wallet";
+import {
+  decodeTokenAccount,
+  standingOf,
+  TOKEN_ACCOUNT_INITIALIZED,
+  type AccountStanding,
+} from "../chain/token-account";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { inspectBenchPool, type DlmmBenchPool } from "../dlmm/pool";
@@ -266,49 +271,79 @@ function ownedMint(
   }
 }
 
-/** An SPL token account: its size, and where its mint, its owner, its amount and its state sit. */
-const TOKEN_ACCOUNT_SIZE = 165;
-const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
-const TOKEN_ACCOUNT_AMOUNT_OFFSET = 64;
-const TOKEN_ACCOUNT_STATE_OFFSET = 108;
-const TOKEN_ACCOUNT_INITIALIZED = 1;
-
 /**
  * What a token account of `wallet` for `mint` holds, or null if `account`
- * isn't one: the Token program's, of a token account's size, for that mint,
- * owned by that wallet, and usable (initialized, not frozen).
+ * isn't one: the Token program's, a token account (app/lib/chain/
+ * token-account.ts), for that mint, owned by that wallet, and usable
+ * (initialized, not frozen).
  */
 function tokenAmount(
   account: TradeChainAccount | null,
   mint: Address,
   wallet: Address
 ): bigint | null {
+  if (!account || account.owner !== TOKEN_PROGRAM_ADDRESS) return null;
+  const read = decodeTokenAccount(account.data);
   if (
-    !account ||
-    account.owner !== TOKEN_PROGRAM_ADDRESS ||
-    account.data.length !== TOKEN_ACCOUNT_SIZE
+    !read ||
+    read.mint !== mint ||
+    read.owner !== wallet ||
+    read.state !== TOKEN_ACCOUNT_INITIALIZED
   )
     return null;
-  const key = getAddressDecoder();
-  if (
-    key.decode(account.data, 0) !== mint ||
-    key.decode(account.data, TOKEN_ACCOUNT_OWNER_OFFSET) !== wallet ||
-    account.data[TOKEN_ACCOUNT_STATE_OFFSET] !== TOKEN_ACCOUNT_INITIALIZED
-  )
-    return null;
-  return getU64Decoder().decode(account.data, TOKEN_ACCOUNT_AMOUNT_OFFSET);
+  return read.amount;
 }
 
 /** The member's side of a trade's state. */
-type TradeMember = {
+export type TradeMember = {
   /** The SOL in the wallet, in lamports. */
   walletLamports: bigint;
-  /** The member's tokens, in base units: 0 without a token account. */
+  /**
+   * The wallet is a plain wallet, as Bench's program decides it
+   * (app/lib/chain/plain-wallet.ts): the System Program's, without data.
+   * One that isn't (a copied session made it a nonce account, say: the
+   * second review's H-23) doesn't trade on Bench: what a sale pays into it
+   * could be taken by someone else (refusal.ts).
+   */
+  walletPlain: boolean;
+  /** The member's tokens in the account a sale sells from (`sellFrom`), in base units: 0 without one. */
   holding: bigint;
-  /** Whether the member's token account for the mint exists. */
+  /** Whether the member's associated token account for the mint exists: a buy pays into it, or opens it. */
   hasTokenAccount: boolean;
-  /** Whether the member's wrapped-SOL account exists (a trade creates and closes it). */
-  hasWsolAccount: boolean;
+  /**
+   * The account a sale sells from: the member's associated token account,
+   * or where that holds none of the token (it isn't there, another wallet
+   * holds it, or it is empty) their other account of it, where that holds
+   * some (instructions.ts: findReceiveAccount; a trusted sale's tokens that
+   * waited are paid there when the associated account can't take them).
+   */
+  sellFrom: Address;
+  /**
+   * A sale of everything may close `sellFrom`: nobody else holds its close
+   * authority, who alone could close it then (client.ts).
+   */
+  sellFromClosable: boolean;
+  /**
+   * What stands on the member's associated token account for the mint,
+   * where a buy's tokens go and a sale's come from: a delegate, a close
+   * authority, or that it was handed to another wallet (the second
+   * review's H-04). A buy isn't paid into an account with a delegate or
+   * one handed away (refusal.ts), a sale of everything doesn't close one
+   * with a close authority (client.ts), and the box warns of each.
+   */
+  tokenAccount: AccountStanding;
+  /**
+   * What stands on the member's associated wrapped-SOL account. Trades
+   * don't use it any more (each has its own: instructions.ts), so a close
+   * authority on it changes nothing; a delegate is revoked with the
+   * token's (revoke.ts).
+   */
+  wsolAccount: AccountStanding;
+  /**
+   * The member's accounts of the two above with a delegate, the token's
+   * first: what Revoke takes back (revoke.ts).
+   */
+  delegated: readonly Address[];
   /**
    * The token is the member's own: the program's token state of their
    * wallet is this token's. An owner doesn't trade their token
@@ -375,13 +410,14 @@ async function rangeTickArraysOf(
  * traded here.
  *
  * `member` names the wallet and its two token accounts for the mint
- * (instructions.ts: findTraderAccounts); null for a visitor, for whom only
- * the pool and its records are read.
+ * (instructions.ts: findTraderAccounts), and where it is given the other
+ * account of the mint a sale can sell from (`other`: findReceiveAccount);
+ * null for a visitor, for whom only the pool and its records are read.
  *
  * The request is `[pool, the number's record, the launch record, the
- * wallet, its two token accounts, its token state, the referral account]`,
- * the member's four and the referral account only where they are asked
- * for. The two tick arrays of the pool's range come right after the launch
+ * wallet, its two token accounts, its token state, its other account, the
+ * referral account]`, the member's and the referral account only where
+ * they are asked for. The two tick arrays of the pool's range come right after the launch
  * record. Which two they are, the page learns from the pool account itself:
  * the first read of a pool is the request without them, then at once the
  * request with them, from which the state is taken. Every later read of
@@ -396,7 +432,13 @@ export async function loadTradeState(
     number: number;
     mint: Address;
     pool: Address;
-    member: { wallet: Address; tokens: Address; wsol: Address } | null;
+    member: {
+      wallet: Address;
+      tokens: Address;
+      wsol: Address;
+      /** The member's other account of the mint (instructions.ts: findReceiveAccount). */
+      other?: Address;
+    } | null;
     /** The treasury in Bench's settings (loadTreasury); null if there is none. */
     treasury: Address | null;
   }
@@ -435,7 +477,13 @@ export async function loadTradeState(
     launchRecord,
     ...tickArrays,
     ...(member && ownState
-      ? [member.wallet, member.tokens, member.wsol, ownState]
+      ? [
+          member.wallet,
+          member.tokens,
+          member.wsol,
+          ownState,
+          ...(member.other ? [member.other] : []),
+        ]
       : []),
     ...(referral ? [referral] : []),
   ];
@@ -476,16 +524,46 @@ export async function loadTradeState(
         : null,
   };
   if (member) {
-    const [wallet, tokens, wsol, tokenState] = accounts.slice(
+    const [wallet, tokens, wsol, tokenState, otherAccount] = accounts.slice(
       3 + tickArrays.length
     );
     const holding = tokenAmount(tokens, mint, member.wallet);
+    // A sale sells from the associated account while that holds some of
+    // the token; where it holds none (it isn't there, another wallet holds
+    // it, or it is empty), from the member's other account, if that holds
+    // some: where a trusted sale's tokens that waited were paid
+    // (revoke.ts: receiveTokens).
+    const other = member.other
+      ? tokenAmount(otherAccount ?? null, mint, member.wallet)
+      : null;
+    const fromOther =
+      member.other !== undefined && (holding ?? 0n) === 0n && (other ?? 0n) > 0n
+        ? member.other
+        : null;
+    const standing = (account: TradeChainAccount | null, of: Address) =>
+      standingOf(account, {
+        mint: of,
+        wallet: member.wallet,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      });
+    const tokenAccount = standing(tokens, mint);
+    const wsolAccount = standing(wsol, WSOL_MINT_ADDRESS);
+    const sold = fromOther
+      ? standing(otherAccount ?? null, mint)
+      : tokenAccount;
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
-      holding: holding ?? 0n,
+      walletPlain: isPlainWallet(wallet),
+      holding: (fromOther ? other : holding) ?? 0n,
       hasTokenAccount: holding !== null,
-      hasWsolAccount:
-        tokenAmount(wsol, WSOL_MINT_ADDRESS, member.wallet) !== null,
+      sellFrom: fromOther ?? member.tokens,
+      sellFromClosable: sold.closeAuthority === null,
+      tokenAccount,
+      wsolAccount,
+      delegated: [
+        ...(tokenAccount.delegate ? [member.tokens] : []),
+        ...(wsolAccount.delegate ? [member.wsol] : []),
+      ],
       ownsToken: ownedMint(tokenState, programId, member.wallet) === mint,
     };
   }

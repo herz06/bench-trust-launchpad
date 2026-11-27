@@ -8,19 +8,28 @@
  * tests/dlmm-e2e/trade.e2e.test.ts, on a local chain.
  */
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   AccountRole,
   address,
   createNoopSigner,
+  getAddressDecoder,
   getAddressEncoder,
   getProgramDerivedAddress,
   type Instruction,
 } from "@solana/kit";
 import {
+  findReceiveAccount,
+  findTradeWsolAccount,
   findTraderAccounts,
+  getAllocateWithSeedInstruction,
   getTransferInstruction,
+  newTradeWsolSeed,
+  openSeededTokenAccount,
+  receiveSeedOf,
   TRADE_FEE_LAMPORTS,
   tradeCosts,
+  wrapTradeSwap,
   type PoolRef,
 } from "./instructions";
 import { findReferralAccount } from "./referral";
@@ -140,109 +149,265 @@ describe("tradeCosts", () => {
   const costs = (
     side: "buy" | "sell",
     hasTokenAccount: boolean,
-    hasWsolAccount: boolean,
     tokenAccountRent = RENT
-  ) => tradeCosts({ side, hasTokenAccount, hasWsolAccount, tokenAccountRent });
+  ) => tradeCosts({ side, hasTokenAccount, tokenAccountRent });
 
   test("the fee is one signature's", () => {
     expect(TRADE_FEE_LAMPORTS).toBe(5_000n);
   });
 
-  test("a first buy needs the fee and both accounts' rent, and gets the wrapped-SOL account's back", () => {
-    expect(costs("buy", false, false)).toEqual({
+  test("a first buy needs the fee and both accounts' rent, and gets its own wrapped-SOL account's back", () => {
+    expect(costs("buy", false)).toEqual({
       needed: 2_981_880n,
       returned: 1_488_440n,
     });
   });
 
-  test("a later buy, and a sale, need the fee and the wrapped-SOL account's rent, which comes back", () => {
-    expect(costs("buy", true, false)).toEqual({
+  test("a later buy, and a sale, need the fee and their own wrapped-SOL account's rent, which comes back", () => {
+    expect(costs("buy", true)).toEqual({
       needed: 1_493_440n,
       returned: 1_488_440n,
     });
-    expect(costs("sell", true, false)).toEqual({
+    expect(costs("sell", true)).toEqual({
       needed: 1_493_440n,
       returned: 1_488_440n,
     });
   });
 
-  test("with a wrapped-SOL account already there, nothing is lent for it", () => {
-    expect(costs("buy", true, true)).toEqual({ needed: 5_000n, returned: 0n });
-    expect(costs("sell", true, true)).toEqual({ needed: 5_000n, returned: 0n });
-    // The token account's rent of a first buy stays in that account.
-    expect(costs("buy", false, true)).toEqual({
-      needed: 1_493_440n,
-      returned: 0n,
-    });
+  test("every trade lends its own wrapped-SOL account the rent: the member's associated one counts for nothing (the second review's H-04)", () => {
+    for (const side of ["buy", "sell"] as const)
+      for (const hasTokenAccount of [false, true])
+        expect(costs(side, hasTokenAccount).returned).toBe(RENT);
   });
 
   test("a sale never pays for a token account", () => {
-    expect(costs("sell", false, false)).toEqual(costs("sell", true, false));
-    expect(costs("sell", false, true)).toEqual(costs("sell", true, true));
+    expect(costs("sell", false)).toEqual(costs("sell", true));
   });
 
   test("what a trade costs besides the trading: the fee, and the token account's rent the first time", () => {
     for (const side of ["buy", "sell"] as const)
-      for (const hasTokenAccount of [false, true])
-        for (const hasWsolAccount of [false, true]) {
-          const { needed, returned } = costs(
-            side,
-            hasTokenAccount,
-            hasWsolAccount
-          );
-          expect(needed - returned).toBe(
-            side === "buy" && !hasTokenAccount ? 1_493_440n : 5_000n
-          );
-          expect(returned <= needed).toBe(true);
-        }
+      for (const hasTokenAccount of [false, true]) {
+        const { needed, returned } = costs(side, hasTokenAccount);
+        expect(needed - returned).toBe(
+          side === "buy" && !hasTokenAccount ? 1_493_440n : 5_000n
+        );
+        expect(returned <= needed).toBe(true);
+      }
   });
 
   test("a large trade's tip is needed on top, as network fee, and doesn't come back", () => {
-    const tipped = (
-      side: "buy" | "sell",
-      hasTokenAccount: boolean,
-      hasWsolAccount: boolean
-    ) =>
+    const tipped = (side: "buy" | "sell", hasTokenAccount: boolean) =>
       tradeCosts({
         side,
         hasTokenAccount,
-        hasWsolAccount,
         tokenAccountRent: RENT,
         tipLamports: 90_000n,
       });
     for (const side of ["buy", "sell"] as const)
-      for (const hasTokenAccount of [false, true])
-        for (const hasWsolAccount of [false, true]) {
-          const without = costs(side, hasTokenAccount, hasWsolAccount);
-          expect(tipped(side, hasTokenAccount, hasWsolAccount)).toEqual({
-            needed: without.needed + 90_000n,
-            returned: without.returned,
-          });
-        }
+      for (const hasTokenAccount of [false, true]) {
+        const without = costs(side, hasTokenAccount);
+        expect(tipped(side, hasTokenAccount)).toEqual({
+          needed: without.needed + 90_000n,
+          returned: without.returned,
+        });
+      }
     // None by default, and none for a tip of nothing.
     expect(
       tradeCosts({
         side: "buy",
         hasTokenAccount: true,
-        hasWsolAccount: true,
         tokenAccountRent: RENT,
         tipLamports: 0n,
       })
-    ).toEqual({ needed: 5_000n, returned: 0n });
+    ).toEqual({ needed: 5_000n + RENT, returned: RENT });
   });
 
   test("follows the rent it is given", () => {
-    expect(costs("buy", false, false, OLD_RENT)).toEqual({
+    expect(costs("buy", false, OLD_RENT)).toEqual({
       needed: 4_083_560n,
       returned: 2_039_280n,
     });
-    expect(costs("sell", true, false, OLD_RENT)).toEqual({
+    expect(costs("sell", true, OLD_RENT)).toEqual({
       needed: 2_044_280n,
       returned: 2_039_280n,
     });
-    expect(costs("buy", false, false, 0n)).toEqual({
+    expect(costs("buy", false, 0n)).toEqual({
       needed: 5_000n,
       returned: 0n,
     });
+  });
+});
+
+describe("a trade's own wrapped-SOL account (the second review's H-04)", () => {
+  /**
+   * An address with a seed, worked out by hand as the System Program does:
+   * sha256 of the base, the seed and the owner.
+   */
+  const withSeed = (base: string, seed: string, owner: string) =>
+    getAddressDecoder().decode(
+      createHash("sha256")
+        .update(Uint8Array.from(getAddressEncoder().encode(address(base))))
+        .update(seed)
+        .update(Uint8Array.from(getAddressEncoder().encode(address(owner))))
+        .digest()
+    );
+
+  test("its seed: 16 hexadecimal digits from 8 random bytes, drawn afresh each time", () => {
+    const seed = newTradeWsolSeed();
+    expect(seed).toMatch(/^[0-9a-f]{16}$/);
+    expect(newTradeWsolSeed()).not.toBe(seed);
+    // From the bytes it is given, in order.
+    expect(
+      newTradeWsolSeed((bytes) => {
+        bytes.set([0x00, 0x01, 0x0a, 0x10, 0x7f, 0x80, 0xfe, 0xff]);
+        return bytes;
+      })
+    ).toBe("00010a107f80feff");
+  });
+
+  test("its address: the System Program's with a seed, from the wallet and the Token program", async () => {
+    for (const seed of ["00c0ffee15bad5ee", "0", "f".repeat(32)])
+      expect(await findTradeWsolAccount(address(WALLET), seed)).toBe(
+        withSeed(WALLET, seed, TOKEN_PROGRAM)
+      );
+    // Another seed, another wallet: another account; never the associated one.
+    const one = await findTradeWsolAccount(address(WALLET), "a");
+    expect(await findTradeWsolAccount(address(WALLET), "b")).not.toBe(one);
+    expect(await findTradeWsolAccount(address(TREASURY), "a")).not.toBe(one);
+    expect(one).not.toBe(address(WSOL));
+    // No seed, or one longer than 32 bytes, is no address.
+    await expect(findTradeWsolAccount(address(WALLET), "")).rejects.toThrow();
+    await expect(
+      findTradeWsolAccount(address(WALLET), "f".repeat(33))
+    ).rejects.toThrow();
+  });
+
+  test("AllocateWithSeed, written out by hand: instruction 9, the base, the seed, the space, the owner; the base signs", () => {
+    const account = withSeed(WALLET, "0a1b", TOKEN_PROGRAM);
+    const instruction = getAllocateWithSeedInstruction({
+      account,
+      base: trader,
+      seed: "0a1b",
+      space: 165n,
+      owner: address(TOKEN_PROGRAM),
+    });
+    expect(plain(instruction)).toEqual({
+      program: SYSTEM_PROGRAM,
+      accounts: [writes(account), [WALLET, "signs"]],
+      data:
+        "09000000" +
+        hex(getAddressEncoder().encode(address(WALLET))) +
+        // The seed's length as a u64, then its four bytes.
+        "0400000000000000" +
+        "30613162" +
+        // 165 as a u64.
+        "a500000000000000" +
+        hex(getAddressEncoder().encode(address(TOKEN_PROGRAM))),
+    });
+    expect(instruction.accounts?.[1]).toMatchObject({ signer: trader });
+    for (const seed of ["", "f".repeat(33)])
+      expect(() =>
+        getAllocateWithSeedInstruction({
+          account,
+          base: trader,
+          seed,
+          space: 165n,
+          owner: address(TOKEN_PROGRAM),
+        })
+      ).toThrow(RangeError);
+  });
+
+  test("a trade isn't built with a negative rent for it, or a seed that is none", async () => {
+    const swap: Instruction = {
+      programAddress: address(SYSTEM_PROGRAM),
+      accounts: [],
+      data: new Uint8Array(),
+    };
+    const input = {
+      trader,
+      side: "sell" as const,
+      amountIn: 1n,
+      minimumOut: 1n,
+      referralAccount: null,
+    };
+    await expect(
+      wrapTradeSwap(
+        ref.mint,
+        { ...input, wsol: { seed: "a", rent: -1n } },
+        swap
+      )
+    ).rejects.toThrow(RangeError);
+    await expect(
+      wrapTradeSwap(ref.mint, { ...input, wsol: { seed: "", rent: 1n } }, swap)
+    ).rejects.toThrow(RangeError);
+    expect(
+      await wrapTradeSwap(
+        ref.mint,
+        { ...input, wsol: { seed: "a", rent: 0n } },
+        swap
+      )
+    ).toHaveLength(5);
+  });
+});
+
+describe("the member's other account of a token (round 2 of the second review's H-04)", () => {
+  const withSeed = (base: string, seed: string, owner: string) =>
+    getAddressDecoder().decode(
+      createHash("sha256")
+        .update(Uint8Array.from(getAddressEncoder().encode(address(base))))
+        .update(seed)
+        .update(Uint8Array.from(getAddressEncoder().encode(address(owner))))
+        .digest()
+    );
+
+  test("its seed: the first 32 characters of the mint's address, the same every time; its address with that seed, the Token program's", async () => {
+    expect(receiveSeedOf(ref.mint)).toBe(MINT.slice(0, 32));
+    expect(receiveSeedOf(ref.mint)).toHaveLength(32);
+    const account = await findReceiveAccount(address(WALLET), ref.mint);
+    expect(account).toBe(withSeed(WALLET, MINT.slice(0, 32), TOKEN_PROGRAM));
+    expect(await findReceiveAccount(address(WALLET), ref.mint)).toBe(account);
+    // Never the associated one, nor another mint's, nor a trade's own.
+    expect(account).not.toBe(address(TOKENS));
+    expect(
+      await findReceiveAccount(address(WALLET), address(REFERRAL))
+    ).not.toBe(account);
+    expect(
+      await findTradeWsolAccount(address(WALLET), newTradeWsolSeed())
+    ).not.toBe(account);
+  });
+
+  test("opened in three instructions the wallet alone signs: the lamports, AllocateWithSeed, InitializeAccount3 for the mint", () => {
+    const account = withSeed(WALLET, MINT.slice(0, 32), TOKEN_PROGRAM);
+    const [fund, allocate, initialize] = openSeededTokenAccount({
+      owner: trader,
+      account,
+      seed: MINT.slice(0, 32),
+      mint: ref.mint,
+      lamports: 2_039_280n,
+    }).map(plain);
+    expect(fund).toEqual({
+      program: SYSTEM_PROGRAM,
+      accounts: [signsAndWrites(WALLET), writes(account)],
+      data: "02000000" + "f01d1f0000000000",
+    });
+    expect(allocate.accounts).toEqual([writes(account), [WALLET, "signs"]]);
+    expect(allocate.data.slice(0, 8)).toBe("09000000");
+    expect(initialize).toEqual({
+      program: TOKEN_PROGRAM,
+      accounts: [
+        writes(account),
+        ["9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy", "reads"],
+      ],
+      data: "12" + hex(getAddressEncoder().encode(address(WALLET))),
+    });
+    expect(() =>
+      openSeededTokenAccount({
+        owner: trader,
+        account,
+        seed: "a",
+        mint: ref.mint,
+        lamports: -1n,
+      })
+    ).toThrow(RangeError);
   });
 });

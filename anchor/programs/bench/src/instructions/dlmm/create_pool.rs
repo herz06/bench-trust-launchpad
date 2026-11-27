@@ -434,7 +434,13 @@ pub struct DlmmCreatePool<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     /// One base unit of the token in `launch_payer`'s name, which DLMM Pro

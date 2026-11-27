@@ -237,4 +237,22 @@ pub enum BenchError {
     KeyApprovalTooLong,
     #[msg("The wallet must be a plain wallet: an account of the System Program without data")]
     WalletNotPlain,
+    // The second review's fixes (2026-11-27): launches only on a frozen
+    // template, the token vault kept whole through DLMM Pro's calls, and
+    // tokens that wait in their ticket when the depositor's account isn't
+    // clean.
+    #[msg("Freeze the template before opening launches")]
+    TemplateNotFrozen,
+    #[msg("The token vault must be held by the token state, with no delegate and no close authority")]
+    VaultNotIntact,
+    #[msg("No tokens wait in this ticket")]
+    TokensNotWaiting,
+    #[msg("Tokens still wait in this ticket: claim them first")]
+    TokensStillWaiting,
+    #[msg("The account must be the depositor's own token account of this mint, with no delegate and no close authority")]
+    DestinationNotClean,
+    #[msg("Only the depositor can have their tokens paid into an account other than their associated one")]
+    OtherAccountNeedsDepositor,
+    #[msg("The depositor's wallet isn't an account of the System Program any more: another program, or a token multisig, could act for it")]
+    WalletNotSystemOwned,
 }

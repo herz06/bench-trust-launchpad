@@ -56,7 +56,9 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
+  AuthorityType,
   getCreateAssociatedTokenIdempotentInstructionAsync,
+  getSetAuthorityInstruction,
   getSyncNativeInstruction,
 } from "@solana-program/token";
 import {
@@ -137,8 +139,10 @@ import { makeTrade } from "@/app/lib/trade/client";
 import { TradeSendError } from "@/app/lib/trade/send";
 import { createTradeNetwork } from "@/app/lib/trade/send";
 import {
+  findTradeWsolAccount,
   findTraderAccounts,
   getTransferInstruction,
+  newTradeWsolSeed,
   TRADE_FEE_LAMPORTS,
   tradeCosts,
   wrapTradeSwap,
@@ -183,7 +187,8 @@ const EXCEEDED_SLIPPAGE = {
 const ACCOUNT_NOT_INITIALIZED = { name: "AccountNotInitialized", code: 3012 };
 
 /** A trade as a test asks for it: everything of `TradeInput` but who trades. */
-type Order = Omit<TradeInput, "trader">;
+/** A trade as the box asks for it; the trade's own wrapped-SOL account is drawn when it is built (`prepare`). */
+type Order = Omit<TradeInput, "trader" | "wsol">;
 
 /** What a trade can change, as the chain has it at one moment. */
 type Look = {
@@ -422,6 +427,9 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
     instructions: number;
   };
 
+  /** A trade's own wrapped-SOL account, as the page draws one: a new seed, and a token account's rent. */
+  const ownWsol = () => ({ seed: newTradeWsolSeed(), rent: tokenAccountRent });
+
   /**
    * A trade's transaction as a member's browser makes it: the instructions
    * the trade box builds from the state it read just now, in a version 1
@@ -441,7 +449,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
     const instructions = await getTradeInstructionsFor(
       state.venue,
       state.pool,
-      { ...order, trader }
+      { ...order, trader, wsol: ownWsol() }
     );
     const { value: lifetime } = await world.rpc
       .getLatestBlockhash({ commitment: "confirmed" })
@@ -686,25 +694,23 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
     }
 
     // The wallet: what was traded, the network fee, and the rent of the
-    // token account the first time. The wrapped-SOL account is gone, with
-    // everything that was in it.
+    // token account the first time. The trade's own wrapped-SOL account is
+    // gone, with everything that was in it; the member's associated one,
+    // if they have one, is as it was: no trade touches it.
     const costs = tradeCosts({
       side: order.side,
       hasTokenAccount: before.tokens !== null,
-      hasWsolAccount: before.wsol !== null,
       tokenAccountRent,
     });
     expect(costs.needed - costs.returned).toBe(
       TRADE_FEE_LAMPORTS +
         (buy && before.tokens === null ? tokenAccountRent : 0n)
     );
-    expect(after.wsol).toBeNull();
+    expect(after.wsol).toBe(before.wsol);
     expect(after.sol).toBe(
       before.sol +
         (buy ? -order.amountIn : quote.amountOut) -
         (costs.needed - costs.returned) +
-        // What the trade didn't lend: an account it closed and hadn't opened.
-        (before.wsol ?? 0n) +
         (order.sellsAll ? tokenAccountRent : 0n)
     );
   }
@@ -1139,12 +1145,13 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
         (quoteAgain.amountOut - would.amountOut) * 1_000_000n <=
           quoteAgain.amountOut * 25_001n
       ).toBe(true);
-      // The swap is a sale's second instruction.
+      // The swap is a sale's fourth instruction, after its wrapped-SOL
+      // account's three.
       const refused = await expectRefusal(
         alice,
         main,
         signedAgain.transaction,
-        { ...EXCEEDED_SLIPPAGE, swapIndex: 1 }
+        { ...EXCEEDED_SLIPPAGE, swapIndex: 3 }
       );
       console.log(
         `[dlmm-e2e] quoted ${quoteAgain.amountOut} lamports, minimum ${orderAgain.minimumOut}; after someone sold ${over} base units first, the sale would have brought ${would.amountOut}: refused with ${JSON.stringify(anchorError(refused.logs))}, ${JSON.stringify(instructionError(refused.err))}`
@@ -1175,6 +1182,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
         getTradeInstructionsFor(state.venue, state.pool, {
           ...dust,
           trader: erin,
+          wsol: ownWsol(),
         })
       ).rejects.toThrow(RangeError);
       expect(
@@ -1185,7 +1193,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       // DLMM Pro fills it. The base unit is gone into the pool, the price
       // moved, and nothing came back: the pool paid out no lamport, and the
       // wallet is down the fee.
-      const input = { ...dust, trader: erin };
+      const input = { ...dust, trader: erin, wsol: ownWsol() };
       const before = await look(erin.address, main);
       const sent = await land(
         await prebuilt(
@@ -1193,7 +1201,13 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
           await wrapTradeSwap(
             main.mint,
             input,
-            await getDlmmSwapInstruction(state.pool, input)
+            await getDlmmSwapInstruction(state.pool, {
+              ...input,
+              wsolAccount: await findTradeWsolAccount(
+                erin.address,
+                input.wsol.seed
+              ),
+            })
           )
         )
       );
@@ -1225,7 +1239,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       const first = tradeCosts({
         side: "buy",
         hasTokenAccount: false,
-        hasWsolAccount: false,
         tokenAccountRent,
       });
       expect(first).toEqual({
@@ -1265,7 +1278,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       const selling = tradeCosts({
         side: "sell",
         hasTokenAccount: true,
-        hasWsolAccount: false,
         tokenAccountRent,
       });
       expect(selling).toEqual({
@@ -1313,48 +1325,58 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
   );
 
   test(
-    "wrapped SOL the member already held is unwrapped by the trade: it is in their wallet afterwards, with that account's rent",
+    "the member's own wrapped-SOL account is left alone, a close authority someone else set on it included: every trade has an account of its own (the second review's H-04)",
     async () => {
       const carol = await world.wallet(10n * SOL);
       const wrapped = SOL / 4n;
       await wrapFor(carol, main.mint, wrapped);
+      // What a copied session can do: hand the account's close authority
+      // to someone else. Only they can take it back; before, every trade
+      // ended by closing this account, and failed.
+      const { wsol } = await findTraderAccounts(carol.address, main.mint);
+      await world.send(carol, [
+        getSetAuthorityInstruction({
+          owned: wsol,
+          owner: carol,
+          authorityType: AuthorityType.CloseAccount,
+          newAuthority: bob.address,
+        }),
+      ]);
       const before = await look(carol.address, main);
       expect(before.wsol).toBe(tokenAccountRent + wrapped);
       expect(before.tokens).toBe(0n);
-      // Both accounts are there: the trade needs the fee only.
+      // The token account is there: the trade lends its own account the
+      // rent, which comes back.
       expect(
-        tradeCosts({
-          side: "buy",
-          hasTokenAccount: true,
-          hasWsolAccount: true,
-          tokenAccountRent,
-        })
-      ).toEqual({ needed: TRADE_FEE_LAMPORTS, returned: 0n });
-      const made = await trade(carol, main, "buy", SOL / 10n);
-      expect(made.after.wsol).toBeNull();
-      expect(made.after.sol).toBe(
-        before.sol - SOL / 10n - TRADE_FEE_LAMPORTS + wrapped + tokenAccountRent
+        tradeCosts({ side: "buy", hasTokenAccount: true, tokenAccountRent })
+      ).toEqual({
+        needed: TRADE_FEE_LAMPORTS + tokenAccountRent,
+        returned: tokenAccountRent,
+      });
+      const bought = await trade(carol, main, "buy", SOL / 10n);
+      expect(bought.after.wsol).toBe(before.wsol);
+      expect(bought.after.sol).toBe(
+        before.sol - SOL / 10n - TRADE_FEE_LAMPORTS
       );
+      const sold = await trade(carol, main, "sell", bought.after.tokens! / 2n);
+      expect(sold.after.wsol).toBe(before.wsol);
     },
     TIMEOUT_MS
   );
 
   test(
-    "what tradeCosts leaves out is the wallet's own rent minimum: a fee that would cut into it stops the trade before any program runs",
+    "what tradeCosts leaves out is the wallet's own rent minimum: a fee that would cut into it stops the trade before any program runs; above it, the rent a trade lends its own wrapped-SOL account decides",
     async () => {
-      // A wallet with tokens to sell and a wrapped-SOL account of its own:
-      // a sale of them needs the fee and nothing else.
+      // A wallet with tokens to sell: a sale of them needs the fee, and for
+      // as long as it runs, the rent of its own wrapped-SOL account.
       const dave = await world.wallet(10n * SOL);
       const bought = await trade(dave, main, "buy", SOL / 10n);
-      await wrapFor(dave, main.mint, 0n);
       expect(
-        tradeCosts({
-          side: "sell",
-          hasTokenAccount: true,
-          hasWsolAccount: true,
-          tokenAccountRent,
-        })
-      ).toEqual({ needed: TRADE_FEE_LAMPORTS, returned: 0n });
+        tradeCosts({ side: "sell", hasTokenAccount: true, tokenAccountRent })
+      ).toEqual({
+        needed: TRADE_FEE_LAMPORTS + tokenAccountRent,
+        returned: tokenAccountRent,
+      });
       const everything: Order = {
         side: "sell",
         amountIn: bought.after.tokens!,
@@ -1365,8 +1387,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
 
       // Solana takes a fee only from a wallet that keeps its rent minimum
       // afterwards, or nothing at all. One lamport short of the minimum
-      // and the fee, the wallet holds far more than the sale needs, and
-      // the sale still fails in the simulation, with no program's logs.
+      // and the fee, the sale fails in the simulation before any program
+      // runs, with no program's logs.
       await world.holding(
         dave.address,
         walletMinimum + TRADE_FEE_LAMPORTS - 1n
@@ -1380,17 +1402,33 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       );
       expect((refused as TransactionSimulationError).logs).toEqual([]);
 
-      // With that lamport it fills: the wallet keeps its minimum, and gets
-      // the sale's SOL and both accounts' rent.
-      await world.holding(dave.address, walletMinimum + TRADE_FEE_LAMPORTS);
+      // A token account's rent is more than a wallet's minimum, so what the
+      // sale needs besides the fee, its own wrapped-SOL account's rent, is
+      // what decides: a lamport short of it, the System Program's transfer
+      // refuses it.
+      expect(tokenAccountRent > walletMinimum).toBe(true);
+      await world.holding(
+        dave.address,
+        TRADE_FEE_LAMPORTS + tokenAccountRent - 1n
+      );
+      const short = await prepare(dave, main, everything).catch(
+        (error: unknown) => error
+      );
+      expect(short).toBeInstanceOf(TransactionSimulationError);
+      expect((short as TransactionSimulationError).logs.join("\n")).toContain(
+        "insufficient lamports"
+      );
+
+      // With that lamport it fills, and the wallet gets the sale's SOL and
+      // both accounts' rent: the one the trade lent its own account, and
+      // the token account's.
+      await world.holding(dave.address, TRADE_FEE_LAMPORTS + tokenAccountRent);
       const sold = await trade(dave, main, "sell", everything.amountIn, {
         sellsAll: true,
       });
-      expect(sold.after.sol).toBe(
-        walletMinimum + sold.quote.amountOut + 2n * tokenAccountRent
-      );
+      expect(sold.after.sol).toBe(sold.quote.amountOut + 2n * tokenAccountRent);
       console.log(
-        `[dlmm-e2e] a wallet's own rent minimum is ${walletMinimum} lamports: with ${walletMinimum + TRADE_FEE_LAMPORTS - 1n} lamports a sale that needs ${TRADE_FEE_LAMPORTS} fails with "${(refused as TransactionSimulationError).message}"`
+        `[dlmm-e2e] a wallet's own rent minimum is ${walletMinimum} lamports: with ${walletMinimum + TRADE_FEE_LAMPORTS - 1n} lamports a sale fails with "${(refused as TransactionSimulationError).message}"; it needs ${TRADE_FEE_LAMPORTS + tokenAccountRent}`
       );
     },
     TIMEOUT_MS
@@ -1656,12 +1694,14 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
           amountIn,
           minimumOut: 1n,
           referralAccount: null,
+          wsol: ownWsol(),
         })
       );
       const sdkPool = (await stateOf(sdkBuyer.address, token)).pool;
       expect(swapTickArraysOf(sdkPool, "buy")).toEqual([
         sdkPool.top.tickArrayIndex,
       ]);
+      const sdkWsol = ownWsol();
       const sdkBuy = await prebuilt(
         sdkBuyer,
         await wrapTradeSwap(
@@ -1672,6 +1712,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
             amountIn,
             minimumOut: 1n,
             referralAccount: null,
+            wsol: sdkWsol,
           },
           await getDlmmSwapInstruction(sdkPool, {
             trader: sdkBuyer,
@@ -1679,6 +1720,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
             amountIn,
             minimumOut: 1n,
             referralAccount: null,
+            wsolAccount: await findTradeWsolAccount(
+              sdkBuyer.address,
+              sdkWsol.seed
+            ),
           })
         )
       );
@@ -1722,6 +1767,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
           amountIn,
           minimumOut: minimumOut(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
           referralAccount: null,
+          wsol: ownWsol(),
         })
       );
       // Someone else's buy moves the price far more than 2.5% first.

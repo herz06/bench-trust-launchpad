@@ -1,5 +1,5 @@
 import type { Address } from "@solana/kit";
-import { paidOutEventsOf, tokenTransferOf } from "../chain/payouts";
+import { payoutEventsOf, tokenTransferOf } from "../chain/payouts";
 import { placedTradesOf } from "../chain/pool-swaps";
 import type {
   ChainTokenBalance,
@@ -62,6 +62,18 @@ import {
  *   bytes of logs), a transfer without its event or an event without its
  *   transfer: the history can't be told. An event that paid 0 tokens moved
  *   nothing, and nothing held cost anything from it.
+ * - **A payout whose tokens waited** (the second review's H-04,
+ *   2026-11-27): the wallet's account couldn't take them, so the payout
+ *   moved none of them into it and emitted `TokensWaiting` for as many as
+ *   its `PaidOut` names (app/lib/chain/payouts.ts). Nothing the wallet
+ *   holds changes; the tokens and what they cost wait (the replay's
+ *   `waiting`). **Their claim,** later, is a Token-program transfer out of
+ *   the payout vault into one of the wallet's accounts with Bench's
+ *   `TokensClaimed` for the wallet, naming that account and that amount:
+ *   the payout's tokens arriving, at the cost that waited with them. A
+ *   `TokensWaiting` without its `PaidOut`, or a claim of tokens no payout
+ *   left waiting in what was read: the history can't be told. Claims pair
+ *   with the transfers as payouts do, in the order they ran.
  * - **Anything else** that changed what the wallet holds is the rest: what
  *   the balances moved, less what the swaps and payouts explain. Tokens in
  *   cost nothing and mark the position; tokens out leave at the average
@@ -132,6 +144,10 @@ export type CostStep =
   | { kind: "buy"; tokens: bigint; lamports: bigint }
   /** Paid out by the trusted sale: the tokens cost what the fill took of the deposit (all of it, before the fill). */
   | { kind: "payout"; tokens: bigint; lamports: bigint }
+  /** Paid out by the trusted sale, the tokens waiting in the payout vault: nothing moves, and their cost waits with them. */
+  | { kind: "waits"; tokens: bigint; lamports: bigint }
+  /** Tokens that waited, claimed into the wallet's account: they cost what waited with them. */
+  | { kind: "claim"; tokens: bigint }
   /** Sold on the token's pool: the tokens leave at the average cost. */
   | { kind: "sale"; tokens: bigint }
   /** Came in otherwise: the tokens cost nothing, and the position is marked. */
@@ -162,7 +178,16 @@ export type CostState = {
   received: boolean;
   /** What each of the wallet's token accounts of the mint holds, by address: those that hold any. Adds up to `quantity`. */
   held: ReadonlyMap<Address, bigint>;
+  /**
+   * A trusted sale's payouts whose tokens wait for the wallet in the
+   * payout vault (see above): their tokens, and what they cost. Not held,
+   * so in neither `quantity` nor `cost`. Absent where none wait.
+   */
+  waiting?: readonly WaitingCost[];
 };
+
+/** Tokens of a payout that wait for the wallet, and what the fill took for them. */
+export type WaitingCost = { tokens: bigint; lamports: bigint };
 
 /** Where every replay starts: nothing held. */
 export const NOTHING_HELD: CostState = Object.freeze({
@@ -245,16 +270,19 @@ export function effectOf(
   const after = walletAmounts(postTokenBalances, accountKeys, subject);
   if (!before || !after) return null;
 
-  // The payouts into the wallet's accounts, each with its event.
-  const transfers: { at: number; tokens: bigint }[] = [];
+  // The payouts into the wallet's accounts and the claims of tokens that
+  // waited, each with its event.
+  const transfers: { at: number; tokens: bigint; destination: Address }[] = [];
   for (const [at, instruction] of instructions.entries()) {
     const transfer = tokenTransferOf(instruction);
     if (!transfer || transfer.source !== subject.payoutVault) continue;
     const { destination } = transfer;
     if (destination && (before.has(destination) || after.has(destination)))
-      transfers.push({ at, tokens: transfer.amount });
+      transfers.push({ at, tokens: transfer.amount, destination });
   }
-  const events = paidOutEventsOf(
+  // The wallet's events that move tokens, or would have: an event of 0
+  // tokens moves nothing.
+  const events = payoutEventsOf(
     transaction.logMessages,
     subject.programId
   ).events.filter(
@@ -263,17 +291,54 @@ export function effectOf(
       event.depositor === subject.wallet &&
       event.tokens > 0n
   );
-  if (transfers.length !== events.length) return null;
-  for (const [k, { at, tokens }] of transfers.entries()) {
-    if (events[k].tokens !== tokens) return null;
+  // Each `TokensWaiting` goes with a `PaidOut` of as many tokens in the same
+  // transaction, which then moved none: its cost waits with them.
+  const waited = new Set<number>();
+  for (const event of events) {
+    if (event.kind !== "tokens_waiting") continue;
+    const paid = events.findIndex(
+      (other, at) =>
+        other.kind === "paid_out" &&
+        !waited.has(at) &&
+        other.tokens === event.tokens
+    );
+    if (paid < 0) return null;
+    waited.add(paid);
+    const { filled, deposit } = events[paid] as Extract<
+      (typeof events)[number],
+      { kind: "paid_out" }
+    >;
     placed.push({
-      at,
+      at: -1,
       step: {
-        kind: "payout",
-        tokens,
-        lamports: events[k].filled ?? events[k].deposit,
+        kind: "waits",
+        tokens: event.tokens,
+        lamports: filled ?? deposit,
       },
     });
+  }
+  // What arrived: the other payouts, and the claims, in the order logged.
+  const arrived = events.filter(
+    (event, at) =>
+      (event.kind === "paid_out" && !waited.has(at)) ||
+      event.kind === "tokens_claimed"
+  );
+  if (transfers.length !== arrived.length) return null;
+  for (const [k, { at, tokens, destination }] of transfers.entries()) {
+    const event = arrived[k];
+    if (event.tokens !== tokens) return null;
+    if (event.kind === "tokens_claimed") {
+      if (event.destination !== destination) return null;
+      placed.push({ at, step: { kind: "claim", tokens } });
+    } else if (event.kind === "paid_out")
+      placed.push({
+        at,
+        step: {
+          kind: "payout",
+          tokens,
+          lamports: event.filled ?? event.deposit,
+        },
+      });
   }
   placed.sort((a, b) => a.at - b.at);
 
@@ -288,13 +353,18 @@ export function effectOf(
   }
   let explained = 0n;
   for (const { step } of placed)
-    explained += step.kind === "sale" ? -step.tokens : step.tokens;
+    explained +=
+      step.kind === "sale"
+        ? -step.tokens
+        : step.kind === "waits"
+          ? 0n
+          : step.tokens;
   const rest = moved - explained;
   // The rest moving against a swap or a payout of the wallet's: what the
   // swap moved in the wallet's accounts, and when, can't be told.
   const ran = (kind: CostStep["kind"]) =>
     placed.some(({ step }) => step.kind === kind);
-  if (rest < 0n && (ran("buy") || ran("payout"))) return null;
+  if (rest < 0n && (ran("buy") || ran("payout") || ran("claim"))) return null;
   if (rest > 0n && ran("sale")) return null;
 
   const steps: CostStep[] = [];
@@ -316,6 +386,7 @@ export function applyEffect(
   for (const { address, before } of effect.accounts)
     if ((state.held.get(address) ?? 0n) !== before) return null;
   let { quantity, cost, received } = state;
+  const waiting = [...(state.waiting ?? [])];
   for (const step of effect.steps) {
     if (step.tokens < 0n) return null;
     switch (step.kind) {
@@ -324,6 +395,18 @@ export function applyEffect(
         quantity += step.tokens;
         cost += step.lamports;
         break;
+      case "waits":
+        waiting.push({ tokens: step.tokens, lamports: step.lamports });
+        break;
+      case "claim": {
+        // The payout that left these tokens waiting, the oldest first.
+        const at = waiting.findIndex(({ tokens }) => tokens === step.tokens);
+        if (at < 0) return null;
+        const [paid] = waiting.splice(at, 1);
+        quantity += step.tokens;
+        cost += paid.lamports;
+        break;
+      }
       case "in":
         quantity += step.tokens;
         received = true;
@@ -351,7 +434,13 @@ export function applyEffect(
   let total = 0n;
   for (const amount of held.values()) total += amount;
   if (total !== quantity) return null;
-  return { quantity, cost, received, held };
+  return {
+    quantity,
+    cost,
+    received,
+    held,
+    ...(waiting.length > 0 ? { waiting } : {}),
+  };
 }
 
 /**

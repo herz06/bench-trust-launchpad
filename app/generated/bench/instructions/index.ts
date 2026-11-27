@@ -11,6 +11,7 @@ export * from "./acceptBenchPayer";
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
 export * from "./claimRefund";
+export * from "./claimTokens";
 export * from "./closeSale";
 export * from "./closeStaleFillBook";
 export * from "./closeTicket";

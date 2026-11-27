@@ -67,7 +67,8 @@ fn accounts_keep_their_size_and_a_new_record_says_dlmm_pro() {
     let record = pad.record().unwrap();
     assert_eq!(record.amm, AMM_DLMM_PRO);
     assert_eq!(record.filled_total, pad.state().presale_total);
-    assert_eq!(record.reserved, [0u8; 42]);
+    assert_eq!(record.parked_tokens, 0);
+    assert_eq!(record.reserved, [0u8; 34]);
 }
 
 #[test]
@@ -84,7 +85,8 @@ fn the_bytes_are_where_the_layout_puts_them() {
     assert_eq!(settings.retired, core::array::from_fn::<u8, 76, _>(|i| i as u8 + 1));
     // ... and nothing else of the settings moved.
     assert!(settings.launches_open);
-    assert!(!settings.template_frozen);
+    // Frozen: launches open only on a frozen template (the first review's H017).
+    assert!(settings.template_frozen);
     assert!(settings.has_treasury());
     assert_eq!(settings.reserved, [0u8; 16]);
 
@@ -97,7 +99,7 @@ fn the_bytes_are_where_the_layout_puts_them() {
     let global = bytes(&pad, &global_pda());
     assert!(global[GLOBAL_RETIRED].iter().all(|byte| *byte == 0xab));
     assert_eq!(global[GLOBAL_RETIRED_SWITCH], 7);
-    assert_eq!(global[GLOBAL_RETIRED.start - 1], 0, "template_frozen");
+    assert_eq!(global[GLOBAL_RETIRED.start - 1], 1, "template_frozen");
     assert_eq!(global[GLOBAL_RETIRED.start - 2], 1, "launches_open");
     assert_eq!(&global[GLOBAL_RETIRED.end..GLOBAL_RETIRED.end + 32], settings.treasury.as_ref());
 
@@ -110,7 +112,8 @@ fn the_bytes_are_where_the_layout_puts_them() {
     assert_eq!((after.pool, after.position), (before.pool, before.position));
     assert_eq!((after.pulls, after.last_pull_at), (before.pulls, before.last_pull_at));
     assert_eq!(after.filled_total, before.filled_total);
-    assert_eq!(after.reserved, [0u8; 42]);
+    assert_eq!(after.parked_tokens, before.parked_tokens);
+    assert_eq!(after.reserved, [0u8; 34]);
     pad.rewrite::<LaunchRecord>(record_address, |record| record.amm = AMM_DLMM_PRO);
     assert_eq!(bytes(&pad, &record_address)[RECORD_AMM], AMM_DLMM_PRO);
 }

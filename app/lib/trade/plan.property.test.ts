@@ -24,7 +24,9 @@
  *   bun test --conditions=react-server app/lib/trade/plan.property.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import fc from "fast-check";
+import { CLEAR_STANDING } from "../chain/token-account";
 import type { DlmmBenchPool } from "../dlmm/pool";
 import {
   largestBuyLamports,
@@ -59,6 +61,8 @@ import { tradeWords, type TradeWords } from "./refusal";
 const SOL = 1_000_000_000n;
 
 type Member = NonNullable<TradeState["member"]>;
+/** The member's token account a sale sells from: any address does here. */
+const SELL_FROM = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 
 /**
  * Where large trades go privately: two bands Bench's server could give, or
@@ -116,7 +120,14 @@ const memberArb: fc.Arbitrary<Member> = fc.record({
     fc.bigInt({ min: 0n, max: 21n * 10n ** 12n })
   ),
   hasTokenAccount: fc.boolean(),
-  hasWsolAccount: fc.boolean(),
+  sellFrom: fc.constant(SELL_FROM),
+  sellFromClosable: fc.constant(true),
+  // A plain wallet, and accounts nothing stands on: what a copied session
+  // can leave behind is refusal.test.ts's (the second review's H-23, H-04).
+  walletPlain: fc.constant(true),
+  tokenAccount: fc.constant(CLEAR_STANDING),
+  wsolAccount: fc.constant(CLEAR_STANDING),
+  delegated: fc.constant([]),
   // The owner is the rare case: every other member's trade is the point.
   ownsToken: fc.oneof(
     { weight: 7, arbitrary: fc.constant(false) },
@@ -231,9 +242,11 @@ function walletNeeds(
   rents: TradeRents,
   tip: bigint
 ): bigint {
+  // A first buy's token account, and every trade's own wrapped-SOL account
+  // (lent, and back when it closes).
   const creates =
     (side === "buy" && !member.hasTokenAccount ? rents.tokenAccount : 0n) +
-    (member.hasWsolAccount ? 0n : rents.tokenAccount);
+    rents.tokenAccount;
   const forTheTrade =
     (side === "buy" ? amountIn : 0n) + TRADE_FEE_LAMPORTS + tip + creates;
   const toPayAFee = TRADE_FEE_LAMPORTS + rents.wallet;
@@ -270,9 +283,14 @@ const richArb = planArb.map((input) => ({
   ...input,
   member: {
     walletLamports: 1_000n * SOL,
+    walletPlain: true,
     holding: 10n ** 12n,
     hasTokenAccount: true,
-    hasWsolAccount: false,
+    sellFrom: SELL_FROM,
+    sellFromClosable: true,
+    tokenAccount: CLEAR_STANDING,
+    wsolAccount: CLEAR_STANDING,
+    delegated: [],
     ownsToken: false,
     ...(input.member ? { hasTokenAccount: input.member.hasTokenAccount } : {}),
   },
@@ -334,9 +352,14 @@ const saleArb = fc
         slippageBps,
         member: {
           walletLamports: 1_000n * SOL,
+          walletPlain: true,
           holding,
           hasTokenAccount: true,
-          hasWsolAccount: false,
+          sellFrom: SELL_FROM,
+          sellFromClosable: true,
+          tokenAccount: CLEAR_STANDING,
+          wsolAccount: CLEAR_STANDING,
+          delegated: [],
           ownsToken: false,
         },
         form: {

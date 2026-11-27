@@ -218,7 +218,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     // 2. The fees, so there's never a reason to claim right before a pull.
     //    Measured as a difference; token fees, if any, stay in the vault.
     pool.refresh(&position, &token_state, [&lower, &upper], &[state_seeds])?;
-    let before_claim = balances(&token_vault, &pull_wsol)?;
+    let before_claim = balances(&token_vault, &pull_wsol, &token_state_key)?;
     pool.claim_fee(
         &position,
         &memo_program,
@@ -227,7 +227,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         &pull_wsol,
         &[state_seeds],
     )?;
-    let after_claim = balances(&token_vault, &pull_wsol)?;
+    let after_claim = balances(&token_vault, &pull_wsol, &token_state_key)?;
     took_at_most(before_claim, after_claim, 0, 0)?;
     let fees_claimed = after_claim
         .1
@@ -276,7 +276,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
             [&lower, &upper],
             &[state_seeds],
         )?;
-        let after_remove = balances(&token_vault, &pull_wsol)?;
+        let after_remove = balances(&token_vault, &pull_wsol, &token_state_key)?;
         took_at_most(after_claim, after_remove, 0, 0)?;
         // The removal paid the order at least, so the order is paid from the
         // position's SOL and not from the fees just claimed. (Bench worked
@@ -314,7 +314,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                 order_lamports,
                 &[state_seeds, order_seeds],
             )?;
-            let after_order = balances(&token_vault, &pull_wsol)?;
+            let after_order = balances(&token_vault, &pull_wsol, &token_state_key)?;
             took_at_most(after_remove, after_order, 0, order_lamports)?;
 
             // Nothing else stands in the pool, so the sale ends in the order.
@@ -329,7 +329,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                 0,
                 &[state_seeds],
             )?;
-            let after_sale = balances(&token_vault, &pull_wsol)?;
+            let after_sale = balances(&token_vault, &pull_wsol, &token_state_key)?;
             took_at_most(after_order, after_sale, sale, 0)?;
             tokens_sold = after_order
                 .0
@@ -367,7 +367,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                 &lower,
                 &[state_seeds],
             )?;
-            let after_cancel = balances(&token_vault, &pull_wsol)?;
+            let after_cancel = balances(&token_vault, &pull_wsol, &token_state_key)?;
             took_at_most(after_sale, after_cancel, 0, 0)?;
             // Whoever lent the order's rent has it back: every lamport (more,
             // if someone had funded the order's addresses), in an account
@@ -395,7 +395,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                     back,
                     &[state_seeds],
                 )?;
-                let after_add = balances(&token_vault, &pull_wsol)?;
+                let after_add = balances(&token_vault, &pull_wsol, &token_state_key)?;
                 took_at_most(after_cancel, after_add, back, 0)?;
                 restart_liquidity = BenchPool::read(&pool_info)?.liquidity;
             }
@@ -513,7 +513,13 @@ pub struct DlmmWithdrawAll<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     /// The token's SOL vault: what is the owner's from before, and where the

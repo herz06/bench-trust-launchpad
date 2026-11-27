@@ -704,7 +704,8 @@ const recordData = (mint: Address, unpaidTickets: number) =>
       lastPullAt: 0n,
       amm: 0,
       filledTotal: 0n,
-      reserved: new Uint8Array(42),
+      parkedTokens: 0n,
+      reserved: new Uint8Array(34),
     })
   );
 

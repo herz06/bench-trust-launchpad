@@ -18,7 +18,12 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
   type Blockhash,
+  type Instruction,
 } from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
@@ -31,6 +36,7 @@ import {
   getTokenStateEncoder,
   SalePhase,
 } from "../../generated/bench";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
 import { NO_LIMIT, sealOf, toHex } from "../trusted-sale/seal";
 import { propertyOptions } from "../property-testing";
 import {
@@ -109,7 +115,8 @@ import {
 
 const NOW = 1_800_000_000n;
 const MIN_DEPOSIT = 1_000_000n;
-const DEPOSIT_CU_CAP = 60_000;
+/** Since the second review's H-11 a deposit opens the member's token account too: about 43,500 at the most, and a wide margin. */
+const DEPOSIT_CU_CAP = 100_000;
 const WITHDRAW_CU_CAP = 40_000;
 const LOADED_CAP = 2 * 1024 * 1024;
 /** The cap the relays had until 2026-11-13: still a value worth trying. */
@@ -119,6 +126,10 @@ const SYSVAR_INSTRUCTIONS = address(
   "Sysvar1nstructions1111111111111111111111111"
 );
 const SYSTEM = address("11111111111111111111111111111111");
+const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const ASSOCIATED_TOKEN_PROGRAM = address(
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+);
 const URI = `https://arweave.net/${"C".repeat(43)}`;
 
 type Name = "buyer" | "other" | "stranger" | "owner" | "owner2" | "owner3";
@@ -194,6 +205,15 @@ const ticketOf = remembered(async function ticketOf(
     ],
   });
   return ticket;
+});
+/** `wallet`'s associated token account of `mint`: the account a deposit opens (H-11). */
+const ataOf = remembered(async function ataOf(mint: Address, wallet: Address) {
+  const [ata] = await findAssociatedTokenPda({
+    owner: wallet,
+    mint,
+    tokenProgram: TOKEN_PROGRAM,
+  });
+  return ata;
 });
 
 beforeAll(async () => {
@@ -273,7 +293,8 @@ beforeAll(async () => {
     address(SECP256R1_PROGRAM),
     address(ED25519_PROGRAM),
     address("ComputeBudget111111111111111111111111111111"),
-    address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+    TOKEN_PROGRAM,
+    ASSOCIATED_TOKEN_PROGRAM,
   ];
   const addresses: Address[] = [
     payerKey.address,
@@ -286,7 +307,10 @@ beforeAll(async () => {
   for (const mint of Object.values(mints)) {
     addresses.push(mint, (await findSaleVaultPda({ mint }))[0]);
     for (const name of ["buyer", "other"] as const)
-      addresses.push(await ticketOf(mint, keys[name].address));
+      addresses.push(
+        await ticketOf(mint, keys[name].address),
+        await ataOf(mint, keys[name].address)
+      );
   }
   for (const name of ["owner", "owner2", "owner3"] as const)
     addresses.push((await findTokenStatePda({ owner: keys[name].address }))[0]);
@@ -374,21 +398,26 @@ const no = (why: string): Verdict => ({ allowed: false, why });
  * What the relay may sign for `member` (their wallet `wallet`): a version 1
  * transaction a cluster can take, paid by Bench's payer, its budget set and
  * within the action's caps and nothing else in its config, and either
- * - exactly [Ed25519 check, presale_deposit]: the check one signature by
- *   Bench's approval key, valid, over an approval for this program, the
- *   member's own wallet and a token, expiring between now and 900 seconds
- *   from now; a token the member may deposit into (a Bench token whose sale
- *   is open, not their own, of an owner they are connected to); an amount,
- *   read in full, of at least 0.001 SOL, or 0 where the member's ticket in
- *   that sale holds SOL; a seal that is neither all zero nor all 0xFF, of an
- *   order Bench holds for that token and the member's own wallet; and
- *   exactly the deposit's accounts for that wallet and token;
+ * - exactly [the member's token account's creation, Ed25519 check,
+ *   presale_deposit]: the creation the associated token program's idempotent
+ *   one (data [1]) of the member's own associated token account of the
+ *   deposit's token, paid by the member's wallet, the account writable
+ *   (since the second review's H-11); the check one signature by Bench's
+ *   approval key, valid, over an approval for this program, the member's
+ *   own wallet and a token, expiring between now and 900 seconds from now;
+ *   a token the member may deposit into (a Bench token whose sale is open,
+ *   not their own, of an owner they are connected to); an amount, read in
+ *   full, of at least 0.001 SOL, or 0 where the member's ticket in that sale
+ *   holds SOL; a seal that is neither all zero, nor all 0xFF, nor 24 bytes
+ *   of 0xFE first (a state a payout leaves), of an order Bench holds for
+ *   that token and the member's own wallet; and exactly the deposit's
+ *   accounts for that wallet and token;
  * - or exactly [presale_withdraw]: no argument, exactly the withdrawal's
  *   accounts for the member's wallet and a Bench token whose sale is open;
  * no account the action doesn't use; signers exactly Bench's payer and the
  * wallet; nothing writable but the wallet, the payer, the token state, the
- * sale's vault and the ticket; Bench's payer's slot empty; and the wallet's
- * signature valid.
+ * sale's vault, the ticket and (a deposit's) the member's token account;
+ * Bench's payer's slot empty; and the wallet's signature valid.
  */
 async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   const wallet = keys[member].address;
@@ -427,9 +456,11 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   if (tx.config.heapSize !== undefined) return no("heap");
 
   let want: Address[];
+  /** A deposit's: the member's token account, and the mint it is of. */
+  let opened: { ata: Address; mint: Address } | null = null;
   if (deposit) {
-    if (ixs.length !== 2) return no("deposit instructions");
-    const [check] = ixs;
+    if (ixs.length !== 3) return no("deposit instructions");
+    const [creation, check] = ixs;
     if (accounts[check.program] !== ED25519_PROGRAM) return no("no approval");
     if (check.accounts.length) return no("approval with accounts");
     const approval = readCheck(check.data);
@@ -445,7 +476,8 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
       return no("approval time");
     if (
       terms.seal.every((byte) => byte === 0) ||
-      terms.seal.every((byte) => byte === 0xff)
+      terms.seal.every((byte) => byte === 0xff) ||
+      terms.seal.subarray(0, 24).every((byte) => byte === 0xfe)
     )
       return no("no order's seal");
     if (last.data.length !== 16) return no("deposit data");
@@ -465,6 +497,33 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     const order = held.get(toHex(terms.seal));
     if (!order || order.mint !== terms.mint || order.wallet !== wallet)
       return no("a seal Bench doesn't hold for this order");
+    // The member's own token account of this token, paid by their wallet.
+    const ata = await ataOf(terms.mint, wallet);
+    if (accounts[creation.program] !== ASSOCIATED_TOKEN_PROGRAM)
+      return no("no token account's creation");
+    if (creation.data.length !== 1 || creation.data[0] !== 1)
+      return no("not the idempotent creation");
+    const created = creation.accounts.map((index) => accounts[index]);
+    const wantCreated = [
+      wallet,
+      ata,
+      wallet,
+      terms.mint,
+      SYSTEM,
+      TOKEN_PROGRAM,
+    ];
+    if (
+      created.length !== wantCreated.length ||
+      created.some((account, i) => account !== wantCreated[i])
+    )
+      return no("another token account's creation");
+    // The wallet pays the account's rent: it signs (below) and is writable.
+    if (
+      !isWritable(tx, accounts.indexOf(ata)) ||
+      !isWritable(tx, accounts.indexOf(wallet))
+    )
+      return no("the token account or the wallet read-only");
+    opened = { ata, mint: terms.mint };
     const state = await stateOf(keys[owner].address);
     want = [
       wallet,
@@ -505,7 +564,15 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   const allowedAccounts = new Set<Address>([
     ...want,
     BENCH_PROGRAM_ADDRESS,
-    ...(deposit ? [address(ED25519_PROGRAM)] : []),
+    ...(deposit && opened
+      ? [
+          address(ED25519_PROGRAM),
+          ASSOCIATED_TOKEN_PROGRAM,
+          TOKEN_PROGRAM,
+          opened.mint,
+          opened.ata,
+        ]
+      : []),
   ]);
   if (accounts.some((account) => !allowedAccounts.has(account)))
     return no("an account it doesn't use");
@@ -516,7 +583,14 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     !signers.includes(wallet)
   )
     return no("signers");
-  const writable = new Set([wallet, payer, want[3], want[4], want[5]]);
+  const writable = new Set([
+    wallet,
+    payer,
+    want[3],
+    want[4],
+    want[5],
+    ...(opened ? [opened.ata] : []),
+  ]);
   if (
     accounts.some((account, i) => isWritable(tx, i) && !writable.has(account))
   )
@@ -628,6 +702,11 @@ const ODD = [
   "a level change without a deposit",
   "another sale's vault",
   "another wallet's ticket",
+  "no token account's creation",
+  "a token account's creation paid by Bench's payer",
+  "another wallet's token account's creation",
+  "a token account's creation of another token",
+  "the classic creation, not the idempotent one",
 ] as const;
 type Odd = (typeof ODD)[number] | "nothing";
 
@@ -647,6 +726,11 @@ const DEPOSIT_ONLY: readonly Odd[] = [
   "an approval naming another member's order",
   "an approval naming no order's seal",
   "a level change without a deposit",
+  "no token account's creation",
+  "a token account's creation paid by Bench's payer",
+  "another wallet's token account's creation",
+  "a token account's creation of another token",
+  "the classic creation, not the idempotent one",
 ];
 
 /** A transaction as a member builds it, with `odd` the one thing that isn't as Bench prepares it. */
@@ -673,7 +757,12 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
         fc.bigInt({ min: MIN_DEPOSIT, max: 10n ** 13n })
       ),
       secret: bytes(32),
-      zeroSeal: fc.boolean(),
+      /** Which seal names no order: all zero, all 0xFF, or tokens waiting. */
+      noSeal: fc.constantFrom(
+        "all zero" as const,
+        "all 0xFF" as const,
+        "tokens waiting" as const
+      ),
       expiresIn: fc.bigInt({ min: 0n, max: MAX_LIFETIME }),
       late: fc.bigInt({ min: 1n, max: 100n }),
       computeUnitLimit: fc.integer({ min: 1, max: WITHDRAW_CU_CAP }),
@@ -683,7 +772,7 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
       priorityFee: fc.constant(undefined),
       blockhash: bytes(32),
     })
-    .map(({ odd, below, late, level, secret, zeroSeal, ...usual }) => {
+    .map(({ odd, below, late, level, secret, noSeal, ...usual }) => {
       const other = usual.mint === "mint1" ? "mint2" : "mint1";
       const member = (
         odd === "another member: connected to one owner only"
@@ -756,12 +845,33 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
             : odd === "an approval naming another member's order"
               ? "another member's"
               : odd === "an approval naming no order's seal"
-                ? zeroSeal
-                  ? "all zero"
-                  : "all 0xFF"
+                ? noSeal
                 : "held") as
-            "held" | "not held" | "another member's" | "all zero" | "all 0xFF",
+            | "held"
+            | "not held"
+            | "another member's"
+            | "all zero"
+            | "all 0xFF"
+            | "tokens waiting",
         },
+        /** The first instruction: the member's own token account's creation, or what stands in for it. */
+        creation: (odd === "no token account's creation"
+          ? "none"
+          : odd === "a token account's creation paid by Bench's payer"
+            ? "paid by Bench"
+            : odd === "another wallet's token account's creation"
+              ? "another wallet's"
+              : odd === "a token account's creation of another token"
+                ? "another token's"
+                : odd === "the classic creation, not the idempotent one"
+                  ? "classic"
+                  : "own") as
+          | "own"
+          | "none"
+          | "paid by Bench"
+          | "another wallet's"
+          | "another token's"
+          | "classic",
         vault: (odd === "another sale's vault" ? other : "same") as
           Mint | "same",
         ticket: (odd === "another wallet's ticket" ? "other" : "self") as
@@ -812,12 +922,14 @@ async function build(input: TransactionOfTheirs): Promise<Uint8Array> {
         ? new Uint8Array(32)
         : input.approval.seal === "all 0xFF"
           ? new Uint8Array(32).fill(0xff)
-          : await sealOf(
-              approvalMint,
-              sealWallet,
-              input.approval.level,
-              input.approval.secret
-            );
+          : input.approval.seal === "tokens waiting"
+            ? tokensWaitingSeal(2_687_000_000n)
+            : await sealOf(
+                approvalMint,
+                sealWallet,
+                input.approval.level,
+                input.approval.secret
+              );
     if (
       input.approval.seal === "held" ||
       input.approval.seal === "another member's"
@@ -844,7 +956,9 @@ async function build(input: TransactionOfTheirs): Promise<Uint8Array> {
     // signApproval refuses a seal the program would refuse: one is signed
     // here as anyone holding the key could sign it.
     const approval =
-      input.approval.seal === "all zero" || input.approval.seal === "all 0xFF"
+      input.approval.seal === "all zero" ||
+      input.approval.seal === "all 0xFF" ||
+      input.approval.seal === "tokens waiting"
         ? {
             message: approvalMessage(terms),
             signature: await signer.sign(approvalMessage(terms)),
@@ -859,7 +973,45 @@ async function build(input: TransactionOfTheirs): Promise<Uint8Array> {
       new DataView(data.buffer).setUint16(6, data.length - 16, true);
     if (input.approval.messagePastItsData)
       new DataView(data.buffer).setUint16(12, 0xffff, true);
+    // The member's own token account of the deposit's token, paid by their
+    // wallet, as prepare builds it (H-11), or what the odd thing puts there.
+    const creationOf = async (of: {
+      payer: Address;
+      owner: Address;
+      mint: Address;
+    }): Promise<Instruction> =>
+      getCreateAssociatedTokenIdempotentInstruction({
+        payer: createNoopSigner(of.payer),
+        ata: await ataOf(of.mint, of.owner),
+        owner: of.owner,
+        mint: of.mint,
+      });
+    const own = { payer: wallet, owner: wallet, mint };
+    const creation: Instruction[] =
+      input.creation === "none"
+        ? []
+        : input.creation === "paid by Bench"
+          ? [await creationOf({ ...own, payer: payerKey.address })]
+          : input.creation === "another wallet's"
+            ? [
+                await creationOf({
+                  ...own,
+                  owner:
+                    keys[input.member === "other" ? "buyer" : "other"].address,
+                }),
+              ]
+            : input.creation === "another token's"
+              ? [
+                  await creationOf({
+                    ...own,
+                    mint: mints[input.mint === "mint1" ? "mint2" : "mint1"],
+                  }),
+                ]
+              : input.creation === "classic"
+                ? [{ ...(await creationOf(own)), data: new Uint8Array([0]) }]
+                : [await creationOf(own)];
     instructions = [
+      ...creation,
       { ...check, data },
       getPresaleDepositInstruction({
         depositor: createNoopSigner(wallet),

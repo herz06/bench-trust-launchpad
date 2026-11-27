@@ -80,7 +80,8 @@ async function world(
         lastPullAt: 0n,
         amm: options.amm ?? AMM_DLMM_PRO,
         filledTotal: 0n,
-        reserved: new Uint8Array(42),
+        parkedTokens: 0n,
+        reserved: new Uint8Array(34),
       })
     )
   );

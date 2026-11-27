@@ -32,6 +32,7 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
+import { CLEAR_STANDING } from "../chain/token-account";
 import { decodeDlmmPool, DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { benchPoolOf, inspectBenchPool } from "../dlmm/pool";
@@ -172,7 +173,8 @@ async function launchRecordOf(
         lastPullAt: 0n,
         amm: fields.amm ?? AMM_DLMM_PRO,
         filledTotal: 0n,
-        reserved: new Uint8Array(42),
+        parkedTokens: 0n,
+        reserved: new Uint8Array(34),
       })
     ),
   };
@@ -343,9 +345,14 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       pool: benchOf(at)!,
       member: {
         walletLamports: 3_000_000_000n,
+        walletPlain: true,
         holding: 123_456n,
         hasTokenAccount: true,
-        hasWsolAccount: false,
+        sellFrom: TOKENS,
+        sellFromClosable: true,
+        tokenAccount: CLEAR_STANDING,
+        wsolAccount: CLEAR_STANDING,
+        delegated: [],
         ownsToken: false,
       },
       referralAccount: REFERRAL,
@@ -401,9 +408,14 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     const state = await loadTradeState(chain(world).reader, inputOf(at));
     expect(state?.member).toEqual({
       walletLamports: 77n,
+      walletPlain: true,
       holding: 9n,
       hasTokenAccount: true,
-      hasWsolAccount: true,
+      sellFrom: TOKENS,
+      sellFromClosable: true,
+      tokenAccount: CLEAR_STANDING,
+      wsolAccount: CLEAR_STANDING,
+      delegated: [],
       ownsToken: true,
     });
   });

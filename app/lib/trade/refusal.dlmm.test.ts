@@ -8,6 +8,7 @@
  *   bun test --conditions=react-server app/lib/trade/refusal.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import { CLEAR_STANDING } from "../chain/token-account";
 import type { TradeQuote } from "./quote";
 import { POOL_CANT_FILL, tradeRefusal, type TradeAttempt } from "./refusal";
 
@@ -27,6 +28,8 @@ const quote = (side: "buy" | "sell", amountIn: bigint): TradeQuote => ({
 const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
   side: "buy",
   ownToken: false,
+  walletPlain: true,
+  tokenAccount: CLEAR_STANDING,
   amountIn: SOL,
   quote: quote("buy", SOL),
   sellsForAtMost: null,

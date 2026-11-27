@@ -84,13 +84,14 @@ import type { WatchInstruction, WatchSignature } from "./token-events-types";
  *   time limit.
  *
  * What it costs, for a sale with N depositors, paid out by Bench's launcher
- * 8 to a transaction (launcher.ts: PAYOUT_BATCH_SIZE): one request for the
- * record, one for the list (up to 1,000 entries), one for the launch's
- * transaction and one for each of the ceil(N / 8) payout transactions:
- * ceil(N / 8) + 3 in all (5 for 10 depositors, 16 for 100, 128 for 1,000),
- * once per server for a token whose payouts were done when it was read. A
- * batch the program refused, paid ticket by ticket, adds a transaction per
- * ticket; one that failed adds nothing.
+ * 18 to a transaction (launcher.ts: PAYOUT_BATCH_SIZE, since the second
+ * review's H-11): one request for the record, one for the list (up to 1,000
+ * entries), one for the launch's transaction and one for each of the
+ * ceil(N / 18) payout transactions: ceil(N / 18) + 3 in all (4 for 10
+ * depositors, 9 for 100, 59 for 1,000), once per server for a token whose
+ * payouts were done when it was read. A batch the program refused, paid
+ * ticket by ticket, adds a transaction per ticket; one that failed adds
+ * nothing.
  *
  * Wallets, and never a member: nothing here knows who is behind a wallet
  * (docs/connections-and-approvals.md, Storage 6 and Hidden wallets). A read

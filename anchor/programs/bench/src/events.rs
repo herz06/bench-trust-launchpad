@@ -203,6 +203,27 @@ pub struct RefundPaid {
     pub refund: u64,
 }
 
+/// The payout worked out a depositor's tokens, but their token account
+/// couldn't take them safely (it isn't there, is held by another wallet, or
+/// has a delegate or a close authority): they wait in the payout vault, owed
+/// by their ticket, for `claim_tokens`.
+#[event]
+pub struct TokensWaiting {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub tokens: u64,
+}
+
+/// Tokens that waited for a ticket were paid into a clean token account of
+/// the depositor's.
+#[event]
+pub struct TokensClaimed {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub tokens: u64,
+    pub destination: Pubkey,
+}
+
 /// The fill book of a close that lapsed or was replaced was closed.
 #[event]
 pub struct FillBookClosed {

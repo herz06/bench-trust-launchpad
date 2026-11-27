@@ -8,6 +8,7 @@ import {
   SalePhase,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import { refundWaits, tokensWaitingIn } from "../chain/ticket-seal";
 import { dlmmSettingsReadiness } from "../dlmm/bench-settings";
 import type { PacedSender } from "./chain-history";
 import {
@@ -403,8 +404,12 @@ export function createSaleRpc(
             : send(request)
         )
       )
-        // A refund that waits in its ticket after a payout is no order.
-        .filter(({ seal }) => !seal.every((byte) => byte === 0xff))
+        // What waits in a ticket after its payout is no order: a refund
+        // (REFUND_WAITING), or tokens with or without a refund beside them
+        // (the second review's H-04): app/lib/chain/ticket-seal.ts.
+        .filter(
+          ({ seal }) => !refundWaits(seal) && tokensWaitingIn(seal) === null
+        )
         .map(({ address, depositor, amount }) => ({
           address,
           depositor,

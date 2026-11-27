@@ -243,8 +243,11 @@ pub fn handle_fill_orders(ctx: Context<FillSale>, max_orders: u32) -> Result<()>
 
 pub fn handle_claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
     let ticket = &ctx.accounts.ticket;
+    // A refund waits alone (`REFUND_WAITING`), or beside tokens that wait too
+    // (the ticket stays for `claim_tokens` then).
+    let tokens_wait = ticket.tokens_waiting().is_some();
     require!(
-        ticket.seal == REFUND_WAITING && ticket.amount > 0,
+        (ticket.seal == REFUND_WAITING || tokens_wait) && ticket.amount > 0,
         BenchError::RefundNotWaiting
     );
     let refund = ticket.amount;
@@ -265,6 +268,10 @@ pub fn handle_claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
         depositor,
         refund,
     });
+    if tokens_wait {
+        ctx.accounts.ticket.amount = 0;
+        return Ok(());
+    }
     ctx.accounts
         .ticket
         .close(ctx.accounts.bench_payer.to_account_info())

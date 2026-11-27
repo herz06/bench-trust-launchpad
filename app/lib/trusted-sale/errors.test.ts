@@ -130,10 +130,29 @@ describe("how a failed action ended", () => {
       "relay_pending",
       "approval_used",
       "wallet_not_plain",
+      "token_account_handed_away",
     ])
       expect(
         saleFailureOf(failed("deposit", "confirming", answered(code)))
       ).toEqual({ kind: "refused", code });
+  });
+
+  test("a deposit whose token account another wallet holds now: said plainly, refused before sending, and never offered again", () => {
+    for (const stage of ["preparing", "confirming"] as const) {
+      const error = failed(
+        "deposit",
+        stage,
+        answered("token_account_handed_away", 409)
+      );
+      expect(saleFailureOf(error)).toEqual({
+        kind: "refused",
+        code: "token_account_handed_away",
+      });
+      expect(saleErrorMessage("deposit", error)).toBe(
+        "Your account of this token is held by another wallet now, so a deposit can't open it. Only that wallet can hand it back or close it. Nothing was deposited."
+      );
+      expect(saleMayBeRetried("deposit", error)).toBe(false);
+    }
   });
 
   test("while preparing a deposit: the wallet not signing the order's secret is the wallet not signing; a level is said in its own words", () => {

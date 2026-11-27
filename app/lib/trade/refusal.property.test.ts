@@ -2,10 +2,12 @@
  * Property tests of why the trade box won't send a trade (refusal.ts:
  * tradeRefusal), over random attempts, against the reasons the docs give
  * (docs/docs-index.md, step 9, part 3, "Why a trade isn't sent"):
- * - nothing refuses a trade that can go: not the owner's own token, an
- *   amount, a quote, within what is held and what the pool pays for, and a
- *   wallet that holds what the trade needs, and never less than the fee and
- *   its own rent minimum;
+ * - nothing refuses a trade that can go: not the owner's own token, from a
+ *   plain wallet, a buy into an account nobody else may move tokens out of
+ *   and that another wallet doesn't hold (the second review's H-23, H-04),
+ *   an amount, a quote, within what is held and what the pool pays for,
+ *   and a wallet that holds what the trade needs, and never less than the
+ *   fee and its own rent minimum;
  * - something refuses every trade that can't;
  * - every refusal says something true, with the amounts it names, and the
  *   owner is told first. With the exact writer the amounts are the very
@@ -16,7 +18,9 @@
  *   bun test --conditions=react-server app/lib/trade/refusal.property.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import fc from "fast-check";
+import { CLEAR_STANDING, type AccountStanding } from "../chain/token-account";
 import { propertyOptions } from "../property-testing";
 import { typedLamports } from "./amounts";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
@@ -82,9 +86,32 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
     }),
     { nil: null }
   );
+  /** Someone else's address, standing for a delegate or a close authority. */
+  const SOMEONE = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
+  /** What stands on the member's account of the token: mostly nothing. */
+  const standingArb: fc.Arbitrary<AccountStanding> = fc.oneof(
+    { weight: 6, arbitrary: fc.constant(CLEAR_STANDING) },
+    {
+      weight: 1,
+      arbitrary: fc.constant({ ...CLEAR_STANDING, delegate: SOMEONE }),
+    },
+    {
+      weight: 1,
+      arbitrary: fc.constant({ ...CLEAR_STANDING, closeAuthority: SOMEONE }),
+    },
+    {
+      weight: 1,
+      arbitrary: fc.constant({ ...CLEAR_STANDING, handedAway: true }),
+    }
+  );
   const attemptArb: fc.Arbitrary<TradeAttempt> = fc.record({
     side: fc.constantFrom("buy" as const, "sell" as const),
     ownToken: fc.boolean(),
+    walletPlain: fc.oneof(
+      { weight: 6, arbitrary: fc.constant(true) },
+      { weight: 1, arbitrary: fc.constant(false) }
+    ),
+    tokenAccount: standingArb,
     amountIn: fc.option(
       fc.oneof(fc.constant(0n), fc.bigInt({ min: 0n, max: 100n * SOL })),
       { nil: null }
@@ -124,9 +151,16 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
     return forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
   };
 
+  /** A buy's tokens would go into an account they can be taken out of, or that isn't the member's. */
+  const unsafeBuy = (a: TradeAttempt) =>
+    a.side === "buy" &&
+    (a.tokenAccount.handedAway || a.tokenAccount.delegate !== null);
+
   /** Everything that must hold for a trade to go: nothing refuses it then. */
   const sendable = (a: TradeAttempt) =>
     !a.ownToken &&
+    a.walletPlain &&
+    !unsafeBuy(a) &&
     a.amountIn !== null &&
     a.amountIn > 0n &&
     a.quote !== null &&
@@ -204,6 +238,12 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
         ...attempt,
         side,
         ownToken: false,
+        // A wallet that is plain, and an account the buy can be paid into,
+        // unless a close authority stands on it, which refuses nothing.
+        walletPlain: true,
+        tokenAccount: attempt.tokenAccount.closeAuthority
+          ? attempt.tokenAccount
+          : CLEAR_STANDING,
         amountIn,
         holding,
         maxSell,
@@ -233,11 +273,19 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
     );
   });
 
-  test("the reason the docs give: the owner first, then a sale with nothing held, then a pool nobody can sell into", () => {
+  test("the reason the docs give: the owner first, then a wallet that isn't plain, then a buy into an account that isn't safe, then a sale with nothing held, then a pool nobody can sell into", () => {
     fc.assert(
       fc.property(fc.oneof(attemptArb, edgeArb), (attempt) => {
         const code = tradeRefusal(attempt)?.code;
         if (attempt.ownToken) expect(code).toBe("own_token");
+        else if (!attempt.walletPlain) expect(code).toBe("wallet_not_plain");
+        else if (attempt.side === "buy" && attempt.tokenAccount.handedAway)
+          expect(code).toBe("account_handed_away");
+        else if (
+          attempt.side === "buy" &&
+          attempt.tokenAccount.delegate !== null
+        )
+          expect(code).toBe("account_delegated");
         else if (attempt.side === "sell" && attempt.holding === 0n)
           expect(code).toBe("nothing_held");
         else if (attempt.side === "sell" && attempt.maxSell === 0n)
@@ -280,6 +328,17 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
           switch (refusal.code) {
             case "own_token":
               expect(a.ownToken).toBe(true);
+              break;
+            case "wallet_not_plain":
+              expect(a.walletPlain).toBe(false);
+              break;
+            case "account_handed_away":
+              expect(a.side === "buy" && a.tokenAccount.handedAway).toBe(true);
+              break;
+            case "account_delegated":
+              expect(a.side === "buy" && a.tokenAccount.delegate !== null).toBe(
+                true
+              );
               break;
             case "nothing_held":
               expect(sell && a.holding === 0n).toBe(true);

@@ -18,11 +18,13 @@ import {
   getProgramDerivedAddress,
   getPublicKeyFromAddress,
   getTransactionDecoder,
+  none,
   pipe,
   setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signBytes,
+  some,
   verifySignature,
   type Address,
   type Blockhash,
@@ -32,6 +34,13 @@ import {
   type Transaction,
   type V1TransactionConfig,
 } from "@solana/kit";
+import {
+  AccountState,
+  ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+  getTokenEncoder,
+} from "@solana-program/token";
 import {
   BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_PROGRAM_ADDRESS,
@@ -54,6 +63,8 @@ import {
   type ApprovalTerms,
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
+import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
   MIN_LEVEL_LAMPORTS,
   NO_LIMIT,
@@ -347,11 +358,41 @@ function depositOf(
   };
 }
 
+/** `wallet`'s associated token account of `mint` (classic SPL Token's). */
+const ataOf = async (wallet: Address, mint: Address = MINT) =>
+  (
+    await findAssociatedTokenPda({
+      owner: wallet,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    })
+  )[0];
+
 /**
- * A deposit's two instructions, built by hand (a crafted approval, accounts
- * for `mint`). The approval's seal is the order's for the approval's own
- * wallet and token, and Bench holds its level, as after a prepare, unless
- * `held` is false.
+ * A deposit's first instruction as prepare builds it (the second review's
+ * H-11): the idempotent creation of `owner`'s own token account of `mint`,
+ * paid by `payer`. By default the depositor's, paid by the depositor.
+ */
+async function tokenAccountCreation(
+  owner: Address,
+  mint: Address = MINT,
+  payer: Address = owner
+): Promise<Instruction> {
+  return getCreateAssociatedTokenIdempotentInstruction({
+    payer: createNoopSigner(payer),
+    ata: await ataOf(owner, mint),
+    owner,
+    mint,
+  });
+}
+
+/**
+ * A deposit's three instructions, built by hand (a crafted approval, accounts
+ * for `mint`): the depositor's token account's creation, the approval check,
+ * `presale_deposit`. The approval's seal is the order's for the approval's
+ * own wallet and token, and Bench holds its level, as after a prepare,
+ * unless `held` is false. `creation` replaces the first instruction, and
+ * null leaves it out.
  */
 async function depositInstructions(
   options: {
@@ -362,6 +403,7 @@ async function depositInstructions(
     mint?: Address;
     level?: bigint;
     held?: boolean;
+    creation?: Instruction | null;
   } = {}
 ): Promise<Instruction[]> {
   const depositor = options.depositor ?? buyer.address;
@@ -395,7 +437,12 @@ async function depositInstructions(
     owner: mint === MINT ? OWNER : OWNER2,
   });
   const [saleVault] = await findSaleVaultPda({ mint });
+  const creation =
+    options.creation === undefined
+      ? await tokenAccountCreation(depositor, mint)
+      : options.creation;
   return [
+    ...(creation ? [creation] : []),
     approvalInstruction(approval),
     getPresaleDepositInstruction({
       depositor: createNoopSigner(depositor),
@@ -429,7 +476,7 @@ const buyerMember = () => memberOf(BUYER_ID);
 // ---------------------------------------------------------------- prepare
 
 describe("prepare", () => {
-  test("a deposit: the approval check and presale_deposit, paid by Bench's payer, the member's wallet the other signer, nothing signed", async () => {
+  test("a deposit: the member's token account's creation, the approval check and presale_deposit, paid by Bench's payer, the member's wallet the other signer, nothing signed", async () => {
     const { transaction } = await prepareTrustedSaleTransaction(
       buyerMember(),
       depositOf(2_000_000n),
@@ -449,8 +496,25 @@ describe("prepare", () => {
       loadedAccountsDataSizeLimit: TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
 
-    const [check, deposit] = message.instructions;
-    expect(message.instructions).toHaveLength(2);
+    const [creation, check, deposit] = message.instructions;
+    expect(message.instructions).toHaveLength(3);
+    // First the member's own token account of the token, paid by their
+    // wallet (H-11): the associated token program's idempotent creation.
+    expect(creation.programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ADDRESS);
+    expect(Array.from(creation.data!)).toEqual([1]);
+    const ata = await ataOf(buyer.address);
+    expect(creation.accounts).toEqual([
+      { address: buyer.address, role: AccountRole.WRITABLE_SIGNER },
+      { address: ata, role: AccountRole.WRITABLE },
+      { address: buyer.address, role: AccountRole.WRITABLE_SIGNER },
+      { address: MINT, role: AccountRole.READONLY },
+      { address: SYSTEM, role: AccountRole.READONLY },
+      { address: TOKEN_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+    ]);
+    // Bench's payer pays the fee and nothing of the account.
+    expect(
+      creation.accounts!.some((meta) => meta.address === payer.address)
+    ).toBe(false);
     expect(check.programAddress).toBe(ED25519_PROGRAM_ADDRESS);
     const approval = readApprovalInstruction(check.data!)!;
     expect(approval.signer).toBe(approvalKey.address);
@@ -498,7 +562,7 @@ describe("prepare", () => {
       deps()
     );
     const approval = readApprovalInstruction(
-      messageOf(transaction).message.instructions[0].data!
+      messageOf(transaction).message.instructions[1].data!
     )!;
     expect(readApprovalMessage(approval.message)!.expiresAt).toBe(NOW + 601n);
   });
@@ -1429,6 +1493,360 @@ describe("relay: each deposit's approval goes to the network once", () => {
   });
 });
 
+// ---------------------------------------------------------------- the member's own token account (H-11)
+
+/** `wallet`'s token account of `mint` at its associated address, held by `holder`, with a delegate or a close authority where asked. */
+async function writeTokenAccount(
+  wallet: Address,
+  options: {
+    holder?: Address;
+    delegate?: Address;
+    closeAuthority?: Address;
+    mint?: Address;
+  } = {}
+) {
+  const mint = options.mint ?? MINT;
+  chain.set({
+    address: await ataOf(wallet, mint),
+    owner: TOKEN_PROGRAM_ADDRESS,
+    lamports: rentFor(165),
+    executable: false,
+    data: Uint8Array.from(
+      getTokenEncoder().encode({
+        mint,
+        owner: options.holder ?? wallet,
+        amount: 0n,
+        delegate: options.delegate ? some(options.delegate) : none(),
+        state: AccountState.Initialized,
+        isNative: none(),
+        delegatedAmount: options.delegate ? 5n : 0n,
+        closeAuthority: options.closeAuthority
+          ? some(options.closeAuthority)
+          : none(),
+      })
+    ),
+  });
+}
+
+describe("a deposit whose token account was handed to another wallet (round 2 of H-11)", () => {
+  test("prepare refuses it with its own code, before anything is stored or signed", async () => {
+    await writeTokenAccount(buyer.address, { holder: other.address });
+    const error = await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(2_000_000n),
+        deps()
+      ),
+      "token_account_handed_away"
+    );
+    expect(error.status).toBe(409);
+    expect(error.message).toContain("held by another wallet");
+    expect(error.message).not.toContain(buyer.address);
+    expect(error.message).not.toContain(other.address);
+    expect(levels.rows.size).toBe(0);
+    expect(approvalKey.signed).toHaveLength(0);
+  });
+
+  test("an account of the member's with a delegate or a close authority still takes a deposit: the payout parks its tokens", async () => {
+    for (const permission of [
+      { delegate: stranger.address },
+      { closeAuthority: stranger.address },
+    ]) {
+      await writeTokenAccount(buyer.address, permission);
+      const { transaction } = await prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(2_000_000n),
+        deps()
+      );
+      expect(
+        (
+          await relayTrustedSaleTransaction(
+            buyerMember(),
+            await signAs(transaction, buyer),
+            deps()
+          )
+        ).action
+      ).toBe("deposit");
+    }
+    // The member's own account, open already: the same.
+    await writeTokenAccount(buyer.address);
+    expect(
+      (
+        await prepareTrustedSaleTransaction(
+          buyerMember(),
+          depositOf(2_000_000n),
+          deps()
+        )
+      ).transaction
+    ).toBeString();
+  });
+
+  test("handed away after it was prepared: the relay refuses it before the simulation", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    await writeTokenAccount(buyer.address, { holder: other.address });
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "token_account_handed_away"
+    );
+    expect(error.status).toBe(409);
+    expect([
+      payer.signed.length,
+      rpc.simulations.length,
+      rpc.sends.length,
+    ]).toEqual([0, 0, 0]);
+  });
+});
+
+describe("relay: a deposit opens the member's own token account, paid by their wallet (the second review's H-11)", () => {
+  /** The buyer's deposit with `creation` in its first place (null: none), signed by the buyer. */
+  async function withCreation(creation: Instruction | null) {
+    return signAs(compile(await depositInstructions({ creation })), buyer);
+  }
+  async function refusedBeforeSigning(wire: string, message: RegExp) {
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), wire, deps()),
+      "bad_transaction"
+    );
+    expect(error.status).toBe(400);
+    expect(error.message).toMatch(message);
+    expect(payer.signed).toHaveLength(0);
+    expect(rpc.simulations).toHaveLength(0);
+  }
+
+  test("prepare's deposit relays: the creation of the buyer's own account of this token, by the buyer", async () => {
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(await preparedDeposit(), buyer),
+      deps()
+    );
+    expect(result.action).toBe("deposit");
+    expect(rpc.sends).toHaveLength(1);
+    // Built by hand the same way: taken too.
+    rpc = fakeRpc();
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          await withCreation(await tokenAccountCreation(buyer.address)),
+          deps()
+        )
+      ).action
+    ).toBe("deposit");
+  });
+
+  test("without the creation, or with it anywhere but first: refused, nothing signed or simulated", async () => {
+    await refusedBeforeSigning(
+      await withCreation(null),
+      /exactly the creation/
+    );
+    const [creation, check, presale] = await depositInstructions();
+    // The approval must stay directly before presale_deposit.
+    await refusedBeforeSigning(
+      await signAs(compile([check, creation, presale]), buyer),
+      /Ed25519 approval check/
+    );
+    // Twice is one instruction too many.
+    await refusedBeforeSigning(
+      await signAs(compile([creation, creation, check, presale]), buyer),
+      /exactly the creation/
+    );
+  });
+
+  test("a creation paid by Bench's payer, for another wallet or another token, or of an address that isn't the member's associated account: refused", async () => {
+    const otherAta = await ataOf(other.address);
+    const cases: Array<[string, Instruction]> = [
+      // The rent H-11 is about: Bench's payer pays a depositor's account.
+      [
+        "paid by Bench's payer",
+        await tokenAccountCreation(buyer.address, MINT, payer.address),
+      ],
+      // The buyer's SOL for someone else's account.
+      [
+        "another member's account",
+        await tokenAccountCreation(other.address, MINT, buyer.address),
+      ],
+      [
+        "the buyer's account of another token",
+        await tokenAccountCreation(buyer.address, MINT2),
+      ],
+      [
+        "another address in the account's place",
+        {
+          ...(await tokenAccountCreation(buyer.address)),
+          accounts: (await tokenAccountCreation(buyer.address)).accounts!.map(
+            (meta, i) => (i === 1 ? { ...meta, address: otherAta } : meta)
+          ),
+        },
+      ],
+    ];
+    for (const [why, creation] of cases) {
+      const error = await refused(
+        relayTrustedSaleTransaction(
+          buyerMember(),
+          await withCreation(creation),
+          deps()
+        ),
+        "bad_transaction"
+      );
+      expect([why, error.message]).toEqual([
+        why,
+        expect.stringMatching(/token account|accounts a trusted-sale/),
+      ]);
+    }
+    expect([payer.signed.length, rpc.simulations.length]).toEqual([0, 0]);
+  });
+
+  test("another instruction of the associated token program, another program, or the classic creation: refused", async () => {
+    const right = await tokenAccountCreation(buyer.address);
+    const cases: Instruction[] = [
+      // Create (0), which fails where the account exists: not what prepare builds.
+      { ...right, data: new Uint8Array([0]) },
+      { ...right, data: new Uint8Array([1, 0]) },
+      { ...right, data: new Uint8Array() },
+      // RecoverNested (2).
+      { ...right, data: new Uint8Array([2]) },
+      // Token-2022 as the token program: another address, and no Bench mint's.
+      {
+        ...right,
+        accounts: right.accounts!.map((meta, i) =>
+          i === 5
+            ? {
+                ...meta,
+                address:
+                  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address,
+              }
+            : meta
+        ),
+      },
+      // Another program where the creation goes.
+      { ...right, programAddress: TOKEN_PROGRAM_ADDRESS },
+      // The System Program's transfer of the buyer's SOL.
+      {
+        programAddress: SYSTEM,
+        accounts: [
+          { address: buyer.address, role: AccountRole.WRITABLE_SIGNER },
+          { address: payer.address, role: AccountRole.WRITABLE },
+        ],
+        data: new Uint8Array([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+      },
+      // One account short.
+      { ...right, accounts: right.accounts!.slice(0, 5) },
+    ];
+    for (const creation of cases)
+      await refused(
+        relayTrustedSaleTransaction(
+          buyerMember(),
+          await withCreation(creation),
+          deps()
+        ),
+        "bad_transaction"
+      );
+    expect([payer.signed.length, rpc.simulations.length]).toEqual([0, 0]);
+  });
+
+  test("the account read-only in the message: the creation couldn't write it, refused", async () => {
+    const right = await tokenAccountCreation(buyer.address);
+    await refusedBeforeSigning(
+      await withCreation({
+        ...right,
+        accounts: right.accounts!.map((meta, i) =>
+          i === 1 ? { ...meta, role: AccountRole.READONLY } : meta
+        ),
+      }),
+      /write the account/
+    );
+  });
+
+  test("a withdrawal names none of the creation's accounts: the token programs, the mint or the member's token account beside it are refused", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    const [withdraw] = messageOf(transaction).message.instructions;
+    for (const extra of [
+      ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+      TOKEN_PROGRAM_ADDRESS,
+      MINT,
+      await ataOf(buyer.address),
+    ]) {
+      const named: Instruction = {
+        ...withdraw,
+        accounts: [
+          ...withdraw.accounts!,
+          { address: extra, role: AccountRole.READONLY },
+        ],
+      };
+      await refusedBeforeSigning(
+        await signAs(
+          compile([named], {
+            config: {
+              computeUnitLimit: WITHDRAW_COMPUTE_UNIT_LIMIT,
+              loadedAccountsDataSizeLimit:
+                TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+            },
+          }),
+          buyer
+        ),
+        /unexpected accounts/
+      );
+    }
+    // Named in the message alone, by no instruction: refused too.
+    const parsed = parseV1(
+      Uint8Array.from(getBase64Encoder().encode(transaction))
+    );
+    if (!parsed.ok) throw new Error(parsed.why);
+    for (const extra of [ASSOCIATED_TOKEN_PROGRAM_ADDRESS, MINT]) {
+      const tx = parsed.tx;
+      const wire = getBase64Decoder().decode(
+        encodeV1({
+          ...tx,
+          accounts: [
+            ...tx.accounts,
+            Uint8Array.from(getAddressEncoder().encode(extra)),
+          ],
+          header: {
+            ...tx.header,
+            readonlyNonSigners: tx.header.readonlyNonSigners + 1,
+          },
+        })
+      );
+      await refusedBeforeSigning(
+        await signAs(wire, buyer),
+        /accounts a trusted-sale transaction doesn't use/
+      );
+    }
+  });
+
+  test("a mint or token account writable, or the token programs named elsewhere: refused as accounts a deposit doesn't use", async () => {
+    const right = await tokenAccountCreation(buyer.address);
+    // The mint writable.
+    await refusedBeforeSigning(
+      await withCreation({
+        ...right,
+        accounts: right.accounts!.map((meta, i) =>
+          i === 3 ? { ...meta, role: AccountRole.WRITABLE } : meta
+        ),
+      }),
+      /may be writable/
+    );
+    // The other member's token account named on the side, writable.
+    const [creation, check, presale] = await depositInstructions();
+    const extra: Instruction = {
+      ...presale,
+      accounts: [
+        ...presale.accounts!,
+        { address: await ataOf(other.address), role: AccountRole.WRITABLE },
+      ],
+    };
+    await refusedBeforeSigning(
+      await signAs(compile([creation, check, extra]), buyer),
+      /unexpected accounts|accounts a trusted-sale/
+    );
+  });
+});
+
 // ---------------------------------------------------------------- what the checks hadn't been tried with (step 10)
 
 describe("relay: the cases step 10's fuzzing added", () => {
@@ -1543,7 +1961,7 @@ describe("relay: the cases step 10's fuzzing added", () => {
 
   test("an extra signer: another wallet signing too", async () => {
     const instructions = await depositInstructions();
-    const [check, presale] = instructions;
+    const [creation, check, presale] = instructions;
     const extra: Instruction = {
       ...presale,
       accounts: [
@@ -1552,7 +1970,12 @@ describe("relay: the cases step 10's fuzzing added", () => {
       ],
     };
     const error = await refused(
-      relay(await signAs(await signAs(compile([check, extra]), buyer), other)),
+      relay(
+        await signAs(
+          await signAs(compile([creation, check, extra]), buyer),
+          other
+        )
+      ),
       "bad_transaction"
     );
     expect(error.message).toMatch(/accounts|signers/);
@@ -1560,11 +1983,13 @@ describe("relay: the cases step 10's fuzzing added", () => {
   });
 
   test("roles: the global settings or the instructions sysvar writable, the sale's vault read-only, the depositor not signing", async () => {
-    const [check, presale] = await depositInstructions();
+    const [creation, check, presale] = await depositInstructions();
     const roles: Array<[number, AccountRole, RegExp]> = [
       [2, AccountRole.WRITABLE, /writable/],
       [6, AccountRole.WRITABLE, /writable/],
-      [0, AccountRole.WRITABLE, /signers/],
+      // The creation of the depositor's token account, which their wallet
+      // pays, is refused first.
+      [0, AccountRole.WRITABLE, /signers|paid by your wallet/],
     ];
     for (const [slot, role, message] of roles) {
       const changed: Instruction = {
@@ -1573,7 +1998,17 @@ describe("relay: the cases step 10's fuzzing added", () => {
           i === slot ? { address: meta.address, role } : meta
         ),
       };
-      const wire = compile([check, changed]);
+      // The depositor's slot not signing: their creation can't sign either.
+      const ownCreation: Instruction =
+        slot === 0
+          ? {
+              ...creation,
+              accounts: creation.accounts!.map((meta) =>
+                meta.address === buyer.address ? { ...meta, role } : meta
+              ),
+            }
+          : creation;
+      const wire = compile([ownCreation, check, changed]);
       const signed = slot === 0 ? wire : await signAs(wire, buyer);
       await refusedBeforeSigning(signed, message);
     }
@@ -1586,7 +2021,11 @@ describe("relay: the cases step 10's fuzzing added", () => {
       ),
     };
     expect(
-      (await relay(await signAs(compile([check, readonlyVault]), buyer))).action
+      (
+        await relay(
+          await signAs(compile([creation, check, readonlyVault]), buyer)
+        )
+      ).action
     ).toBe("deposit");
   });
 
@@ -1661,7 +2100,7 @@ describe("relay: the cases step 10's fuzzing added", () => {
   });
 
   test("another sale's vault, another depositor's ticket, another global", async () => {
-    const [check, presale] = await depositInstructions();
+    const [creation, check, presale] = await depositInstructions();
     const [vault2] = await findSaleVaultPda({ mint: MINT2 });
     const [fakeGlobal] = await getProgramDerivedAddress({
       programAddress: BENCH_PROGRAM_ADDRESS,
@@ -1679,7 +2118,7 @@ describe("relay: the cases step 10's fuzzing added", () => {
         ),
       };
       await refusedBeforeSigning(
-        await signAs(compile([check, changed]), buyer),
+        await signAs(compile([creation, check, changed]), buyer),
         /unexpected accounts/
       );
     }
@@ -1730,7 +2169,7 @@ describe("relay: the cases step 10's fuzzing added", () => {
   });
 
   test("the approval check's data with padding, or laid out in another order: taken, as the program takes any layout", async () => {
-    const [check, presale] = await depositInstructions();
+    const [creation, check, presale] = await depositInstructions();
     const data = check.data!;
     // [header][key 32][signature 64][message 153] → [header][gap][message][gap][signature][gap][key]
     const key = data.slice(16, 48);
@@ -1755,7 +2194,10 @@ describe("relay: the cases step 10's fuzzing added", () => {
     for (const changed of [relaid, padded]) {
       rpc = fakeRpc();
       const result = await relay(
-        await signAs(compile([{ ...check, data: changed }, presale]), buyer)
+        await signAs(
+          compile([creation, { ...check, data: changed }, presale]),
+          buyer
+        )
       );
       expect(result.action).toBe("deposit");
     }
@@ -1767,12 +2209,12 @@ describe("relay: the cases step 10's fuzzing added", () => {
 describe("each order's trust level, hidden behind its seal (step 15)", () => {
   /** The approval in a prepared deposit, as its terms. */
   function approvalTermsOf(wire: string) {
-    const [check] = messageOf(wire).message.instructions;
+    const [, check] = messageOf(wire).message.instructions;
     return readApprovalMessage(readApprovalInstruction(check.data!)!.message)!;
   }
   const amountOf = (wire: string) =>
     getPresaleDepositInstructionDataDecoder().decode(
-      messageOf(wire).message.instructions[1].data!
+      messageOf(wire).message.instructions[2].data!
     ).amount;
 
   /** An Ed25519 check in approvalInstruction's layout, for a message of any length. */
@@ -2042,12 +2484,12 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
         { wallet: buyer.address, mint: MINT, expiresAt: NOW + 600n, seal },
         approvalKey
       );
-      const [, presale] = await depositInstructions({ held: false });
+      const [creation, , presale] = await depositInstructions({ held: false });
       const error = await refused(
         relayTrustedSaleTransaction(
           buyerMember(),
           await signAs(
-            compile([approvalInstruction(approval), presale]),
+            compile([creation, approvalInstruction(approval), presale]),
             buyer
           ),
           deps()
@@ -2083,9 +2525,16 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
     expect(payer.signed).toHaveLength(0);
   });
 
-  test("an approval naming no order's seal, all zero or all 0xFF, is refused even with Bench's own signature", async () => {
-    const [, presale] = await depositInstructions({ held: false });
-    for (const seal of [new Uint8Array(32), new Uint8Array(32).fill(0xff)]) {
+  test("an approval naming no order's seal, all zero, all 0xFF or tokens waiting, is refused even with Bench's own signature", async () => {
+    const [creation, , presale] = await depositInstructions({ held: false });
+    for (const seal of [
+      new Uint8Array(32),
+      new Uint8Array(32).fill(0xff),
+      // The state a payout leaves where tokens wait (H-04): the program
+      // refuses it in a deposit (BadSeal).
+      tokensWaitingSeal(2_687_000_000n),
+      new Uint8Array(32).fill(0xfe),
+    ]) {
       const message = approvalMessage({
         wallet: buyer.address,
         mint: MINT,
@@ -2100,7 +2549,7 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
       const error = await refused(
         relayTrustedSaleTransaction(
           buyerMember(),
-          await signAs(compile([check, presale]), buyer),
+          await signAs(compile([creation, check, presale]), buyer),
           deps()
         ),
         "bad_transaction"
@@ -2111,7 +2560,7 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
   });
 
   test("a version 1 approval, signed with Bench's own key, is refused", async () => {
-    const [, presale] = await depositInstructions({ held: false });
+    const [creation, , presale] = await depositInstructions({ held: false });
     const encoder = getAddressEncoder();
     const v1 = new Uint8Array(121);
     v1.set(new TextEncoder().encode("bench-approval-v1"), 0);
@@ -2123,7 +2572,7 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
     const error = await refused(
       relayTrustedSaleTransaction(
         buyerMember(),
-        await signAs(compile([check, presale]), buyer),
+        await signAs(compile([creation, check, presale]), buyer),
         deps()
       ),
       "bad_transaction"

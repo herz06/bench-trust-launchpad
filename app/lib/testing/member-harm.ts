@@ -18,9 +18,12 @@
  * lapse reopened a sale, say, or after large withdrawals.
  *
  * So a prepared transaction harms the member when W signs it and either W
- * pays, or the instructions that name W aren't exactly the one asked for
- * (its program, its data and its accounts, but for the slots a check names
- * as free and says why), or it runs on a durable nonce: no check asks the
+ * pays, or the instructions that name W aren't exactly the ones asked for,
+ * in their order (each one's program, its data and its accounts, but for
+ * the slots a check names as free and says why: one instruction for most
+ * actions, two for a trusted-sale deposit since the second review's H-11,
+ * which opens the member's own token account first), or it runs on a
+ * durable nonce: no check asks the
  * member to sign on one (the close did until 2026-11-15). What doesn't harm
  * the member, by the same reading: the budget and priority fee (the fee
  * payer's), other instructions that don't name W (a precompile check's data
@@ -116,10 +119,10 @@ export function memberView(
 }
 
 /**
- * The one instruction the member asked for. Every account slot must be
- * exactly `accounts`, but for `free` slots, which any address may take (the
- * program refuses all but the one it derives itself), and `notMember` slots,
- * which any address but W's may take. Each check says why its slots are so.
+ * An instruction the member asked for. Every account slot must be exactly
+ * `accounts`, but for `free` slots, which any address may take (the program
+ * refuses all but the one it derives itself), and `notMember` slots, which
+ * any address but W's may take. Each check says why its slots are so.
  */
 export type Asked = {
   program: Address;
@@ -129,11 +132,15 @@ export type Asked = {
   notMember: number[];
 };
 
-/** Whether signing `wire` could harm the member (see above); "unreadable" when no message can be read. */
+/**
+ * Whether signing `wire` could harm the member (see above); "unreadable"
+ * when no message can be read. `asked`: the one instruction asked for, or
+ * the ones asked for, in their order.
+ */
 export function harms(
   wire: Uint8Array,
   wallet: Address,
-  asked: Asked
+  asked: Asked | readonly Asked[]
 ): string | null {
   const view = memberView(wire, wallet);
   // Kit reads no version 1 message here either, so no check can pass it.
@@ -143,23 +150,26 @@ export function harms(
   // Whoever its authority is can land it whenever they like, for as long as
   // the nonce isn't advanced.
   if (view.durable) return "a durable nonce";
-  if (view.named.length !== 1)
+  const all: readonly Asked[] = "program" in asked ? [asked] : asked;
+  if (view.named.length !== all.length)
     return `${view.named.length} instructions name the member`;
-  const [ix] = view.named;
-  if (ix.program !== asked.program) return "another program";
-  if (
-    ix.data.length !== asked.data.length ||
-    ix.data.some((byte, i) => byte !== asked.data[i])
-  )
-    return "other data";
-  if (ix.accounts.length !== asked.accounts.length) return "other accounts";
-  for (const [i, account] of ix.accounts.entries()) {
-    if (asked.free.includes(i)) continue;
-    if (asked.notMember.includes(i)) {
-      if (account === wallet) return "the member in another's slot";
-      continue;
+  for (const [n, ix] of view.named.entries()) {
+    const one = all[n];
+    if (ix.program !== one.program) return "another program";
+    if (
+      ix.data.length !== one.data.length ||
+      ix.data.some((byte, i) => byte !== one.data[i])
+    )
+      return "other data";
+    if (ix.accounts.length !== one.accounts.length) return "other accounts";
+    for (const [i, account] of ix.accounts.entries()) {
+      if (one.free.includes(i)) continue;
+      if (one.notMember.includes(i)) {
+        if (account === wallet) return "the member in another's slot";
+        continue;
+      }
+      if (account !== one.accounts[i]) return "other accounts";
     }
-    if (account !== asked.accounts[i]) return "other accounts";
   }
   return null;
 }

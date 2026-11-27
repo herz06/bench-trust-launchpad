@@ -16,7 +16,11 @@ import {
   type TradeState,
 } from "../trade/chain";
 import { fetchTradeConfig, type TradeConfig } from "../trade/config";
-import { findTraderAccounts, type PoolRef } from "../trade/instructions";
+import {
+  findReceiveAccount,
+  findTraderAccounts,
+  type PoolRef,
+} from "../trade/instructions";
 import type { TradeRents } from "../trade/plan";
 import { createTradeNetwork, type TradeNetwork } from "../trade/send";
 import { retryWithNextPoll } from "./use-market";
@@ -136,7 +140,11 @@ export function useTrade(
       if (!ready || !ref) throw new Error("Not ready to read the chain");
       const member = wallet ? address(wallet) : null;
       const accounts = member
-        ? await findTraderAccounts(member, ref.mint)
+        ? {
+            ...(await findTraderAccounts(member, ref.mint)),
+            // Where a sale sells from when the associated account holds none.
+            other: await findReceiveAccount(member, ref.mint),
+          }
         : null;
       return loadTradeState(ready.reader, {
         programId: ready.config.programId,

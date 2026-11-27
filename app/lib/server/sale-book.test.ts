@@ -7,6 +7,7 @@ import {
   findGlobalPda,
   SalePhase,
 } from "../../generated/bench";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
 import type { PacedSender } from "./chain-history";
 import {
   createSaleBook,
@@ -1138,6 +1139,20 @@ describe("the requests, on an RPC URL", () => {
       mint: saleMint(32),
       depositor: wallet(1),
       amount: 9n * SOL,
+    });
+    // After a payout: a refund that waits, and a refund beside tokens that
+    // wait (the second review's H-04). Neither is an order.
+    await writeTicket(chain, {
+      mint: sale.mint,
+      depositor: wallet(4),
+      amount: 2_000_000n,
+      seal: new Uint8Array(32).fill(0xff),
+    });
+    await writeTicket(chain, {
+      mint: sale.mint,
+      depositor: wallet(5),
+      amount: 3_000_000n,
+      seal: tokensWaitingSeal(7n),
     });
     const reading = { late: () => false };
     const tickets = await rpc.tickets(sale.mint, reading);

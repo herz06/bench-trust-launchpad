@@ -9,6 +9,7 @@ import { useTrade } from "@/app/lib/hooks/use-trade";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
 import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { formatSol, lamportsLabel } from "@/app/lib/money";
+import { tradeBoxWarnings } from "@/app/lib/portfolio/account-warnings";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
 import {
@@ -39,6 +40,7 @@ import {
   slippageLabel,
   slippageSetting,
 } from "@/app/lib/trade/slippage-setting";
+import { AccountWarning } from "./account-warning";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
@@ -54,10 +56,23 @@ export const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
  */
 const STANDING: readonly TradeRefusalCode[] = [
   "own_token",
+  "wallet_not_plain",
+  "account_handed_away",
+  "account_delegated",
   "not_traded_here",
   "nothing_held",
   "nobody_can_sell",
   "nobody_can_buy",
+];
+
+/**
+ * The reasons the box's warning of the member's accounts says already
+ * (app/lib/portfolio/account-warnings.ts), with Revoke beside it where it
+ * helps: the button is only off.
+ */
+const WARNED: readonly TradeRefusalCode[] = [
+  "account_handed_away",
+  "account_delegated",
 ];
 
 /**
@@ -317,9 +332,13 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const saidRefusal =
     shownRefusal &&
     shownRefusal.code !== "more_than_it_brings" &&
-    shownRefusal.code !== "not_enough_sol"
+    shownRefusal.code !== "not_enough_sol" &&
+    !WARNED.includes(shownRefusal.code)
       ? shownRefusal
       : null;
+  // What stands on the member's accounts the trade uses (the second
+  // review's H-04): said whatever is typed, with Revoke where it helps.
+  const warnings = tradeBoxWarnings(member);
   const mostToBuy =
     setup && state
       ? maxBuyLamports(member, setup.rents, {
@@ -558,6 +577,15 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           rate and may be off: the SOL beside them is what the trade moves.
         </div>
       )}
+      <AccountWarning
+        warnings={warnings}
+        wallet={wallet}
+        onDone={() => {
+          // Whatever became of it, the chain is read again.
+          void refresh();
+          void refreshHoldings();
+        }}
+      />
       {saidRefusal && (
         <div
           className="note"

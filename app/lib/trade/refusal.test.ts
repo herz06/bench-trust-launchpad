@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
+import { CLEAR_STANDING } from "../chain/token-account";
 import type { TradeQuote } from "./quote";
-import { tradeRefusal, tradeWords, type TradeAttempt } from "./refusal";
+import {
+  ACCOUNT_DELEGATED_TEXT,
+  ACCOUNT_HANDED_AWAY_TEXT,
+  tradeRefusal,
+  tradeWords,
+  WALLET_NOT_PLAIN_TRADE_TEXT,
+  type TradeAttempt,
+} from "./refusal";
 
 const SOL = 1_000_000_000n;
 const TOKEN = 1_000_000n;
@@ -18,6 +27,8 @@ const quote = (side: "buy" | "sell", amountIn: bigint): TradeQuote => ({
 const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
   side: "buy",
   ownToken: false,
+  walletPlain: true,
+  tokenAccount: CLEAR_STANDING,
   amountIn: SOL,
   quote: quote("buy", SOL),
   sellsForAtMost: null,
@@ -319,5 +330,64 @@ describe("why the trade box won't send a trade", () => {
     expect(code(buy({ quote: null, walletLamports: 0n }))).toBe(
       "not_enough_sol"
     );
+  });
+});
+
+describe("a wallet or an account a copied session left behind (the second review's H-23, H-04)", () => {
+  /** Someone else's address: a delegate, or a close authority. */
+  const SOMEONE = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
+
+  test("a wallet that isn't plain trades neither way, whatever else stands, and the owner is told first", () => {
+    for (const attempt of [buy(), sell()]) {
+      expect(tradeRefusal({ ...attempt, walletPlain: false })).toEqual({
+        code: "wallet_not_plain",
+        message: WALLET_NOT_PLAIN_TRADE_TEXT,
+      });
+      // Before an amount, the wallet's SOL and what is held.
+      expect(
+        code({
+          ...attempt,
+          walletPlain: false,
+          amountIn: null,
+          walletLamports: 0n,
+          holding: 0n,
+        })
+      ).toBe("wallet_not_plain");
+      expect(code({ ...attempt, walletPlain: false, ownToken: true })).toBe(
+        "own_token"
+      );
+    }
+    expect(WALLET_NOT_PLAIN_TRADE_TEXT).toBe(
+      "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Bench doesn't trade from it, and has no way yet to trade from another wallet."
+    );
+  });
+
+  test("a buy isn't paid into an account with a delegate, or one another wallet holds; a sale from one goes", () => {
+    const delegated = { ...CLEAR_STANDING, delegate: SOMEONE };
+    const away = { ...CLEAR_STANDING, handedAway: true };
+    expect(tradeRefusal(buy({ tokenAccount: delegated }))).toEqual({
+      code: "account_delegated",
+      message: ACCOUNT_DELEGATED_TEXT,
+    });
+    expect(tradeRefusal(buy({ tokenAccount: away }))).toEqual({
+      code: "account_handed_away",
+      message: ACCOUNT_HANDED_AWAY_TEXT,
+    });
+    // Said whatever is typed, and before the wallet is looked at.
+    expect(
+      code(buy({ tokenAccount: delegated, amountIn: null, walletLamports: 0n }))
+    ).toBe("account_delegated");
+    // A sale moves the tokens out: nothing stands against it.
+    expect(tradeRefusal(sell({ tokenAccount: delegated }))).toBeNull();
+    // A wallet that isn't plain is said first.
+    expect(code(buy({ tokenAccount: delegated, walletPlain: false }))).toBe(
+      "wallet_not_plain"
+    );
+  });
+
+  test("a close authority refuses nothing: it can close the account only once it is empty", () => {
+    const closable = { ...CLEAR_STANDING, closeAuthority: SOMEONE };
+    expect(tradeRefusal(buy({ tokenAccount: closable }))).toBeNull();
+    expect(tradeRefusal(sell({ tokenAccount: closable }))).toBeNull();
   });
 });

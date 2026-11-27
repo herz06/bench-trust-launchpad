@@ -279,7 +279,9 @@ describe("POST /api/trusted-sale/prepare", () => {
         .messageBytes
     );
     if (compiled.version !== 1) throw new Error("not version 1");
-    const [check, deposit] = decompileTransactionMessage(compiled).instructions;
+    // The member's token account's creation first (H-11), then the approval.
+    const [, check, deposit] =
+      decompileTransactionMessage(compiled).instructions;
     const { seal } = readApprovalMessage(
       readApprovalInstruction(check.data!)!.message
     )!;

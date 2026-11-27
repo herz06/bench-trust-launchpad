@@ -667,10 +667,12 @@ fn bench_s_payer_can_send_it_too_into_the_associated_token_account_only() {
 }
 
 /// The associated account, once its holder handed it to another wallet
-/// (classic SPL Token allows that), is refused too: the tokens are the
-/// depositor's.
+/// (classic SPL Token allows that), gets nothing: the tokens are the
+/// depositor's, so they wait for `claim_tokens` (the second review's H-04
+/// and the first review's H015, 2026-11-27; `tests/parked_tokens.rs`). The
+/// ticket counts as paid, so it doesn't hold up the last payout any more.
 #[test]
-fn an_associated_account_handed_to_another_wallet_is_refused() {
+fn an_associated_account_handed_to_another_wallet_gets_nothing_and_the_tokens_wait() {
     let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL]);
     let depositor = &wallets[0];
     let account = associated_account(&mut pad, &depositor.pubkey());
@@ -683,10 +685,15 @@ fn an_associated_account_handed_to_another_wallet_is_refused() {
     };
     ok(pad.env.send(&[hand_over], &[depositor]));
     assert_eq!(pad.token_owner(&account), other.pubkey());
+    let tokens = owed_tokens(&pad)[&depositor.pubkey()];
     let payer = pad.env.payer.insecure_clone();
     let ix = payout_ix(&pad, &[pair(&pad, &depositor.pubkey(), &account)]);
-    fails_bench(send_v1(&mut pad, &payer, &[ix]), 0, BenchError::WrongPayoutDestination);
-    assert_eq!(pad.ticket(&depositor.pubkey()).unwrap().amount, LAMPORTS_PER_SOL);
+    ok(send_v1(&mut pad, &payer, &[ix]));
+    assert_eq!(pad.token_amount(&account), 0);
+    let ticket = pad.ticket(&depositor.pubkey()).unwrap();
+    assert_eq!((ticket.tokens_waiting(), ticket.amount), (Some(tokens), 0));
+    let record = pad.record().unwrap();
+    assert_eq!((record.unpaid_tickets, record.parked_tokens), (0, tokens));
 }
 
 // ------------------------------------------------------------------ accounts under another program

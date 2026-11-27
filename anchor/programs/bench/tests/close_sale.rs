@@ -560,7 +560,10 @@ fn the_settings_the_close_and_the_launch_work_together() {
     ok(pad.withdraw(&wallet));
     let wallet = pad.deposit(SOL);
 
-    // Launches also need a treasury.
+    // Launches also need the template frozen (the first review's H017) ...
+    fails_bench(pad.env.send(&[open_launches_ix(&a)], &[&admin]), 0, BenchError::TemplateNotFrozen);
+    ok(pad.env.send(&[freeze_template_ix(&a)], &[&admin]));
+    // ... and a treasury.
     fails_bench(pad.env.send(&[open_launches_ix(&a)], &[&admin]), 0, BenchError::TreasuryNotSet);
     pad.set_treasury();
     ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));

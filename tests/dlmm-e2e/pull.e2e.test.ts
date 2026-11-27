@@ -177,7 +177,9 @@ import { readFinalizedLaunch } from "@/app/lib/server/token-events-runtime";
 import { createMemoryTokenEventStore } from "@/app/lib/server/token-events-store";
 import { createTradeChainReader, loadTradeState } from "@/app/lib/trade/chain";
 import {
+  findTradeWsolAccount,
   findTraderAccounts,
+  newTradeWsolSeed,
   wrapTradeSwap,
 } from "@/app/lib/trade/instructions";
 import { checkTrade } from "@/app/lib/trade/plan";
@@ -219,6 +221,8 @@ const POOL_STATUS_AT = 566;
  */
 let LEAST = 0n;
 let WSOL_RENT = 0n;
+/** A trade's own wrapped-SOL account, as the page draws one: a new seed, and a token account's rent (the second review's H-04). */
+const ownWsol = () => ({ seed: newTradeWsolSeed(), rent: WSOL_RENT });
 /** Anchor's tag in front of an event a program writes by calling itself. */
 const EVENT_TAG = Uint8Array.from([
   0xe4, 0x45, 0xa5, 0x2e, 0x51, 0xcb, 0x9a, 0x1d,
@@ -812,6 +816,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         amountIn: tokens,
         minimumOut: minimumOut(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
         referralAccount: null,
+        wsol: ownWsol(),
       })
     );
   }
@@ -1754,22 +1759,30 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           amountIn,
           minimumOut: 1n,
           referralAccount: null,
+          wsol: ownWsol(),
         };
         const instructions = async () =>
           await wrapTradeSwap(
             mint,
             input,
-            await getDlmmSwapInstruction(pool, input)
+            await getDlmmSwapInstruction(pool, {
+              ...input,
+              wsolAccount: await findTradeWsolAccount(
+                early.address,
+                input.wsol.seed
+              ),
+            })
           );
-        // The swap is a sale's second instruction.
+        // The swap is a sale's fourth instruction, after its own
+        // wrapped-SOL account's three.
         const simulated = customErrorAt(
           (await world.simulate(early, await instructions())).err,
-          1
+          3
         );
         const sent = await world.sendUnchecked(early, await instructions());
         return {
           simulated,
-          landed: customErrorAt(sent.err, 1),
+          landed: customErrorAt(sent.err, 3),
           signature: sent.signature,
         };
       };
@@ -1819,6 +1832,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           amountIn: largest,
           minimumOut: minimumOut(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
           referralAccount: null,
+          wsol: ownWsol(),
         })
       );
       expect(sold).toBeDefined();
@@ -2197,13 +2211,20 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       amountIn,
       minimumOut: 1n,
       referralAccount: null,
+      wsol: ownWsol(),
     };
     const { err } = await world.sendUnchecked(
       trader,
       await wrapTradeSwap(
         mint,
         input,
-        await getDlmmSwapInstruction(pool!, input)
+        await getDlmmSwapInstruction(pool!, {
+          ...input,
+          wsolAccount: await findTradeWsolAccount(
+            trader.address,
+            input.wsol.seed
+          ),
+        })
       )
     );
     if (err === null) return null;

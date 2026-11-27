@@ -23,6 +23,8 @@ import {
   SALE_FIGURES_ACT_ON_SECONDS,
   saleViewerOf,
   shareLabel,
+  tokenAccountNote,
+  tokenAccountRentDue,
   type AmountWords,
   type LevelForm,
   type OrderAction,
@@ -247,6 +249,7 @@ describe("refusals in dollars, at a rate that isn't round", () => {
       solUsd: RATE,
       walletLamports,
       walletMinimum: 890_880n,
+      tokenAccountRent: 0n,
       words,
     });
   /** The dollar amount a sentence names, as a member would type it. */
@@ -356,6 +359,7 @@ describe("a comma in the amount (step 10)", () => {
       solUsd: 100,
       walletLamports: 2_000_000_000n,
       walletMinimum: 890_880n,
+      tokenAccountRent: 0n,
       words: exact,
     });
 
@@ -388,6 +392,7 @@ describe("what the deposit box works out from its form", () => {
       solUsd: 100,
       walletLamports: 2_000_000_000n,
       walletMinimum: 890_880n,
+      tokenAccountRent: 0n,
       words: exact,
       ...more,
     });
@@ -461,6 +466,165 @@ describe("what the deposit box works out from its form", () => {
       expect(plan(form, { phase: "closed" })).toMatchObject({
         refusal: { code: "sale_closed" },
       });
+  });
+});
+
+/** What the cluster asks a token account to hold today (165 bytes): what a deposit takes to open the member's. */
+const TOKEN_ACCOUNT_RENT = 1_488_440n;
+
+describe("a deposit that opens the member's token account (the second review's H-11)", () => {
+  test("what it takes: nothing where the account is open, the rent where it isn't, less what lamports wait at its address", () => {
+    expect(tokenAccountRentDue({ open: true }, TOKEN_ACCOUNT_RENT)).toBe(0n);
+    expect(
+      tokenAccountRentDue({ open: false, lamports: 0n }, TOKEN_ACCOUNT_RENT)
+    ).toBe(TOKEN_ACCOUNT_RENT);
+    // Someone sent SOL to the address: the account's creation counts it.
+    expect(
+      tokenAccountRentDue(
+        { open: false, lamports: 488_440n },
+        TOKEN_ACCOUNT_RENT
+      )
+    ).toBe(1_000_000n);
+    expect(
+      tokenAccountRentDue(
+        { open: false, lamports: 2n * TOKEN_ACCOUNT_RENT },
+        TOKEN_ACCOUNT_RENT
+      )
+    ).toBe(0n);
+  });
+
+  test("the box says so plainly, with what it takes and that it comes back; nothing where nothing is opened", () => {
+    expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, 140)).toBe(
+      "This deposit also opens your token account for this token, which will hold your tokens. That takes $0.21 (0.001488 SOL) from your wallet, and you get it back if you close the account."
+    );
+    expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, null)).toBe(
+      "This deposit also opens your token account for this token, which will hold your tokens. That takes 0.001488 SOL from your wallet, and you get it back if you close the account."
+    );
+    expect(tokenAccountNote(0n, 140)).toBeNull();
+  });
+
+  const plan = (
+    form: Partial<Parameters<typeof depositPlan>[0]["form"]>,
+    more: Partial<Parameters<typeof depositPlan>[0]> = {}
+  ) =>
+    depositPlan({
+      phase: "open",
+      form: { text: "", unit: "sol", all: false, ...form },
+      solUsd: null,
+      walletLamports: 2_000_000_000n,
+      walletMinimum: 890_880n,
+      tokenAccountRent: TOKEN_ACCOUNT_RENT,
+      words: exact,
+      ...more,
+    });
+
+  test("Max is the whole wallet less the rent, and it passes", () => {
+    expect(plan({ all: true })).toEqual({
+      lamports: 2_000_000_000n - TOKEN_ACCOUNT_RENT,
+      refusal: null,
+    });
+    // Without a token account to open, the whole wallet, as before.
+    expect(plan({ all: true }, { tokenAccountRent: 0n })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: null,
+    });
+    // A wallet that holds no more than the rent has nothing to deposit.
+    expect(
+      plan({ all: true }, { walletLamports: TOKEN_ACCOUNT_RENT })
+    ).toMatchObject({ lamports: 0n, refusal: { code: "below_minimum" } });
+  });
+
+  test("the whole wallet can't go beside the rent: not enough SOL, the rent said", () => {
+    expect(plan({ text: "2" })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: {
+        code: "more_than_wallet",
+        message: `Not enough SOL. You have 2000000000 lamports in your wallet, and opening your token account takes ${TOKEN_ACCOUNT_RENT} lamports as well.`,
+      },
+    });
+    // A lamport more than the wallet less the rent.
+    expect(plan({ text: "1.998511561" }).refusal?.code).toBe(
+      "more_than_wallet"
+    );
+    expect(plan({ text: "1.99851156" }).refusal).toBeNull();
+  });
+
+  test("what is left counts the rent: the wallet's minimum stays, or nothing does", () => {
+    // Leaves exactly the minimum beside the rent.
+    const most = 2_000_000_000n - TOKEN_ACCOUNT_RENT - 890_880n;
+    expect(plan({ text: (Number(most) / 1e9).toFixed(9) }).refusal).toBeNull();
+    const refused = plan({
+      text: (Number(most + 1n) / 1e9).toFixed(9),
+    }).refusal;
+    expect(refused).toEqual({
+      code: "leaves_too_little",
+      message: `That would leave 890879 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold. Deposit up to ${most} lamports, or press Max.`,
+    });
+    // A wallet that can keep its minimum beside the rent and no deposit.
+    const small = TOKEN_ACCOUNT_RENT + 1_500_000n;
+    const only = plan({ text: "0.001" }, { walletLamports: small }).refusal;
+    expect(only).toEqual({
+      code: "leaves_too_little",
+      message:
+        "That would leave 500000 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold. Only all that is left once your token account is open can go: press Max.",
+    });
+    expect(plan({ all: true }, { walletLamports: small })).toEqual({
+      lamports: 1_500_000n,
+      refusal: null,
+    });
+  });
+
+  test("a level change opens it too: the wallet must pay the rent and keep its minimum", () => {
+    const SEAL = new Uint8Array(32).fill(7);
+    const change = (walletLamports: bigint, rent = TOKEN_ACCOUNT_RENT) =>
+      orderPlan({
+        amount: {
+          lamports: null,
+          refusal: { code: "no_amount", message: "Enter an amount." },
+        },
+        deposit: 2_000_000_000n,
+        seal: SEAL,
+        own: {
+          kind: "known",
+          level: { level: 5_000_000_000n, typed: null },
+          sealed: true,
+        },
+        form: { kind: "typed", text: "60", unit: "sol" },
+        solUsd: null,
+        words: exact,
+        opening: { rent, walletLamports, walletMinimum: 890_880n },
+      });
+    expect(change(1_000_000_000n).action?.kind).toBe("level");
+    // Exactly the rent: nothing is left, which the network allows.
+    expect(change(TOKEN_ACCOUNT_RENT).action?.kind).toBe("level");
+    expect(change(TOKEN_ACCOUNT_RENT - 1n).refusal).toEqual({
+      code: "more_than_wallet",
+      message: `Not enough SOL. Changing your level also opens your token account, which takes ${TOKEN_ACCOUNT_RENT} lamports, and you have ${TOKEN_ACCOUNT_RENT - 1n} lamports in your wallet.`,
+    });
+    expect(change(TOKEN_ACCOUNT_RENT + 1n).refusal).toEqual({
+      code: "leaves_too_little",
+      message:
+        "Opening your token account would leave 1 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold.",
+    });
+    // With the account open, no SOL is needed for a level change.
+    expect(change(0n, 0n).action?.kind).toBe("level");
+  });
+
+  test("the button's sentence: a level change that opens the account moves SOL, only not into the sale", () => {
+    const order = { level: NO_LIMIT, typed: null };
+    expect(orderSentence({ kind: "level", order }, String, true)).toBe(
+      "Your order gets no limit. No SOL goes into the sale."
+    );
+    expect(orderSentence({ kind: "level", order }, String)).toBe(
+      "Your order gets no limit. No SOL moves."
+    );
+    expect(
+      orderSentence(
+        { kind: "deposit", lamports: 5n, order, level: "new" },
+        (lamports) => `${lamports} lamports`,
+        true
+      )
+    ).toBe("You deposit 5 lamports, with no limit.");
   });
 });
 

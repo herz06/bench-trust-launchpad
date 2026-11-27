@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { getAddressEncoder, getProgramDerivedAddress } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
   findTokenVaultPda,
   getPayoutCompletedEventEncoder,
+  getTokensClaimedEventDecoder,
+  getTokensWaitingEventDecoder,
+  PAID_OUT_EVENT_DISCRIMINATOR,
+  TOKENS_CLAIMED_EVENT_DISCRIMINATOR as GENERATED_CLAIMED,
+  TOKENS_WAITING_EVENT_DISCRIMINATOR as GENERATED_WAITING,
 } from "../../generated/bench";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
@@ -12,12 +18,25 @@ import {
   MINT,
   paidOutLine,
   payoutRan,
+  tokensClaimedLine,
+  tokensWaitingLine,
   transferCheckedRan,
   transferRan,
   WALLET,
   type PaidTicket,
 } from "../portfolio/test-history";
-import { paidOutEventsOf, payoutVaultsOf, tokenTransferOf } from "./payouts";
+import {
+  decodeTokensClaimed,
+  decodeTokensWaiting,
+  paidOutEventsOf,
+  payoutEventsOf,
+  payoutVaultsOf,
+  tokenTransferOf,
+  TOKENS_CLAIMED_EVENT_DISCRIMINATOR,
+  TOKENS_CLAIMED_EVENT_SIZE,
+  TOKENS_WAITING_EVENT_DISCRIMINATOR,
+  TOKENS_WAITING_EVENT_SIZE,
+} from "./payouts";
 
 /**
  * payouts.ts: a payout's vault, the Token program's transfers, and Bench's
@@ -230,5 +249,123 @@ describe("Bench's `PaidOut` events", () => {
         paidOutEventsOf([...logs.slice(0, at), changed, ...logs.slice(at + 1)])
       ).toEqual({ readable: false, events: [] });
     }
+  });
+});
+
+describe("tokens that wait, and their claim (the second review's H-04): read by hand", () => {
+  /** Anchor's discriminator of an event: the first 8 bytes of sha256("event:<Name>"). */
+  const anchorDiscriminator = (name: string) =>
+    Array.from(
+      createHash("sha256").update(`event:${name}`).digest().subarray(0, 8)
+    );
+  const bytesOf = (line: string) =>
+    Uint8Array.from(Buffer.from(line.slice("Program data: ".length), "base64"));
+  const frame = (...lines: string[]) => [
+    `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+    ...lines,
+    `Program ${BENCH_PROGRAM_ADDRESS} success`,
+  ];
+
+  test("the discriminators are Anchor's, as PaidOut's generated one is", () => {
+    expect(anchorDiscriminator("PaidOut")).toEqual(
+      Array.from(PAID_OUT_EVENT_DISCRIMINATOR)
+    );
+    expect(Array.from(TOKENS_WAITING_EVENT_DISCRIMINATOR)).toEqual(
+      anchorDiscriminator("TokensWaiting")
+    );
+    expect(Array.from(TOKENS_CLAIMED_EVENT_DISCRIMINATOR)).toEqual(
+      anchorDiscriminator("TokensClaimed")
+    );
+    // The discriminator, two addresses and a u64; and the destination's address.
+    expect(TOKENS_WAITING_EVENT_SIZE).toBe(80);
+    expect(TOKENS_CLAIMED_EVENT_SIZE).toBe(112);
+  });
+
+  test("as the client generated from the program since reads them: the same discriminators, sizes and fields", () => {
+    expect(Array.from(TOKENS_WAITING_EVENT_DISCRIMINATOR)).toEqual(
+      Array.from(GENERATED_WAITING)
+    );
+    expect(Array.from(TOKENS_CLAIMED_EVENT_DISCRIMINATOR)).toEqual(
+      Array.from(GENERATED_CLAIMED)
+    );
+    expect(getTokensWaitingEventDecoder().fixedSize).toBe(
+      TOKENS_WAITING_EVENT_SIZE
+    );
+    expect(getTokensClaimedEventDecoder().fixedSize).toBe(
+      TOKENS_CLAIMED_EVENT_SIZE
+    );
+    const waiting = bytesOf(tokensWaitingLine(WALLET, 123_456n));
+    expect(decodeTokensWaiting(waiting)).toEqual(
+      getTokensWaitingEventDecoder().decode(waiting)
+    );
+    const claimed = bytesOf(tokensClaimedLine(WALLET, 7n, ACCOUNT));
+    expect(decodeTokensClaimed(claimed)).toEqual(
+      getTokensClaimedEventDecoder().decode(claimed)
+    );
+  });
+
+  test("each field from its place, and only an event of exactly its size", () => {
+    const waiting = bytesOf(tokensWaitingLine(WALLET, (1n << 64n) - 1n));
+    expect(decodeTokensWaiting(waiting)).toEqual({
+      mint: MINT,
+      depositor: WALLET,
+      tokens: (1n << 64n) - 1n,
+    });
+    const claimed = bytesOf(tokensClaimedLine(WALLET, 7n, ACCOUNT));
+    expect(decodeTokensClaimed(claimed)).toEqual({
+      mint: MINT,
+      depositor: WALLET,
+      tokens: 7n,
+      destination: ACCOUNT,
+    });
+    // A byte more or less, or the other's discriminator: none.
+    expect(decodeTokensWaiting(waiting.subarray(0, 79))).toBeNull();
+    expect(decodeTokensWaiting(Uint8Array.from([...waiting, 0]))).toBeNull();
+    expect(decodeTokensClaimed(claimed.subarray(0, 111))).toBeNull();
+    expect(decodeTokensClaimed(Uint8Array.from([...claimed, 0]))).toBeNull();
+    expect(decodeTokensWaiting(claimed.subarray(0, 80))).toBeNull();
+    expect(
+      decodeTokensClaimed(Uint8Array.from([...waiting, ...new Uint8Array(32)]))
+    ).toBeNull();
+  });
+
+  test("in a transaction's logs, in the order logged, beside PaidOut, from Bench's own frame only", () => {
+    const logs = frame(
+      paidOutLine(TICKET),
+      tokensWaitingLine(WALLET, TICKET.tokens),
+      tokensClaimedLine(OTHER.wallet, 5n, OTHER.account)
+    );
+    const { events, readable } = payoutEventsOf(logs);
+    expect(readable).toBe(true);
+    expect(events.map(({ kind }) => kind)).toEqual([
+      "paid_out",
+      "tokens_waiting",
+      "tokens_claimed",
+    ]);
+    expect(events[1]).toEqual({
+      kind: "tokens_waiting",
+      mint: MINT,
+      depositor: WALLET,
+      tokens: TICKET.tokens,
+    });
+    // PaidOut's own reader sees PaidOut alone, as before.
+    expect(paidOutEventsOf(logs).events).toHaveLength(1);
+    // A look-alike in another program's frame isn't Bench's.
+    const elsewhere = [
+      `Program ${addressOf(7, 7)} invoke [1]`,
+      tokensWaitingLine(WALLET, 1n),
+      `Program ${addressOf(7, 7)} success`,
+    ];
+    expect(payoutEventsOf(elsewhere).events).toEqual([]);
+  });
+
+  test("a line with one of their discriminators and another length: nothing after it is trusted", () => {
+    const short = tokensWaitingLine(WALLET, 1n).slice(0, -8);
+    const { events, readable } = payoutEventsOf(
+      frame(paidOutLine(TICKET), short, tokensWaitingLine(WALLET, 2n))
+    );
+    expect(readable).toBe(false);
+    expect(events.map(({ kind }) => kind)).toEqual(["paid_out"]);
+    expect(payoutEventsOf(null)).toEqual({ events: [], readable: false });
   });
 });

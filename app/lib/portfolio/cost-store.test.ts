@@ -104,10 +104,12 @@ describe("what is kept", () => {
       programId: addressOf(7, 1),
       wallet: addressOf(3, 1),
     };
+    // Version 2 since the second review's H-04 (2026-11-27): the replay
+    // keeps a sale's tokens that wait, and reads their claim.
     expect(costStoreKey(key)).toBe(
-      `bench:portfolio-costs:v1:devnet:${key.programId}:${key.wallet}`
+      `bench:portfolio-costs:v2:devnet:${key.programId}:${key.wallet}`
     );
-    expect(COST_STORE_VERSION).toBe(1);
+    expect(COST_STORE_VERSION).toBe(2);
     for (const other of [
       { ...key, cluster: "mainnet-beta" },
       { ...key, programId: addressOf(7, 2) },
@@ -135,10 +137,10 @@ describe("anything unexpected is ignored, and written anew", () => {
   const broken: [string, string][] = [
     ["not JSON", "{"],
     ["not an object", "[]"],
-    ["another version", JSON.stringify({ version: 2, mints: {} })],
+    ["another version", JSON.stringify({ version: 1, mints: {} })],
     ["no version", JSON.stringify({ mints: {} })],
-    ["a key besides", JSON.stringify({ version: 1, mints: {}, more: true })],
-    ["mints that aren't an object", JSON.stringify({ version: 1, mints: [] })],
+    ["a key besides", JSON.stringify({ version: 2, mints: {}, more: true })],
+    ["mints that aren't an object", JSON.stringify({ version: 2, mints: [] })],
     ["a mint that isn't an address", written(ENTRY, "not-a-mint")],
     ["a pool that isn't an address", written({ ...ENTRY, pool: "x" })],
     ["no pool", written({ ...ENTRY, pool: undefined })],
@@ -179,10 +181,27 @@ describe("anything unexpected is ignored, and written anew", () => {
       "something received where nothing is held",
       written({ ...ENTRY, quantity: "0", cost: "0", held: {} }),
     ],
+    ["waiting tokens that aren't a list", written({ ...ENTRY, waiting: {} })],
+    ["an empty list of waiting tokens", written({ ...ENTRY, waiting: [] })],
+    [
+      "waiting tokens of 0",
+      written({ ...ENTRY, waiting: [{ tokens: "0", lamports: "5" }] }),
+    ],
+    [
+      "waiting tokens without their cost",
+      written({ ...ENTRY, waiting: [{ tokens: "5" }] }),
+    ],
+    [
+      "waiting tokens with a field besides",
+      written({
+        ...ENTRY,
+        waiting: [{ tokens: "5", lamports: "1", more: "1" }],
+      }),
+    ],
     [
       "more mints than are kept",
       JSON.stringify({
-        version: 1,
+        version: 2,
         mints: Object.fromEntries(
           Array.from({ length: 201 }, (_, n) => [addressOf(1, 10 + n), ENTRY])
         ),
@@ -237,6 +256,53 @@ describe("anything unexpected is ignored, and written anew", () => {
       ...KEPT,
       state: { quantity: 0n, cost: 0n, received: false, held: new Map() },
     });
+  });
+});
+
+describe("a sale's tokens that wait (the second review's H-04)", () => {
+  test("kept with what they cost, and read back; none waiting, no key for them", () => {
+    const waiting: StoredCost = {
+      ...KEPT,
+      state: {
+        ...KEPT.state,
+        waiting: [
+          { tokens: 9_000_000_000n, lamports: 2_000_000_000n },
+          { tokens: 1n, lamports: 0n },
+        ],
+      },
+    };
+    const { storage, map } = memory();
+    const store = createCostStore(storage, KEY);
+    store.set(MINT, waiting);
+    expect(store.get(MINT)).toEqual(waiting);
+    expect(JSON.parse(map.get(KEY)!)).toEqual(
+      JSON.parse(
+        written({
+          ...ENTRY,
+          waiting: [
+            { tokens: "9000000000", lamports: "2000000000" },
+            { tokens: "1", lamports: "0" },
+          ],
+        })
+      )
+    );
+    // Where nothing is held but tokens wait, nothing is invested or
+    // received: what waits is no cost of what is held.
+    const nothingHeld: StoredCost = {
+      ...KEPT,
+      state: {
+        quantity: 0n,
+        cost: 0n,
+        received: false,
+        held: new Map(),
+        waiting: [{ tokens: 5n, lamports: 7n }],
+      },
+    };
+    store.set(MINT, nothingHeld);
+    expect(store.get(MINT)).toEqual(nothingHeld);
+    // A replay with none waiting is written as before.
+    store.set(MINT, KEPT);
+    expect(JSON.parse(map.get(KEY)!)).toEqual(JSON.parse(written(ENTRY)));
   });
 });
 

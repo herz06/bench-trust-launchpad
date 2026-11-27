@@ -49,13 +49,18 @@ pub struct LaunchRecord {
     /// before step 15, whose launch bought with the whole sale
     /// (`TokenState.presale_total`). Taken from `reserved`.
     pub filled_total: u64,
+    /// Tokens the payout set aside in the payout vault for tickets whose
+    /// token account couldn't take them, until `claim_tokens` pays them (the
+    /// second review's H-04, 2026-11-27). The payout vault stays open while
+    /// any wait. Taken from `reserved`: 0 in every record from before.
+    pub parked_tokens: u64,
     /// Room for later steps. All zero for now.
-    pub reserved: [u8; 42],
+    pub reserved: [u8; 34],
 }
 
 impl LaunchRecord {
     /// 191 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 4 + 8 + 1 + 8 + 42;
+    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 4 + 8 + 1 + 8 + 8 + 34;
 }
 
 const _: () = assert!(LaunchRecord::SPACE == 191);

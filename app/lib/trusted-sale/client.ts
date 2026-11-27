@@ -21,14 +21,18 @@
  * **Nothing is signed that isn't the action asked for.** Bench's server
  * builds the transaction, so before the wallet is asked, this browser reads
  * it and holds it to what the member asked for (`checkPrepared`): a version
- * 1 transaction whose fee Bench pays; exactly the program's approval check
- * and `presale_deposit` for this amount, or exactly `presale_withdraw`; the
- * member's own wallet as the depositor; the sale's vault and the member's
- * ticket of this mint, which the program derives from the token state's
- * mint, so the deposit can go into no other sale; and, for a deposit, an
- * approval for this wallet and this token that carries exactly the seal this
- * browser made, so Bench can't swap the level. Anything else is refused as
- * `wrong_transaction`, and nothing is signed.
+ * 1 transaction whose fee Bench pays; exactly the creation of the member's
+ * own token account of this token (the associated token program's
+ * idempotent one, paid by their wallet: a first deposit opens the account
+ * the payout pays the tokens into, since the second review's H-11), the
+ * program's approval check and `presale_deposit` for this amount, or
+ * exactly `presale_withdraw`; the member's own wallet as the depositor; the
+ * sale's vault and the member's ticket of this mint, which the program
+ * derives from the token state's mint, so the deposit can go into no other
+ * sale; and, for a deposit, an approval for this wallet and this token that
+ * carries exactly the seal this browser made, so Bench can't swap the
+ * level. Anything else is refused as `wrong_transaction`, and nothing is
+ * signed.
  *
  * Bench gets 20 seconds to prepare and 90 to relay (its relay waits up to
  * 45 seconds for the confirmation): a request that hangs ends.
@@ -46,6 +50,11 @@ import {
   type Address,
   type ReadonlyUint8Array,
 } from "@solana/kit";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+  findAssociatedTokenPda,
+} from "@solana-program/token";
+import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import type { AmountUnit } from "../trade/amounts";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -186,6 +195,8 @@ const INSTRUCTIONS_SYSVAR_ADDRESS = address(
   "Sysvar1nstructions1111111111111111111111111"
 );
 const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
+/** The associated token program's CreateIdempotent: its one byte of data. */
+const CREATE_IDEMPOTENT = new Uint8Array([1]);
 
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
@@ -255,19 +266,46 @@ export async function checkPrepared(
   } catch {
     throw wrong("the token's address isn't one");
   }
-  const [[global], [saleVault], ticket] = await Promise.all([
+  const [[global], [saleVault], ticket, [tokenAccount]] = await Promise.all([
     findGlobalPda({ programAddress }),
     findSaleVaultPda({ mint }, { programAddress }),
     findTicketAddress(mint, signer, programAddress),
+    findAssociatedTokenPda({
+      owner: signer,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    }),
   ]);
 
   // The instruction of the program's that does it, with nothing beside it
-  // but, for a deposit, the check of Bench's approval.
+  // but, for a deposit, the creation of the member's own token account and
+  // the check of Bench's approval.
   let action;
   if (asked.action === "deposit") {
-    if (instructions.length !== 2)
+    if (instructions.length !== 3)
       throw wrong("it holds other instructions than the deposit");
-    const [check, deposit] = instructions;
+    const [creation, check, deposit] = instructions;
+    // The member's own token account of this token, paid by their own
+    // wallet: [payer, the account, owner, mint, System Program, SPL Token],
+    // the idempotent creation (1), which does nothing where it is there.
+    const opens = [
+      signer,
+      tokenAccount,
+      signer,
+      mint,
+      SYSTEM_PROGRAM_ADDRESS,
+      TOKEN_PROGRAM_ADDRESS,
+    ];
+    const named = (creation.accounts ?? []).map((meta) => meta.address);
+    if (
+      creation.programAddress !== ASSOCIATED_TOKEN_PROGRAM_ADDRESS ||
+      !sameBytes(creation.data ?? new Uint8Array(), CREATE_IDEMPOTENT) ||
+      named.length !== opens.length ||
+      named.some((account, index) => account !== opens[index])
+    )
+      throw wrong(
+        "it doesn't open your own token account of this token, paid by your wallet"
+      );
     if (
       check.programAddress !== ED25519_PROGRAM_ADDRESS ||
       (check.accounts?.length ?? 0) !== 0
@@ -340,7 +378,7 @@ export async function checkPrepared(
   // Its expiry and its key are the program's to check: a wrong one fails on
   // the chain, and moves nothing.
   if (asked.action === "deposit") {
-    const message = approvalMessageOf(instructions[0].data ?? new Uint8Array());
+    const message = approvalMessageOf(instructions[1].data ?? new Uint8Array());
     if (!message) throw wrong("its approval can't be read");
     const terms = readApprovalMessage(message);
     if (!terms || terms.programId !== programAddress)
@@ -475,7 +513,8 @@ function isTypedLevel(typed: unknown): typed is TypedLevel {
  * the member's own wallet (`wallet`, which the seal names), as an order of
  * `level`. 0 lamports seals the order the ticket holds anew with `level`: a
  * level change, for a ticket that holds SOL. Bench pays the fee and the
- * ticket's rent.
+ * ticket's rent; the member's wallet pays the rent of their token account of
+ * the token where the deposit opens it (decisions.ts says so beforehand).
  */
 export function depositIntoTrustedSale(
   mint: string,

@@ -23,6 +23,7 @@ import {
   KeyApprovalStep,
   readKeyApprovalMessage,
 } from "../pull-keys/encoding";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
 import { fromHex, sealOf, toHex } from "../trusted-sale/seal";
 import {
   APPROVAL_DOMAIN,
@@ -156,15 +157,23 @@ describe("the approval message", () => {
     ).toThrow(/32 bytes/);
   });
 
-  test("the seals the program takes: 32 bytes, neither all zero nor all 0xFF", () => {
+  test("the seals the program takes: 32 bytes, neither all zero nor a state a payout leaves (all 0xFF, or 24 bytes of 0xFE first)", () => {
     expect(isApprovableSeal(SEAL)).toBe(true);
-    expect(isApprovableSeal(new Uint8Array(32).fill(0xfe))).toBe(true);
     const oneByte = new Uint8Array(32);
     oneByte[31] = 1;
     expect(isApprovableSeal(oneByte)).toBe(true);
     expect(isApprovableSeal(new Uint8Array(32))).toBe(false);
     expect(isApprovableSeal(new Uint8Array(32).fill(0xff))).toBe(false);
     expect(isApprovableSeal(new Uint8Array(31).fill(1))).toBe(false);
+    // Tokens that wait (the second review's H-04): 24 bytes of 0xFE, then
+    // any eight, 32 of 0xFE among them. The program refuses each (BadSeal).
+    for (const tokens of [0n, 1n, 2_687_000_000n, (1n << 64n) - 1n])
+      expect(isApprovableSeal(tokensWaitingSeal(tokens))).toBe(false);
+    expect(isApprovableSeal(new Uint8Array(32).fill(0xfe))).toBe(false);
+    // One byte of the prefix otherwise, and it is an order's seal again.
+    const near = tokensWaitingSeal(5n);
+    near[23] = 0xfd;
+    expect(isApprovableSeal(near)).toBe(true);
   });
 
   const vector = (vectors as { depositApproval?: Record<string, unknown> })
@@ -358,14 +367,19 @@ describe("signing and checking an approval", () => {
     ).toBe(false);
   });
 
-  test("never signs a seal the program refuses: all zero, all 0xFF", async () => {
+  test("never signs a seal the program refuses: all zero, all 0xFF, tokens waiting", async () => {
     const signed: Uint8Array[] = [];
     const key = await testKey();
     const noting: MessageSigner = {
       address: key.address,
       sign: (message) => (signed.push(message), key.sign(message)),
     };
-    for (const seal of [new Uint8Array(32), new Uint8Array(32).fill(0xff)])
+    for (const seal of [
+      new Uint8Array(32),
+      new Uint8Array(32).fill(0xff),
+      new Uint8Array(32).fill(0xfe),
+      tokensWaitingSeal(2_687_000_000n),
+    ])
       await expect(signApproval({ ...TERMS, seal }, noting)).rejects.toThrow(
         /seal the program takes/
       );

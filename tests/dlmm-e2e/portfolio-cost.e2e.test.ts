@@ -36,7 +36,10 @@ import {
 } from "@/app/lib/portfolio/history";
 import { loadTokenCosts } from "@/app/lib/portfolio/load-costs";
 import { createTradeChainReader, loadTradeState } from "@/app/lib/trade/chain";
-import { findTraderAccounts } from "@/app/lib/trade/instructions";
+import {
+  findTraderAccounts,
+  newTradeWsolSeed,
+} from "@/app/lib/trade/instructions";
 import { minimumOut } from "@/app/lib/trade/quote";
 import {
   createDlmmWorld,
@@ -113,6 +116,13 @@ describe.skipIf(!RPC)(
           amountIn,
           minimumOut: minimumOut(quote.amountOut),
           referralAccount: null,
+          // The trade's own wrapped-SOL account, as the page draws one.
+          wsol: {
+            seed: newTradeWsolSeed(),
+            rent: await world.rpc
+              .getMinimumBalanceForRentExemption(165n)
+              .send(),
+          },
         })
       );
       return { amountOut: quote.amountOut, signature };

@@ -12,6 +12,7 @@ import { swapTickArraysOf, type DlmmBenchPool } from "../dlmm/pool";
 import { getDlmmSwapInstruction } from "../dlmm/swap";
 import {
   assertTradeAmounts,
+  findTradeWsolAccount,
   wrapTradeSwap,
   type TradeInput,
 } from "../trade/instructions";
@@ -47,8 +48,9 @@ function tickArraysOf(pool: DlmmBenchPool, side: "buy" | "sell"): number[] {
 /**
  * The instructions of one trade of `input` on the token at `venue`, in
  * order: DLMM Pro's `swap`, exact in, for at least `minimumOut` (1 or
- * more), between the member's associated token accounts, with what wrapped
- * SOL and a private trade's tip need around it.
+ * more), between the member's associated token account and the trade's own
+ * wrapped-SOL account (app/lib/trade/instructions.ts: findTradeWsolAccount),
+ * with what that account and a private trade's tip need around it.
  *
  * `pool` is the pool as it was read for this trade (app/lib/trade/chain.ts).
  * DLMM Pro's swap names accounts that follow from where the pool's range
@@ -75,6 +77,13 @@ export async function getTradeInstructionsFor(
     minimumOut: input.minimumOut,
     referralAccount: input.referralAccount,
     tickArrayIndexes: tickArraysOf(pool, input.side),
+    wsolAccount: await findTradeWsolAccount(
+      input.trader.address,
+      input.wsol.seed
+    ),
+    // A buy pays into the associated account; a sale sells from the one
+    // the trade names, if it names one.
+    tokenAccount: input.side === "sell" ? input.tokenAccount : undefined,
   });
   return wrapTradeSwap(venue.mint, input, swap);
 }

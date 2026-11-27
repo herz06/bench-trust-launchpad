@@ -4,7 +4,7 @@ import {
   type Address,
   type Signature,
 } from "@solana/kit";
-import type { CostState } from "./cost";
+import type { CostState, WaitingCost } from "./cost";
 
 /**
  * What a member's browser keeps between visits of what their tokens cost
@@ -17,8 +17,9 @@ import type { CostState } from "./cost";
  *   window, a browser's settings), and a visit then reads everything, as a
  *   first one does.
  * - **What, per mint:** where the replay stood (cost.ts: the tokens held,
- *   what they cost, whether some came from elsewhere, and what each of the
- *   wallet's accounts of the mint held), the pool its swaps were read
+ *   what they cost, whether some came from elsewhere, what each of the
+ *   wallet's accounts of the mint held, and a trusted sale's tokens that
+ *   wait for the wallet with what they cost), the pool its swaps were read
  *   from, the last slot it had taken in whole, and for each account whose
  *   list was read the newest entry taken in, from which a later visit reads
  *   on. A few hundred bytes a mint: no transaction is kept.
@@ -61,7 +62,7 @@ export type CostStore = {
  * change whenever the replay's rules change (cost.ts), not only when the
  * stored form does: what was kept under the old rules is then read anew.
  */
-export const COST_STORE_VERSION = 1;
+export const COST_STORE_VERSION = 2;
 /** The most mints kept: beyond that, the one written longest ago goes. */
 export const COST_STORE_MINTS = 200;
 
@@ -88,6 +89,8 @@ type Written = {
   cost: string;
   received: boolean;
   held: Record<string, string>;
+  /** The replay's tokens that wait (cost.ts: CostState.waiting); left out where none do. */
+  waiting?: { tokens: string; lamports: string }[];
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -114,9 +117,32 @@ const ENTRY_KEYS = [
   "held",
 ] as const;
 
+/**
+ * The tokens that wait as they were written: a list, each with exactly its
+ * tokens (more than 0) and what they cost; null if it is anything else.
+ */
+function readWaiting(value: unknown): WaitingCost[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const waiting: WaitingCost[] = [];
+  for (const each of value) {
+    if (!isObject(each) || !hasKeys(each, ["tokens", "lamports"])) return null;
+    const tokens = whole(each.tokens);
+    const lamports = whole(each.lamports);
+    if (tokens === null || tokens === 0n || lamports === null) return null;
+    waiting.push({ tokens, lamports });
+  }
+  return waiting;
+}
+
 /** A mint's entry as it was written; null if it is anything but one. */
 function readEntry(value: unknown): StoredCost | null {
-  if (!isObject(value) || !hasKeys(value, ENTRY_KEYS)) return null;
+  if (
+    !isObject(value) ||
+    !(hasKeys(value, ENTRY_KEYS) || hasKeys(value, [...ENTRY_KEYS, "waiting"]))
+  )
+    return null;
+  const waiting = value.waiting === undefined ? [] : readWaiting(value.waiting);
+  if (waiting === null) return null;
   const { pool, accounts, held, received } = value;
   const slot = whole(value.slot);
   const quantity = whole(value.quantity);
@@ -155,11 +181,18 @@ function readEntry(value: unknown): StoredCost | null {
     pool,
     slot,
     accounts: read,
-    state: { quantity, cost, received, held: holding },
+    state: {
+      quantity,
+      cost,
+      received,
+      held: holding,
+      ...(waiting.length > 0 ? { waiting } : {}),
+    },
   };
 }
 
 function writeEntry(kept: StoredCost): Written {
+  const waiting = kept.state.waiting ?? [];
   return {
     pool: kept.pool,
     slot: kept.slot.toString(),
@@ -173,6 +206,14 @@ function writeEntry(kept: StoredCost): Written {
         amount.toString(),
       ])
     ),
+    ...(waiting.length > 0
+      ? {
+          waiting: waiting.map(({ tokens, lamports }) => ({
+            tokens: tokens.toString(),
+            lamports: lamports.toString(),
+          })),
+        }
+      : {}),
   };
 }
 

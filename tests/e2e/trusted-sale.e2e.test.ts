@@ -58,6 +58,7 @@ import {
   type Transaction,
   createSignerFromKeyPair,
 } from "@solana/kit";
+import { fetchMaybeToken, findAssociatedTokenPda } from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
   fetchMaybeGlobal,
@@ -677,6 +678,19 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       const mint = mints.get(ids.owner)!;
       const depositor = walletOf(ids.depositor);
       const start = await chainSale(ids.owner, ids.depositor);
+      // The depositor's own token account of the token: the first deposit
+      // opens it, paid by their wallet (the second review's H-11).
+      const [tokenAccount] = await findAssociatedTokenPda({
+        owner: depositor,
+        mint,
+        tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address,
+      });
+      expect((await fetchMaybeToken(rpc, tokenAccount)).exists).toBe(false);
+      const tokenAccountRent = await rpc
+        .getMinimumBalanceForRentExemption(165n)
+        .send();
+      const depositorBefore = await balance(depositor);
+      const payerBeforeDeposit = await balance(payer.address);
 
       const first = await throughBench(ids.depositor, {
         action: "deposit",
@@ -685,17 +699,33 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       });
       expect(first.action).toBe("deposit");
       expect(await transactionVersion(first.signature)).toBe(1);
+      const opened = await fetchMaybeToken(rpc, tokenAccount);
+      expect(opened.exists && opened.data.owner).toBe(depositor);
+      expect(opened.exists && opened.data.amount).toBe(0n);
+      // The wallet paid the deposit and the account's rent; Bench's payer
+      // the fee and the ticket's rent, and nothing of the account.
+      expect(depositorBefore - (await balance(depositor))).toBe(
+        10n * MIN_DEPOSIT + tokenAccountRent
+      );
+      expect(payerBeforeDeposit - (await balance(payer.address))).toBeLessThan(
+        tokenAccountRent
+      );
       let now = await chainSale(ids.owner, ids.depositor);
       expect(now.presaleTotal).toBe(10n * MIN_DEPOSIT);
       expect(now.depositors).toBe(1);
       expect(now.ticket?.amount).toBe(10n * MIN_DEPOSIT);
       expect(now.vault).toBe(start.vault + 10n * MIN_DEPOSIT);
 
+      // Again: the account is there, so the creation costs nothing now.
+      const depositorAgain = await balance(depositor);
       await throughBench(ids.depositor, {
         action: "deposit",
         mint,
         lamports: 2n * MIN_DEPOSIT,
       });
+      expect(depositorAgain - (await balance(depositor))).toBe(
+        2n * MIN_DEPOSIT
+      );
       now = await chainSale(ids.owner, ids.depositor);
       expect(now.presaleTotal).toBe(12n * MIN_DEPOSIT);
       expect(now.depositors).toBe(1);

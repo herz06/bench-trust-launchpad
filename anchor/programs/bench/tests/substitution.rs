@@ -661,7 +661,10 @@ fn cases() -> Vec<Case> {
         cases.push(admin_case("freeze_template", env, ix));
     }
     {
-        let env = settings();
+        // Opening needs the template frozen first (the first review's H017).
+        let mut env = settings();
+        let admin = env.admin.insecure_clone();
+        ok(env.send(&[freeze_template_ix(&admin.pubkey())], &[&admin]));
         let ix = open_launches_ix(&env.admin.pubkey());
         cases.push(admin_case("open_launches", env, ix));
     }
@@ -833,6 +836,34 @@ fn cases() -> Vec<Case> {
         cases.push(Case {
             name: "payout",
             label: Some("the last batch"),
+            keys: vec![],
+            payer: pad.env.payer.insecure_clone(),
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            rules: vec![],
+        });
+    }
+    {
+        // In both tokens the first depositor's tokens wait: their account had
+        // a delegate at the payout, revoked since (the second review's H-04).
+        let (mut pad, other, wallets, other_wallets) = live_world();
+        let park = |pad: &mut Launchpad, wallet: &Keypair| -> Instruction {
+            let account = associated_account(pad, &wallet.pubkey());
+            let delegate = Keypair::new_from_array(sha256(b"substitution: the delegate")).pubkey();
+            ok(pad.env.send(&[approve_ix(&account, &delegate, &wallet.pubkey(), u64::MAX)], &[wallet]));
+            let payer = pad.env.payer.insecure_clone();
+            let threes = [pair(pad, &wallet.pubkey(), &account)];
+            ok(payout(pad, &payer, &threes));
+            ok(pad.env.send(&[revoke_ix(&account, &wallet.pubkey())], &[wallet]));
+            claim_tokens_ix(pad, &wallet.pubkey(), &account)
+        };
+        let ix = park(&mut pad, &wallets[0]);
+        let theirs = pad.as_token(&other, |pad| park(pad, &other_wallets[0]));
+        cases.push(Case {
+            name: "claim_tokens",
+            label: None,
             keys: vec![],
             payer: pad.env.payer.insecure_clone(),
             svm: pad.env.svm,

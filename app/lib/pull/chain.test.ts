@@ -181,7 +181,8 @@ function chain() {
             lastPullAt: 0n,
             amm: 0,
             filledTotal: 0n,
-            reserved: new Uint8Array(42),
+            parkedTokens: 0n,
+            reserved: new Uint8Array(34),
           })
         )
       );
@@ -216,7 +217,8 @@ function chain() {
             lastPullAt: 0n,
             amm: AMM_DLMM_PRO,
             filledTotal: 0n,
-            reserved: new Uint8Array(42),
+            parkedTokens: 0n,
+            reserved: new Uint8Array(34),
           })
         )
       );

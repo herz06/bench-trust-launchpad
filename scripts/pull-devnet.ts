@@ -232,6 +232,7 @@ import { memberWallet } from "../app/lib/server/wallets";
 import {
   findTraderAccounts,
   getTransferInstruction,
+  newTradeWsolSeed,
   type PoolRef,
 } from "../app/lib/trade/instructions";
 import {
@@ -1289,6 +1290,11 @@ async function tradeOnDlmm(
         minimumOut: 1n,
         referralAccount: null,
         sellsAll: order.all === true,
+        // The trade's own wrapped-SOL account, as the page draws one.
+        wsol: {
+          seed: newTradeWsolSeed(),
+          rent: await rpc.getMinimumBalanceForRentExemption(165n).send(),
+        },
       })
     );
     const moved = (await held()) - before;

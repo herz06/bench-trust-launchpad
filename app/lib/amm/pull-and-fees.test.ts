@@ -371,7 +371,8 @@ async function dlmmChain(
         lastPullAt: 0n,
         amm: options.amm ?? 1,
         filledTotal: 0n,
-        reserved: new Uint8Array(42),
+        parkedTokens: 0n,
+        reserved: new Uint8Array(34),
       })
     )
   );

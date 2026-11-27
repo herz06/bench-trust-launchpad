@@ -163,3 +163,86 @@ pub fn create_associated_ix(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey) -> In
         data: vec![1],
     }
 }
+
+/// `claim_tokens` for `depositor`'s ticket of this launchpad's token, into
+/// `destination`, sent by anyone: the depositor doesn't sign.
+pub fn claim_tokens_ix(pad: &Launchpad, depositor: &Pubkey, destination: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::ClaimTokens {
+            global: global_pda(),
+            bench_payer: pad.env.payer.pubkey(),
+            token_state: token_state_pda(&pad.owner.pubkey()),
+            launch_record: launch_record_pda(&pad.mint),
+            payout_vault: payout_vault_pda(&pad.mint),
+            token_vault: token_vault_pda(&pad.mint),
+            ticket: ticket_pda(&pad.mint, depositor),
+            depositor: *depositor,
+            destination: *destination,
+            token_program: TOKEN_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::ClaimTokens {}.data(),
+    }
+}
+
+/// The same, with the depositor's signature: needed for a destination other
+/// than their associated token account.
+pub fn claim_tokens_signed_ix(pad: &Launchpad, depositor: &Pubkey, destination: &Pubkey) -> Instruction {
+    let mut ix = claim_tokens_ix(pad, depositor, destination);
+    for meta in ix.accounts.iter_mut().filter(|meta| meta.pubkey == *depositor) {
+        meta.is_signer = true;
+    }
+    ix
+}
+
+/// SPL Token's `Approve` (tag 4): `delegate` may move up to `amount` out of
+/// `account`, which `holder` signs for.
+pub fn approve_ix(account: &Pubkey, delegate: &Pubkey, holder: &Pubkey, amount: u64) -> Instruction {
+    Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*account, false),
+            AccountMeta::new_readonly(*delegate, false),
+            AccountMeta::new_readonly(*holder, true),
+        ],
+        data: [[4u8].as_slice(), &amount.to_le_bytes()].concat(),
+    }
+}
+
+/// SPL Token's `Revoke` (tag 5): the delegate goes.
+pub fn revoke_ix(account: &Pubkey, holder: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(*account, false), AccountMeta::new_readonly(*holder, true)],
+        data: vec![5],
+    }
+}
+
+/// SPL Token's `SetAuthority` (tag 6) of `kind` (2 the holder, 3 the close
+/// authority) to `new`, or to none.
+pub fn set_authority_ix(account: &Pubkey, current: &Pubkey, kind: u8, new: Option<&Pubkey>) -> Instruction {
+    let data = match new {
+        Some(key) => [[6u8, kind, 1].as_slice(), key.as_ref()].concat(),
+        None => vec![6, kind, 0],
+    };
+    Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(*account, false), AccountMeta::new_readonly(*current, true)],
+        data,
+    }
+}
+
+/// SPL Token's `Transfer` (tag 3) of `amount` out of `from`, signed by
+/// `authority` (its holder or its delegate).
+pub fn token_transfer_ix(from: &Pubkey, to: &Pubkey, authority: &Pubkey, amount: u64) -> Instruction {
+    Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*from, false),
+            AccountMeta::new(*to, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data: [[3u8].as_slice(), &amount.to_le_bytes()].concat(),
+    }
+}

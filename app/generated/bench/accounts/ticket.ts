@@ -69,7 +69,9 @@ export type Ticket = {
    * deposit's approval. All zero in a ticket from before levels existed,
    * which counts as an order without a limit; `REFUND_WAITING` once the
    * payout has paid its tokens and its refund waits here (`amount` is then
-   * the refund).
+   * the refund); `Ticket::tokens_waiting_seal(tokens)` once the payout has
+   * worked out its tokens but its token account couldn't take them
+   * (`amount` is then the refund that waits, or 0).
    */
   seal: ReadonlyUint8Array;
 };
@@ -89,7 +91,9 @@ export type TicketArgs = {
    * deposit's approval. All zero in a ticket from before levels existed,
    * which counts as an order without a limit; `REFUND_WAITING` once the
    * payout has paid its tokens and its refund waits here (`amount` is then
-   * the refund).
+   * the refund); `Ticket::tokens_waiting_seal(tokens)` once the payout has
+   * worked out its tokens but its token account couldn't take them
+   * (`amount` is then the refund that waits, or 0).
    */
   seal: ReadonlyUint8Array;
 };

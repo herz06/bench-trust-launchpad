@@ -1,15 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import type { Address } from "@solana/kit";
+import { address, type Address } from "@solana/kit";
+import { useMemo } from "react";
+import useSWR from "swr";
+import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
-import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
+import { refreshHoldings, usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { useSaleOutcomes } from "@/app/lib/hooks/use-sale-outcomes";
 import { useTokenCosts } from "@/app/lib/hooks/use-token-costs";
+import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { lamportsLabel } from "@/app/lib/money";
 import type { People } from "@/app/lib/people/join";
 import { tokenLabel } from "@/app/lib/people/join";
+import {
+  NO_WARNINGS,
+  portfolioWarnings,
+} from "@/app/lib/portfolio/account-warnings";
 import {
   costOf,
   totalsOf,
@@ -19,10 +27,13 @@ import {
 } from "@/app/lib/portfolio/positions";
 import {
   outcomeSentence,
+  waitingSentence,
   type SaleOutcome,
 } from "@/app/lib/portfolio/sale-outcome";
 import { shortAddress } from "@/app/lib/short-address";
 import { formatTokens } from "@/app/lib/trade/amounts";
+import { findTraderAccounts } from "@/app/lib/trade/instructions";
+import { AccountWarning, useAccountFix } from "./account-warning";
 import { Spark } from "./bench-ui";
 import { TokenAvatar } from "./token-avatar";
 
@@ -53,10 +64,46 @@ function percent(pnl: bigint, invested: bigint): string | null {
  * Beside a token that came by a trusted sale, the member's own outcome
  * there (step 15): what bought how many tokens at what average price, and
  * what came back (app/lib/hooks/use-sale-outcomes.ts). Its tokens cost what
- * bought them, not the whole deposit.
+ * bought them, not the whole deposit. Tokens that wait for the member
+ * after the payout are said there too, with why and what to do: Open
+ * account where they have none, Receive in a new account where their
+ * account has someone else's close authority or another wallet holds it
+ * (the second review's H-04).
+ *
+ * Above the positions, what others may do with the member's accounts of
+ * Bench's tokens and their wrapped-SOL account
+ * (app/lib/portfolio/account-warnings.ts), with Revoke where a delegate
+ * stands.
  */
 export function PortfolioSection({ wallet }: { wallet: string }) {
-  const { positions, solUsd, failed } = usePortfolio(wallet);
+  const { holdings, positions, solUsd, failed } = usePortfolio(wallet);
+  const { market } = useMarketTokens();
+  // The wallet's associated wrapped-SOL account: its own address, worked
+  // out once.
+  const { data: wsol } = useSWR(["wsol-account", wallet], async () => {
+    const owner = address(wallet);
+    return (await findTraderAccounts(owner, WSOL_MINT_ADDRESS)).wsol;
+  });
+  const warnings = useMemo(() => {
+    if (!holdings || !market || !wsol) return NO_WARNINGS;
+    // Bench's tokens by mint: the live ones, and those of the member's
+    // deposits and of tokens that wait for them (a delegate can be set on
+    // an account of a token before it launches).
+    const numbers = new Map<string, number>(
+      market.tokens.map((token) => [token.mint, token.number])
+    );
+    for (const held of [holdings.deposits, holdings.waiting])
+      for (const [mint, { number }] of held)
+        if (number !== null && !numbers.has(mint)) numbers.set(mint, number);
+    return portfolioWarnings({
+      permissions: holdings.permissions,
+      labelOf: (mint) => {
+        const number = numbers.get(mint);
+        return number === undefined ? null : tokenLabel(number);
+      },
+      wsol,
+    });
+  }, [holdings, market, wsol]);
   const { costs, failed: costsFailed } = useTokenCosts(wallet, positions);
   const { outcomes } = useSaleOutcomes(
     wallet,
@@ -121,6 +168,12 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
         </div>
       </div>
 
+      <AccountWarning
+        warnings={warnings}
+        wallet={wallet}
+        onDone={() => void refreshHoldings()}
+      />
+
       {positions.length === 0 ? (
         <div className="empty">
           No positions yet. Buy a live token on{" "}
@@ -150,6 +203,7 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
               people={people}
               money={money}
               solUsd={solUsd}
+              wallet={wallet}
             />
           ))}
         </div>
@@ -180,6 +234,7 @@ function PositionRow({
   people,
   money,
   solUsd,
+  wallet,
 }: {
   position: Position;
   cost: PositionCost | undefined;
@@ -188,7 +243,9 @@ function PositionRow({
   people: People;
   money: (lamports: bigint) => string;
   solUsd: number | null;
+  wallet: string;
 }) {
+  const fix = useAccountFix(wallet, () => void refreshHoldings());
   const worth = worthOf(position);
   if (position.kind === "deposit") {
     const label =
@@ -230,11 +287,19 @@ function PositionRow({
     );
   }
 
-  const { token } = position;
+  const { token, waiting } = position;
   // A person only where the token's owner is confirmed (trade-rows.ts).
   const owner = ownerOf(token, people);
   const invested = cost?.invested ?? null;
-  const pnl = invested === null ? null : worth - invested;
+  // Nothing held (only tokens that wait): no profit or loss to show yet.
+  const pnl =
+    invested === null || position.amount === 0n ? null : worth - invested;
+  // What the trusted sale came to, and what of it waits for the member.
+  const sale = outcome
+    ? outcomeSentence(outcome, money, solUsd, waiting ?? null)
+    : waiting
+      ? waitingSentence(waiting)
+      : null;
   return (
     <div className="row">
       <TokenAvatar owner={owner} pulls={token.pulls} size="sm" />
@@ -244,7 +309,9 @@ function PositionRow({
           <span className="pill live" style={{ fontSize: 11 }}>
             Live
           </span>{" "}
-          {formatTokens(position.amount)} tokens
+          {position.amount === 0n && waiting
+            ? `${formatTokens(waiting.tokens)} tokens waiting`
+            : `${formatTokens(position.amount)} tokens`}
           {cost?.received && (
             <>
               {" "}
@@ -258,9 +325,47 @@ function PositionRow({
             </>
           )}
         </small>
-        {outcome && (
+        {sale && (
           <small style={{ display: "block" }}>
-            {outcomeSentence(outcome, money, solUsd)}
+            {sale}
+            {waiting?.reason === "no_account" && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!fix.ready}
+                  onClick={() =>
+                    fix.open(token.mint as Address, tokenLabel(token.number))
+                  }
+                >
+                  Open account
+                </button>
+              </>
+            )}
+            {(waiting?.reason === "close_authority" ||
+              waiting?.reason === "handed_away") && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="btn sm"
+                  // The claim names the sale's token state: without it,
+                  // nothing to build.
+                  disabled={!fix.ready || waiting.tokenState === null}
+                  onClick={() => {
+                    if (waiting.tokenState)
+                      fix.receive(
+                        token.mint as Address,
+                        tokenLabel(token.number),
+                        waiting.tokenState
+                      );
+                  }}
+                >
+                  Receive in a new account
+                </button>
+              </>
+            )}
           </small>
         )}
       </div>

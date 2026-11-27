@@ -41,7 +41,11 @@ import {
 } from "./chain";
 import { makeTrade, type TradeDeps, type TradeRequest } from "./client";
 import type { TradeProtectionConfig } from "./config";
-import { findTraderAccounts } from "./instructions";
+import {
+  findReceiveAccount,
+  findTradeWsolAccount,
+  findTraderAccounts,
+} from "./instructions";
 import type { TradeOrder } from "./plan";
 import { largeTradeFrom } from "./protection";
 import { minimumOut } from "./quote";
@@ -95,14 +99,35 @@ const [OWN_STATE] = await findTokenStatePda(
 );
 const TRADER = await findTraderAccounts(WALLET, MINT);
 const REFERRAL = await findReferralAccount(TREASURY);
+/**
+ * The seed every trade below draws for its own wrapped-SOL account, so
+ * that the same trade is the same transaction; and that account.
+ */
+const SEED = "0123456789abcdef";
+const OWN_WSOL = await findTradeWsolAccount(WALLET, SEED);
+/** The member's other account of the token, where a sale sells from when the associated one holds none. */
+const OTHER_ACCOUNT = await findReceiveAccount(WALLET, MINT);
 
-function tokenAccount(mint: Address, owner: Address, amount = 0n) {
+function tokenAccount(
+  mint: Address,
+  owner: Address,
+  amount = 0n,
+  permissions: { delegate?: Address; closeAuthority?: Address } = {}
+) {
   const data = new Uint8Array(165);
   const key = getAddressEncoder();
   data.set(key.encode(mint), 0);
   data.set(key.encode(owner), 32);
   new DataView(data.buffer).setBigUint64(64, amount, true);
   data[108] = 1;
+  if (permissions.delegate) {
+    data[72] = 1;
+    data.set(key.encode(permissions.delegate), 76);
+  }
+  if (permissions.closeAuthority) {
+    data[129] = 1;
+    data.set(key.encode(permissions.closeAuthority), 133);
+  }
   return {
     owner: TOKEN_PROGRAM_ADDRESS,
     lamports: RENTS.tokenAccount,
@@ -128,7 +153,8 @@ const launchRecord = (recorded: Address = POOL): TradeChainAccount => ({
       lastPullAt: 0n,
       amm: AMM_DLMM_PRO,
       filledTotal: 0n,
-      reserved: new Uint8Array(42),
+      parkedTokens: 0n,
+      reserved: new Uint8Array(34),
     })
   ),
 });
@@ -268,6 +294,7 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
           signed.push(transaction);
           return signedBy(transaction);
         },
+        wsolSeed: () => SEED,
         ...deps,
       },
       {
@@ -370,14 +397,16 @@ describe("a trade from the press of the button to its confirmation", () => {
         TRADER.tokens,
         TRADER.wsol,
         OWN_STATE,
+        OTHER_ACCOUNT,
         REFERRAL,
       ],
     ]);
 
     const { payer, instructions, swap } = w.sent();
     expect(payer).toBe(WALLET);
-    // The accounts if missing, the SOL wrapped, the swap, the wrapped SOL
-    // unwrapped again.
+    // The token account if missing, the trade's own wrapped-SOL account
+    // opened with the SOL in it (three instructions), the swap, and that
+    // account closed again.
     expect(instructions).toHaveLength(6);
     expect(instructions[4].program).toBe(DLMM_PRO_PROGRAM_ADDRESS);
     // The order's amount, the whole of it or nothing: DLMM Pro's `swap`
@@ -394,12 +423,15 @@ describe("a trade from the press of the button to its confirmation", () => {
       0,
       28,
     ]);
-    // On the token's pool, from the member's wrapped SOL into their token
-    // account, signed by their wallet, with the treasury's account for the
-    // referral share.
+    // On the token's pool, from the trade's own wrapped SOL (never the
+    // member's associated account: the second review's H-04) into their
+    // token account, signed by their wallet, with the treasury's account
+    // for the referral share.
     expect(swap.accounts[0]).toBe(POOL);
     expect(swap.accounts.slice(3, 5)).toEqual([pool.reserveX, pool.reserveY]);
-    expect(swap.accounts.slice(5, 7)).toEqual([TRADER.wsol, TRADER.tokens]);
+    expect(swap.accounts.slice(5, 7)).toEqual([OWN_WSOL, TRADER.tokens]);
+    for (const one of instructions)
+      expect(one.accounts).not.toContain(TRADER.wsol);
     expect(swap.accounts[7]).toBe(REFERRAL);
     expect(swap.accounts.slice(8, 10)).toEqual([MINT, WSOL_MINT_ADDRESS]);
     expect(swap.accounts[11]).toBe(WALLET);
@@ -470,23 +502,145 @@ describe("a trade from the press of the button to its confirmation", () => {
       minimumOut: 5n,
     });
     const whole = all.sent();
-    expect(whole.instructions).toHaveLength(4);
-    expect(whole.swap.accounts.slice(5, 7)).toEqual([
-      TRADER.tokens,
-      TRADER.wsol,
-    ]);
+    expect(whole.instructions).toHaveLength(6);
+    expect(whole.swap.accounts.slice(5, 7)).toEqual([TRADER.tokens, OWN_WSOL]);
     expect([whole.swap.amountIn, whole.swap.minimumOut]).toEqual([
       1_000_000_000n,
       minimumOut(quoteSell(pool, 1_000_000_000n)!.amountOut),
     ]);
     // The last instruction closes the token account, to the wallet.
-    const last = whole.instructions[3];
+    const last = whole.instructions[5];
     expect(last.program).toBe(TOKEN_PROGRAM_ADDRESS);
     expect(last.accounts.slice(0, 2)).toEqual([TRADER.tokens, WALLET]);
 
     const part = world();
     await part.trade({ side: "sell", amountIn: 999_999_999n, minimumOut: 5n });
-    expect(part.sent().instructions).toHaveLength(3);
+    expect(part.sent().instructions).toHaveLength(5);
+  });
+
+  test("a sale of everything from an account someone else holds the close authority of leaves it open: only they could close it, and the sale goes", async () => {
+    const w = world({
+      [TRADER.tokens]: tokenAccount(MINT, WALLET, 1_000_000_000n, {
+        closeAuthority: OTHER,
+      }),
+    });
+    expect(
+      await w.trade({ side: "sell", amountIn: 1_000_000_000n, minimumOut: 5n })
+    ).toBe(SIGNATURE);
+    const { instructions } = w.sent();
+    expect(instructions).toHaveLength(5);
+    expect(
+      instructions.filter(
+        (one) =>
+          one.program === TOKEN_PROGRAM_ADDRESS &&
+          one.data[0] === 9 &&
+          one.accounts[0] === TRADER.tokens
+      )
+    ).toEqual([]);
+  });
+
+  test("a sale from the member's other account, where their associated one holds none: the swap sells from it, and a sale of everything closes it (round 2 of the second review's H-04)", async () => {
+    for (const associated of [
+      // Handed to another wallet, missing, or empty.
+      tokenAccount(MINT, OTHER, 0n),
+      null,
+      tokenAccount(MINT, WALLET, 0n),
+    ]) {
+      const w = world({
+        [TRADER.tokens]: associated,
+        [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 1_000_000_000n),
+      });
+      expect(
+        await w.trade({
+          side: "sell",
+          amountIn: 1_000_000_000n,
+          minimumOut: 5n,
+        })
+      ).toBe(SIGNATURE);
+      const { swap, instructions } = w.sent();
+      expect(swap.accounts.slice(5, 7)).toEqual([OTHER_ACCOUNT, OWN_WSOL]);
+      // The last instruction closes the account it sold from, to the wallet.
+      const last = instructions[instructions.length - 1];
+      expect(last.program).toBe(TOKEN_PROGRAM_ADDRESS);
+      expect(last.data[0]).toBe(9);
+      expect(last.accounts.slice(0, 2)).toEqual([OTHER_ACCOUNT, WALLET]);
+    }
+    // A buy pays into the associated account all the same.
+    const buyer = world({
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 1_000_000_000n),
+    });
+    await buyer.trade(BUY);
+    expect(buyer.sent().swap.accounts.slice(5, 7)).toEqual([
+      OWN_WSOL,
+      TRADER.tokens,
+    ]);
+    // Where the associated account holds some, a sale sells from it.
+    const both = world({
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 5n),
+    });
+    await both.trade({ side: "sell", amountIn: 500_000_000n, minimumOut: 5n });
+    expect(both.sent().swap.accounts[5]).toBe(TRADER.tokens);
+  });
+
+  test("each trade draws a seed of its own: its own wrapped-SOL account is another one every time", async () => {
+    const accounts = new Set<Address>();
+    for (let n = 0; n < 3; n++) {
+      const w = world();
+      await w.trade(BUY, {}, { wsolSeed: undefined });
+      accounts.add(w.sent().swap.accounts[5]);
+    }
+    expect(accounts.size).toBe(3);
+    expect(accounts.has(TRADER.wsol)).toBe(false);
+  });
+
+  test("the press refuses what a copied session left behind before anything is signed: a wallet that isn't plain, a buy into an account with a delegate (the second review's H-23, H-04)", async () => {
+    const refusal = async (w: ReturnType<typeof world>, order: TradeOrder) => {
+      const error = await w.trade(order).then(
+        () => null,
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(TradeRefusedError);
+      expect(w.asked).toEqual(["read"]);
+      return (error as TradeRefusedError).refusal.code;
+    };
+    // A nonce account, its authority someone else's: neither way.
+    const nonce = {
+      [WALLET]: {
+        owner: SYSTEM_PROGRAM,
+        lamports: 5n * SOL,
+        data: new Uint8Array(80),
+      },
+    };
+    expect(await refusal(world(nonce), BUY)).toBe("wallet_not_plain");
+    expect(
+      await refusal(world(nonce), {
+        side: "sell",
+        amountIn: 500_000_000n,
+        minimumOut: 5n,
+      })
+    ).toBe("wallet_not_plain");
+    // A delegate on the token's account: a buy would pay into it; a sale
+    // goes.
+    const delegated = {
+      [TRADER.tokens]: tokenAccount(MINT, WALLET, 1_000_000_000n, {
+        delegate: OTHER,
+      }),
+    };
+    expect(await refusal(world(delegated), BUY)).toBe("account_delegated");
+    expect(
+      await world(delegated).trade({
+        side: "sell",
+        amountIn: 500_000_000n,
+        minimumOut: 5n,
+      })
+    ).toBe(SIGNATURE);
+    // Handed to another wallet: a buy can't be paid into it.
+    expect(
+      await refusal(
+        world({ [TRADER.tokens]: tokenAccount(MINT, OTHER, 1n) }),
+        BUY
+      )
+    ).toBe("account_handed_away");
   });
 
   test("what the chain's newest state refuses is neither simulated nor signed", async () => {

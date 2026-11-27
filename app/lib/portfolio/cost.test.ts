@@ -51,6 +51,8 @@ import {
   STRANGER,
   STRANGERS_ACCOUNT,
   TestChain,
+  tokensClaimedLine,
+  tokensWaitingLine,
   tradeTop,
   transferRan,
   WALLET,
@@ -663,6 +665,173 @@ describe("a trusted sale's payout", () => {
     giveToStranger(other, 5n);
     other.transfer(STRANGERS_ACCOUNT, ACCOUNT, 5n, { create: WALLET });
     expect(costNow(other)).toEqual({ invested: 0n, received: true });
+  });
+});
+
+describe("a payout whose tokens waited, and their claim (the second review's H-04)", () => {
+  /** The wallet's ticket: 10 SOL in, 8 SOL filled, the tokens waiting. */
+  const WAITED = {
+    ...TICKET,
+    deposit: 10_000_000_000n,
+    filled: 8_000_000_000n,
+    tokens: 1_186_939_000_000n,
+    waits: true,
+  };
+
+  test("the payout moves nothing: the tokens and what they cost wait, and nothing held cost anything", () => {
+    const chain = new TestChain();
+    openAccount(chain);
+    const signature = chain.payout([WAITED]);
+    expect(chain.balance(ACCOUNT)).toBe(0n);
+    expect(effect(chain, signature)!.steps).toEqual([
+      {
+        kind: "waits",
+        tokens: 1_186_939_000_000n,
+        lamports: 8_000_000_000n,
+      },
+    ]);
+    expect(costNow(chain)).toEqual({ invested: 0n, received: false });
+  });
+
+  test("the claim into the account the payout couldn't pay: the payout's tokens arrive, at what the fill took", () => {
+    const chain = new TestChain();
+    openAccount(chain);
+    chain.payout([WAITED]);
+    const claim = chain.claimTokens(WALLET, ACCOUNT, WAITED.tokens);
+    expect(effect(chain, claim)!.steps).toEqual([
+      { kind: "claim", tokens: 1_186_939_000_000n },
+    ]);
+    expect(costNow(chain)).toEqual({
+      invested: 8_000_000_000n,
+      received: false,
+    });
+    // Then a buy and a part sold, as after any payout.
+    buy(chain, 3_000n, 1_000n);
+    expect(costNow(chain)).toEqual({
+      invested: 8_000_003_000n,
+      received: false,
+    });
+  });
+
+  test("the account wasn't there at the payout: the member opens it, and the claim pays into it", () => {
+    const chain = new TestChain();
+    // The payout names the account, which isn't there: no balance of it.
+    chain.payout([WAITED]);
+    expect(chain.tokens.has(ACCOUNT)).toBe(false);
+    openAccount(chain);
+    chain.claimTokens(WALLET, ACCOUNT, WAITED.tokens);
+    expect(costNow(chain)).toEqual({
+      invested: 8_000_000_000n,
+      received: false,
+    });
+  });
+
+  test("a claim into a new account of the member's: the two accounts' history together", () => {
+    const chain = new TestChain();
+    openAccount(chain);
+    chain.payout([WAITED]);
+    chain.land({
+      payer: WALLET,
+      instructions: own(createAccountRan(WALLET, SECOND_ACCOUNT)),
+      moves: [{ kind: "create", account: SECOND_ACCOUNT, owner: WALLET }],
+    });
+    chain.claimTokens(WALLET, SECOND_ACCOUNT, WAITED.tokens);
+    expect(costNow(chain, [ACCOUNT, SECOND_ACCOUNT])).toEqual({
+      invested: 8_000_000_000n,
+      received: false,
+    });
+    // Without the payout's account's history, the claim's tokens have no
+    // payout that left them waiting: can't be told.
+    expect(costNow(chain, [SECOND_ACCOUNT])).toEqual(UNTOLD);
+  });
+
+  test("a claim no payout left waiting, of other tokens, or into another account than its event names: can't be told", () => {
+    // No payout in what was read.
+    const alone = new TestChain();
+    openAccount(alone);
+    alone.claimTokens(WALLET, ACCOUNT, 5_000n);
+    expect(costNow(alone)).toEqual(UNTOLD);
+    // A claim of other tokens than waited.
+    const other = new TestChain();
+    openAccount(other);
+    other.payout([WAITED]);
+    other.claimTokens(WALLET, ACCOUNT, WAITED.tokens - 1n);
+    expect(costNow(other)).toEqual(UNTOLD);
+    // The event names another destination than the transfer paid.
+    const elsewhere = new TestChain();
+    openAccount(elsewhere);
+    elsewhere.payout([WAITED]);
+    elsewhere.claimTokens(WALLET, ACCOUNT, WAITED.tokens, {
+      logs: [
+        `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+        tokensClaimedLine(WALLET, WAITED.tokens, SECOND_ACCOUNT),
+        `Program ${BENCH_PROGRAM_ADDRESS} success`,
+      ],
+    });
+    expect(costNow(elsewhere)).toEqual(UNTOLD);
+  });
+
+  test("a TokensWaiting without its PaidOut, or of other tokens than it: can't be told", () => {
+    const chain = new TestChain();
+    openAccount(chain);
+    chain.payout([WAITED], {
+      logs: [
+        `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+        tokensWaitingLine(WALLET, WAITED.tokens),
+        `Program ${BENCH_PROGRAM_ADDRESS} success`,
+      ],
+    });
+    expect(costNow(chain)).toEqual(UNTOLD);
+    const off = new TestChain();
+    openAccount(off);
+    off.payout([WAITED], {
+      logs: [
+        `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+        paidOutLine(WAITED),
+        tokensWaitingLine(WALLET, WAITED.tokens + 1n),
+        `Program ${BENCH_PROGRAM_ADDRESS} success`,
+      ],
+    });
+    expect(costNow(off)).toEqual(UNTOLD);
+  });
+
+  test("another depositor's tokens waiting, or claimed, are none of the wallet's", () => {
+    const chain = new TestChain();
+    openAccount(chain);
+    chain.payout(
+      [{ ...WAITED, wallet: STRANGER, account: STRANGERS_ACCOUNT }],
+      {
+        names: [ACCOUNT],
+      }
+    );
+    expect(costNow(chain)).toEqual({ invested: 0n, received: false });
+  });
+
+  test("the replay keeps what waits across transactions, and a claim takes it", () => {
+    const waits: CostEffect = {
+      steps: [{ kind: "waits", tokens: 10n, lamports: 70n }],
+      accounts: [],
+    };
+    const state = applyEffect(NOTHING_HELD, waits)!;
+    expect(state.waiting).toEqual([{ tokens: 10n, lamports: 70n }]);
+    expect(state.quantity).toBe(0n);
+    const claimed = applyEffect(state, {
+      steps: [{ kind: "claim", tokens: 10n }],
+      accounts: [{ address: ACCOUNT, before: 0n, after: 10n }],
+    })!;
+    expect(claimed).toEqual({
+      quantity: 10n,
+      cost: 70n,
+      received: false,
+      held: new Map([[ACCOUNT, 10n]]),
+    });
+    // A claim of tokens that don't wait doesn't add up.
+    expect(
+      applyEffect(NOTHING_HELD, {
+        steps: [{ kind: "claim", tokens: 10n }],
+        accounts: [{ address: ACCOUNT, before: 0n, after: 10n }],
+      })
+    ).toBeNull();
   });
 });
 

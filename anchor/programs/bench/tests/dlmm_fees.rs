@@ -958,3 +958,25 @@ fn the_claims_fit_one_transaction_with_room_to_spare() {
     assert!(collected.meta.compute_units_consumed < 120_000);
     assert_eq!(collected.payer_spent, COLLECT_FEE);
 }
+
+/// The pre-audit review's S003 for the fee claim, which no test pinned (the
+/// second review's defect pass, 2026-11-27): an owner whose wallet isn't
+/// plain any more, handed to another program, given data or made a nonce
+/// account, gets no claim; the fees stay in the position.
+#[test]
+fn an_owner_whose_wallet_isn_t_plain_can_t_claim() {
+    for how in NOT_PLAIN {
+        let mut pad = live(&[SOL]);
+        let trader = pad.trader();
+        pad.dlmm_buy(&trader, SOL);
+        let owner = pad.owner.insecure_clone();
+        make_not_plain(&mut pad.env, &owner, how);
+        let wallet = pad.env.svm.get_account(&owner.pubkey()).unwrap();
+        let error = match how {
+            NotPlain::HandedAway => BenchError::OwnerNotSystemOwned,
+            NotPlain::WithData | NotPlain::NonceAccount => BenchError::OwnerHasData,
+        };
+        fails_bench(pad.try_dlmm_claim(), 0, error);
+        assert_eq!(pad.env.svm.get_account(&owner.pubkey()).unwrap(), wallet, "{how:?}");
+    }
+}

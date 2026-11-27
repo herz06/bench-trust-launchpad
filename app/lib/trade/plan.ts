@@ -51,9 +51,9 @@ export type TradeForm = {
 /**
  * The most a member's wallet can pay for a buy: what it holds, less what
  * the buy needs besides its amount (the network fee, and the rent of the
- * token account it opens and of the wrapped-SOL account it borrows: the
- * same costs the refusal counts, refusal.ts). Null for a visitor, or where
- * nothing is left to pay with.
+ * token account it opens and of the wrapped-SOL account it borrows for the
+ * trade: the same costs the refusal counts, refusal.ts). Null for a
+ * visitor, or where nothing is left to pay with.
  *
  * Where large trades go privately, a buy that large pays the most its tip
  * can be from the same SOL (protection.ts). The most is then a buy that
@@ -94,7 +94,6 @@ function walletMostToBuy(
   const { needed } = tradeCosts({
     side: "buy",
     hasTokenAccount: member.hasTokenAccount,
-    hasWsolAccount: member.hasWsolAccount,
     tokenAccountRent: rents.tokenAccount,
   });
   const most = member.walletLamports - needed;
@@ -192,6 +191,8 @@ export function checkTrade(
     refusal: tradeRefusal({
       side,
       ownToken: input.ownToken,
+      walletPlain: member.walletPlain,
+      tokenAccount: member.tokenAccount,
       amountIn,
       quote,
       sellsForAtMost: input.sellsForAtMost ?? null,
@@ -202,7 +203,6 @@ export function checkTrade(
       costs: tradeCosts({
         side,
         hasTokenAccount: member.hasTokenAccount,
-        hasWsolAccount: member.hasWsolAccount,
         tokenAccountRent: input.rents.tokenAccount,
         tipLamports,
       }),
