@@ -68,7 +68,7 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 The accepted ones are said where they apply. The main places:
 
 - `creator-withdrawal-model.md`: Known limit (accepted); Known limits found before the audit; Known limits found by the pre-audit review; Known limits on DLMM Pro; Pull and restart, item 4's notes (a rent increase, lamports sent to program addresses); Pull without warning, item 1 (the site address).
-- `connections-and-approvals.md`: Can the approval be worked around? (the threat table: a taken X account, with or without the member's email, a copied session, Bench's own site); Wallet authority, item 1 (the passkey at sign-in's known limits), item 4 (a member who lost their X account; one hostile passkey).
+- `connections-and-approvals.md`: Can the approval be worked around? (the threat table: a taken X account, with or without the member's email, a copied session, Bench's own site; and Keeping Bench's site from being taken over, H080, accepted 2026-11-27); Wallet authority, item 1 (the passkey at sign-in's known limits), item 4 (a member who lost their X account; one hostile passkey).
 - `docs-index.md`, step 10, parts 1 and 2: what Anchor ignores (a byte after an instruction's arguments), the checks that can never be the first to refuse, what the "anything else" client-data format lets through, and that the program never reads the RP ID hash.
 
 ## Changes since the freeze

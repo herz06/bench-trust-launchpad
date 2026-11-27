@@ -1504,6 +1504,7 @@ Details and exact values live in the files above.
         - **The replacement, through Bench's relay** (`dn28`, owner of TT 41, whose pull key is the scripts' software passkey): an approval that names the first-key step was refused before anything was sent (the program's simulation, `BadKeyApproval`, 6105); the replacement with Bench's approval landed (`pjSeSApcQwN9G1zjgxTLH4KVkjE1i7fArVKzqfqaX6ptqbCtfquKLsQBZmEFtXWSAW43DH3E2tPWXiDfERrN8o4`), and the registered key stopped it without the wallet (`4vpMX7BGnBkDTL4Kq7ihqZQ7BnAqUNMmR6o3Gv1oybi3xea7VF3TnRAV4ZsZBpSKjuwhNNYwx22UetMCjUMwEH1U`).
         - **Test data, in the local database only:** `dn25`'s acceptance of the current terms (`draft-2026-11-25`). `dn25`'s passkey was the test authenticator's and is gone with it, so `dn25` can't sign in or pull again.
     - **Still to do:** `.env.turnkey-test` to the new profile, and the audit brief's commit.
+    - **H080, a takeover of Bench's site, stays accepted** (decided 2026-11-27, the user: "we dont do any changes to the program, we just need to make sure that a takeover doesnt happen"): no program change. The go-live hardening, a watcher and the emergency plan are in `connections-and-approvals.md` (§6, Keeping Bench's site from being taken over).
     - **Not in this step:** a way to name another payout wallet; a key of its own for key approvals; H019; a defect pass over the new checks (as steps 12 and 15 had), to do before the audit starts.
 
 ## Questions for Meteora
