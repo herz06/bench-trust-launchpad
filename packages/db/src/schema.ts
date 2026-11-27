@@ -631,3 +631,20 @@ export const trustLevels = pgTable(
     check("trust_levels_mint", sql`${table.mint} ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'`),
   ],
 );
+
+/**
+ * Phase 2, step 17: an owner's "closing soon" signal (docs/creator-withdrawal-model.md, Closing the
+ * trusted sale, rule 7; app/lib/server/closing-soon.ts). While their trusted sale is open, an owner
+ * tells their connections that they mean to close it soon: each connection is mailed, and sees a
+ * green circle around the owner's picture for 3 days. One row per owner, with when they last did:
+ * a press moves it forward only once those 3 days are over, and the app can't remove it, so a
+ * signal can't be taken back early. A member and a time: no wallet, no token, nothing on-chain.
+ */
+export const closingSoon = pgTable("closing_soon", {
+  /** The owner who said the close is coming. */
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** When they last said so. The signal lasts 3 days from then (app/lib/closing-soon/types.ts). */
+  activatedAt: timestamp("activated_at", { withTimezone: true }).notNull(),
+});

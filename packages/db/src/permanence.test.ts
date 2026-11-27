@@ -354,6 +354,7 @@ run("Phase 2 database rules", () => {
         "0014_passkeys",
         "0015_token_files",
         "0016_trust_levels",
+        "0017_closing_soon",
       ]);
     });
 
