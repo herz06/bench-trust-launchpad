@@ -264,6 +264,8 @@ What a member holds is read by their own browser through the browser's RPC, neve
 - **Signed in with X:** your browser signs with your Turnkey wallet first (`app/lib/turnkey/`), and the relay takes you from Bench's session. Locally that's the fake Turnkey organization (see Sign in with X below).
 - **Dev members** (`dev_<handle>`): the relay signs for their dev wallets on the server.
 
+Since 2026-11-26 a first key and a replacement are one of the signed-in member's sign-in passkeys, and carry Bench's approval of it, from `POST /api/pull-keys/approval` (`docs/connections-and-approvals.md`, Wallet authority, item 2). A dev member has no sign-in passkeys, so the page gives one no first key and no replacement; adding, removing and cancelling work for both kinds. `scripts/close-and-launch-devnet.ts` registers its generated owners' keys with the dev approval key.
+
 The page and `/api/dev/members` exist only in dev builds (`*.dev.tsx` / `*.dev.ts`).
 
 1. **Database:** Postgres in WSL on port 5433, with the local `bench` database migrated (see Database above). Create dev members with `scripts/dev-members.ts`, which seals each one's dev wallet into that database; its header has the exact command.
@@ -298,23 +300,25 @@ Each action asks for the passkey with Windows Hello:
 
 | Action          | Prompts                                                    |
 | --------------- | ---------------------------------------------------------- |
-| Register        | 2: create, then the new key's proof                        |
+| Register        | 1: the sign-in passkey's proof                             |
 | Add             | 3: create, an approval by a registered key, then the proof |
 | Remove          | 1: an approval                                             |
 | Cancel recovery | 1: an approval                                             |
-| Start recovery  | 2: create, then the proof                                  |
+| Start recovery  | 1: the sign-in passkey's proof                             |
 
 The page remembers which passkeys this browser created for which member (`localStorage`), to narrow the prompts. A passkey made elsewhere still works, because the page finds which registered key signed.
 
 ### End-to-end test
 
-`tests/e2e/pull-keys.e2e.test.ts` runs the same five changes as version 1 transactions through the relay's own code. It uses software passkeys and a new random wallet each run, then checks that the program refuses a stale approval and a removed key's approval. It skips unless `PULL_KEYS_E2E_RPC` names a chain:
+`tests/e2e/pull-keys.e2e.test.ts` runs the same five changes as version 1 transactions through the relay's own code. It uses software passkeys and a new random wallet each run, then checks that the program refuses a stale approval and a removed key's approval. Bench's approval of the first key and the replacement is signed with an approval key the test names in the program's settings on a surfnet (as their admin, or in the admin's place with Surfpool's cheatcode); elsewhere, `PULL_KEYS_E2E_APPROVAL_KEYPAIR` names the approval key the settings name. It skips unless `PULL_KEYS_E2E_RPC` names a chain:
 
 ```bash
 # A fresh surfnet: the test loads the program and creates the global settings itself.
 PULL_KEYS_E2E_RPC=http://127.0.0.1:8899 PULL_KEYS_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
-# A chain that already has the program and settings (a devnet fork, or devnet), paid by a funded bench_payer:
-PULL_KEYS_E2E_RPC=<rpc url> PULL_KEYS_E2E_PAYER_KEYPAIR=<bench_payer keypair file> npm run test:e2e
+# A chain that already has the program and settings (a devnet fork, or devnet), paid by a funded bench_payer;
+# on devnet, with the approval key its settings name:
+PULL_KEYS_E2E_RPC=<rpc url> PULL_KEYS_E2E_PAYER_KEYPAIR=<bench_payer keypair file> \
+  PULL_KEYS_E2E_APPROVAL_KEYPAIR=<approval key file> npm run test:e2e
 ```
 
 The member signs as in production, through `signTurnkeySolanaTransaction` with a stand-in Turnkey holding the test key, and the relay gets no member signer.
@@ -328,7 +332,7 @@ Members sign in with X through Turnkey, as in phase 1, and since 2026-11-25 with
 1. The browser makes a new key in IndexedDB (`@turnkey/core`) and goes to X; X returns to `/auth/turnkey/callback`.
 2. `POST /api/auth/x` exchanges the code through Turnkey (the OIDC nonce names the browser's key), signs the member in or up, checks Turnkey's record of the wallet and that it holds nothing Bench didn't put there, and answers the next step. No session yet: the step waits in `pending_sign_ins`, named by an HttpOnly cookie, for 10 minutes.
 3. The passkey: `POST /api/auth/passkey` (`/api/auth/passkey/create` for a first one) checks it on the server, then registers the browser's key with `oauthLogin` under the signing-only session profile and sets Bench's session. A lost passkey: `/api/auth/recovery/code`, `/confirm` and `/passkey` (a new passkey that works 7 days later, and no session); any current passkey stops it on `/passkey/stop` (`/api/passkey-stop/options`, `/api/passkey-stop`).
-4. The browser stores Turnkey's session token and signs with `signWithTurnkey` (`app/lib/turnkey/`). Sign-out deletes the key at Turnkey, then in the browser.
+4. The browser stores Turnkey's session token and signs with `signWithTurnkey` (`app/lib/turnkey/`). Sign-out ends Bench's session and deletes the key in the browser; the session at Turnkey ends at the next sign-in or its expiry, since its profile allows signing alone (`docs/connections-and-approvals.md`, Wallet authority, item 1).
 
 **Locally: the fake Turnkey organization.** With `BENCH_DEV_MOCKS=1` and `TURNKEY_FAKE=1`, a fake organization (`app/lib/server/fake-turnkey.dev.ts`) stands in for Turnkey, and `/dev/fake-x` stands in for X: pick a handle, and you go on as `fake_<handle>` to the passkey step (the browser's own passkey prompt; in a driven browser, a test authenticator). Its sessions are made under the fake's own signing-only profile: they read, sign and delete their own key, and nothing else. Bench's server and the real `@turnkey/core` in the browser make the same calls as with the real organization: stamps, the nonce rule and session tokens are checked the same way. Every fake wallet's key can be rebuilt by anyone, so use it on localnet and devnet only. Session keys live in the dev server's memory: after a restart, sign in again. Production builds contain none of it (`npm run check:production-build`).
 
@@ -486,7 +490,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
 
    - `--deposit` needs `APPROVAL_SIGNER_KEYPAIR_PATH`. A variable set on the command line wins over `.env.local`, so a rehearsal on a surfnet that forks devnet is the same commands with `SOLANA_RPC_URL=http://127.0.0.1:8899` in front.
    - The owner signs their close with their fake-Turnkey wallet, where a browser would sign with its Turnkey session, and the browser's own client (`closeTrustedSale`) hands its requests to the routes' handlers in the script's process. Everything else is the app's: prepare, the relay, the launcher; the client asks again, or prepares and signs a fresh close, by the browser's rules.
-   - The owner's pull key is a software passkey derived from their X id, so a later run can approve with it again. Anyone could compute it: generated members only.
+   - The owner's pull key is a software passkey derived from their X id, so a later run can approve with it again. Anyone could compute it: generated members only. Since 2026-11-26 its registration carries Bench's approval of the key, which the script signs with the dev approval key (`APPROVAL_SIGNER_KEYPAIR_PATH`): the relay and the program want one, and Bench's own route gives one only for a member's sign-in passkey.
    - `--launch` can be run again: it picks up where an earlier run stopped, and on a finished launch (also one the settle job made) it only reads back.
    - `--launch` takes the launcher's launch (both steps in one transaction, one after the other, or the second alone; it says which) and reads it back against the template in Bench's settings and the token's DLMM record (`scripts/lib/dlmm-devnet-launch.ts`), the events from the program's calls to itself, and Bench's payer's cost to the lamport. Nothing is sent, the close included, until the template is set.
    - A second opinion on what it reads back: Meteora's own SDK, through `spike/scripts/24-dlmm-surfnet.ts` on a surfnet that forks devnet with nothing run on it. In `spike/`: `OWN_STATE=<a name> DLMM_PRO_SO=<devnet's DLMM Pro build> RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts`. It holds every call Bench's program made into DLMM Pro, and each pool's history, against the SDK, and writes its counts, without any address, time or URL, to `spike/results/24-dlmm-surfnet-<name>.json` (`docs/docs-index.md`, step 12, On devnet). `spike/scripts/15-check-launch.ts` did this for launches on DAMM v2, and reads only devnet's retired tokens now.
@@ -597,7 +601,7 @@ In the app, a claim is two endpoints and a browser helper, like a deposit:
 - `app/lib/claim-fees/chain.ts` (`loadClaimable`) is what an owner's page reads from the browser's RPC: the fees the position holds (`app/lib/dlmm/claimable.ts`, the formula of Meteora's DLMM Pro SDK), what waits in the SOL vault, what a claim would pay, and the reason if Bench would refuse one.
 - `app/lib/claim-fees/client.ts` (`claimFees`) asks `POST /api/claim-fees/prepare` for the claim and what it would pay, has the wallet sign it in the browser's Turnkey session, and posts it to `POST /api/claim-fees/relay`.
 - The relay (`app/lib/server/claim-fees-relay.ts`) builds the claim again for the signed-in member's own wallet and token, takes only a message that is the same byte for byte, simulates it, and only then adds `bench_payer`'s signature and sends it. It logs refusal codes only and stores nothing.
-- Bench refuses a claim before the owner signs where the program would refuse it (nothing to pay, or a payout that would leave the wallet below its rent minimum) and where it would pay the owner less than 0.00001 SOL, the fee Bench pays for a claim. The last is Bench's rule only: the program takes any claim that pays the owner something, from any fee payer.
+- Bench refuses a claim before the owner signs where the program would refuse it (nothing to pay, a payout that would leave the wallet below its rent minimum, or, since 2026-11-26, a wallet that isn't a plain wallet any more) and where it would pay the owner less than 0.00001 SOL, the fee Bench pays for a claim. The last is Bench's rule only: the program takes any claim that pays the owner something, from any fee payer.
 - One claim per member is relayed at a time, and ten in ten minutes. A claim that was sent and not seen to land is answered as "not confirmed": it may still land, so the page should load what is left to claim before the owner claims again.
 
 1. **The settle job** (`npm run settle-sales`, as in Close and launch) collects for Bench. Before it forwards the fees, it reads every live token's position and sends `dlmm_collect_fees` where Bench's half has reached 0.01 SOL. A dry run lists how many tokens that is and counts their fees towards what a run would forward. A token whose fees can't be read is counted and passed over; the forwarding doesn't depend on the collections.
