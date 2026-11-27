@@ -23,6 +23,10 @@ import {
   type Instruction,
   type SignatureBytes,
 } from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -66,6 +70,7 @@ const TOKEN_STATE = addressOf(46);
 const STRANGER = addressOf(66);
 const ED25519 = "Ed25519SigVerify111111111111111111111111111" as Address;
 const SYSTEM = "11111111111111111111111111111111" as Address;
+const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
 
 /** A seal as the browser might have made it, for the checks asked directly. */
 const SEAL = new Uint8Array(32).fill(5);
@@ -160,6 +165,35 @@ function transferOf(
   };
 }
 
+/** `owner`'s associated token account of `mint`. */
+const ataOf = async (owner: Address, mint: Address = MINT) =>
+  (
+    await findAssociatedTokenPda({
+      owner,
+      mint,
+      tokenProgram: TOKEN_PROGRAM,
+    })
+  )[0];
+
+/**
+ * A deposit's first instruction, as Bench's prepare builds it (the second
+ * review's H-11): the idempotent creation of `of.owner`'s own token account
+ * of `of.mint`, paid by `of.payer`; the member's of MINT, paid by the member,
+ * by default.
+ */
+async function openingOf(
+  of: { owner?: Address; mint?: Address; payer?: Address } = {}
+): Promise<Instruction> {
+  const owner = of.owner ?? MEMBER;
+  const mint = of.mint ?? MINT;
+  return getCreateAssociatedTokenIdempotentInstruction({
+    payer: createNoopSigner(of.payer ?? owner),
+    ata: await ataOf(owner, mint),
+    owner,
+    mint,
+  });
+}
+
 /** `presale_deposit` of `amount` into `mint`'s sale, as Bench's prepare builds it. */
 async function depositOf(
   amount: bigint,
@@ -201,7 +235,11 @@ async function withdrawOf(mint: Address = MINT): Promise<Instruction> {
 }
 
 const deposit = async (amount = 2_000_000n, seal: Uint8Array = SEAL) =>
-  wire(PAYER, [approvalCheck(seal), await depositOf(amount)]);
+  wire(PAYER, [
+    await openingOf(),
+    approvalCheck(seal),
+    await depositOf(amount),
+  ]);
 const withdrawal = async () => wire(PAYER, [await withdrawOf()]);
 
 /**
@@ -298,6 +336,7 @@ async function preparedFor(
     wrong.secret ?? fromHex(String(body.secret), 32)
   );
   return wire(PAYER, [
+    await openingOf(),
     approvalCheck(seal),
     await depositOf(wrong.amount ?? BigInt(String(body.lamports))),
   ]);
@@ -774,7 +813,7 @@ describe("the order's level is the member's", () => {
     ];
     for (const [why, approval] of cases) {
       await expect(
-        checkPrepared(wire(PAYER, [approval, right]), {
+        checkPrepared(wire(PAYER, [await openingOf(), approval, right]), {
           action: "deposit",
           mint: MINT,
           lamports: 10_000_000n,
@@ -805,6 +844,7 @@ describe("the order's level is the member's", () => {
     expect(
       await checkPrepared(
         wire(PAYER, [
+          await openingOf(),
           { programAddress: ED25519, data },
           await depositOf(10_000_000n),
         ]),
@@ -824,6 +864,7 @@ describe("the order's level is the member's", () => {
     const wallet = address(approval.wallet);
     const mint = address(approval.mint);
     const prepared = wire(PAYER, [
+      await openingOf({ owner: wallet, mint }),
       {
         programAddress: ED25519,
         data: Uint8Array.from(
@@ -871,6 +912,7 @@ describe("nothing is signed that isn't the action asked for", () => {
   test("the review's two: a deposit of 5 SOL into another token's sale, and a transfer of the member's SOL to a stranger", async () => {
     for (const prepared of [
       wire(PAYER, [
+        await openingOf({ mint: OTHER_MINT }),
         approvalCheck(),
         await depositOf(5_000_000_000n, { mint: OTHER_MINT }),
       ]),
@@ -891,11 +933,16 @@ describe("nothing is signed that isn't the action asked for", () => {
     const cases: Array<[string, string]> = [
       [
         "it is for another amount",
-        wire(PAYER, [approvalCheck(), await depositOf(10_000_001n)]),
+        wire(PAYER, [
+          await openingOf(),
+          approvalCheck(),
+          await depositOf(10_000_001n),
+        ]),
       ],
       [
         "it names other accounts than this sale's and yours",
         wire(PAYER, [
+          await openingOf(),
           approvalCheck(),
           await depositOf(10_000_000n, { mint: OTHER_MINT }),
         ]),
@@ -903,6 +950,7 @@ describe("nothing is signed that isn't the action asked for", () => {
       [
         "it is for another program",
         wire(PAYER, [
+          await openingOf(),
           approvalCheck(),
           { ...right, programAddress: otherProgram },
         ]),
@@ -923,6 +971,7 @@ describe("nothing is signed that isn't the action asked for", () => {
 
   test("another depositor than the page's member: refused", async () => {
     const theirs = wire(PAYER, [
+      await openingOf({ owner: OTHER }),
       approvalCheck(),
       await depositOf(10_000_000n, { depositor: OTHER }),
     ]);
@@ -935,6 +984,7 @@ describe("nothing is signed that isn't the action asked for", () => {
     // must be theirs: a deposit for someone else's ticket is refused all the same.
     const ticketOfAnother = await depositOf(10_000_000n, { depositor: OTHER });
     const swapped = wire(PAYER, [
+      await openingOf(),
       approvalCheck(),
       {
         ...ticketOfAnother,
@@ -955,13 +1005,16 @@ describe("nothing is signed that isn't the action asked for", () => {
 
   test("anything beside the deposit, or the approval's check missing or changed: refused", async () => {
     const right = await depositOf(10_000_000n);
+    const opening = await openingOf();
     const transfer = transferOf(MEMBER, STRANGER, 1n);
     for (const instructions of [
       [right],
-      [approvalCheck(), right, transfer],
-      [transfer, right],
-      [{ ...approvalCheck(), programAddress: addressOf(5) }, right],
+      [opening, right],
+      [opening, approvalCheck(), right, transfer],
+      [opening, transfer, right],
+      [opening, { ...approvalCheck(), programAddress: addressOf(5) }, right],
       [
+        opening,
         {
           ...approvalCheck(),
           accounts: [{ address: STRANGER, role: AccountRole.WRITABLE }],
@@ -975,8 +1028,132 @@ describe("nothing is signed that isn't the action asked for", () => {
     }
   });
 
+  test("a deposit opens the member's own token account of this token, paid by their wallet, or it is refused (the second review's H-11)", async () => {
+    const right = await depositOf(10_000_000n);
+    const check = approvalCheck();
+    const opening = await openingOf();
+    const asked = {
+      action: "deposit",
+      mint: MINT,
+      lamports: 10_000_000n,
+      seal: SEAL,
+      wallet: MEMBER,
+    } as const;
+    // What Bench prepares passes.
+    expect(
+      await checkPrepared(wire(PAYER, [opening, check, right]), asked)
+    ).toBe(MEMBER);
+    const otherAta = await ataOf(OTHER);
+    const withAccount = (index: number, address: Address): Instruction => ({
+      ...opening,
+      accounts: opening.accounts!.map((meta, i) =>
+        i === index ? { ...meta, address } : meta
+      ),
+    });
+    const cases: Array<[string, Instruction[]]> = [
+      ["no creation", [check, right]],
+      ["the creation after the approval", [check, opening, right]],
+      ["twice", [opening, opening, check, right]],
+      // Bench's payer paying the member's account: the rent H-11 is about.
+      [
+        "paid by Bench's payer",
+        [await openingOf({ payer: PAYER }), check, right],
+      ],
+      // The member's SOL for someone else's account, or another token's.
+      [
+        "another wallet's account, paid by the member",
+        [await openingOf({ owner: OTHER, payer: MEMBER }), check, right],
+      ],
+      [
+        "the member's account of another token",
+        [await openingOf({ mint: OTHER_MINT }), check, right],
+      ],
+      [
+        "another address as the account",
+        [withAccount(1, otherAta), check, right],
+      ],
+      ["another owner", [withAccount(2, OTHER), check, right]],
+      [
+        "Token-2022 as the token program",
+        [
+          withAccount(
+            5,
+            "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address
+          ),
+          check,
+          right,
+        ],
+      ],
+      ["another System Program", [withAccount(4, STRANGER), check, right]],
+      [
+        "the classic creation",
+        [{ ...opening, data: new Uint8Array([0]) }, check, right],
+      ],
+      [
+        "extra data",
+        [{ ...opening, data: new Uint8Array([1, 0]) }, check, right],
+      ],
+      [
+        "another program",
+        [{ ...opening, programAddress: addressOf(5) }, check, right],
+      ],
+      [
+        "an account short",
+        [{ ...opening, accounts: opening.accounts!.slice(0, 5) }, check, right],
+      ],
+    ];
+    for (const [why, instructions] of cases)
+      await expect(
+        checkPrepared(wire(PAYER, instructions), asked).then(
+          () => "accepted",
+          (error: unknown) => (error as TrustedSaleRequestError).message
+        )
+      ).resolves.toEqual(
+        expect.stringMatching(
+          why === "no creation" || why === "twice"
+            ? /it holds other instructions than the deposit/
+            : /it doesn't open your own token account of this token, paid by your wallet/
+        )
+      );
+    // Through the member's page: Bench's deposit, its approval sealing the
+    // member's own level, its creation paid by Bench's payer. The wallet
+    // isn't asked to sign it, and the relay is never asked.
+    const { fetch, calls } = preparing(async (body) => {
+      const level =
+        body.level === "none" ? NO_LIMIT : BigInt(String(body.level));
+      const seal = await sealOf(
+        MINT,
+        MEMBER,
+        level,
+        fromHex(String(body.secret), 32)
+      );
+      return wire(PAYER, [
+        await openingOf({ payer: PAYER }),
+        approvalCheck(seal),
+        await depositOf(BigInt(String(body.lamports))),
+      ]);
+    });
+    const wallet = memberWallet();
+    await expect(
+      depositing(10_000_000n, { fetch, ...wallet })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+    expect(wallet.signed).toEqual([secretWire()]);
+    expect(calls).toHaveLength(1);
+    // Said in its own words where it is the creation that is wrong.
+    await expect(
+      checkPrepared(
+        wire(PAYER, [await openingOf({ payer: PAYER }), check, right]),
+        asked
+      )
+    ).rejects.toMatchObject({
+      message:
+        "Bench prepared a transaction that isn't this deposit: it doesn't open your own token account of this token, paid by your wallet",
+    });
+  });
+
   test("a transaction whose fee the member's wallet would pay, or of another version: refused", async () => {
     const paidByMember = wire(MEMBER, [
+      await openingOf(),
       approvalCheck(),
       await depositOf(10_000_000n, { feePayer: MEMBER }),
     ]);
@@ -986,7 +1163,7 @@ describe("nothing is signed that isn't the action asked for", () => {
     });
     const legacy = wire(
       PAYER,
-      [approvalCheck(), await depositOf(10_000_000n)],
+      [await openingOf(), approvalCheck(), await depositOf(10_000_000n)],
       0
     );
     expect((await asked(legacy)).error).toMatchObject({
@@ -1004,7 +1181,11 @@ describe("nothing is signed that isn't the action asked for", () => {
     };
     await expect(
       checkPrepared(
-        wire(PAYER, [approvalCheck(), flipped(await depositOf(2_000_000n))]),
+        wire(PAYER, [
+          await openingOf(),
+          approvalCheck(),
+          flipped(await depositOf(2_000_000n)),
+        ]),
         { action: "deposit", mint: MINT, lamports: 2_000_000n, seal: SEAL }
       )
     ).rejects.toMatchObject({

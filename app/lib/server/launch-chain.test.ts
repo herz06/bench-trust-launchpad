@@ -34,12 +34,15 @@ import {
   PAYOUT_DISCRIMINATOR,
   SalePhase,
 } from "../../generated/bench";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
   buildCloseSaleInstruction,
   buildPayoutInstruction,
+  compareAddresses,
   effectivePhase,
   findLaunchRecordAddress,
+  inAddressOrder,
   listDeposits,
   listEmptyTickets,
   listRetiredMints,
@@ -47,6 +50,7 @@ import {
   listSalesInPhase,
   listUnpaidLaunches,
   listUnpaidTickets,
+  listWaitingRefunds,
   readLaunchRecord,
   readLaunchSettings,
   readTreasury,
@@ -241,6 +245,7 @@ function ticketData(fields: {
   mint: Address;
   amount: bigint;
   lastApprovalExpiresAt?: bigint;
+  seal?: Uint8Array;
 }): Uint8Array {
   return Uint8Array.from(
     getTicketEncoder().encode({
@@ -249,7 +254,7 @@ function ticketData(fields: {
       amount: fields.amount,
       lastApprovalExpiresAt: fields.lastApprovalExpiresAt ?? 1_800_000_000n,
       bump: 255,
-      seal: new Uint8Array(32),
+      seal: fields.seal ?? new Uint8Array(32),
     })
   );
 }
@@ -1073,6 +1078,165 @@ describe("what the catch-up job lists", () => {
           depositor: addressOf(61),
           amount: 7_000_000n,
           seal: new Uint8Array(32),
+        },
+      ]);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("the payouts' order: an address's 32 bytes, not its base58 text", () => {
+    // 43 "z"s are 58^43 - 1, the largest address of 43 characters; "2" and
+    // 43 "1"s are 58^43, the smallest of 44. As text they sort the other way.
+    const below = address("z".repeat(43));
+    const above = address(`2${"1".repeat(43)}`);
+    expect(below < above).toBe(false);
+    expect(compareAddresses(below, above)).toBeLessThan(0);
+    expect(compareAddresses(above, below)).toBeGreaterThan(0);
+    expect(compareAddresses(below, below)).toBe(0);
+    // A leading zero byte is a "1" of its own: still the smallest bytes.
+    const zero = getAddressDecoder().decode(
+      Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 0 : 255))
+    );
+    const items = [above, zero, below].map((at) => ({ at }));
+    expect(
+      inAddressOrder(items, (item) => item.at).map((item) => item.at)
+    ).toEqual([zero, below, above]);
+    // A copy: what was given stays as it was.
+    expect(items.map((item) => item.at)).toEqual([above, zero, below]);
+  });
+
+  test("a mint's unpaid tickets come in the byte order of their addresses", async () => {
+    const below = address("z".repeat(43));
+    const above = address(`2${"1".repeat(43)}`);
+    const stub = await rpcStub(
+      [above, below].map((at, i) => ({
+        address: at,
+        owner: BENCH_PROGRAM_ADDRESS,
+        data: ticketData({
+          depositor: addressOf(70 + i),
+          mint: MINT,
+          amount: 1_000_000n,
+        }),
+      }))
+    );
+    try {
+      expect(
+        (await listUnpaidTickets(stub.url, MINT)).map(
+          (ticket) => ticket.address
+        )
+      ).toEqual([below, above]);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("a ticket whose tokens wait (H-04) is no empty ticket, whatever its amount: it is kept for their claim", async () => {
+    const stub = await rpcStub([
+      benchAccount(
+        1,
+        ticketData({ depositor: addressOf(41), mint: MINT, amount: 0n })
+      ),
+      // Tokens wait, nothing beside them.
+      benchAccount(
+        2,
+        ticketData({
+          depositor: addressOf(42),
+          mint: MINT,
+          amount: 0n,
+          seal: tokensWaitingSeal(2_687_000_000n),
+        })
+      ),
+      // A refund waits beside them: not empty either.
+      benchAccount(
+        3,
+        ticketData({
+          depositor: addressOf(43),
+          mint: MINT,
+          amount: 5_000n,
+          seal: tokensWaitingSeal(1n),
+        })
+      ),
+    ]);
+    try {
+      expect(
+        (await listEmptyTickets(stub.url)).map((ticket) => ticket.address)
+      ).toEqual([addressOf(1)]);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("the waiting refunds: beside tokens that were paid (all 0xFF) or beside tokens that wait (the 0xFE prefix), found by the seal at offset 89, each read again, a refund above 0 only", async () => {
+    const refundWaiting = new Uint8Array(32).fill(0xff);
+    const below = address("z".repeat(43));
+    const above = address(`2${"1".repeat(43)}`);
+    const index = [
+      { address: above, seal: refundWaiting, amount: 7_000n },
+      { address: below, seal: tokensWaitingSeal(9n), amount: 3_000n },
+      // Tokens wait, no refund beside them: no refund to pay.
+      { address: addressOf(5), seal: tokensWaitingSeal(9n), amount: 0n },
+      // An order's seal: no refund waits.
+      { address: addressOf(6), seal: new Uint8Array(32).fill(3), amount: 1n },
+      // The index still has it waiting, the account was paid since.
+      { address: addressOf(7), seal: refundWaiting, amount: 4_000n },
+      // The index has it waiting, the account holds an order now.
+      { address: addressOf(8), seal: tokensWaitingSeal(1n), amount: 2_000n },
+    ].map((ticket, i) => ({
+      address: ticket.address,
+      owner: BENCH_PROGRAM_ADDRESS,
+      data: ticketData({
+        depositor: addressOf(80 + i),
+        mint: MINT,
+        amount: ticket.amount,
+        seal: ticket.seal,
+      }),
+    }));
+    const now = index.map((account) =>
+      account.address === addressOf(7) || account.address === addressOf(8)
+        ? {
+            ...account,
+            data: ticketData({
+              depositor: addressOf(84),
+              mint: MINT,
+              amount: account.address === addressOf(7) ? 0n : 6_000n,
+              seal: new Uint8Array(32).fill(3),
+            }),
+          }
+        : account
+    );
+    const stub = await rpcStub(index, { accounts: now });
+    try {
+      expect(await listWaitingRefunds(stub.url)).toEqual([
+        {
+          address: below,
+          mint: MINT,
+          depositor: addressOf(81),
+          amount: 3_000n,
+        },
+        {
+          address: above,
+          mint: MINT,
+          depositor: addressOf(80),
+          amount: 7_000n,
+        },
+      ]);
+      // Two searches, by the seal's two states at offset 89.
+      const searches = stub.callsOf("getProgramAccounts");
+      expect(searches.map((call) => call.params[1].filters.at(-1))).toEqual([
+        {
+          memcmp: {
+            offset: 89,
+            bytes: base58Of(refundWaiting),
+            encoding: "base58",
+          },
+        },
+        {
+          memcmp: {
+            offset: 89,
+            bytes: base58Of(new Uint8Array(24).fill(0xfe)),
+            encoding: "base58",
+          },
         },
       ]);
     } finally {

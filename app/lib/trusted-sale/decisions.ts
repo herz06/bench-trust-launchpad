@@ -8,7 +8,13 @@
  * (app/lib/server/trusted-sale-access.ts). No server-only code.
  */
 import type { KnownPerson } from "../identity/types";
-import { formatSol, lamportsMostTypeable, lamportsRounded } from "../money";
+import {
+  formatSol,
+  formatSolPrecise,
+  lamportsLabel,
+  lamportsMostTypeable,
+  lamportsRounded,
+} from "../money";
 import {
   commaInAmount,
   typedLamports,
@@ -101,14 +107,55 @@ export function depositWords(solUsd: number | null): AmountWords {
   };
 }
 
+/** Where the member's token account of the token stands (ticket.ts: OwnPosition). */
+export type TokenAccountState =
+  { open: true } | { open: false; lamports: bigint };
+
+/**
+ * What a deposit pays besides its amount to open the member's token account
+ * of the token (the second review's H-11: the deposit opens it, paid by the
+ * member's wallet, so the payout pays the tokens into it): nothing where it
+ * is open, else what the cluster asks a token account to hold (`rent`, read
+ * from the cluster at runtime: 1,488,440 lamports today), less the lamports
+ * already at its address. It stays in the account, and comes back when the
+ * account is closed.
+ */
+export function tokenAccountRentDue(
+  tokenAccount: TokenAccountState,
+  rent: bigint
+): bigint {
+  if (tokenAccount.open) return 0n;
+  return rent > tokenAccount.lamports ? rent - tokenAccount.lamports : 0n;
+}
+
+/**
+ * What the deposit box says where a deposit opens the member's token
+ * account (`tokenAccountRentDue` above 0): plainly, that it does, what that
+ * takes from the wallet, and that it comes back. Null where nothing needs
+ * saying. In dollars where Bench has a rate, with the SOL beside them to
+ * the millionth, as the amount is small.
+ */
+export function tokenAccountNote(
+  rentDue: bigint,
+  solUsd: number | null
+): string | null {
+  if (rentDue <= 0n) return null;
+  const sol = formatSolPrecise(rentDue);
+  const amount =
+    solUsd === null ? sol : `${lamportsLabel(rentDue, solUsd)} (${sol})`;
+  return `This deposit also opens your token account for this token, which will hold your tokens. That takes ${amount} from your wallet, and you get it back if you close the account.`;
+}
+
 /**
  * Why a deposit of `lamports` can't be made; null if it can.
  *
  * Bench pays the transaction's fee and the ticket's rent, so the wallet
- * needs the amount and nothing else. What stays in it must be nothing or
- * at least the wallet's own rent minimum: the network refuses a wallet left
- * with less. So where everything less than the whole wallet would leave too
- * little, only the whole wallet can go.
+ * needs the amount and, where the deposit opens the member's token account
+ * (`tokenAccountRent`, 0 where it is open), that account's rent. What stays
+ * in it must be nothing or at least the wallet's own rent minimum: the
+ * network refuses a wallet left with less. So where everything less than
+ * all that can go would leave too little, only all of it can go: the whole
+ * wallet, less the token account's rent.
  */
 export function depositRefusal(input: {
   phase: SalePhaseName;
@@ -118,10 +165,13 @@ export function depositRefusal(input: {
   walletLamports: bigint;
   /** What the cluster asks a wallet to hold. */
   walletMinimum: bigint;
+  /** What this deposit pays to open the member's token account (`tokenAccountRentDue`); none by default. */
+  tokenAccountRent?: bigint;
   words: AmountWords;
 }): DepositRefusal | null {
   const { phase, typed, lamports, walletLamports, walletMinimum, words } =
     input;
+  const rent = input.tokenAccountRent ?? 0n;
   if (phase === "closed")
     return {
       code: "sale_closed",
@@ -136,37 +186,40 @@ export function depositRefusal(input: {
       code: "below_minimum",
       message: `A deposit is at least ${words.atLeast(MIN_DEPOSIT_LAMPORTS)}.`,
     };
-  // Something is never written as nothing: an amount the words write as
-  // they write 0 (in dollars, below a cent) is "less than" the least amount
-  // they write.
-  const held = (amount: bigint) =>
-    amount > 0n && words.atMost(amount) === words.atMost(0n)
-      ? `less than ${words.atLeast(1n)}`
-      : words.atMost(amount);
-  if (lamports > walletLamports)
+  const held = heldIn(words);
+  if (lamports + rent > walletLamports)
     return {
       code: "more_than_wallet",
-      message: `Not enough SOL. You have ${held(walletLamports)} in your wallet.`,
+      message:
+        rent > 0n
+          ? `Not enough SOL. You have ${held(walletLamports)} in your wallet, and opening your token account takes ${words.atLeast(rent)} as well.`
+          : `Not enough SOL. You have ${held(walletLamports)} in your wallet.`,
     };
-  const left = walletLamports - lamports;
+  const left = walletLamports - rent - lamports;
   if (left > 0n && left < walletMinimum) {
-    const most = walletLamports - walletMinimum;
+    const most = walletLamports - rent - walletMinimum;
     const leaves = held(left);
     const why = `That would leave ${leaves} in your wallet, less than the ${words.atLeast(walletMinimum)} the network asks a wallet to hold.`;
     // "Up to" names the largest amount that can be typed, and only where
     // that is a deposit: in whole cents, typed back, it can fall below the
-    // minimum even where the most itself is above it.
+    // minimum even where the most itself is above it. With a token account
+    // to open, "all of it" is the wallet less its rent: what Max puts in.
     if (most < MIN_DEPOSIT_LAMPORTS)
       return {
         code: "leaves_too_little",
-        message: `${why} Only all of it can go: press Max.`,
+        message:
+          rent > 0n
+            ? `${why} Only all that is left once your token account is open can go: press Max.`
+            : `${why} Only all of it can go: press Max.`,
       };
     const typeable = words.mostTypeable(most);
     return {
       code: "leaves_too_little",
       message:
         typeable.lamports >= MIN_DEPOSIT_LAMPORTS
-          ? `${why} Deposit up to ${typeable.text}, or everything.`
+          ? rent > 0n
+            ? `${why} Deposit up to ${typeable.text}, or press Max.`
+            : `${why} Deposit up to ${typeable.text}, or everything.`
           : `${why} No amount in whole cents fits: press Max to deposit all of it.`,
     };
   }
@@ -174,11 +227,64 @@ export function depositRefusal(input: {
 }
 
 /**
+ * How a refusal writes what a wallet holds or keeps. Something is never
+ * written as nothing: an amount the words write as they write 0 (in
+ * dollars, below a cent) is "less than" the least amount they write.
+ */
+const heldIn = (words: AmountWords) => (amount: bigint) =>
+  amount > 0n && words.atMost(amount) === words.atMost(0n)
+    ? `less than ${words.atLeast(1n)}`
+    : words.atMost(amount);
+
+/**
+ * Why a level change (a deposit of 0 SOL) can't open the member's token
+ * account where it opens it (`rent` above 0): the wallet can't pay its
+ * rent, or would keep less than its own rent minimum. Null where it can,
+ * and where nothing is opened.
+ */
+function openingRefusal(
+  opening: { rent: bigint; walletLamports: bigint; walletMinimum: bigint },
+  words: AmountWords
+): DepositRefusal | null {
+  const { rent, walletLamports, walletMinimum } = opening;
+  if (rent <= 0n) return null;
+  const held = heldIn(words);
+  if (rent > walletLamports)
+    return {
+      code: "more_than_wallet",
+      message: `Not enough SOL. Changing your level also opens your token account, which takes ${words.atLeast(rent)}, and you have ${held(walletLamports)} in your wallet.`,
+    };
+  const left = walletLamports - rent;
+  if (left > 0n && left < walletMinimum)
+    return {
+      code: "leaves_too_little",
+      message: `Opening your token account would leave ${held(left)} in your wallet, less than the ${words.atLeast(walletMinimum)} the network asks a wallet to hold.`,
+    };
+  return null;
+}
+
+/**
+ * The most a deposit can put in: the whole wallet, less what it pays to
+ * open the member's token account (`tokenAccountRentDue`). What Max stands
+ * for; 0 where that leaves nothing.
+ */
+export function depositMost(
+  walletLamports: bigint,
+  tokenAccountRent: bigint
+): bigint {
+  return walletLamports > tokenAccountRent
+    ? walletLamports - tokenAccountRent
+    : 0n;
+}
+
+/**
  * What the deposit box works out from its form: the lamports a deposit
  * would move, and why it can't be made (`depositRefusal`); null where it
  * can. Amounts are typed in dollars where Bench has a rate and in SOL
  * where it hasn't, as in the trade box (app/lib/trade/amounts.ts). `all`
- * stands for the whole wallet, to the lamport: typed, it couldn't be hit.
+ * stands for all that can go, to the lamport (`depositMost`: the whole
+ * wallet, less the rent of the token account the deposit opens): typed, it
+ * couldn't be hit.
  */
 export function depositPlan(input: {
   phase: SalePhaseName;
@@ -187,11 +293,13 @@ export function depositPlan(input: {
   solUsd: number | null;
   walletLamports: bigint;
   walletMinimum: bigint;
+  /** What the deposit pays to open the member's token account (`tokenAccountRentDue`): 0 where it is open. */
+  tokenAccountRent: bigint;
   words: AmountWords;
 }): { lamports: bigint | null; refusal: DepositRefusal | null } {
   const { phase, form, solUsd, walletLamports, walletMinimum, words } = input;
   const lamports = form.all
-    ? walletLamports
+    ? depositMost(walletLamports, input.tokenAccountRent)
     : typedLamports(form.text, form.unit, solUsd);
   const refusal = depositRefusal({
     phase,
@@ -199,6 +307,7 @@ export function depositPlan(input: {
     lamports,
     walletLamports,
     walletMinimum,
+    tokenAccountRent: input.tokenAccountRent,
     words,
   });
   // Typed text with a comma: why it isn't an amount (trade/amounts.ts).
@@ -493,6 +602,9 @@ export type OrderRefusalCode =
  * - `refusal` is the first reason it can't, in this order: the amount's
  *   (depositPlan), then the level's. "Nothing typed" (`no_amount`) is said
  *   on the press, not before.
+ * - A level change goes through the deposit too, so where it opens the
+ *   member's token account (`opening.rent` above 0) the wallet must pay that
+ *   account's rent and keep its own minimum (`openingRefusal`).
  * - `note`: a level below the order itself, which then can't buy whole.
  */
 export function orderPlan(input: {
@@ -507,6 +619,8 @@ export function orderPlan(input: {
   form: LevelForm | null;
   solUsd: number | null;
   words: AmountWords;
+  /** What the deposit pays to open the member's token account (`tokenAccountRentDue`), and the wallet that pays it; nothing by default. */
+  opening?: { rent: bigint; walletLamports: bigint; walletMinimum: bigint };
 }): {
   action: OrderAction | null;
   refusal: { code: OrderRefusalCode; message: string } | null;
@@ -567,6 +681,8 @@ export function orderPlan(input: {
         code: "same_level",
         message: "That is your trust level already.",
       });
+    const short = input.opening ? openingRefusal(input.opening, words) : null;
+    if (short) return refused(short);
     return {
       action: { kind: "level", order: level },
       refusal: null,
@@ -596,14 +712,22 @@ export function orderPlan(input: {
   };
 }
 
-/** What the box says its button will do, with `moved` writing an amount of SOL as the box does. */
+/**
+ * What the box says its button will do, with `moved` writing an amount of
+ * SOL as the box does. `opens`: the deposit opens the member's token
+ * account too (`tokenAccountNote` says what that takes), so a level change
+ * moves SOL into that account, if none into the sale.
+ */
 export function orderSentence(
   action: OrderAction,
-  moved: (lamports: bigint) => string
+  moved: (lamports: bigint) => string,
+  opens = false
 ): string {
   const phrase = levelPhrase(action.order);
   if (action.kind === "level")
-    return `Your order gets ${phrase}. No SOL moves.`;
+    return opens
+      ? `Your order gets ${phrase}. No SOL goes into the sale.`
+      : `Your order gets ${phrase}. No SOL moves.`;
   const deposits = `You deposit ${moved(action.lamports)}`;
   switch (action.level) {
     case "new":

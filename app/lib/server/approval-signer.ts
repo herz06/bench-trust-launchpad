@@ -11,6 +11,7 @@ import {
   type SignatureBytes,
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { isDepositSeal } from "../chain/ticket-seal";
 import {
   KEY_APPROVAL_MESSAGE_LENGTH,
   keyApprovalMessage,
@@ -83,15 +84,14 @@ export type ApprovalTerms = {
 
 /**
  * Whether the program takes `seal` as an order's seal: 32 bytes, neither all
- * zero (no order) nor all 0xFF (a ticket whose refund waits, `REFUND_WAITING`).
- * It refuses any other with `BadSeal`, so Bench signs none.
+ * zero (no order) nor one of the states a payout leaves in a ticket: all
+ * 0xFF (a refund waits, `REFUND_WAITING`) or 24 bytes of 0xFE first (tokens
+ * wait, since the second review's H-04). The shared module says which
+ * (app/lib/chain/ticket-seal.ts: isDepositSeal). The program refuses any
+ * other with `BadSeal`, so Bench signs none.
  */
 export function isApprovableSeal(seal: ReadonlyUint8Array): boolean {
-  return (
-    seal.length === 32 &&
-    seal.some((byte) => byte !== 0) &&
-    seal.some((byte) => byte !== 0xff)
-  );
+  return isDepositSeal(seal);
 }
 
 /** The 153 bytes an approval signs (see above). */

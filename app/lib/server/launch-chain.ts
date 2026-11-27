@@ -55,6 +55,12 @@ import {
   type LaunchRecord,
   type TokenState,
 } from "../../generated/bench";
+import {
+  REFUND_WAITING_SEAL,
+  refundWaits,
+  TOKENS_WAITING_PREFIX,
+  tokensWaitingIn,
+} from "../chain/ticket-seal";
 import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
 import type { PacedSender } from "./chain-history";
 import type { AccountReader } from "./token-chain";
@@ -104,9 +110,14 @@ export type PayoutEntry = {
 /**
  * `payout` for a batch of tickets of `owner`'s token `mint`, launched from
  * the close at `closedAt` (its fill book holds the orders' fills and the
- * refunds). Each entry goes in as three writable remaining accounts; a
- * destination that gets tokens must exist already (the sender adds an
- * idempotent associated-token-account creation for it).
+ * refunds). Each entry goes in as three writable remaining accounts. The
+ * destination is the depositor's associated token account, which the
+ * depositor opened with their first deposit (the second review's H-11):
+ * nothing creates one here. Where it isn't there any more, is held by
+ * another wallet, or has a delegate or a close authority, the program
+ * parks that ticket's tokens in the payout vault for `claim_tokens` (H-04);
+ * only another address than the associated one fails the batch
+ * (`WrongPayoutDestination`).
  *
  * A payout names accounts of Bench's program only, which follow from the
  * owner, the mint and the close: nothing of the token's pool or of the AMM
@@ -171,20 +182,63 @@ export async function buildPayoutInstruction(
   };
 }
 
+/**
+ * Two addresses in the order of their 32 bytes, as the chain holds them:
+ * the payouts' fixed public order (the first audit's H023, decided
+ * 2026-11-27: tickets are paid in the byte order of their addresses). Never
+ * the order of their base58 text, which differs: a 43-character address
+ * sorts after a 44-character one whose bytes are larger, and a leading zero
+ * byte is a "1" of its own.
+ */
+export function compareAddresses(a: Address, b: Address): number {
+  if (a === b) return 0;
+  const encoder = getAddressEncoder();
+  return compareBytes(encoder.encode(a), encoder.encode(b));
+}
+
+function compareBytes(x: ReadonlyUint8Array, y: ReadonlyUint8Array): number {
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+/**
+ * `items` in the byte order of the address `addressOf` gives each
+ * (`compareAddresses`), each address decoded once. A new array; `items`
+ * stays as it was.
+ */
+export function inAddressOrder<T>(
+  items: readonly T[],
+  addressOf: (item: T) => Address
+): T[] {
+  const encoder = getAddressEncoder();
+  return items
+    .map((item) => ({ item, bytes: encoder.encode(addressOf(item)) }))
+    .sort((a, b) => compareBytes(a.bytes, b.bytes))
+    .map(({ item }) => item);
+}
+
 /** A depositor's ticket as the reveal and the payout need it. */
 export type UnpaidTicket = {
   address: Address;
   depositor: Address;
   /** Lamports deposited; a waiting refund's lamports where its seal says so. */
   amount: bigint;
-  /** The seal of the order's level: all zero for a ticket from before levels, all 0xFF where a refund waits. */
+  /**
+   * The seal of the order's level: all zero for a ticket from before levels.
+   * After its payout, the state the payout left (app/lib/chain/ticket-seal.ts):
+   * all 0xFF where a refund waits, 24 bytes of 0xFE and the tokens where its
+   * tokens wait.
+   */
   seal: Uint8Array;
 };
 
 /**
- * The tickets of `mint`'s trusted sale that still hold a deposit, in address
- * order: before the launch, the sale's depositors; after it, the tickets
- * not paid out yet.
+ * The tickets of `mint`'s trusted sale that still hold lamports, in the byte
+ * order of their addresses (`compareAddresses`): before the launch, the
+ * sale's depositors; after it, the tickets not paid out yet, and those whose
+ * refund waits in them, alone or beside tokens that wait (the seal says
+ * which: app/lib/chain/ticket-seal.ts; the payout counts both as paid).
  *
  * A ticket never changes its mint, so the node's index is asked for that mint
  * (it sits at offset 40 of a ticket). Its amount does change, so that is
@@ -209,16 +263,20 @@ export async function listUnpaidTickets(
     send
   );
   const decoder = getTicketDecoder();
-  return tickets
-    .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
-    .filter(({ ticket }) => ticket.mint === mint && ticket.amount > 0n)
-    .map(({ address, ticket }) => ({
-      address,
-      depositor: ticket.depositor,
-      amount: ticket.amount,
-      seal: new Uint8Array(ticket.seal),
-    }))
-    .sort((a, b) => (a.address < b.address ? -1 : 1));
+  // In the byte order of the addresses, not of their base58 text: the
+  // payouts go in this order (compareAddresses).
+  return inAddressOrder(
+    tickets
+      .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
+      .filter(({ ticket }) => ticket.mint === mint && ticket.amount > 0n)
+      .map(({ address, ticket }) => ({
+        address,
+        depositor: ticket.depositor,
+        amount: ticket.amount,
+        seal: new Uint8Array(ticket.seal),
+      })),
+    (ticket) => ticket.address
+  );
 }
 
 // ---------------------------------------------------------------- one token's accounts
@@ -410,9 +468,9 @@ export const TOKEN_STATE_PHASE_OFFSET = 76;
  * owns, each with its data as the account itself has it now.
  *
  * One `getProgramAccounts` call finds the candidates: filtered by size and
- * discriminator, and by `naming` (an address the account holds at a fixed
- * offset and never changes: a ticket's mint), and asking for the addresses
- * alone. Then each candidate is read again, directly (`getMultipleAccounts`,
+ * discriminator, and by `naming` (an address, or other bytes, the account
+ * holds at a fixed offset: a ticket's mint, which never changes, or the
+ * state a payout left in its seal), and asking for the addresses alone. Then each candidate is read again, directly (`getMultipleAccounts`,
  * at "confirmed"), and only what the account itself says counts: it must
  * still be the program's, of this size, with this discriminator. A node's
  * program-account index can trail its accounts, and a local chain that forks
@@ -429,7 +487,9 @@ async function readAccountsOfKind(
   programAddress: Address,
   size: number,
   discriminator: ReadonlyUint8Array,
-  naming?: { offset: bigint; address: Address },
+  naming?:
+    | { offset: bigint; address: Address }
+    | { offset: bigint; bytes: ReadonlyUint8Array },
   send: PacedSender = sendDirectly
 ): Promise<{ address: Address; data: Uint8Array }[]> {
   const rpc = createSolanaRpc(rpcUrl);
@@ -451,13 +511,18 @@ async function readAccountsOfKind(
               encoding: "base58",
             },
           },
-          // An address is the base58 of its 32 bytes.
+          // An address is the base58 of its 32 bytes; other bytes (a
+          // seal's prefix) are written in base58 here.
           ...(naming
             ? [
                 {
                   memcmp: {
                     offset: naming.offset,
-                    bytes: naming.address as string as Base58EncodedBytes,
+                    bytes: ("address" in naming
+                      ? naming.address
+                      : getBase58Decoder().decode(
+                          naming.bytes
+                        )) as string as Base58EncodedBytes,
                     encoding: "base58" as const,
                   },
                 },
@@ -668,10 +733,15 @@ export type EmptyTicket = {
 };
 
 /**
- * Every empty ticket, of any token, in address order. A ticket's amount
- * changes, so it isn't filtered for: every ticket is found by its size and
- * discriminator and read again, directly, and the amount is taken from that
- * (see `readAccountsOfKind`).
+ * Every empty ticket, of any token, in the byte order of their addresses. A
+ * ticket's amount changes, so it isn't filtered for: every ticket is found by
+ * its size and discriminator and read again, directly, and the amount is
+ * taken from that (see `readAccountsOfKind`).
+ *
+ * A ticket whose tokens wait (its payout parked them: the seal's 0xFE
+ * prefix, app/lib/chain/ticket-seal.ts) is no empty ticket, whatever its
+ * amount: it is kept for `claim_tokens`, and the program refuses to close
+ * it (`TokensStillWaiting`).
  */
 export async function listEmptyTickets(
   rpcUrl: string,
@@ -684,16 +754,21 @@ export async function listEmptyTickets(
     TICKET_DISCRIMINATOR
   );
   const decoder = getTicketDecoder();
-  return tickets
-    .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
-    .filter(({ ticket }) => ticket.amount === 0n)
-    .map(({ address, ticket }) => ({
-      address,
-      mint: ticket.mint,
-      depositor: ticket.depositor,
-      lastApprovalExpiresAt: ticket.lastApprovalExpiresAt,
-    }))
-    .sort((a, b) => (a.address < b.address ? -1 : 1));
+  return inAddressOrder(
+    tickets
+      .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
+      .filter(
+        ({ ticket }) =>
+          ticket.amount === 0n && tokensWaitingIn(ticket.seal) === null
+      )
+      .map(({ address, ticket }) => ({
+        address,
+        mint: ticket.mint,
+        depositor: ticket.depositor,
+        lastApprovalExpiresAt: ticket.lastApprovalExpiresAt,
+      })),
+    (ticket) => ticket.address
+  );
 }
 
 /** A refund that waits in its ticket for the depositor's wallet (`claim_refund`). */
@@ -705,40 +780,57 @@ export type WaitingRefund = {
   amount: bigint;
 };
 
-/** The seal of a ticket whose refund waits in it: 32 bytes of 0xFF, as base58. */
-const REFUND_WAITING_BASE58 = getBase58Decoder().decode(
-  new Uint8Array(32).fill(0xff)
-) as Address;
+/** Where a ticket keeps its seal: after the discriminator (8), the depositor and the mint (32 each), the amount and the last approval's expiry (8 each) and the bump (1). */
+export const TICKET_SEAL_OFFSET = 89n;
 
 /**
- * Every ticket whose refund waits in it, of any token, in address order:
- * the payout paid its tokens, and its wallet couldn't take the refund then
- * (it would have held less than its rent minimum, or it wasn't a plain
- * wallet any more: app/lib/chain/plain-wallet.ts). Found by the seal, at
- * offset 89 of a ticket.
+ * Every ticket whose refund waits in it, of any token, in the byte order of
+ * their addresses: the payout worked the refund out, and the wallet couldn't
+ * take it then (it would have held less than its rent minimum, or it wasn't
+ * a plain wallet any more: app/lib/chain/plain-wallet.ts). Either the
+ * tokens were paid and the seal is `REFUND_WAITING`, or the tokens wait too
+ * (the seal's 0xFE prefix, app/lib/chain/ticket-seal.ts) and the amount is
+ * the refund beside them; `claim_refund` pays both kinds. Found by the
+ * seal, at offset 89 of a ticket: two searches, one per kind, each read
+ * again, and only a refund above 0 counts.
  */
 export async function listWaitingRefunds(
   rpcUrl: string,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<WaitingRefund[]> {
-  const tickets = await readAccountsOfKind(
-    rpcUrl,
-    programAddress,
-    getTicketSize(),
-    TICKET_DISCRIMINATOR,
-    { offset: 89n, address: REFUND_WAITING_BASE58 }
-  );
+  const search = (bytes: ReadonlyUint8Array) =>
+    readAccountsOfKind(
+      rpcUrl,
+      programAddress,
+      getTicketSize(),
+      TICKET_DISCRIMINATOR,
+      { offset: TICKET_SEAL_OFFSET, bytes }
+    );
+  const found = [
+    ...(await search(REFUND_WAITING_SEAL)),
+    ...(await search(TOKENS_WAITING_PREFIX)),
+  ];
   const decoder = getTicketDecoder();
-  return tickets
-    .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
-    .filter(({ ticket }) => ticket.amount > 0n)
-    .map(({ address, ticket }) => ({
-      address,
-      mint: ticket.mint,
-      depositor: ticket.depositor,
-      amount: ticket.amount,
-    }))
-    .sort((a, b) => (a.address < b.address ? -1 : 1));
+  const seen = new Set<Address>();
+  return inAddressOrder(
+    found
+      .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
+      .filter(({ address, ticket }) => {
+        // Read again, the seal must still say so (a node's index can trail).
+        if (seen.has(address) || ticket.amount === 0n) return false;
+        seen.add(address);
+        return (
+          refundWaits(ticket.seal) || tokensWaitingIn(ticket.seal) !== null
+        );
+      })
+      .map(({ address, ticket }) => ({
+        address,
+        mint: ticket.mint,
+        depositor: ticket.depositor,
+        amount: ticket.amount,
+      })),
+    (refund) => refund.address
+  );
 }
 
 /** Every close's fill book, of any token (step 15): the settle job closes those of closes that lapsed. */

@@ -58,8 +58,9 @@ export function useSaleParticipants(number: number) {
 /**
  * A signed-in member's own side of a trusted sale, kept up to date: the SOL
  * in their wallet, what they have deposited and the seal of its trust
- * level, and whether the chain keeps the sale's mint under its token's
- * number, read by their own browser in one request
+ * level, whether the chain keeps the sale's mint under its token's number,
+ * and whether their token account of the mint is open (a deposit opens it
+ * otherwise), read by their own browser in one request
  * (app/lib/trusted-sale/ticket.ts). Bench's server is asked for nothing but
  * where the chain is reached.
  *
@@ -67,7 +68,9 @@ export function useSaleParticipants(number: number) {
  * - `position` is null until the first read. `failed` says the last read
  *   didn't come through: `position` is then what was read before, of
  *   unknown age, and the page offers nothing that depends on it.
- * - `walletMinimum` is what the cluster asks a wallet to hold.
+ * - `walletMinimum` is what the cluster asks a wallet to hold, and
+ *   `tokenAccountRent` what it asks a token account to hold: what a deposit
+ *   that opens the member's token account takes for it.
  * - `refresh()` reads again now: after a deposit or a take-back.
  */
 export function useOwnPosition(
@@ -103,6 +106,7 @@ export function useOwnPosition(
   return {
     position: data ?? null,
     walletMinimum: setup?.rents.wallet ?? null,
+    tokenAccountRent: setup?.rents.tokenAccount ?? null,
     failed: setupFailed || Boolean(error),
     refresh,
   };

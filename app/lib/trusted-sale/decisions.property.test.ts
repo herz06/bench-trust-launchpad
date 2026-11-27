@@ -13,6 +13,9 @@
  * - "Only all of it can go" is true: what may go beside the wallet's
  *   minimum is less than a deposit;
  * - something left is never written as nothing;
+ * - where the deposit opens the member's token account (the second review's
+ *   H-11), its rent counts: what the sentences say of the wallet and of the
+ *   rent is true, and "up to" and "only all" count the rent too;
  * - the least trust level a refusal names (step 15), typed back, is a level.
  * No network:
  *   bun test --conditions=react-server app/lib/trusted-sale/decisions.property.test.ts
@@ -61,10 +64,12 @@ type Figures = {
   least?: string;
   /** "You have X in your wallet." */
   held?: string;
+  /** "…, and opening your token account takes Y as well." */
+  rent?: string;
   /** "That would leave X …, less than the Y the network asks …" */
   leftover?: string;
   networkMinimum?: string;
-  /** "Deposit up to X, or everything." */
+  /** "Deposit up to X, or everything." (or, with a token account to open, "or press Max.") */
   upTo?: string;
   /** Which of the three endings a leftover's sentence has. */
   ending?: "up to" | "no whole cents" | "only all";
@@ -76,7 +81,12 @@ function figuresOf(message: string): Figures {
   found = /^Not enough SOL\. You have (.+) in your wallet\.$/.exec(message);
   if (found) return { held: found[1] };
   found =
-    /^That would leave (.+) in your wallet, less than the (.+) the network asks a wallet to hold\. (?:Deposit up to (.+), or everything\.|(No amount in whole cents fits: press Max to deposit all of it\.)|(Only all of it can go: press Max\.))$/.exec(
+    /^Not enough SOL\. You have (.+) in your wallet, and opening your token account takes (.+) as well\.$/.exec(
+      message
+    );
+  if (found) return { held: found[1], rent: found[2] };
+  found =
+    /^That would leave (.+) in your wallet, less than the (.+) the network asks a wallet to hold\. (?:Deposit up to (.+), or (?:everything|press Max)\.|(No amount in whole cents fits: press Max to deposit all of it\.)|(Only all of it can go: press Max\.|Only all that is left once your token account is open can go: press Max\.))$/.exec(
       message
     );
   if (!found) return {};
@@ -105,17 +115,29 @@ const boxArb = fc
       fc.bigInt({ min: 0n, max: 3_000_000n })
     ),
     near: fc.boolean(),
+    // What the deposit pays to open the member's token account: nothing
+    // where it is open, today's rent where it isn't, or less where lamports
+    // wait at its address.
+    rent: fc.oneof(
+      { weight: 3, arbitrary: fc.constant(0n) },
+      { weight: 2, arbitrary: fc.constant(1_488_440n) },
+      { weight: 1, arbitrary: fc.bigInt({ min: 1n, max: 3_000_000n }) }
+    ),
   })
-  .chain(({ solUsd, walletMinimum, cents, fraction, wallet, near }) => {
+  .chain(({ solUsd, walletMinimum, cents, fraction, wallet, near, rent }) => {
     // A cent's worth of lamports at the rate (none without one).
     const cent =
       solUsd === null
         ? 1n
         : PER_CENT / BigInt(Math.max(1, Math.round(solUsd * 1_000_000)));
-    // Often a wallet a few cents around a deposit beside its minimum: where
-    // whole cents and the minimum meet.
+    // Often a wallet a few cents around a deposit beside its minimum (and
+    // the rent): where whole cents and the minimum meet.
     const around =
-      MIN_DEPOSIT_LAMPORTS + walletMinimum + cents * cent + (fraction % cent);
+      MIN_DEPOSIT_LAMPORTS +
+      walletMinimum +
+      rent +
+      cents * cent +
+      (fraction % cent);
     const walletLamports = near ? (around < 0n ? 0n : around) : wallet;
     const amount = (lamports: bigint) => {
       if (lamports < 0n) lamports = 0n;
@@ -131,15 +153,21 @@ const boxArb = fc
         `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`
       );
     };
-    // What was typed: around everything, around what may go beside the
-    // minimum, around a deposit's minimum, or anything.
+    // What was typed: around everything, around everything but the rent,
+    // around what may go beside the minimum, around a deposit's minimum, or
+    // anything.
     const typed = fc.oneof(
       fc
         .bigInt({ min: -2n, max: 2n })
         .chain((off) => amount(walletLamports + off * cent)),
       fc
         .bigInt({ min: -2n, max: 2n })
-        .chain((off) => amount(walletLamports - walletMinimum + off * cent)),
+        .chain((off) => amount(walletLamports - rent + off * cent)),
+      fc
+        .bigInt({ min: -2n, max: 2n })
+        .chain((off) =>
+          amount(walletLamports - rent - walletMinimum + off * cent)
+        ),
       fc
         .bigInt({ min: -2n, max: 2n })
         .chain((off) => amount(MIN_DEPOSIT_LAMPORTS + off * cent)),
@@ -149,12 +177,18 @@ const boxArb = fc
       solUsd,
       walletMinimum,
       walletLamports,
+      rent,
       text,
     }));
   });
 
 const planOf = (
-  box: { solUsd: number | null; walletLamports: bigint; walletMinimum: bigint },
+  box: {
+    solUsd: number | null;
+    walletLamports: bigint;
+    walletMinimum: bigint;
+    rent: bigint;
+  },
   text: string
 ) =>
   depositPlan({
@@ -163,6 +197,7 @@ const planOf = (
     solUsd: box.solUsd,
     walletLamports: box.walletLamports,
     walletMinimum: box.walletMinimum,
+    tokenAccountRent: box.rent,
     words: depositWords(box.solUsd),
   });
 
@@ -175,16 +210,37 @@ describe("what a deposit's refusal names, with the page's words", () => {
         const figures = figuresOf(refusal.message);
         const again = (figure: string) => planOf(box, asTyped(figure));
         // The least deposit is one; what the wallet holds is no more than it
-        // holds; "up to" is taken.
+        // holds (where no token account is opened: with one, what it holds
+        // and the rent are both named, and both are checked as true below);
+        // "up to" is taken.
         if (figures.least)
           expect(again(figures.least).refusal?.code).not.toBe("below_minimum");
-        if (figures.held)
+        if (figures.held && !figures.rent)
           expect(again(figures.held).refusal?.code).not.toBe(
             "more_than_wallet"
           );
         if (figures.upTo) expect(again(figures.upTo).refusal).toBeNull();
       }),
       propertyOptions(600)
+    );
+  });
+
+  test("where a token account is opened, what it says of the wallet and the rent is true: what it holds, rounded down, and the rent, rounded up", () => {
+    fc.assert(
+      fc.property(boxArb, (box) => {
+        const { refusal } = planOf(box, box.text);
+        const { held, rent } = refusal ? figuresOf(refusal.message) : {};
+        if (!rent) return;
+        expect(box.rent > 0n).toBe(true);
+        const typed = (figure: string) =>
+          box.solUsd === null
+            ? typedLamports(asTyped(figure), "sol", null)!
+            : typedLamports(asTyped(figure), "usd", box.solUsd)!;
+        if (held !== "less than $0.01")
+          expect(typed(held!) <= box.walletLamports).toBe(true);
+        expect(typed(rent) >= box.rent).toBe(true);
+      }),
+      propertyOptions(400)
     );
   });
 
@@ -199,7 +255,7 @@ describe("what a deposit's refusal names, with the page's words", () => {
         const { lamports, refusal } = planOf(box, box.text);
         if (refusal?.code !== "leaves_too_little") return;
         const { leftover, networkMinimum } = figuresOf(refusal.message);
-        const left = box.walletLamports - lamports!;
+        const left = box.walletLamports - box.rent - lamports!;
         const typed = (figure: string) =>
           box.solUsd === null
             ? typedLamports(asTyped(figure), "sol", null)!
@@ -218,7 +274,7 @@ describe("what a deposit's refusal names, with the page's words", () => {
         const { refusal } = planOf(box, box.text);
         if (refusal?.code !== "leaves_too_little") return;
         const { ending, upTo } = figuresOf(refusal.message);
-        const most = box.walletLamports - box.walletMinimum;
+        const most = box.walletLamports - box.rent - box.walletMinimum;
         if (ending === "only all") {
           expect(most < MIN_DEPOSIT_LAMPORTS).toBe(true);
           return;
@@ -257,7 +313,7 @@ describe("what a deposit's refusal names, with the page's words", () => {
         const { lamports, refusal } = planOf(box, box.text);
         if (refusal?.code !== "leaves_too_little") return;
         const { leftover } = figuresOf(refusal.message);
-        const left = box.walletLamports - lamports!;
+        const left = box.walletLamports - box.rent - lamports!;
         expect(left > 0n).toBe(true);
         expect(leftover).not.toMatch(/^\$0\.00$|^0 SOL$/);
         if (leftover === "less than $0.01") {

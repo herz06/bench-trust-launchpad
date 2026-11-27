@@ -73,8 +73,9 @@ export const FILL_ORDERS_PER_CALL = 400;
 export const FILL_IN_THE_LAUNCH_MAX_ORDERS = 300;
 /** After the close, the orders may take this long to be revealed (the program's REVEAL_DEADLINE). */
 export const REVEAL_DEADLINE_SECONDS = 86_400n;
-/** A ticket's seal once its refund waits in it (the program's REFUND_WAITING). */
-export const REFUND_WAITING_SEAL = new Uint8Array(32).fill(0xff);
+// A ticket's seal once its refund waits in it (REFUND_WAITING), or once its
+// tokens wait (H-04): app/lib/chain/ticket-seal.ts, which the browser reads
+// too, has both.
 const ZERO_SEAL = new Uint8Array(32);
 
 const closeSeed = (closedAt: bigint) => getI64Encoder().encode(closedAt);
@@ -179,9 +180,6 @@ export async function readFillOrders(
 /** Whether a ticket's seal is all zero: a ticket from before levels, revealed without a limit. */
 export const isUnsealed = (seal: Uint8Array) =>
   seal.every((byte, i) => byte === ZERO_SEAL[i]);
-/** Whether a ticket's refund waits in it (`REFUND_WAITING`). */
-export const isRefundWaiting = (seal: Uint8Array) =>
-  seal.every((byte, i) => byte === REFUND_WAITING_SEAL[i]);
 
 type CloseRef = { owner: Address; mint: Address; closedAt: bigint };
 

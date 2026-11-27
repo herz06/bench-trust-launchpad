@@ -4,6 +4,7 @@ import {
   getProgramDerivedAddress,
   type Address,
 } from "@solana/kit";
+import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
   findTokenNumberPda,
@@ -27,6 +28,7 @@ const OTHER_MINT = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
 
 /** The seal of an order's level, as a deposit's approval names it. */
 const SEAL = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
@@ -213,7 +215,7 @@ describe("a member's own side of a sale", () => {
     number: 12,
   };
 
-  test("their wallet's SOL, their deposit and the token's number record, in one request for the three accounts", async () => {
+  test("their wallet's SOL, their deposit, the token's number record and their token account of the mint, in one request for the four accounts", async () => {
     const asked: Address[][] = [];
     const position = await loadOwnPosition(
       {
@@ -227,6 +229,7 @@ describe("a member's own side of a sale", () => {
             },
             { ...ticket(10_000_000n), lamports: 1_733_040n },
             numberRecord(),
+            null,
           ];
         },
       },
@@ -237,16 +240,60 @@ describe("a member's own side of a sale", () => {
       deposit: 10_000_000n,
       seal: SEAL,
       mintConfirmed: true,
+      // Not there yet: the deposit opens it (the second review's H-11).
+      tokenAccount: { open: false, lamports: 0n },
     });
     const [record] = await findTokenNumberPda({ number: 12 });
+    const [ata] = await findAssociatedTokenPda({
+      owner: WALLET,
+      mint: MINT,
+      tokenProgram: TOKEN_PROGRAM,
+    });
     expect(asked).toEqual([
-      [WALLET, await findTicketAddress(MINT, WALLET), record],
+      [WALLET, await findTicketAddress(MINT, WALLET), record, ata],
     ]);
+  });
+
+  test("their token account: open where SPL Token's account is there, whoever holds it; otherwise what lamports wait at its address", async () => {
+    const withAccount = (
+      account: { owner: Address; lamports: bigint; data: Uint8Array } | null
+    ) =>
+      loadOwnPosition(
+        { accounts: async () => [null, null, numberRecord(), account] },
+        asking
+      );
+    expect(
+      (
+        await withAccount({
+          owner: TOKEN_PROGRAM,
+          lamports: 2_039_280n,
+          data: new Uint8Array(165),
+        })
+      ).tokenAccount
+    ).toEqual({ open: true });
+    // Someone sent SOL to the address before the account was opened: it
+    // counts towards the rent.
+    expect(
+      (
+        await withAccount({
+          owner: SYSTEM_PROGRAM,
+          lamports: 500_000n,
+          data: new Uint8Array(0),
+        })
+      ).tokenAccount
+    ).toEqual({ open: false, lamports: 500_000n });
+    expect((await withAccount(null)).tokenAccount).toEqual({
+      open: false,
+      lamports: 0n,
+    });
   });
 
   test("the mint is confirmed only where the program's record of the number names it", async () => {
     const withRecord = (record: ReturnType<typeof numberRecord> | null) =>
-      loadOwnPosition({ accounts: async () => [null, null, record] }, asking);
+      loadOwnPosition(
+        { accounts: async () => [null, null, record, null] },
+        asking
+      );
     expect((await withRecord(numberRecord(OTHER_MINT))).mintConfirmed).toBe(
       false
     );
@@ -269,7 +316,7 @@ describe("a member's own side of a sale", () => {
   test("a wallet that isn't on the chain holds nothing, and no ticket is no deposit", async () => {
     expect(
       await loadOwnPosition(
-        { accounts: async () => [null, null, numberRecord()] },
+        { accounts: async () => [null, null, numberRecord(), null] },
         asking
       )
     ).toEqual({
@@ -277,12 +324,19 @@ describe("a member's own side of a sale", () => {
       deposit: 0n,
       seal: null,
       mintConfirmed: true,
+      tokenAccount: { open: false, lamports: 0n },
     });
   });
 
   test("an answer that doesn't line up with the question is no answer", async () => {
     await expect(
       loadOwnPosition({ accounts: async () => [null, null] }, asking)
+    ).rejects.toThrow("don't match");
+    await expect(
+      loadOwnPosition(
+        { accounts: async () => [null, null, numberRecord()] },
+        asking
+      )
     ).rejects.toThrow("don't match");
   });
 

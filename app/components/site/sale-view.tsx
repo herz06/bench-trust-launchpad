@@ -27,6 +27,7 @@ import {
 import {
   DEPOSIT_DISCLOSURE,
   depositBoxOf,
+  depositMost,
   depositPlan,
   depositWords,
   figuresTooOld,
@@ -39,6 +40,8 @@ import {
   orderSentence,
   saleViewerOf,
   shareLabel,
+  tokenAccountNote,
+  tokenAccountRentDue,
   type DepositBox as DepositBoxState,
   type LevelForm,
   type OrderAction,
@@ -91,12 +94,15 @@ function useNowSeconds(): number | null {
 function DepositConfirmation({
   label,
   sentence,
+  opening,
   onCancel,
   onConfirm,
 }: {
   label: string;
   /** What this deposit does, its SOL and its order's level, as the member reads it; null while none is asked for. */
   sentence: string | null;
+  /** That the deposit opens the member's token account, and what that takes; null where it is open already. */
+  opening: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -110,6 +116,7 @@ function DepositConfirmation({
         <span>{DEPOSIT_DISCLOSURE}</span>
       </div>
       <p>{sentence ?? ""}</p>
+      {opening && <p className="note">{opening}</p>}
       <div className="modal-acts">
         <button type="button" className="btn rd" onClick={onCancel}>
           Cancel
@@ -185,6 +192,10 @@ function BoxNote({
  *   spec's wording stands before every deposit, and what its pop-up names
  *   is what is sent: the browser holds what Bench prepares to it before the
  *   wallet signs (app/lib/trusted-sale/client.ts).
+ * - Where the member's token account of the token isn't open yet, the
+ *   deposit opens it, paid by their wallet (the second review's H-11): the
+ *   box says so, with what that takes, and counts it in the balance check
+ *   and in Max.
  * - A deposit is an order with a trust level (step 15): the biggest the
  *   sale may grow while the member still buys. A new order starts at No
  *   limit; a level is typed in the amount's own unit, and fixed in SOL at
@@ -335,10 +346,16 @@ function DepositBox({
   }
 
   // A connection of the owner's, with everything read.
-  const { position, walletMinimum } = own;
-  if (!position || walletMinimum === null) return <BoxNote text="Loading…" />;
+  const { position, walletMinimum, tokenAccountRent } = own;
+  if (!position || walletMinimum === null || tokenAccountRent === null)
+    return <BoxNote text="Loading…" />;
   const deposit = position.deposit;
   const depositsPaused = box.kind === "stale";
+  // What a deposit takes to open the member's token account, where it
+  // isn't open yet (H-11), and all that can go beside it (Max).
+  const opensFor = tokenAccountRentDue(position.tokenAccount, tokenAccountRent);
+  const opening = tokenAccountNote(opensFor, solUsd);
+  const most = depositMost(position.walletLamports, opensFor);
 
   const words = depositWords(solUsd);
   const amountPlan = depositPlan({
@@ -347,6 +364,7 @@ function DepositBox({
     solUsd,
     walletLamports: position.walletLamports,
     walletMinimum,
+    tokenAccountRent: opensFor,
     words,
   });
   const hasOrder = deposit > 0n;
@@ -363,6 +381,11 @@ function DepositBox({
     form: levelForm,
     solUsd,
     words,
+    opening: {
+      rent: opensFor,
+      walletLamports: position.walletLamports,
+      walletMinimum,
+    },
   });
   // The level typed, as it is fixed now: for the SOL beside the dollars.
   const typedLevel =
@@ -385,10 +408,9 @@ function DepositBox({
     refusal !== null &&
     refusal.code !== "no_amount" &&
     refusal.code !== "no_level";
-  // With Max the field shows the whole wallet, as it stands now.
-  const fieldValue = all
-    ? lamportsAsTyped(position.walletLamports, unit, solUsd)
-    : text;
+  // With Max the field shows all that can go, as the wallet stands now: the
+  // whole of it, less what opening the token account takes.
+  const fieldValue = all ? lamportsAsTyped(most, unit, solUsd) : text;
   // What the deposit button names, as the buy button does (decided
   // 2026-11-18): in dollars the field's own figure, so the two never differ
   // by a cent, then the SOL.
@@ -580,7 +602,7 @@ function DepositBox({
                   {unit === "usd" ? `$${chip}` : `${chip} SOL`}
                 </button>
               ))}
-              {position.walletLamports > 0n && (
+              {most > 0n && (
                 <button
                   type="button"
                   className="chip"
@@ -682,11 +704,18 @@ function DepositBox({
               )}
             </div>
             <div className="note num" aria-live="polite">
-              {plan.action ? orderSentence(plan.action, moved) : ""}
+              {plan.action
+                ? orderSentence(plan.action, moved, opening !== null)
+                : ""}
             </div>
             {plan.note && (
               <div className="note" role="status">
                 {plan.note}
+              </div>
+            )}
+            {opening && (
+              <div className="note" role="status">
+                {opening}
               </div>
             )}
             {market.solUsd?.stale && (
@@ -741,7 +770,10 @@ function DepositBox({
       )}
       <DepositConfirmation
         label={label}
-        sentence={asking ? orderSentence(asking, moved) : null}
+        sentence={
+          asking ? orderSentence(asking, moved, opening !== null) : null
+        }
+        opening={opening}
         onCancel={() => setAsking(null)}
         onConfirm={confirmDeposit}
       />

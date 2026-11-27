@@ -17,9 +17,11 @@
  *                                         without an order
  *   depositOf(account, expected)        → the lamports it holds, 0 without one
  *   loadOwnPosition(reader, …)          → the wallet's SOL and the order,
- *                                         as they were at one moment, and
+ *                                         as they were at one moment,
  *                                         whether the chain keeps this mint
- *                                         under the token's number
+ *                                         under the token's number, and
+ *                                         whether the member's token account
+ *                                         of the mint is open
  *
  * The reader is a parameter, so tests pass their own. No server-only code:
  * the server's relay derives the same address from here
@@ -30,6 +32,8 @@ import {
   getProgramDerivedAddress,
   type Address,
 } from "@solana/kit";
+import { findAssociatedTokenPda } from "@solana-program/token";
+import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
   BENCH_PROGRAM_ADDRESS,
   findTokenNumberPda,
@@ -198,6 +202,15 @@ export type OwnPosition = {
    * deposit is offered only where it is.
    */
   mintConfirmed: boolean;
+  /**
+   * The member's associated token account of the mint, where the payout pays
+   * their tokens: since the second review's H-11 a deposit opens it, paid by
+   * their wallet. `open` where an SPL Token account is there (the deposit's
+   * creation then does nothing and costs nothing); otherwise the lamports
+   * already at its address, which count towards its rent (anyone can send
+   * SOL to an address). decisions.ts works out what the deposit pays.
+   */
+  tokenAccount: { open: true } | { open: false; lamports: bigint };
 };
 
 /**
@@ -223,10 +236,11 @@ function numberedMint(
 }
 
 /**
- * The member's wallet, their ticket in `mint`'s sale and the program's
- * record of the token's number, in one request: so what they can still
- * deposit, what they have deposited and which token the sale is, are one
- * moment of the chain.
+ * The member's wallet, their ticket in `mint`'s sale, the program's record
+ * of the token's number and the member's associated token account of the
+ * mint, in one request: so what they can still deposit, what they have
+ * deposited, which token the sale is and what a deposit pays to open their
+ * token account are one moment of the chain.
  */
 export async function loadOwnPosition(
   reader: PositionReader,
@@ -239,17 +253,27 @@ export async function loadOwnPosition(
     input.number > 0xffff_ffff
   )
     throw new Error("Not a token number");
-  const [ticket, [numberRecord]] = await Promise.all([
+  const [ticket, [numberRecord], [tokenAccount]] = await Promise.all([
     findTicketAddress(input.mint, input.wallet, input.programId),
     findTokenNumberPda(
       { number: input.number },
       { programAddress: input.programId }
     ),
+    findAssociatedTokenPda({
+      owner: input.wallet,
+      mint: input.mint,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    }),
   ]);
-  const accounts = await reader.accounts([input.wallet, ticket, numberRecord]);
-  if (accounts.length !== 3)
+  const accounts = await reader.accounts([
+    input.wallet,
+    ticket,
+    numberRecord,
+    tokenAccount,
+  ]);
+  if (accounts.length !== 4)
     throw new Error("The accounts read don't match the ones asked for");
-  const [wallet, held, numbered] = accounts;
+  const [wallet, held, numbered, tokens] = accounts;
   const order = orderOf(held, {
     mint: input.mint,
     depositor: input.wallet,
@@ -260,5 +284,11 @@ export async function loadOwnPosition(
     deposit: order?.amount ?? 0n,
     seal: order?.seal ?? null,
     mintConfirmed: numberedMint(numbered, input.programId) === input.mint,
+    // Whoever it is held by: the creation pays nothing where a token account
+    // is there (one handed to another wallet makes the deposit fail instead).
+    tokenAccount:
+      tokens?.owner === TOKEN_PROGRAM_ADDRESS
+        ? { open: true }
+        : { open: false, lamports: tokens?.lamports ?? 0n },
   };
 }

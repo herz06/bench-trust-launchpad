@@ -12,6 +12,8 @@ import {
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   isAddress,
+  isSignerRole,
+  isWritableRole,
   pipe,
   setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
@@ -26,6 +28,11 @@ import {
   type Transaction,
   type V1TransactionConfig,
 } from "@solana/kit";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token";
 import {
   BENCH_ERROR__WALLET_NOT_PLAIN,
   BENCH_PROGRAM_ADDRESS,
@@ -52,6 +59,7 @@ import {
   signApproval,
 } from "./approval-signer";
 import { isPlainWallet } from "../chain/plain-wallet";
+import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { sealOf } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
@@ -91,6 +99,13 @@ import {
  *   fails signs nothing: Bench signs only seals it can reveal at the close.
  *   A deposit of 0 SOL seals an order that holds SOL anew, with a new level.
  *   bench_payer is the fee payer; the member's wallet is the other signer.
+ * - A deposit opens the member's own token account of the token first
+ *   (the second review's H-11, decided 2026-11-27): the associated token
+ *   program's idempotent creation, paid by the member's wallet, in the same
+ *   transaction. Bench's payer never pays a depositor's token account, so a
+ *   ring of members can't drain it through rent; the payout pays the tokens
+ *   into that account and creates none. The creation is always there: where
+ *   the account exists already it does nothing and costs no rent.
  * - The member signs it in their browser with their Turnkey wallet.
  * - `relayTrustedSaleTransaction` trusts nothing from prepare: it checks the
  *   exact shape, the accounts, the approval, the amount and the member's
@@ -113,16 +128,43 @@ import {
 
 /**
  * The budgets these transactions state in their v1 message config (on v1 an
- * unset limit means zero). Measured in LiteSVM on 2026-11-09: a first deposit
- * (it creates the ticket) used 20,529 compute units, a withdrawal 13,573; the
- * caps leave about three times that. Loaded account data is Bench's program
- * and a few small accounts: 2 MiB since the program passed 1 MiB (1,145,576
- * bytes with the DLMM Pro launch; 455,152 in step 4), see
- * `MAX_LOADED_ACCOUNTS_DATA_SIZE` in `pull-key-relay.ts`.
+ * unset limit means zero).
+ *
+ * Compute units. Measured in LiteSVM on 2026-11-09: a first deposit (it
+ * creates the ticket) used 20,529 compute units, a withdrawal 13,573. Since
+ * H-11 a deposit also opens the member's token account, about 23,000 more
+ * where it is missing (docs/docs-index.md, step 5, verified on devnet
+ * 2026-11-10: a payout with one new token account took up to 37,059, with
+ * two 59,314), so a first deposit takes about 43,500. The cap is 100,000,
+ * about 2.3 times that. Both the ticket's address and the token account's
+ * are searched for on the chain (each try of a bump costs 1,500), and both
+ * searches are fixed for a wallet and a mint: a member whose two searches
+ * run long would fail every deposit into that sale, so the margin is wide
+ * (37 tries beyond the measured ones). It costs nothing: a version 1
+ * transaction's fee doesn't grow with its limit, and Bench sets no priority
+ * fee on these. A withdrawal is unchanged.
+ *
+ * Loaded account data: 2 MiB, kept. Each account counts its data and 64
+ * bytes; an upgradeable program counts its program data account too. A
+ * deposit loads Bench's program (1,180,496 bytes built; devnet's program
+ * account holds 1,371,728, the largest build it was ever extended for, and
+ * an account never shrinks), SPL Token (134,080 bytes, mainnet's build as
+ * LiteSVM ships it), the associated token program (105,032), the System and
+ * Ed25519 programs and eight small accounts (about 2 KB in all with the
+ * builtins and loaders; the instructions sysvar counts nothing). On devnet
+ * that is about 1,613,000 bytes, 484,000 below the limit; with mainnet's
+ * program account at the build's own size about 1,422,000. A withdrawal
+ * loads neither token program. The limit is the same as for passkey
+ * changes and ticket closes (`MAX_LOADED_ACCOUNTS_DATA_SIZE` in
+ * `pull-key-relay.ts`): it has to rise here first if Bench's program data
+ * passes about 1.85 MB.
  */
-export const DEPOSIT_COMPUTE_UNIT_LIMIT = 60_000;
+export const DEPOSIT_COMPUTE_UNIT_LIMIT = 100_000;
 export const WITHDRAW_COMPUTE_UNIT_LIMIT = 40_000;
 export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+
+/** The associated token program's CreateIdempotent: its one byte of data. */
+const CREATE_IDEMPOTENT = 1;
 
 export type TrustedSaleAction = "deposit" | "withdraw";
 
@@ -316,6 +358,19 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
 // one, in the approval checks' module (a level change needs SOL in it).
 export { findTicketAddress, readTicket };
 
+/** A depositor's associated token account of `mint`, classic SPL Token's: where the payout pays their tokens. */
+async function depositorTokenAccount(
+  wallet: Address,
+  mint: Address
+): Promise<Address> {
+  const [found] = await findAssociatedTokenPda({
+    owner: wallet,
+    mint,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+  return found;
+}
+
 // ---------------------------------------------------------------- prepare
 
 /** The unsigned v1 transaction: bench_payer pays, both limits in the config. */
@@ -357,11 +412,12 @@ async function compileUnsigned(
 /**
  * Builds the unsigned v1 transaction for the signed-in member. Deposit:
  * checkDepositAccess (the level included), then the ticket's last expiry →
- * approvalExpiry → the seal → trustLevels.store → signApproval → [Ed25519
- * approval, presale_deposit]. Withdraw: the member's own ticket must hold
- * SOL, and their wallet must still be a plain wallet → [presale_withdraw].
- * bench_payer is the fee payer; the member's wallet the other required
- * signer. Returns base64 wire bytes with empty signatures.
+ * approvalExpiry → the seal → trustLevels.store → signApproval → [the
+ * member's token account of this mint, created if it is missing and paid by
+ * their wallet; Ed25519 approval; presale_deposit]. Withdraw: the member's
+ * own ticket must hold SOL, and their wallet must still be a plain wallet →
+ * [presale_withdraw]. bench_payer is the fee payer; the member's wallet the
+ * other required signer. Returns base64 wire bytes with empty signatures.
  */
 export async function prepareTrustedSaleTransaction(
   member: DepositRequester | null,
@@ -451,10 +507,19 @@ export async function prepareTrustedSaleTransaction(
       },
       { programAddress }
     );
+    // The member's own token account of this mint, paid by their wallet
+    // (H-11): it does nothing where the account is there already. First,
+    // so the approval stays directly before presale_deposit.
+    const tokenAccount = getCreateAssociatedTokenIdempotentInstruction({
+      payer: createNoopSigner(access.wallet),
+      ata: await depositorTokenAccount(access.wallet, mint),
+      owner: access.wallet,
+      mint,
+    });
     return {
       transaction: await compileUnsigned(
         deps,
-        [approvalInstruction(approval), deposit],
+        [tokenAccount, approvalInstruction(approval), deposit],
         DEPOSIT_COMPUTE_UNIT_LIMIT
       ),
     };
@@ -674,13 +739,15 @@ async function checkTrustedSaleTransaction(
   let want: Address[];
   let mint: Address;
   let approval: UsedApproval | null = null;
+  /** A deposit's: the member's own associated token account of the mint, which it creates. */
+  let tokenAccount: Address | null = null;
   if (action === "deposit") {
-    if (instructions.length !== 2)
+    if (instructions.length !== 3)
       throw badTransaction(
-        "A deposit is exactly the approval check and presale_deposit"
+        "A deposit is exactly the creation of your token account, the approval check and presale_deposit"
       );
     checkBudget(message.config, DEPOSIT_COMPUTE_UNIT_LIMIT);
-    const check = instructions[0];
+    const [creation, check] = instructions;
     if (
       check.programAddress !== ED25519_PROGRAM_ADDRESS ||
       check.accounts?.length
@@ -749,6 +816,10 @@ async function checkTrustedSaleTransaction(
         "The approval names an order Bench doesn't hold; prepare the deposit again"
       );
     approval = { wallet, mint, expiresAt: terms.expiresAt };
+    // First, the member's own token account of this mint, paid by their
+    // wallet (H-11): exactly the idempotent creation, nothing else.
+    tokenAccount = await depositorTokenAccount(wallet, mint);
+    checkTokenAccountCreation(creation, { wallet, mint, tokenAccount });
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
     want = [
       wallet,
@@ -798,11 +869,20 @@ async function checkTrustedSaleTransaction(
   }
   checkAccounts(last, want, action);
 
-  // Nothing else named, signing or writable.
+  // Nothing else named, signing or writable. A deposit names the two
+  // programs of its token account's creation, the mint and that account too.
   const allowed = new Set<Address>([
     ...want,
     programAddress,
-    ...(action === "deposit" ? [ED25519_PROGRAM_ADDRESS] : []),
+    ...(action === "deposit" && tokenAccount
+      ? [
+          ED25519_PROGRAM_ADDRESS,
+          ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+          TOKEN_PROGRAM_ADDRESS,
+          mint,
+          tokenAccount,
+        ]
+      : []),
   ]);
   if (accounts.some((account) => !allowed.has(account)))
     throw badTransaction(
@@ -821,6 +901,7 @@ async function checkTrustedSaleTransaction(
     want[3],
     want[4],
     want[5],
+    ...(tokenAccount ? [tokenAccount] : []),
   ]);
   const writable = accounts.filter((_, index) =>
     index < numSignerAccounts
@@ -829,16 +910,67 @@ async function checkTrustedSaleTransaction(
   );
   if (writable.some((account) => !writableAllowed.has(account)))
     throw badTransaction(
-      "Only the wallet, Bench's payer and the sale's accounts may be writable"
+      "Only the wallet, Bench's payer, the sale's accounts and your token account may be writable"
     );
   return { action, approval };
+}
+
+/**
+ * A deposit's first instruction: exactly the associated token program's
+ * idempotent creation (data `[1]`) of `tokenAccount`, the member's own
+ * associated token account of `mint`, paid by their wallet, which signs and
+ * pays (writable), the account writable: [payer = wallet, the account, owner
+ * = wallet, mint, System Program, SPL Token]. Anything else is refused: a
+ * creation paid by Bench's payer would be the rent H-11 is about, and one
+ * for another wallet or token would spend the member's SOL on an account
+ * they didn't ask for.
+ */
+function checkTokenAccountCreation(
+  instruction: Instruction,
+  expected: { wallet: Address; mint: Address; tokenAccount: Address }
+) {
+  const data = instruction.data ?? new Uint8Array();
+  if (
+    instruction.programAddress !== ASSOCIATED_TOKEN_PROGRAM_ADDRESS ||
+    data.length !== 1 ||
+    data[0] !== CREATE_IDEMPOTENT
+  )
+    throw badTransaction(
+      "A deposit begins with the idempotent creation of your token account"
+    );
+  const named = instruction.accounts ?? [];
+  const { wallet, mint, tokenAccount } = expected;
+  const want = [
+    wallet,
+    tokenAccount,
+    wallet,
+    mint,
+    SYSTEM_PROGRAM_ADDRESS,
+    TOKEN_PROGRAM_ADDRESS,
+  ];
+  if (
+    named.length !== want.length ||
+    named.some((meta, position) => meta.address !== want[position])
+  )
+    throw badTransaction(
+      "The token account's creation must be your own token account of this token, paid by your wallet"
+    );
+  if (
+    !isSignerRole(named[0].role) ||
+    !isWritableRole(named[0].role) ||
+    !isWritableRole(named[1].role)
+  )
+    throw badTransaction(
+      "The token account's creation must be paid by your wallet and write the account"
+    );
 }
 
 /**
  * Re-checks everything, trusting nothing from prepare:
  * - v1, a message a cluster can read as kit does (malformedV1Message), fee
  *   payer bench_payer, budget within caps;
- * - exactly [Ed25519, presale_deposit] or [presale_withdraw];
+ * - exactly [the member's token account's idempotent creation, paid by
+ *   their wallet; Ed25519; presale_deposit] or [presale_withdraw];
  * - every account as expected for the member's own wallet and this mint;
  * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900,
  *   naming a seal the program takes;

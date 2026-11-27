@@ -20,6 +20,10 @@ import {
   type Instruction,
 } from "@solana/kit";
 import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token";
+import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findSaleVaultPda,
@@ -77,11 +81,20 @@ import { checkPrepared, TrustedSaleRequestError } from "./client";
  * testing/member-harm.ts's: a deposit that would land with an approval the
  * program takes (`sealKept`) whose seal isn't the one the member's browser
  * made. The order would then buy with a level the member didn't choose.
+ *
+ * Since the second review's H-11 a deposit opens the member's own token
+ * account of the token first, paid by their wallet: the member asks for two
+ * instructions, that creation (no slot free: another wallet's or token's
+ * account would spend the member's SOL on it) and the deposit.
  */
 
 const SYSTEM = address("11111111111111111111111111111111");
 const SYSVAR_INSTRUCTIONS = address(
   "Sysvar1nstructions1111111111111111111111111"
+);
+const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const ASSOCIATED_TOKEN_PROGRAM = address(
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
 );
 
 let payer: Address;
@@ -95,6 +108,11 @@ let context: ChangeContext;
 /** Where things live, worked out once per address: program addresses take a while. */
 const stateOf = remembered((owner: Address) => findTokenStatePda({ owner }));
 const vaultOf = remembered((mint: Address) => findSaleVaultPda({ mint }));
+const ataOf = remembered(async function ataOf(mint: Address, owner: Address) {
+  return (
+    await findAssociatedTokenPda({ owner, mint, tokenProgram: TOKEN_PROGRAM })
+  )[0];
+});
 const ticketOf = remembered(async function ticketOf(
   mint: Address,
   depositor: Address
@@ -125,7 +143,8 @@ beforeAll(async () => {
     address(SECP256R1_PROGRAM),
     address(ED25519_PROGRAM),
     address("ComputeBudget111111111111111111111111111111"),
-    address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+    TOKEN_PROGRAM,
+    ASSOCIATED_TOKEN_PROGRAM,
   ];
   const addresses: Address[] = [
     payer,
@@ -141,14 +160,16 @@ beforeAll(async () => {
       (await findSaleVaultPda({ mint }))[0],
       (await findTokenStatePda({ owner: owners[i] }))[0],
       await ticketOf(mint, wallet),
-      await ticketOf(mint, otherWallet)
+      await ticketOf(mint, otherWallet),
+      await ataOf(mint, wallet),
+      await ataOf(mint, otherWallet)
     );
   }
   context = {
     payer,
     member: wallet,
     caps: {
-      computeUnitLimit: 60_000,
+      computeUnitLimit: 100_000,
       loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
       priorityFee: 20_000,
       heapSize: 256 * 1024,
@@ -288,8 +309,13 @@ function sealKept(wire: Uint8Array, mint: Address): Uint8Array | null {
     );
     if (!sameBytes(approval, expected)) continue;
     const seal = approval.subarray(121);
-    // All zero or all 0xFF: the program refuses it (BadSeal).
-    if (seal.every((byte) => byte === 0) || seal.every((byte) => byte === 255))
+    // All zero, all 0xFF, or 24 bytes of 0xFE first (a state a payout
+    // leaves): the program refuses it (BadSeal).
+    if (
+      seal.every((byte) => byte === 0) ||
+      seal.every((byte) => byte === 255) ||
+      seal.subarray(0, 24).every((byte) => byte === 0xfe)
+    )
       continue;
     return seal;
   }
@@ -313,9 +339,17 @@ async function prepare(input: PreparedOne) {
   const [tokenState] = await stateOf(owners[input.mint]);
   const [saleVault] = await vaultOf(mint);
   const ticket = await ticketOf(mint, wallet);
+  const tokenAccount = await ataOf(mint, wallet);
   const instructions =
     input.action === "deposit"
       ? [
+          // The member's own token account of the token, paid by their wallet (H-11).
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: createNoopSigner(wallet),
+            ata: tokenAccount,
+            owner: wallet,
+            mint,
+          }),
           approvalCheck(input, mint),
           getPresaleDepositInstruction({
             depositor: createNoopSigner(wallet),
@@ -358,7 +392,7 @@ async function prepare(input: PreparedOne) {
     (m) =>
       setTransactionMessageConfig(
         {
-          computeUnitLimit: 60_000,
+          computeUnitLimit: 100_000,
           loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
         },
         m
@@ -370,7 +404,15 @@ async function prepare(input: PreparedOne) {
     )
   );
   const deposit = input.action === "deposit";
-  const asked: Asked = {
+  /** A deposit's first: the member's own token account of the mint, paid by them. */
+  const opens: Asked = {
+    program: ASSOCIATED_TOKEN_PROGRAM,
+    data: Uint8Array.from([1]),
+    accounts: [wallet, tokenAccount, wallet, mint, SYSTEM, TOKEN_PROGRAM],
+    free: [],
+    notMember: [],
+  };
+  const action: Asked = {
     program: BENCH_PROGRAM_ADDRESS,
     data: deposit
       ? Uint8Array.from([
@@ -393,6 +435,7 @@ async function prepare(input: PreparedOne) {
     free: deposit ? [3] : [1, 3],
     notMember: deposit ? [1] : [],
   };
+  const asked: readonly Asked[] = deposit ? [opens, action] : [action];
   return { wire, asked, mint };
 }
 
