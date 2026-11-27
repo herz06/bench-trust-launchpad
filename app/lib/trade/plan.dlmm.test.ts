@@ -9,6 +9,7 @@
  *   bun test --conditions=react-server app/lib/trade/plan.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import { maxBuyOn, quoteBuyOn, type TradePool } from "../amm/trade";
 import { CLEAR_STANDING } from "../chain/token-account";
 import { largestBuyLamports } from "../dlmm/quote";
@@ -52,6 +53,8 @@ const ready = (walletLamports: bigint, more: Partial<Member> = {}): Member => ({
   walletPlain: true,
   holding: 0n,
   hasTokenAccount: true,
+  sellFrom: "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address,
+  sellFromClosable: true,
   tokenAccount: CLEAR_STANDING,
   wsolAccount: CLEAR_STANDING,
   delegated: [],

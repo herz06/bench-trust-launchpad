@@ -286,14 +286,21 @@ export type HeldDeposit = {
 };
 
 /**
- * Why a sale's tokens wait for the wallet, as the page sees its associated
- * token account of the mint now: there is none; someone else may move
- * tokens out of it (a delegate) or close it (a close authority); another
- * wallet holds it; or it is clear, and the settle job's claim pays the
- * tokens into it.
+ * Why a sale's tokens wait for the wallet, as the page sees it now: the
+ * wallet isn't the System Program's any more (the program pays no tokens
+ * to such a wallet, and its claim refuses it: nothing the member can do
+ * here changes that); else its associated token account of the mint:
+ * there is none; someone else may move tokens out of it (a delegate) or
+ * close it (a close authority); another wallet holds it; or it is clear,
+ * and the settle job's claim pays the tokens into it.
  */
 export type WaitingReason =
-  "no_account" | "delegate" | "close_authority" | "handed_away" | "clear";
+  | "wallet_not_system"
+  | "no_account"
+  | "delegate"
+  | "close_authority"
+  | "handed_away"
+  | "clear";
 
 /** A trusted sale's tokens that wait for the wallet, from its ticket. */
 export type HeldWaiting = {
@@ -303,6 +310,8 @@ export type HeldWaiting = {
   refund: bigint;
   /** The sale's token number; null where it couldn't be found. */
   number: number | null;
+  /** The sale's token state, which a claim names (app/lib/trade/revoke.ts: receiveTokens); null where it couldn't be found. */
+  tokenState: Address | null;
   /** Why they wait (above). */
   reason: WaitingReason;
 };
@@ -331,18 +340,22 @@ export type Holdings = {
   permissions: readonly HeldPermission[];
 };
 
-/** Token numbers by program and mint, found once per page: a number never changes. */
-const numbers = new Map<string, number>();
+/** Token numbers and token states by program and mint, found once per page: neither ever changes. */
+const numbers = new Map<string, Sale>();
+
+/** A sale as the program keeps it: its token number, and its token state's address. */
+type Sale = { number: number; tokenState: Address };
 
 /**
- * The token number of `mint`'s sale, from the program's token state that
- * names the mint; null if there isn't exactly one.
+ * The token number of `mint`'s sale and the address of its token state,
+ * from the program's token state that names the mint; null if there isn't
+ * exactly one.
  */
-async function saleNumber(
+async function saleOf(
   reader: PortfolioReader,
   programId: Address,
   mint: Address
-): Promise<number | null> {
+): Promise<Sale | null> {
   const key = `${programId}:${mint}`;
   const known = numbers.get(key);
   if (known !== undefined) return known;
@@ -351,10 +364,12 @@ async function saleNumber(
     address: mint,
   });
   const decoder = getTokenStateDecoder();
-  const found = states.flatMap(({ data }) => {
+  const found = states.flatMap(({ address, data }) => {
     try {
       const state = decoder.decode(data);
-      return state.mint === mint ? [state.number] : [];
+      return state.mint === mint
+        ? [{ number: state.number, tokenState: address }]
+        : [];
     } catch {
       return [];
     }
@@ -446,9 +461,9 @@ export async function loadHoldings(
       (deposited.get(ticket.mint) ?? 0n) + ticket.amount
     );
   }
-  /** The sale's number, or null; the site going quiet stops the whole read. */
-  const numberOf = (mint: Address) =>
-    saleNumber(reader, programId, mint).catch((error: unknown) => {
+  /** The sale's number and token state, or null; the site going quiet stops the whole read. */
+  const saleOfMint = (mint: Address) =>
+    saleOf(reader, programId, mint).catch((error: unknown) => {
       if (error instanceof PortfolioReadStopped) throw error;
       return null;
     });
@@ -457,25 +472,29 @@ export async function loadHoldings(
     await Promise.all(
       [...deposited].map(
         async ([mint, lamports]) =>
-          [mint, { lamports, number: await numberOf(mint) }] as const
+          [
+            mint,
+            { lamports, number: (await saleOfMint(mint))?.number ?? null },
+          ] as const
       )
     )
   );
   const reasons = await waitingReasons(reader, wallet, [...parked.keys()], own);
   const waiting = new Map<Address, HeldWaiting>(
     await Promise.all(
-      [...parked].map(
-        async ([mint, { tokens: waits, refund }]) =>
-          [
-            mint,
-            {
-              tokens: waits,
-              refund,
-              number: await numberOf(mint),
-              reason: reasons.get(mint) ?? "no_account",
-            },
-          ] as const
-      )
+      [...parked].map(async ([mint, { tokens: waits, refund }]) => {
+        const sale = await saleOfMint(mint);
+        return [
+          mint,
+          {
+            tokens: waits,
+            refund,
+            number: sale?.number ?? null,
+            tokenState: sale?.tokenState ?? null,
+            reason: reasons.get(mint) ?? "no_account",
+          },
+        ] as const;
+      })
     )
   );
 
@@ -483,10 +502,11 @@ export async function loadHoldings(
 }
 
 /**
- * Why each mint's tokens wait for `wallet` (`WaitingReason`), from its
- * associated token account of the mint: from the wallet's own accounts
- * where it is one of them, else read directly, all in one request. A
- * delegate counts before a close authority: Revoke can take it back.
+ * Why each mint's tokens wait for `wallet` (`WaitingReason`): the wallet
+ * itself first, read directly, then its associated token account of the
+ * mint, from the wallet's own accounts where it is one of them, else read
+ * directly, all in one request. A delegate counts before a close
+ * authority: Revoke can take it back.
  */
 async function waitingReasons(
   reader: PortfolioReader,
@@ -495,6 +515,7 @@ async function waitingReasons(
   own: ReadonlyMap<Address, NonNullable<ReturnType<typeof tokenAccountOf>>>
 ): Promise<Map<Address, WaitingReason>> {
   const reasons = new Map<Address, WaitingReason>();
+  if (mints.length === 0) return reasons;
   const unread: { mint: Address; address: Address }[] = [];
   for (const mint of mints) {
     const [address] = await findAssociatedTokenPda({
@@ -514,8 +535,10 @@ async function waitingReasons(
       );
     else unread.push({ mint, address });
   }
-  if (unread.length === 0) return reasons;
-  const read = await reader.accounts(unread.map(({ address }) => address));
+  const [walletAccount, ...read] = await reader.accounts([
+    wallet,
+    ...unread.map(({ address }) => address),
+  ]);
   unread.forEach(({ mint }, at) => {
     const standing = standingOf(read[at] ?? null, {
       mint,
@@ -524,5 +547,13 @@ async function waitingReasons(
     });
     reasons.set(mint, standing.handedAway ? "handed_away" : "no_account");
   });
+  // A wallet that isn't the System Program's any more: the program pays it
+  // no tokens, whatever its accounts are (anchor's handle_payout), and its
+  // claim refuses it too.
+  if (walletAccount && walletAccount.owner !== SYSTEM_PROGRAM_ADDRESS)
+    for (const mint of mints) reasons.set(mint, "wallet_not_system");
   return reasons;
 }
+
+/** The System Program: a plain wallet's program. */
+const SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111" as Address;

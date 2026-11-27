@@ -346,6 +346,8 @@ describe("what a trade is worked out from", () => {
       walletPlain: true,
       holding: 123_456n,
       hasTokenAccount: true,
+      sellFrom: TOKENS,
+      sellFromClosable: true,
       tokenAccount: CLEAR_STANDING,
       wsolAccount: CLEAR_STANDING,
       delegated: [],
@@ -373,6 +375,8 @@ describe("what a trade is worked out from", () => {
       walletPlain: true,
       holding: 0n,
       hasTokenAccount: false,
+      sellFrom: TOKENS,
+      sellFromClosable: true,
       tokenAccount: CLEAR_STANDING,
       wsolAccount: CLEAR_STANDING,
       delegated: [],
@@ -488,6 +492,71 @@ describe("what a trade is worked out from", () => {
       expect((await standing({ [TOKENS]: account }))?.tokenAccount).toEqual(
         CLEAR_STANDING
       );
+  });
+
+  test("where a sale sells from: the associated account while it holds some, else the member's other account where that does (round 2 of the second review's H-04)", async () => {
+    /** The member's other account of the token: any address of its own does. */
+    const ELSEWHERE = "LzAzWJ7w3SDisopHxTmW9kPPWC8YhfDy4248eMs5zsK" as Address;
+    const withOther = { member: { ...member, other: ELSEWHERE } };
+    const sale = async (accounts: Record<string, TradeChainAccount | null>) =>
+      (await load(accounts, withOther).state)?.member;
+    const held = tokenAccount({ mint: MINT, owner: WALLET, amount: 70n });
+    // The other account is read with the member's, after their token state.
+    const { asked, state } = load({ [ELSEWHERE]: held }, withOther);
+    await state;
+    expect(asked[0].slice(-2)).toEqual([OWN_STATE, ELSEWHERE]);
+    // The associated account isn't there, another wallet holds it, or it is empty.
+    for (const associated of [
+      null,
+      tokenAccount({ mint: MINT, owner: OTHER, amount: 9n }),
+      tokenAccount({ mint: MINT, owner: WALLET, amount: 0n }),
+    ])
+      expect(
+        await sale({ [TOKENS]: associated, [ELSEWHERE]: held })
+      ).toMatchObject({
+        holding: 70n,
+        sellFrom: ELSEWHERE,
+        sellFromClosable: true,
+      });
+    // It holds some: the associated account, as always.
+    expect(
+      await sale({
+        [TOKENS]: tokenAccount({ mint: MINT, owner: WALLET, amount: 5n }),
+        [ELSEWHERE]: held,
+      })
+    ).toMatchObject({ holding: 5n, sellFrom: TOKENS, hasTokenAccount: true });
+    // The other account holds none, isn't the member's, or is another mint's.
+    for (const other of [
+      tokenAccount({ mint: MINT, owner: WALLET, amount: 0n }),
+      tokenAccount({ mint: MINT, owner: OTHER, amount: 70n }),
+      tokenAccount({ mint: OTHER, owner: WALLET, amount: 70n }),
+    ])
+      expect(await sale({ [ELSEWHERE]: other })).toMatchObject({
+        holding: 0n,
+        sellFrom: TOKENS,
+      });
+    // Someone else's close authority on the account sold from: a sale of
+    // everything leaves it open.
+    expect(
+      await sale({
+        [ELSEWHERE]: tokenAccount({
+          mint: MINT,
+          owner: WALLET,
+          amount: 70n,
+          closeAuthority: OTHER,
+        }),
+      })
+    ).toMatchObject({ sellFrom: ELSEWHERE, sellFromClosable: false });
+    expect(
+      await sale({
+        [TOKENS]: tokenAccount({
+          mint: MINT,
+          owner: WALLET,
+          amount: 5n,
+          closeAuthority: OTHER,
+        }),
+      })
+    ).toMatchObject({ sellFrom: TOKENS, sellFromClosable: false });
   });
 
   test("the token is the member's own where the program's token state of their wallet is this token's", async () => {

@@ -428,6 +428,9 @@ describe("tokens that wait for the member (the second review's H-04)", () => {
     expect(tokensWaitingSentence("handed_away")).toBe(
       "Your tokens are waiting: your account of this token was handed to another wallet. Your tokens will go to a new account of yours."
     );
+    expect(tokensWaitingSentence("wallet_not_system")).toBe(
+      "Your tokens are waiting: your wallet was changed into another kind of account, and Bench can't pay tokens into it while it is one."
+    );
     expect(tokensWaitingSentence("clear")).toBe(
       "Your tokens are waiting: your account of this token can take them now, and they are paid to you automatically."
     );
@@ -445,6 +448,11 @@ describe("tokens that wait for the member (the second review's H-04)", () => {
     expect(
       outcomeSentence({ ...outcome, tokensWait: false }, money, null)
     ).toBe(`${head} 2 SOL came back.`);
+    // The ticket says nothing waits any more, though the events read a while
+    // ago say they did (a claim that landed a moment ago): nothing of it.
+    expect(outcomeSentence(outcome, money, null, null)).toBe(
+      `${head} 2 SOL came back.`
+    );
     // Without an outcome to say them with.
     expect(
       waitingSentence({ tokens: 1_186_939_000_000n, reason: "handed_away" })

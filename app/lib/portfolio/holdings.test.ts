@@ -285,23 +285,82 @@ describe("loadHoldings", () => {
     });
     expect(holdings.deposits.size).toBe(0);
     expect([...holdings.waiting]).toEqual([
-      [MINT_A, { tokens: 1_000n, refund: 0n, number: 7, reason: "delegate" }],
+      [
+        MINT_A,
+        {
+          tokens: 1_000n,
+          refund: 0n,
+          number: 7,
+          // The token state found by its mint, at its own address: what a
+          // claim names.
+          tokenState: PLACE,
+          reason: "delegate",
+        },
+      ],
       [
         MINT_B,
         {
           tokens: 2_000n,
           refund: 2_000_000_000n,
           number: null,
+          tokenState: null,
           reason: "no_account",
         },
       ],
       [
         MINT_C,
-        { tokens: 3_000n, refund: 0n, number: null, reason: "handed_away" },
+        {
+          tokens: 3_000n,
+          refund: 0n,
+          number: null,
+          tokenState: null,
+          reason: "handed_away",
+        },
       ],
     ]);
-    // Only the two accounts the wallet's own list doesn't hold are read, in one request.
-    expect(reader.read).toEqual([[ataB, ataC]]);
+    // The wallet, and the two accounts its own list doesn't hold, in one request.
+    expect(reader.read).toEqual([[WALLET, ataB, ataC]]);
+  });
+
+  test("a wallet that isn't the System Program's any more: every sale's tokens wait for that, whatever its accounts are", async () => {
+    const [ata] = await findAssociatedTokenPda({
+      owner: WALLET,
+      mint: MINT_A,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const waiting = (mint: Address) =>
+      at(ticket({ mint, amount: 0n, seal: tokensWaitingSeal(5n) }));
+    const holdings = await loadHoldings(
+      fakeReader({
+        // A clean account of A, and none of B.
+        tokenAccounts: [at(tokenAccount({ mint: MINT_A }), ata)],
+        tickets: [waiting(MINT_A), waiting(MINT_B)],
+        // A multisig of SPL Token's, as a copied session can make the wallet.
+        accounts: {
+          [WALLET]: { owner: TOKEN_PROGRAM_ADDRESS, data: new Uint8Array(355) },
+        },
+      }),
+      { wallet: WALLET, programId: BENCH_PROGRAM_ADDRESS }
+    );
+    expect([...holdings.waiting].map(([, { reason }]) => reason)).toEqual([
+      "wallet_not_system",
+      "wallet_not_system",
+    ]);
+    // A nonce account is still the System Program's: the account decides.
+    const nonce = await loadHoldings(
+      fakeReader({
+        tokenAccounts: [at(tokenAccount({ mint: MINT_A }), ata)],
+        tickets: [waiting(MINT_A)],
+        accounts: {
+          [WALLET]: {
+            owner: "11111111111111111111111111111111" as Address,
+            data: new Uint8Array(80),
+          },
+        },
+      }),
+      { wallet: WALLET, programId: BENCH_PROGRAM_ADDRESS }
+    );
+    expect(nonce.waiting.get(MINT_A)?.reason).toBe("clear");
   });
 
   test("tokens that wait in an account with someone else's close authority, or in a clear one the claim can pay into", async () => {

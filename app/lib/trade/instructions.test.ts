@@ -19,11 +19,14 @@ import {
   type Instruction,
 } from "@solana/kit";
 import {
+  findReceiveAccount,
   findTradeWsolAccount,
   findTraderAccounts,
   getAllocateWithSeedInstruction,
   getTransferInstruction,
   newTradeWsolSeed,
+  openSeededTokenAccount,
+  receiveSeedOf,
   TRADE_FEE_LAMPORTS,
   tradeCosts,
   wrapTradeSwap,
@@ -344,5 +347,67 @@ describe("a trade's own wrapped-SOL account (the second review's H-04)", () => {
         swap
       )
     ).toHaveLength(5);
+  });
+});
+
+describe("the member's other account of a token (round 2 of the second review's H-04)", () => {
+  const withSeed = (base: string, seed: string, owner: string) =>
+    getAddressDecoder().decode(
+      createHash("sha256")
+        .update(Uint8Array.from(getAddressEncoder().encode(address(base))))
+        .update(seed)
+        .update(Uint8Array.from(getAddressEncoder().encode(address(owner))))
+        .digest()
+    );
+
+  test("its seed: the first 32 characters of the mint's address, the same every time; its address with that seed, the Token program's", async () => {
+    expect(receiveSeedOf(ref.mint)).toBe(MINT.slice(0, 32));
+    expect(receiveSeedOf(ref.mint)).toHaveLength(32);
+    const account = await findReceiveAccount(address(WALLET), ref.mint);
+    expect(account).toBe(withSeed(WALLET, MINT.slice(0, 32), TOKEN_PROGRAM));
+    expect(await findReceiveAccount(address(WALLET), ref.mint)).toBe(account);
+    // Never the associated one, nor another mint's, nor a trade's own.
+    expect(account).not.toBe(address(TOKENS));
+    expect(
+      await findReceiveAccount(address(WALLET), address(REFERRAL))
+    ).not.toBe(account);
+    expect(
+      await findTradeWsolAccount(address(WALLET), newTradeWsolSeed())
+    ).not.toBe(account);
+  });
+
+  test("opened in three instructions the wallet alone signs: the lamports, AllocateWithSeed, InitializeAccount3 for the mint", () => {
+    const account = withSeed(WALLET, MINT.slice(0, 32), TOKEN_PROGRAM);
+    const [fund, allocate, initialize] = openSeededTokenAccount({
+      owner: trader,
+      account,
+      seed: MINT.slice(0, 32),
+      mint: ref.mint,
+      lamports: 2_039_280n,
+    }).map(plain);
+    expect(fund).toEqual({
+      program: SYSTEM_PROGRAM,
+      accounts: [signsAndWrites(WALLET), writes(account)],
+      data: "02000000" + "f01d1f0000000000",
+    });
+    expect(allocate.accounts).toEqual([writes(account), [WALLET, "signs"]]);
+    expect(allocate.data.slice(0, 8)).toBe("09000000");
+    expect(initialize).toEqual({
+      program: TOKEN_PROGRAM,
+      accounts: [
+        writes(account),
+        ["9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy", "reads"],
+      ],
+      data: "12" + hex(getAddressEncoder().encode(address(WALLET))),
+    });
+    expect(() =>
+      openSeededTokenAccount({
+        owner: trader,
+        account,
+        seed: "a",
+        mint: ref.mint,
+        lamports: -1n,
+      })
+    ).toThrow(RangeError);
   });
 });

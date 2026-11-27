@@ -306,10 +306,23 @@ export type TradeMember = {
    * could be taken by someone else (refusal.ts).
    */
   walletPlain: boolean;
-  /** The member's tokens, in base units: 0 without a token account. */
+  /** The member's tokens in the account a sale sells from (`sellFrom`), in base units: 0 without one. */
   holding: bigint;
-  /** Whether the member's token account for the mint exists. */
+  /** Whether the member's associated token account for the mint exists: a buy pays into it, or opens it. */
   hasTokenAccount: boolean;
+  /**
+   * The account a sale sells from: the member's associated token account,
+   * or where that holds none of the token (it isn't there, another wallet
+   * holds it, or it is empty) their other account of it, where that holds
+   * some (instructions.ts: findReceiveAccount; a trusted sale's tokens that
+   * waited are paid there when the associated account can't take them).
+   */
+  sellFrom: Address;
+  /**
+   * A sale of everything may close `sellFrom`: nobody else holds its close
+   * authority, who alone could close it then (client.ts).
+   */
+  sellFromClosable: boolean;
   /**
    * What stands on the member's associated token account for the mint,
    * where a buy's tokens go and a sale's come from: a delegate, a close
@@ -397,13 +410,14 @@ async function rangeTickArraysOf(
  * traded here.
  *
  * `member` names the wallet and its two token accounts for the mint
- * (instructions.ts: findTraderAccounts); null for a visitor, for whom only
- * the pool and its records are read.
+ * (instructions.ts: findTraderAccounts), and where it is given the other
+ * account of the mint a sale can sell from (`other`: findReceiveAccount);
+ * null for a visitor, for whom only the pool and its records are read.
  *
  * The request is `[pool, the number's record, the launch record, the
- * wallet, its two token accounts, its token state, the referral account]`,
- * the member's four and the referral account only where they are asked
- * for. The two tick arrays of the pool's range come right after the launch
+ * wallet, its two token accounts, its token state, its other account, the
+ * referral account]`, the member's and the referral account only where
+ * they are asked for. The two tick arrays of the pool's range come right after the launch
  * record. Which two they are, the page learns from the pool account itself:
  * the first read of a pool is the request without them, then at once the
  * request with them, from which the state is taken. Every later read of
@@ -418,7 +432,13 @@ export async function loadTradeState(
     number: number;
     mint: Address;
     pool: Address;
-    member: { wallet: Address; tokens: Address; wsol: Address } | null;
+    member: {
+      wallet: Address;
+      tokens: Address;
+      wsol: Address;
+      /** The member's other account of the mint (instructions.ts: findReceiveAccount). */
+      other?: Address;
+    } | null;
     /** The treasury in Bench's settings (loadTreasury); null if there is none. */
     treasury: Address | null;
   }
@@ -457,7 +477,13 @@ export async function loadTradeState(
     launchRecord,
     ...tickArrays,
     ...(member && ownState
-      ? [member.wallet, member.tokens, member.wsol, ownState]
+      ? [
+          member.wallet,
+          member.tokens,
+          member.wsol,
+          ownState,
+          ...(member.other ? [member.other] : []),
+        ]
       : []),
     ...(referral ? [referral] : []),
   ];
@@ -498,10 +524,22 @@ export async function loadTradeState(
         : null,
   };
   if (member) {
-    const [wallet, tokens, wsol, tokenState] = accounts.slice(
+    const [wallet, tokens, wsol, tokenState, otherAccount] = accounts.slice(
       3 + tickArrays.length
     );
     const holding = tokenAmount(tokens, mint, member.wallet);
+    // A sale sells from the associated account while that holds some of
+    // the token; where it holds none (it isn't there, another wallet holds
+    // it, or it is empty), from the member's other account, if that holds
+    // some: where a trusted sale's tokens that waited were paid
+    // (revoke.ts: receiveTokens).
+    const other = member.other
+      ? tokenAmount(otherAccount ?? null, mint, member.wallet)
+      : null;
+    const fromOther =
+      member.other !== undefined && (holding ?? 0n) === 0n && (other ?? 0n) > 0n
+        ? member.other
+        : null;
     const standing = (account: TradeChainAccount | null, of: Address) =>
       standingOf(account, {
         mint: of,
@@ -510,11 +548,16 @@ export async function loadTradeState(
       });
     const tokenAccount = standing(tokens, mint);
     const wsolAccount = standing(wsol, WSOL_MINT_ADDRESS);
+    const sold = fromOther
+      ? standing(otherAccount ?? null, mint)
+      : tokenAccount;
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
       walletPlain: isPlainWallet(wallet),
-      holding: holding ?? 0n,
+      holding: (fromOther ? other : holding) ?? 0n,
       hasTokenAccount: holding !== null,
+      sellFrom: fromOther ?? member.tokens,
+      sellFromClosable: sold.closeAuthority === null,
       tokenAccount,
       wsolAccount,
       delegated: [

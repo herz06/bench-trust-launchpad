@@ -125,6 +125,75 @@ export async function findTradeWsolAccount(
   });
 }
 
+/**
+ * The seed of a member's account of `mint` besides their associated one,
+ * where Bench pays a trusted sale's tokens that waited when the associated
+ * account can't take them (revoke.ts: receiveTokens): the first 32
+ * characters of the mint's address. One account per mint and wallet, at
+ * an address the pages find again without asking for every account the
+ * wallet holds (the trade box sells from it: chain.ts). A trade's own
+ * wrapped-SOL account's seed has 16 characters, so the two never meet.
+ */
+export function receiveSeedOf(mint: Address): string {
+  return mint.slice(0, MAX_SEED_BYTES);
+}
+
+/**
+ * A member's account of `mint` besides their associated one
+ * (`receiveSeedOf`): the System Program's address with a seed, from their
+ * wallet, the seed and the Token program.
+ */
+export async function findReceiveAccount(
+  wallet: Address,
+  mint: Address
+): Promise<Address> {
+  return createAddressWithSeed({
+    baseAddress: wallet,
+    programAddress: TOKEN_PROGRAM_ADDRESS,
+    seed: receiveSeedOf(mint),
+  });
+}
+
+/**
+ * A token account of `mint` held by `owner`'s wallet, opened at the address
+ * with a seed `account` (`findTradeWsolAccount`, `findReceiveAccount`), in
+ * three instructions only the wallet's signature can take: `lamports` from
+ * the wallet into it (its rent, and for wrapped SOL what it is to hold),
+ * the System Program's AllocateWithSeed (165 bytes, handed to the Token
+ * program), and the Token program's InitializeAccount3. Nobody can set a
+ * delegate or a close authority on it in between.
+ */
+export function openSeededTokenAccount(input: {
+  owner: TransactionSigner;
+  account: Address;
+  seed: string;
+  mint: Address;
+  lamports: bigint;
+}): Instruction[] {
+  const { owner, account } = input;
+  if (input.lamports < 0n || input.lamports > U64_MAX)
+    throw new RangeError("Not an amount to open a trade's account with");
+  return [
+    getTransferInstruction({
+      from: owner,
+      to: account,
+      lamports: input.lamports,
+    }),
+    getAllocateWithSeedInstruction({
+      account,
+      base: owner,
+      seed: input.seed,
+      space: TRADE_WSOL_ACCOUNT_SIZE,
+      owner: TOKEN_PROGRAM_ADDRESS,
+    }),
+    getInitializeAccount3Instruction({
+      account,
+      mint: input.mint,
+      owner: owner.address,
+    }),
+  ];
+}
+
 /** The member's two token accounts: their associated ones for the token and for wrapped SOL. */
 export async function findTraderAccounts(
   wallet: Address,
@@ -234,10 +303,17 @@ export type TradeInput = {
    */
   wsol: { seed: string; rent: bigint };
   /**
-   * A sale of everything the member holds: their token account is closed
-   * after it, and its rent is theirs again. The account must then be empty,
-   * so the whole trade fails if `amountIn` isn't all of it. A buy takes no
-   * notice of it.
+   * The member's token account a sale sells from: their associated one when
+   * left out, or another of theirs of the mint where that can't be used
+   * (chain.ts: TradeMember.sellFrom). A buy always pays into the associated
+   * one, and takes no notice of it.
+   */
+  tokenAccount?: Address;
+  /**
+   * A sale of everything the member holds: the account it sells from is
+   * closed after it, and its rent is theirs again. The account must then be
+   * empty, so the whole trade fails if `amountIn` isn't all of it. A buy
+   * takes no notice of it.
    */
   sellsAll?: boolean;
   /**
@@ -324,13 +400,15 @@ export function assertTradeAmounts(
  * 3. the swap;
  * 4. the trade's account closed: its rent is SOL in the wallet again.
  *
- * A sale of `amountIn` base units:
+ * A sale of `amountIn` base units, from the member's associated token
+ * account or the other account of theirs `tokenAccount` names:
  * 1. the rent from the wallet into the trade's account, which is allocated
  *    and initialized;
  * 2. the swap;
  * 3. the trade's account closed: the SOL received, and the account's rent,
  *    are in the wallet;
- * 4. with `sellsAll`, the token account closed: its rent comes back too.
+ * 4. with `sellsAll`, the account it sold from closed: its rent comes back
+ *    too.
  *
  * With a `protection`, either ends with the tip, last in the transaction as
  * Bench's tips always are (jito/tip.ts). It is paid only if the trade lands.
@@ -361,24 +439,15 @@ export async function wrapTradeSwap(
       destination: trader.address,
       owner: trader,
     });
-  const lamports = input.wsol.rent + (side === "buy" ? amountIn : 0n);
-  if (input.wsol.rent < 0n || lamports > U64_MAX)
+  if (input.wsol.rent < 0n)
     throw new RangeError("Not an amount to open a trade's account with");
-  const open: Instruction[] = [
-    getTransferInstruction({ from: trader, to: wsol, lamports }),
-    getAllocateWithSeedInstruction({
-      account: wsol,
-      base: trader,
-      seed: input.wsol.seed,
-      space: TRADE_WSOL_ACCOUNT_SIZE,
-      owner: TOKEN_PROGRAM_ADDRESS,
-    }),
-    getInitializeAccount3Instruction({
-      account: wsol,
-      mint: WSOL_MINT_ADDRESS,
-      owner: trader.address,
-    }),
-  ];
+  const open = openSeededTokenAccount({
+    owner: trader,
+    account: wsol,
+    seed: input.wsol.seed,
+    mint: WSOL_MINT_ADDRESS,
+    lamports: input.wsol.rent + (side === "buy" ? amountIn : 0n),
+  });
   // Closing the trade's account pays everything in it to the wallet: what
   // the swap left or brought, and the account's rent.
   const closeWsol = close(wsol);
@@ -402,7 +471,7 @@ export async function wrapTradeSwap(
     ...open,
     swap,
     closeWsol,
-    ...(input.sellsAll ? [close(tokens)] : []),
+    ...(input.sellsAll ? [close(input.tokenAccount ?? tokens)] : []),
     ...tip,
   ];
 }

@@ -5,7 +5,11 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findTokenVaultPda,
   getPayoutCompletedEventEncoder,
+  getTokensClaimedEventDecoder,
+  getTokensWaitingEventDecoder,
   PAID_OUT_EVENT_DISCRIMINATOR,
+  TOKENS_CLAIMED_EVENT_DISCRIMINATOR as GENERATED_CLAIMED,
+  TOKENS_WAITING_EVENT_DISCRIMINATOR as GENERATED_WAITING,
 } from "../../generated/bench";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
@@ -275,6 +279,29 @@ describe("tokens that wait, and their claim (the second review's H-04): read by 
     // The discriminator, two addresses and a u64; and the destination's address.
     expect(TOKENS_WAITING_EVENT_SIZE).toBe(80);
     expect(TOKENS_CLAIMED_EVENT_SIZE).toBe(112);
+  });
+
+  test("as the client generated from the program since reads them: the same discriminators, sizes and fields", () => {
+    expect(Array.from(TOKENS_WAITING_EVENT_DISCRIMINATOR)).toEqual(
+      Array.from(GENERATED_WAITING)
+    );
+    expect(Array.from(TOKENS_CLAIMED_EVENT_DISCRIMINATOR)).toEqual(
+      Array.from(GENERATED_CLAIMED)
+    );
+    expect(getTokensWaitingEventDecoder().fixedSize).toBe(
+      TOKENS_WAITING_EVENT_SIZE
+    );
+    expect(getTokensClaimedEventDecoder().fixedSize).toBe(
+      TOKENS_CLAIMED_EVENT_SIZE
+    );
+    const waiting = bytesOf(tokensWaitingLine(WALLET, 123_456n));
+    expect(decodeTokensWaiting(waiting)).toEqual(
+      getTokensWaitingEventDecoder().decode(waiting)
+    );
+    const claimed = bytesOf(tokensClaimedLine(WALLET, 7n, ACCOUNT));
+    expect(decodeTokensClaimed(claimed)).toEqual(
+      getTokensClaimedEventDecoder().decode(claimed)
+    );
   });
 
   test("each field from its place, and only an event of exactly its size", () => {

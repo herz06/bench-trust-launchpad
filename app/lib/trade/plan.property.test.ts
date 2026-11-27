@@ -24,6 +24,7 @@
  *   bun test --conditions=react-server app/lib/trade/plan.property.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import fc from "fast-check";
 import { CLEAR_STANDING } from "../chain/token-account";
 import type { DlmmBenchPool } from "../dlmm/pool";
@@ -60,6 +61,8 @@ import { tradeWords, type TradeWords } from "./refusal";
 const SOL = 1_000_000_000n;
 
 type Member = NonNullable<TradeState["member"]>;
+/** The member's token account a sale sells from: any address does here. */
+const SELL_FROM = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 
 /**
  * Where large trades go privately: two bands Bench's server could give, or
@@ -117,6 +120,8 @@ const memberArb: fc.Arbitrary<Member> = fc.record({
     fc.bigInt({ min: 0n, max: 21n * 10n ** 12n })
   ),
   hasTokenAccount: fc.boolean(),
+  sellFrom: fc.constant(SELL_FROM),
+  sellFromClosable: fc.constant(true),
   // A plain wallet, and accounts nothing stands on: what a copied session
   // can leave behind is refusal.test.ts's (the second review's H-23, H-04).
   walletPlain: fc.constant(true),
@@ -281,6 +286,8 @@ const richArb = planArb.map((input) => ({
     walletPlain: true,
     holding: 10n ** 12n,
     hasTokenAccount: true,
+    sellFrom: SELL_FROM,
+    sellFromClosable: true,
     tokenAccount: CLEAR_STANDING,
     wsolAccount: CLEAR_STANDING,
     delegated: [],
@@ -348,6 +355,8 @@ const saleArb = fc
           walletPlain: true,
           holding,
           hasTokenAccount: true,
+          sellFrom: SELL_FROM,
+          sellFromClosable: true,
           tokenAccount: CLEAR_STANDING,
           wsolAccount: CLEAR_STANDING,
           delegated: [],

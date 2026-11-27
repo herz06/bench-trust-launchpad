@@ -41,7 +41,11 @@ import {
 } from "./chain";
 import { makeTrade, type TradeDeps, type TradeRequest } from "./client";
 import type { TradeProtectionConfig } from "./config";
-import { findTradeWsolAccount, findTraderAccounts } from "./instructions";
+import {
+  findReceiveAccount,
+  findTradeWsolAccount,
+  findTraderAccounts,
+} from "./instructions";
 import type { TradeOrder } from "./plan";
 import { largeTradeFrom } from "./protection";
 import { minimumOut } from "./quote";
@@ -101,6 +105,8 @@ const REFERRAL = await findReferralAccount(TREASURY);
  */
 const SEED = "0123456789abcdef";
 const OWN_WSOL = await findTradeWsolAccount(WALLET, SEED);
+/** The member's other account of the token, where a sale sells from when the associated one holds none. */
+const OTHER_ACCOUNT = await findReceiveAccount(WALLET, MINT);
 
 function tokenAccount(
   mint: Address,
@@ -391,6 +397,7 @@ describe("a trade from the press of the button to its confirmation", () => {
         TRADER.tokens,
         TRADER.wsol,
         OWN_STATE,
+        OTHER_ACCOUNT,
         REFERRAL,
       ],
     ]);
@@ -530,6 +537,49 @@ describe("a trade from the press of the button to its confirmation", () => {
           one.accounts[0] === TRADER.tokens
       )
     ).toEqual([]);
+  });
+
+  test("a sale from the member's other account, where their associated one holds none: the swap sells from it, and a sale of everything closes it (round 2 of the second review's H-04)", async () => {
+    for (const associated of [
+      // Handed to another wallet, missing, or empty.
+      tokenAccount(MINT, OTHER, 0n),
+      null,
+      tokenAccount(MINT, WALLET, 0n),
+    ]) {
+      const w = world({
+        [TRADER.tokens]: associated,
+        [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 1_000_000_000n),
+      });
+      expect(
+        await w.trade({
+          side: "sell",
+          amountIn: 1_000_000_000n,
+          minimumOut: 5n,
+        })
+      ).toBe(SIGNATURE);
+      const { swap, instructions } = w.sent();
+      expect(swap.accounts.slice(5, 7)).toEqual([OTHER_ACCOUNT, OWN_WSOL]);
+      // The last instruction closes the account it sold from, to the wallet.
+      const last = instructions[instructions.length - 1];
+      expect(last.program).toBe(TOKEN_PROGRAM_ADDRESS);
+      expect(last.data[0]).toBe(9);
+      expect(last.accounts.slice(0, 2)).toEqual([OTHER_ACCOUNT, WALLET]);
+    }
+    // A buy pays into the associated account all the same.
+    const buyer = world({
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 1_000_000_000n),
+    });
+    await buyer.trade(BUY);
+    expect(buyer.sent().swap.accounts.slice(5, 7)).toEqual([
+      OWN_WSOL,
+      TRADER.tokens,
+    ]);
+    // Where the associated account holds some, a sale sells from it.
+    const both = world({
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 5n),
+    });
+    await both.trade({ side: "sell", amountIn: 500_000_000n, minimumOut: 5n });
+    expect(both.sent().swap.accounts[5]).toBe(TRADER.tokens);
   });
 
   test("each trade draws a seed of its own: its own wrapped-SOL account is another one every time", async () => {

@@ -144,11 +144,12 @@ describe("positionsOf", () => {
 });
 
 describe("a sale's tokens that wait for the wallet (the second review's H-04)", () => {
-  const waits = {
+  const waits: HeldWaiting = {
     tokens: 9_000_000n,
     refund: 0n,
     number: 10,
-    reason: "no_account" as const,
+    tokenState: null,
+    reason: "no_account",
   };
 
   test("go with the token's position, there even where the wallet holds none; neither its worth nor what it holds counts them", () => {

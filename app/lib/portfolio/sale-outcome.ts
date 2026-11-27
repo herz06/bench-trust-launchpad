@@ -244,10 +244,14 @@ export function averagePriceLabel(
  * where that can't be told. What the member can put right: an account
  * that isn't there (they open it, with Open account), and a delegate
  * (Revoke). An account another wallet holds, or one with someone else's
- * close authority, only a new account of the member's gets round.
+ * close authority, a new account of the member's gets round (Receive in a
+ * new account: app/lib/trade/revoke.ts). A wallet that isn't the System
+ * Program's any more, nothing here: the program pays it no tokens.
  */
 export function tokensWaitingSentence(reason: WaitingReason | null): string {
   switch (reason) {
+    case "wallet_not_system":
+      return "Your tokens are waiting: your wallet was changed into another kind of account, and Bench can't pay tokens into it while it is one.";
     case "no_account":
       return "Your tokens are waiting: you have no account of this token yet. Open it, and they are paid to you automatically.";
     case "delegate":
@@ -266,16 +270,21 @@ export function tokensWaitingSentence(reason: WaitingReason | null): string {
 /**
  * The outcome as My Portfolio says it beside the token, with `money`
  * writing lamports as the page does: what bought how many tokens, at what
- * average price, whether they wait and why (`waiting`: what the wallet's
- * ticket says now, holdings.ts), and what came back (or comes back, once
- * the wallet can take it). Without an outcome, what waits alone
+ * average price, whether they wait and why, and what came back (or comes
+ * back, once the wallet can take it). Without an outcome, what waits alone
  * (`waitingSentence`).
+ *
+ * Whether the tokens wait is what the wallet's ticket says now (`waiting`,
+ * holdings.ts: null where it says nothing waits), read every few seconds,
+ * where the page has it: the outcome's events are read far less often, and
+ * a claim that landed a moment ago (Receive in a new account) isn't among
+ * them yet. Without it (`undefined`), the events decide.
  */
 export function outcomeSentence(
   outcome: SaleOutcome,
   money: (lamports: bigint) => string,
   solUsd: number | null,
-  waiting: Pick<HeldWaiting, "reason"> | null = null
+  waiting?: Pick<HeldWaiting, "reason"> | null
 ): string {
   const back =
     outcome.refund === 0n
@@ -286,10 +295,10 @@ export function outcomeSentence(
   const price = averagePriceLabel(outcome, solUsd);
   if (outcome.tokens === 0n || price === null)
     return `Trusted sale: nothing bought.${back}`;
-  const waits =
-    outcome.tokensWait || waiting
-      ? ` ${tokensWaitingSentence(waiting?.reason ?? null)}`
-      : "";
+  const wait = waiting === undefined ? outcome.tokensWait : waiting !== null;
+  const waits = wait
+    ? ` ${tokensWaitingSentence(waiting?.reason ?? null)}`
+    : "";
   return `Trusted sale: ${money(outcome.filled)} bought ${formatTokens(outcome.tokens)} tokens, ${price} each on average.${waits}${back}`;
 }
 

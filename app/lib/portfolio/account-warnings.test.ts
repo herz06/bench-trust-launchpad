@@ -28,6 +28,8 @@ const member = (more: Partial<TradeMember> = {}): TradeMember => ({
   walletPlain: true,
   holding: 0n,
   hasTokenAccount: true,
+  sellFrom: TOKENS,
+  sellFromClosable: true,
   tokenAccount: CLEAR_STANDING,
   wsolAccount: CLEAR_STANDING,
   delegated: [],

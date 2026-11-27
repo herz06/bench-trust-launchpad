@@ -649,6 +649,31 @@ describe("a DLMM Pro trade, written out by hand", () => {
     });
   });
 
+  test("a sale from the member's other account of the token sells from it, and a sale of everything closes it; a buy pays into the associated one all the same (round 2 of the second review's H-04)", async () => {
+    const OTHER_ACCOUNT = withSeed(
+      WALLET,
+      LIFE.mint.slice(0, 32),
+      address(TOKEN_PROGRAM)
+    ) as string;
+    const from = address(OTHER_ACCOUNT);
+    expect(await trade({ ...sale, tokenAccount: from })).toEqual([
+      ...open(RENT),
+      swap(OTHER_ACCOUNT, WSOL, NO_REFERRAL, SALE_PARAMETERS, SALE_ARRAYS),
+      closeAccount(WSOL),
+    ]);
+    expect(
+      await trade({ ...sale, tokenAccount: from, sellsAll: true })
+    ).toEqual([
+      ...open(RENT),
+      swap(OTHER_ACCOUNT, WSOL, NO_REFERRAL, SALE_PARAMETERS, SALE_ARRAYS),
+      closeAccount(WSOL),
+      closeAccount(OTHER_ACCOUNT),
+    ]);
+    expect(await trade({ side: "buy", tokenAccount: from })).toEqual(
+      await trade({ side: "buy" })
+    );
+  });
+
   test("no trade names the member's associated wrapped-SOL account: a close authority someone else set on it can't stop one (the second review's H-04)", async () => {
     for (const input of [
       { side: "buy" } as const,

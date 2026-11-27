@@ -66,7 +66,9 @@ function percent(pnl: bigint, invested: bigint): string | null {
  * what came back (app/lib/hooks/use-sale-outcomes.ts). Its tokens cost what
  * bought them, not the whole deposit. Tokens that wait for the member
  * after the payout are said there too, with why and what to do: Open
- * account where they have none (the second review's H-04).
+ * account where they have none, Receive in a new account where their
+ * account has someone else's close authority or another wallet holds it
+ * (the second review's H-04).
  *
  * Above the positions, what others may do with the member's accounts of
  * Bench's tokens and their wrapped-SOL account
@@ -338,6 +340,29 @@ function PositionRow({
                   }
                 >
                   Open account
+                </button>
+              </>
+            )}
+            {(waiting?.reason === "close_authority" ||
+              waiting?.reason === "handed_away") && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="btn sm"
+                  // The claim names the sale's token state: without it,
+                  // nothing to build.
+                  disabled={!fix.ready || waiting.tokenState === null}
+                  onClick={() => {
+                    if (waiting.tokenState)
+                      fix.receive(
+                        token.mint as Address,
+                        tokenLabel(token.number),
+                        waiting.tokenState
+                      );
+                  }}
+                >
+                  Receive in a new account
                 </button>
               </>
             )}

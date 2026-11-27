@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import { CLEAR_STANDING } from "../chain/token-account";
 import { maxSellTokens, quoteBuy, quoteSell } from "../dlmm/quote";
 import { poolNamed } from "../dlmm/test-pools";
@@ -40,11 +41,15 @@ const ON_THE_FLOOR = poolNamed("fresh");
 const AFTER_A_BUY = poolNamed("after-1-sol");
 
 type Member = NonNullable<TradeState["member"]>;
+/** The member's token account a sale sells from: any address does here. */
+const SELL_FROM = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 const member = (more: Partial<Member> = {}): Member => ({
   walletLamports: 10n * SOL,
   walletPlain: true,
   holding: 0n,
   hasTokenAccount: false,
+  sellFrom: SELL_FROM,
+  sellFromClosable: true,
   tokenAccount: CLEAR_STANDING,
   wsolAccount: CLEAR_STANDING,
   delegated: [],

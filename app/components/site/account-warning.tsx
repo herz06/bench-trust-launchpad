@@ -6,6 +6,7 @@ import type { AccountWarnings } from "@/app/lib/portfolio/account-warnings";
 import {
   accountFixErrorMessage,
   openTokenAccount,
+  receiveTokens,
   revokeDelegates,
   type AccountFixDeps,
 } from "@/app/lib/trade/revoke";
@@ -25,7 +26,8 @@ const stageOf = (stage: TradeStage): TransactionStage =>
 /**
  * What a member can put right on their accounts from a page, in one
  * signature of their wallet in the pop-up, the way a trade is made
- * (app/lib/trade/revoke.ts): Revoke, and opening their account of a token.
+ * (app/lib/trade/revoke.ts): Revoke, opening their account of a token, and
+ * receiving a trusted sale's tokens that wait in a new account of theirs.
  * `done` runs once it has ended, whichever way: the page reads the chain
  * again.
  */
@@ -36,7 +38,7 @@ export function useAccountFix(wallet: string | null, done: () => void) {
 
   function run(
     label: string,
-    action: "revoke" | "open",
+    action: "revoke" | "open" | "receive",
     fix: (deps: AccountFixDeps, owner: Address) => Promise<unknown>,
     confirmed: string
   ) {
@@ -86,6 +88,29 @@ export function useAccountFix(wallet: string | null, done: () => void) {
         "open",
         (deps, owner) => openTokenAccount(deps, { wallet: owner, mint }),
         "Account opened."
+      );
+    },
+    /**
+     * Pays the tokens that wait for the member in `mint`'s sale, whose token
+     * state is `tokenState`, into a new account of theirs.
+     */
+    receive(mint: Address, label: string, tokenState: Address) {
+      if (!setup) return;
+      run(
+        `Receive your ${label} tokens`,
+        "receive",
+        (deps, owner) =>
+          receiveTokens(
+            { ...deps, reader: setup.reader },
+            {
+              wallet: owner,
+              programId: setup.config.programId,
+              mint,
+              tokenState,
+              rent: setup.rents.tokenAccount,
+            }
+          ),
+        "Your tokens are in your new account."
       );
     },
   };

@@ -45,6 +45,7 @@ import type { BlockEngineClient } from "../jito/block-engine";
 import { loadTradeState, type TradeChainReader } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import {
+  findReceiveAccount,
   findTraderAccounts,
   newTradeWsolSeed,
   type PoolRef,
@@ -110,13 +111,16 @@ export async function makeTrade(
   request: TradeRequest
 ): Promise<Signature> {
   const { token, wallet, order } = request;
-  const accounts = await findTraderAccounts(wallet, token.mint);
+  const [accounts, other] = await Promise.all([
+    findTraderAccounts(wallet, token.mint),
+    findReceiveAccount(wallet, token.mint),
+  ]);
   const state = await loadTradeState(deps.reader, {
     programId: request.programId,
     number: request.number,
     mint: token.mint,
     pool: token.pool,
-    member: { wallet, ...accounts },
+    member: { wallet, ...accounts, other },
     treasury: request.treasury,
   });
   if (!state || !state.member) throw new TradeRefusedError(NOT_TRADED_HERE);
@@ -158,14 +162,16 @@ export async function makeTrade(
     config: protection,
   });
 
-  // A sale of everything closes the member's token account, and its rent is
+  // A sale sells from the account the state names: the member's associated
+  // one, or their other account of the token where only that holds some
+  // (chain.ts: sellFrom). A sale of everything closes it, and its rent is
   // theirs again: unless someone else holds its close authority, who alone
   // can close it then. The sale goes through all the same, and leaves the
   // account empty.
   const sellsAll =
     order.side === "sell" &&
     order.amountIn === member.holding &&
-    member.tokenAccount.closeAuthority === null;
+    member.sellFromClosable;
   // The trade's own wrapped-SOL account, opened with a token account's rent.
   const wsol = {
     seed: (deps.wsolSeed ?? newTradeWsolSeed)(),
@@ -189,6 +195,7 @@ export async function makeTrade(
           minimumOut: minimum,
           referralAccount,
           wsol,
+          tokenAccount: order.side === "sell" ? member.sellFrom : undefined,
           sellsAll,
           protection: tip,
         }),
