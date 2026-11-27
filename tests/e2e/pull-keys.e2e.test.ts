@@ -19,6 +19,11 @@
  * - a chain with Bench's program and global settings (a devnet fork, or
  *   devnet): the origin comes from the settings, and PULL_KEYS_E2E_PAYER_KEYPAIR
  *   names a funded bench_payer keypair file.
+ * Bench's approval of a first key and a replacement (since 2026-11-26) is
+ * signed with an approval key the test names in the settings: as their
+ * admin on a fresh surfnet, or in the admin's place (Surfpool's cheatcode) on
+ * a surfnet that has them. Elsewhere PULL_KEYS_E2E_APPROVAL_KEYPAIR names the
+ * approval key the settings name, and the settings stay as they are.
  * Each run registers keys for a new random wallet.
  *
  *   PULL_KEYS_E2E_RPC=http://127.0.0.1:8899 \
@@ -121,6 +126,7 @@ const CLOCK_SYSVAR = address("SysvarC1ock11111111111111111111111111111111");
 const RPC = process.env.PULL_KEYS_E2E_RPC;
 const PROGRAM_SO = process.env.PULL_KEYS_E2E_PROGRAM_SO;
 const PAYER_KEYPAIR = process.env.PULL_KEYS_E2E_PAYER_KEYPAIR;
+const APPROVAL_KEYPAIR = process.env.PULL_KEYS_E2E_APPROVAL_KEYPAIR;
 /** The origin the test's global settings name on a fresh surfnet. */
 const FRESH_ORIGIN = "http://localhost:3002";
 const TIMEOUT_MS = 180_000;
@@ -221,27 +227,6 @@ suite("pull keys end to end (version 1, through the relay)", () => {
     // The global settings, whose origin the passkeys must sign for.
     const [global] = await findGlobalPda();
     let settings = await fetchMaybeGlobal(rpc, global);
-    let admin = authority;
-    if (settings.exists) {
-      // Set up by another test: the test takes the admin's place (Global's
-      // admin sits at byte 8), to name its own approval key below.
-      admin = await generateKeyPairSigner();
-      await airdrop(admin.address);
-      const existing = await rpc
-        .getAccountInfo(global, { encoding: "base64" })
-        .send();
-      const data = Buffer.from(existing.value!.data[0], "base64");
-      data.set(getAddressEncoder().encode(admin.address), 8);
-      await surfnetCall(RPC!, "surfnet_setAccount", [
-        global,
-        {
-          lamports: Number(existing.value!.lamports),
-          data: data.toString("hex"),
-          owner: existing.value!.owner,
-          executable: false,
-        },
-      ]);
-    }
     if (!settings.exists) {
       if (!authority)
         throw new Error(
@@ -262,20 +247,57 @@ suite("pull keys end to end (version 1, through the relay)", () => {
       settings.data.passkeyOrigin.slice(0, settings.data.passkeyOriginLen)
     );
 
-    // Bench's approval key: a new one, named by the admin.
-    const approvalKeys = await generateKeyPair();
-    approvalKey = {
-      address: await getAddressFromPublicKey(approvalKeys.publicKey),
-      sign: (message) => signBytes(approvalKeys.privateKey, message),
-    };
-    await send(
-      admin!,
-      getSetApprovalSignerInstruction({
-        admin: admin!,
-        global,
-        approvalSigner: approvalKey.address,
-      })
-    );
+    // Bench's approval key: the one the settings name, from a keypair file,
+    // or a new one the admin names.
+    if (APPROVAL_KEYPAIR) {
+      const keys = await createKeyPairFromBytes(
+        new Uint8Array(JSON.parse(readFileSync(APPROVAL_KEYPAIR, "utf8")))
+      );
+      approvalKey = {
+        address: await getAddressFromPublicKey(keys.publicKey),
+        sign: (message) => signBytes(keys.privateKey, message),
+      };
+      if (settings.data.approvalSigner !== approvalKey.address)
+        throw new Error(
+          "PULL_KEYS_E2E_APPROVAL_KEYPAIR isn't the approval key this chain's settings name"
+        );
+    } else {
+      let admin = authority;
+      if (!admin) {
+        // Set up by another test, on a surfnet: the test takes the admin's
+        // place (Global's admin sits at byte 8).
+        admin = await generateKeyPairSigner();
+        await airdrop(admin.address);
+        const existing = await rpc
+          .getAccountInfo(global, { encoding: "base64" })
+          .send();
+        if (!existing.value) throw new Error("The global settings are gone");
+        const data = Buffer.from(existing.value.data[0], "base64");
+        data.set(getAddressEncoder().encode(admin.address), 8);
+        await surfnetCall(RPC!, "surfnet_setAccount", [
+          global,
+          {
+            lamports: Number(existing.value.lamports),
+            data: data.toString("hex"),
+            owner: existing.value.owner,
+            executable: false,
+          },
+        ]);
+      }
+      const approvalKeys = await generateKeyPair();
+      approvalKey = {
+        address: await getAddressFromPublicKey(approvalKeys.publicKey),
+        sign: (message) => signBytes(approvalKeys.privateKey, message),
+      };
+      await send(
+        admin,
+        getSetApprovalSignerInstruction({
+          admin,
+          global,
+          approvalSigner: approvalKey.address,
+        })
+      );
+    }
 
     // A new member wallet each run: it signs, but never pays.
     memberKeys = await generateKeyPair();
