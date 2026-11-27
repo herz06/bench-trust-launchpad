@@ -85,6 +85,7 @@ import {
   findTokenStatePda,
   getAcceptBenchPayerInstruction,
   getInitializeGlobalInstructionAsync,
+  getFreezeTemplateInstructionAsync,
   getOpenLaunchesInstructionAsync,
   getSetApprovalSignerInstruction,
   getSetBenchPayerInstruction,
@@ -1027,9 +1028,15 @@ export async function createDlmmWorld(name: string) {
 
   /**
    * Opens launches, for good: the admin's switch, which the program takes
-   * only once the template and a treasury are set (`prepare` sets both).
+   * only once the template and a treasury are set (`prepare` sets both) and,
+   * since the first review's H017, the template is frozen: so it freezes
+   * the template first where it isn't yet.
    */
   async function openLaunches() {
+    const [global] = await findGlobalPda();
+    const now = (await fetchGlobal(rpc, global, atConfirmed)).data;
+    if (!now.templateFrozen)
+      await send(admin, await getFreezeTemplateInstructionAsync({ admin }));
     await send(admin, await getOpenLaunchesInstructionAsync({ admin }));
   }
 
