@@ -1480,7 +1480,30 @@ Details and exact values live in the files above.
         - a first try, v2, refused sign-out's key deletion and short first instructions: Turnkey's policy language evaluates every clause.
         - The test organization keeps the three profiles; a sub-organization of a crashed run, `bench-nonce-check-2026-11-27T00-20-24-756Z` (an empty wallet), stays.
     - **The docs:** the threat table's copied-session, X-plus-email and backend rows, the key approvals (§5), Wallet authority items 1-4, and `creator-withdrawal-model.md`'s claim, pull, payout, close and a new section of known limits (`audit.md`, Known limits).
-    - **After the merge:** CI's Verifiable build, the devnet upgrade (first: no pending replacement in devnet's `PullKeys` that the old build started with the wallet alone) and its checks, `.env.turnkey-test` to the new profile, and the audit brief's commit.
+    - **Merged 2026-11-27 (#100, `b093463`).** CI's Verifiable build of it (run 45969890251) is the file the branch built and tested, byte for byte: `bench.so`, 1,152,440 bytes, SHA-256 `c174fddf143a95e960978e8abf9652f12b77b74fdb95f6769d771483c031cb54`. It is the audit's commit since (`audit.md`, Scope).
+    - **On devnet since 2026-11-27** (the user: "yes do the devnet upgrade and devnet checks"):
+        - **Before the upgrade, read only:** 16 open sales, 32 live, none closed; no launch record with unpaid tickets; 35 owners' pull keys, none with a replacement pending, so none that the old build started with the wallet alone.
+        - **The upgrade,** 2026-11-27, 09:31 UTC: from a new buffer, no extension (`4qZcuAVJ3vsW4mAH4yjep86FmPMWjKsJEsv7zo5SADY9b6Ssm9FcFpY6SAbwa3AygBQ3MqvqZx6LocUiHfU2ffFZ`, slot 526,823,647). The program read back is the build byte for byte, then zeros: the account keeps its 1,371,728 bytes. The global settings, the template, the 7 DLMM Pro pools with their launch records and all 35 pull-key accounts read the same before and after, byte for byte. The upgrade wallet paid 0.00571 SOL of fees.
+        - **The findings, by simulation on devnet, before and after the upgrade** (signatures not verified, so nothing landed but a throwaway nonce account, made and emptied again each time):
+
+          | Simulated | Step 15's build | This build |
+          | --- | --- | --- |
+          | A first key with the wallet and the key's own proof alone (H003) | lands | `MissingKeyApproval` (6104) |
+          | The same with an approval by another key | lands | `WrongApprovalSigner` (6036) |
+          | The same with Bench's approval | lands | lands |
+          | That first key on a durable nonce (S001) | lands | `DurableNonceRefused` (6103) |
+          | A close on a durable nonce (TT 19) | `EmptySale` | `DurableNonceRefused` |
+          | Removing a pull key on a durable nonce (TT 19) | `LastPullKey` | `DurableNonceRefused` |
+
+        - **In the browser** (the user's dev server on `main`, Edge with a test authenticator), as `dn25`, owner of TT 38, which had no pull key and no sign-in passkey before:
+            - signed in with X and a new passkey, then "Use for pulls" in Settings: the first key with Bench's approval (`hNe9wEjXVjGHRAasXiEomY9d44AmQzzarzY2PAgi2ySZ5tumhmZhMeMX2iTBiD6QUHyL4CkbBvuF23TEpFr4Qw2`: Bench's Ed25519 approval, the passkey's proof, `register_pull_key`; Bench's payer paid);
+            - Bench's approval route refused a key that isn't the member's sign-in passkey, as a first key and as a replacement (409, `not_sign_in_passkey`);
+            - "Close and launch" (`2NbEtxKz7udKQScX7F3kGzs2WiRvijMTmAWRRdw3QqGtayMEJjy9iUb1FgVXBpfnB3JHK1oJEV6SAit5LW8eEgK7`); the relay's follow-up launched in four transactions within 16 seconds;
+            - "Pull liquidity" with the passkey (`2jTg6w26tmdoLubSPzSf4AL1XfjJ5wHQArZhP5LjEAxe9bQLbgoRpW3GgQ59tS4EXpYMKBHmwA4EBMpf4eSD8K2J`): 0.00989 SOL more in the owner's wallet, still a plain wallet; the pull counter at 1; the profile public.
+            - "Add a passkey" can't be checked with one test authenticator: a browser won't make a second passkey for the same account on the same device. So the replacement was checked with real transactions instead.
+        - **The replacement, through Bench's relay** (`dn28`, owner of TT 41, whose pull key is the scripts' software passkey): an approval that names the first-key step was refused before anything was sent (the program's simulation, `BadKeyApproval`, 6105); the replacement with Bench's approval landed (`pjSeSApcQwN9G1zjgxTLH4KVkjE1i7fArVKzqfqaX6ptqbCtfquKLsQBZmEFtXWSAW43DH3E2tPWXiDfERrN8o4`), and the registered key stopped it without the wallet (`4vpMX7BGnBkDTL4Kq7ihqZQ7BnAqUNMmR6o3Gv1oybi3xea7VF3TnRAV4ZsZBpSKjuwhNNYwx22UetMCjUMwEH1U`).
+        - **Test data, in the local database only:** `dn25`'s acceptance of the current terms (`draft-2026-11-25`). `dn25`'s passkey was the test authenticator's and is gone with it, so `dn25` can't sign in or pull again.
+    - **Still to do:** `.env.turnkey-test` to the new profile, and the audit brief's commit.
     - **Not in this step:** a way to name another payout wallet; a key of its own for key approvals; H019; a defect pass over the new checks (as steps 12 and 15 had), to do before the audit starts.
 
 ## Questions for Meteora
