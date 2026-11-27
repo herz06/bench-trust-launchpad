@@ -511,8 +511,9 @@ function checkBudget(
  * - and nothing else: the message must be, byte for byte, the one Bench
  *   builds from those parts on the blockhash the message names, which
  *   settles every account, role and order (the token state and pull keys
- *   derived from the wallet included). A durable nonce can't pass: it needs
- *   an instruction before the close.
+ *   derived from the wallet included, and the Instructions sysvar, its
+ *   fifth account since 2026-11-26). A durable nonce can't pass: it needs
+ *   an instruction before the close, and the program refuses one too.
  * Returns the blockhash the transaction is valid for.
  */
 async function checkCloseSaleTransaction(
@@ -566,7 +567,7 @@ async function checkCloseSaleTransaction(
   )
     throw badTransaction("The instruction must be close_sale");
   const named = (close.accounts ?? []).map((meta) => meta.address);
-  if (named.length !== 4)
+  if (named.length !== 5)
     throw badTransaction("The close_sale instruction has unexpected accounts");
   if (named[0] !== wallet)
     throw new CloseSaleError(

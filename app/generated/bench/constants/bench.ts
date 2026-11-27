@@ -54,6 +54,15 @@ export const GLOBAL_SEED: ReadonlyUint8Array = new Uint8Array([
   103, 108, 111, 98, 97, 108,
 ]);
 
+export const KEY_APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
+  98, 101, 110, 99, 104, 45, 107, 101, 121, 97, 112, 112, 114, 111, 118, 97,
+  108, 45, 118, 49,
+]);
+
+export const KEY_APPROVAL_FIRST_KEY: number = 1;
+
+export const KEY_APPROVAL_REPLACEMENT: number = 2;
+
 export const KEY_CHANGE_ADD: number = 1;
 
 export const KEY_CHANGE_CANCEL_RECOVERY: number = 3;
@@ -86,6 +95,8 @@ export const MAX_APPROVAL_LIFETIME: bigint = 300n;
 export const MAX_DEPOSIT_APPROVAL_LIFETIME: bigint = 900n;
 
 export const MAX_DLMM_ORDER_LAMPORTS: bigint = 10000000n;
+
+export const MAX_KEY_APPROVAL_LIFETIME: bigint = 300n;
 
 export const MAX_TOKEN_NUMBER: number = 99999999;
 

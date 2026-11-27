@@ -81,6 +81,11 @@ describe("the close's transaction", () => {
         address: (await findPullKeysPda({ owner }))[0],
         role: AccountRole.READONLY,
       },
+      // Since 2026-11-26: read by the program, to refuse a durable nonce.
+      {
+        address: address("Sysvar1nstructions1111111111111111111111111"),
+        role: AccountRole.READONLY,
+      },
     ]);
     // Nothing of a durable nonce: no System Program, no nonce account.
     expect(compiled.staticAccounts).not.toContain(SYSTEM_PROGRAM);
@@ -94,7 +99,8 @@ describe("the close's transaction", () => {
 
   test("its size: smaller than with the nonce's advance (493 bytes on devnet, 2026-11-10)", async () => {
     const transaction = await buildCloseSaleTransaction(input);
-    expect(getTransactionSize(transaction)).toBe(386);
+    // 386 bytes until the Instructions sysvar became its fifth account (2026-11-26).
+    expect(getTransactionSize(transaction)).toBe(419);
   });
 
   test("the last valid block height isn't in the message: any value builds the same bytes", async () => {

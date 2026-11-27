@@ -2,6 +2,7 @@ import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
+  address,
   appendTransactionMessageInstructions,
   compileTransaction,
   createNoopSigner,
@@ -588,6 +589,10 @@ describe("prepare", () => {
       },
       {
         address: (await findPullKeysPda({ owner: owner.address }))[0],
+        role: AccountRole.READONLY,
+      },
+      {
+        address: address("Sysvar1nstructions1111111111111111111111111"),
         role: AccountRole.READONLY,
       },
     ]);

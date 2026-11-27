@@ -249,7 +249,12 @@ export type DlmmClaimFeesAsyncInput<
    * doesn't ask who.
    */
   payer: TAccountPayer;
-  /** The owner's wallet: signs, and receives the SOL. */
+  /**
+   * The owner's wallet: signs, and receives the SOL. It must still be a
+   * plain wallet, as `create_token` required (the audit's finding S003,
+   * 2026-11-26): no SOL goes into an account another program, or a nonce's
+   * authority, could take it from. The fees then stay in the position.
+   */
   owner: TAccountOwner;
   /** The owner's token: owns the position's NFT and signs for the vaults. */
   tokenState?: TAccountTokenState;
@@ -815,7 +820,12 @@ export type DlmmClaimFeesInput<
    * doesn't ask who.
    */
   payer: TAccountPayer;
-  /** The owner's wallet: signs, and receives the SOL. */
+  /**
+   * The owner's wallet: signs, and receives the SOL. It must still be a
+   * plain wallet, as `create_token` required (the audit's finding S003,
+   * 2026-11-26): no SOL goes into an account another program, or a nonce's
+   * authority, could take it from. The fees then stay in the position.
+   */
   owner: TAccountOwner;
   /** The owner's token: owns the position's NFT and signs for the vaults. */
   tokenState: TAccountTokenState;
@@ -1334,7 +1344,12 @@ export type ParsedDlmmClaimFeesInstruction<
      * doesn't ask who.
      */
     payer: TAccountMetas[0];
-    /** The owner's wallet: signs, and receives the SOL. */
+    /**
+     * The owner's wallet: signs, and receives the SOL. It must still be a
+     * plain wallet, as `create_token` required (the audit's finding S003,
+     * 2026-11-26): no SOL goes into an account another program, or a nonce's
+     * authority, could take it from. The fees then stay in the position.
+     */
     owner: TAccountMetas[1];
     /** The owner's token: owns the position's NFT and signs for the vaults. */
     tokenState: TAccountMetas[2];

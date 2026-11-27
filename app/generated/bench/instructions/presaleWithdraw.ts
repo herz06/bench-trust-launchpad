@@ -131,7 +131,12 @@ export type PresaleWithdrawAsyncInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
-  /** The depositor: gets their whole deposit back. */
+  /**
+   * The depositor: gets their whole deposit back, so it must still be a
+   * plain wallet (the audit's finding S003, 2026-11-26): no SOL goes into
+   * an account another program, or a nonce's authority, could take it
+   * from. The deposit then stays in the sale.
+   */
   depositor: TAccountDepositor;
   /**
    * Bench's payer: gets the ticket's rent back if it closes. Not a signer:
@@ -316,7 +321,12 @@ export type PresaleWithdrawInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
-  /** The depositor: gets their whole deposit back. */
+  /**
+   * The depositor: gets their whole deposit back, so it must still be a
+   * plain wallet (the audit's finding S003, 2026-11-26): no SOL goes into
+   * an account another program, or a nonce's authority, could take it
+   * from. The deposit then stays in the sale.
+   */
   depositor: TAccountDepositor;
   /**
    * Bench's payer: gets the ticket's rent back if it closes. Not a signer:
@@ -492,7 +502,12 @@ export type ParsedPresaleWithdrawInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
-    /** The depositor: gets their whole deposit back. */
+    /**
+     * The depositor: gets their whole deposit back, so it must still be a
+     * plain wallet (the audit's finding S003, 2026-11-26): no SOL goes into
+     * an account another program, or a nonce's authority, could take it
+     * from. The deposit then stays in the sale.
+     */
     depositor: TAccountMetas[0];
     /**
      * Bench's payer: gets the ticket's rent back if it closes. Not a signer:

@@ -45,10 +45,10 @@ import {
 
 /**
  * The close's budget, stated in its v1 message config (on v1 an unset limit
- * means zero). `close_sale` used 9,006 compute units in the program's tests
- * (LiteSVM, 2026-11-09); the limit leaves about three times that. Loaded
- * account data is Bench's program (about 0.9 MB since step 10) and a few
- * small accounts.
+ * means zero). `close_sale` used 10,387 compute units in the program's tests
+ * (LiteSVM, 2026-11-27, with the check that refuses a durable nonce; 9,006
+ * before); the limit leaves about three times that. Loaded account data is
+ * Bench's program (about 1.15 MB since 2026-11-26) and a few small accounts.
  */
 export const CLOSE_SALE_COMPUTE_UNIT_LIMIT = 30_000;
 export const CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;

@@ -90,6 +90,9 @@ const SYSTEM = address("11111111111111111111111111111111");
 const RECENT_BLOCKHASHES = address(
   "SysvarRecentB1ockHashes11111111111111111111"
 );
+const INSTRUCTIONS_SYSVAR = address(
+  "Sysvar1nstructions1111111111111111111111111"
+);
 /** The budget every close states: 30,000 compute units, 2 MiB of account data, no priority fee. */
 const CLOSE_CU = 30_000;
 const CLOSE_LOADED = 2 * 1024 * 1024;
@@ -238,8 +241,8 @@ const accountsOf = remembered(async (owner: Address) => ({
 /**
  * The close Bench takes from `owner` on `blockhash`, written from what it
  * is: close_sale(owner signing, global, the owner's token state writable,
- * their pull keys) and nothing else, Bench's payer paying, the budget every
- * close states.
+ * their pull keys, the Instructions sysvar) and nothing else, Bench's payer
+ * paying, the budget every close states.
  */
 async function theClose(
   owner: Address,
@@ -247,11 +250,16 @@ async function theClose(
 ): Promise<Uint8Array> {
   const payer = payerKey.address;
   const { global, tokenState, pullKeys } = await accountsOf(owner);
-  const readonly = [global, pullKeys, BENCH_PROGRAM_ADDRESS].sort(collate);
+  const readonly = [
+    global,
+    pullKeys,
+    INSTRUCTIONS_SYSVAR,
+    BENCH_PROGRAM_ADDRESS,
+  ].sort(collate);
   const order: Address[] = [payer, owner, tokenState, ...readonly];
   const at = (account: Address) => order.indexOf(account);
   const tx: Omit<V1, "signatures"> = {
-    header: { signers: 2, readonlySigners: 1, readonlyNonSigners: 3 },
+    header: { signers: 2, readonlySigners: 1, readonlyNonSigners: 4 },
     configMask: 0b1100,
     config: {
       computeUnitLimit: CLOSE_CU,
@@ -262,7 +270,13 @@ async function theClose(
     instructions: [
       {
         program: at(BENCH_PROGRAM_ADDRESS),
-        accounts: [at(owner), at(global), at(tokenState), at(pullKeys)],
+        accounts: [
+          at(owner),
+          at(global),
+          at(tokenState),
+          at(pullKeys),
+          at(INSTRUCTIONS_SYSVAR),
+        ],
         data: anchorDiscriminator("close_sale"),
       },
     ],
