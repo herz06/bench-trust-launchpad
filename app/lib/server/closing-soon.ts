@@ -40,6 +40,12 @@ const endedBefore = (now: Date) => new Date(now.getTime() - WINDOW_MS);
 export const signalEnd = (activatedAt: Date) =>
   new Date(activatedAt.getTime() + WINDOW_MS);
 
+/**
+ * A signal's end as the pages are told it: in Unix seconds, rounded up, so
+ * that a page counts it as over only once a press would be taken again.
+ */
+export const endSeconds = (end: Date) => Math.ceil(end.getTime() / 1000);
+
 /** What a press came to. */
 export type Press =
   /** It started a signal, which shows until `until`. */

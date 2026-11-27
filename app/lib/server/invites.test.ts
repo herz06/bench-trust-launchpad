@@ -765,7 +765,10 @@ run("invites: sending, accepting, and what the page lists", () => {
       const at = new Date("2026-11-27T10:00:00.750Z");
       await pressClosingSoon(closer.id, at, appDb);
       await pressClosingSoon(asker.id, at, appDb);
-      const until = Math.floor(at.getTime() / 1000) + CLOSING_SOON_SECONDS;
+      // Rounded up to the second: a page counts it as over only once a press is taken again.
+      const until = Math.ceil(
+        (at.getTime() + CLOSING_SOON_SECONDS * 1000) / 1000
+      );
 
       const listed = async (now: Date) => {
         const page = await connectionsOverview(watcher, everything, appDb, now);
@@ -812,6 +815,52 @@ run("invites: sending, accepting, and what the page lists", () => {
         new Date(at.getTime() + 60_000)
       );
       expect(own.connected.map((row) => row.closingSoonUntil)).toEqual([null]);
+    });
+
+    test("a connection whose circle shows comes first, so that it is on the first page whatever the list's length", async () => {
+      const crowded = await addMember("crowded");
+      const oldest = await addMember("oldest");
+      const join = async (other: InviteMember, at: Date) => {
+        const { requestId } = await sendInvite(other, account("crowded"), {
+          database: appDb,
+          now: () => at,
+        });
+        await acceptInvite(crowded, requestId, {
+          database: appDb,
+          now: () => at,
+        });
+      };
+      const start = Date.UTC(2026, 10, 1);
+      await join(oldest, new Date(start));
+      for (let n = 1; n <= CONNECTIONS_PAGE + 2; n++)
+        await join(await addMember(`newer${n}`), new Date(start + n * 60_000));
+      const firstPage = async (now: Date) =>
+        (
+          await connectionsOverview(
+            crowded,
+            { received: 0, sent: 0, connected: 0 },
+            appDb,
+            now
+          )
+        ).connected.map((row) => row.person.xHandle);
+
+      const before = await firstPage(new Date(start + 3_600_000));
+      expect(before).toHaveLength(CONNECTIONS_PAGE);
+      expect(before).not.toContain("oldest");
+      expect(before[0]).toBe(`newer${CONNECTIONS_PAGE + 2}`);
+
+      const pressed = new Date(start + 3_600_000);
+      await pressClosingSoon(oldest.id, pressed, appDb);
+      const during = await firstPage(new Date(pressed.getTime() + 60_000));
+      expect(during[0]).toBe("oldest");
+      // The rest keep their order, the newest first.
+      expect(during.slice(1)).toEqual(before.slice(0, CONNECTIONS_PAGE - 1));
+
+      // Once the signal has ended, it goes back to its place.
+      const window = CLOSING_SOON_SECONDS * 1000;
+      expect(await firstPage(new Date(pressed.getTime() + window))).toEqual(
+        before
+      );
     });
   });
 });

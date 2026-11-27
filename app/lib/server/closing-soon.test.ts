@@ -64,7 +64,8 @@ const run = ADMIN_URL ? describe : describe.skip;
 const WINDOW_MS = CLOSING_SOON_SECONDS * 1000;
 const T0 = new Date("2026-11-27T10:00:00.250Z");
 const after = (ms: number) => new Date(T0.getTime() + ms);
-const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
+/** An end as the routes say it: Unix seconds, rounded up. */
+const seconds = (date: Date) => Math.ceil(date.getTime() / 1000);
 
 /** A database that nothing may ask: whatever touches it fails. */
 const untouchable = new Proxy(

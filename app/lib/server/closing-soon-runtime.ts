@@ -104,7 +104,11 @@ function serverReader(): Pick<AccountReader, "getAccount"> {
 
 /**
  * The mails of a press: one to each address, the same mail for all
- * (mailer.ts: closingSoonMail), once the answer is out. Never throws.
+ * (mailer.ts: closingSoonMail), once the answer is out. Never throws: on a
+ * host that can't keep work alive after an answer, `after` throws, and the
+ * mails start at once and go as far as the host lets them, as the close's
+ * follow-up does (close-sale-runtime.ts), so a press that is stored is
+ * never answered as failed.
  */
 export function createClosingSoonMail(parts: {
   after(task: () => Promise<void>): void;
@@ -112,8 +116,8 @@ export function createClosingSoonMail(parts: {
   /** Where the mail's button leads: Bench's own address. */
   appUrl: string;
 }): (addresses: readonly string[]) => void {
-  return (addresses) =>
-    parts.after(async () => {
+  return (addresses) => {
+    const task = async () => {
       try {
         const mailer = await parts.mailer();
         // `sendEach` never throws and logs its own failures, without an address.
@@ -127,7 +131,14 @@ export function createClosingSoonMail(parts: {
       } catch {
         console.error("[closing-soon] mails: no mailer");
       }
-    });
+    };
+    try {
+      parts.after(task);
+    } catch {
+      console.error("[closing-soon] mails can't be kept alive");
+      void task();
+    }
+  };
 }
 
 /**

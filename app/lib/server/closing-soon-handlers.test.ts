@@ -25,6 +25,8 @@ const ME = "0b5e1c1e-0000-4000-8000-000000000001";
 const WALLET = "C5xBzwzBf4borMcPaChggaLCQZSmh2zGTqL8h5nZHJom" as Address;
 const NOW_MS = Date.UTC(2026, 10, 27, 10, 0, 0, 500);
 const NOW_S = Math.floor(NOW_MS / 1000);
+/** An end as the routes say it: Unix seconds, rounded up. */
+const endS = (ms: number) => Math.ceil(ms / 1000);
 const ADDRESSES = ["mira@member.example", "jonas@member.example"];
 
 /** What each dependency was asked, in order. */
@@ -124,7 +126,8 @@ describe("GET /api/my-token/closing-soon", () => {
   test("the owner's own signal: until when it shows, in Unix seconds", async () => {
     expect(await answer(await handleClosingSoon(deps()))).toEqual({
       status: 200,
-      body: { until: NOW_S + 3600 },
+      // Rounded up: the page counts it as over only once a press is taken again.
+      body: { until: NOW_S + 3601 },
     });
     expect(asked).toEqual([
       "member",
@@ -192,7 +195,10 @@ describe("POST /api/my-token/closing-soon/announce", () => {
       await handleAnnounceClosingSoon(press(), deps())
     );
     expect(status).toBe(200);
-    expect(body).toEqual({ until: NOW_S + CLOSING_SOON_SECONDS, mailed: 2 });
+    expect(body).toEqual({
+      until: endS(NOW_MS + CLOSING_SOON_SECONDS * 1000),
+      mailed: 2,
+    });
     expect(asked).toEqual([
       "origin",
       "member",
@@ -217,7 +223,7 @@ describe("POST /api/my-token/closing-soon/announce", () => {
     );
     expect({ status, body }).toEqual({
       status: 200,
-      body: { until: NOW_S + CLOSING_SOON_SECONDS, mailed: 0 },
+      body: { until: endS(NOW_MS + CLOSING_SOON_SECONDS * 1000), mailed: 0 },
     });
     expect(mailed).toEqual([]);
   });
@@ -232,7 +238,9 @@ describe("POST /api/my-token/closing-soon/announce", () => {
     );
     expect(status).toBe(409);
     expect(body.error.code).toBe("already_active");
-    expect(body.error.until).toBe(Math.floor(until.getTime() / 1000));
+    expect(body.error.until).toBe(Math.ceil(until.getTime() / 1000));
+    // Never a moment that has passed while the press is refused.
+    expect(body.error.until * 1000).toBeGreaterThan(NOW_MS);
     expect(mailed).toEqual([]);
     expect(asked).not.toContain("mail");
   });

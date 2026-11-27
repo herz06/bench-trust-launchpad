@@ -1229,7 +1229,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
   test("a batch Resend refuses counts none of its mails, and the others still go: one fixed line with its size", async () => {
     let call = 0;
     const r = resend(() =>
-      ++call === 2 ? json({ message: RESEND_SAYS }, 422) : taken()
+      ++call === 2 ? json({ message: RESEND_SAYS }, 500) : taken()
     );
     const mailer = createMailer({
       apiKey: KEY,
@@ -1239,7 +1239,71 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(250))).toBe(150);
     expect(r.calls).toHaveLength(3);
-    expect(errors).toEqual(["[mail] batch of 100 not sent: rejected 422"]);
+    expect(errors).toEqual(["[mail] batch of 100 not sent: rejected 500"]);
+  });
+
+  test("a batch refused as invalid goes one mail at a time: an address Resend won't take costs only its own mail", async () => {
+    for (const status of [400, 422]) {
+      errors = [];
+      const r = resend((call) => {
+        if (call.url === RESEND_BATCH_URL)
+          return json({ message: RESEND_SAYS }, status);
+        // One by one: the second address is the one Resend won't take.
+        const to = (JSON.parse(call.init.body as string) as { to: string[] })
+          .to[0];
+        return to === "m1@member.example"
+          ? json({ message: RESEND_SAYS }, 422)
+          : taken();
+      });
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.sendEach(many(3))).toBe(2);
+      expect(r.calls.map((call) => call.url)).toEqual([
+        RESEND_BATCH_URL,
+        RESEND_EMAILS_URL,
+        RESEND_EMAILS_URL,
+        RESEND_EMAILS_URL,
+      ]);
+      // Each its own mail, in order, as the batch had them.
+      expect(
+        r.calls
+          .slice(1)
+          .map(
+            (call) =>
+              (JSON.parse(call.init.body as string) as { to: string[] }).to
+          )
+      ).toEqual([
+        ["m0@member.example"],
+        ["m1@member.example"],
+        ["m2@member.example"],
+      ]);
+      expect(errors).toEqual([
+        `[mail] batch of 3 not sent: rejected ${status}`,
+        "[mail] not sent: rejected 422",
+      ]);
+    }
+  });
+
+  test("a batch refused for any other reason isn't sent one at a time: the key, the sender or Resend itself would refuse those too", async () => {
+    for (const status of [401, 403, 500, 503]) {
+      errors = [];
+      const r = resend(() => json({ message: RESEND_SAYS }, status));
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.sendEach(many(3))).toBe(0);
+      expect(r.calls).toHaveLength(1);
+      expect(errors).toEqual([
+        `[mail] batch of 3 not sent: rejected ${status}`,
+      ]);
+    }
   });
 
   test("after a 429 a batch is sent once more, after the wait; a second 429 is a batch not sent", async () => {

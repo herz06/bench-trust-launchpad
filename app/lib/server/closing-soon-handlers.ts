@@ -7,7 +7,7 @@ import type {
   ClosingSoonErrorPayload,
   ClosingSoonPayload,
 } from "../closing-soon/types";
-import type { Press } from "./closing-soon";
+import { endSeconds, type Press } from "./closing-soon";
 
 /**
  * My Token's "closing soon" routes (the route files pass the real
@@ -101,8 +101,6 @@ function errorResponse(
   return Response.json(body, { status, headers: PRIVATE });
 }
 
-const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
-
 const signedOut = () => errorResponse(401, "signed_out", "Sign in first");
 const notInNetwork = () =>
   errorResponse(
@@ -133,7 +131,9 @@ export async function handleClosingSoon(
       return notInNetwork();
     if (!deps.allow(member.id, "read")) return rateLimited();
     const until = await deps.until(member.id, new Date(deps.now()));
-    const body: ClosingSoonPayload = { until: until ? seconds(until) : null };
+    const body: ClosingSoonPayload = {
+      until: until ? endSeconds(until) : null,
+    };
     return Response.json(body, { headers: PRIVATE });
   } catch {
     // The kind of failure only: an error's text can name what it failed on.
@@ -194,12 +194,12 @@ export async function handleAnnounceClosingSoon(
         409,
         "already_active",
         "Your connections were told less than 3 days ago: you can announce it again once those 3 days are over",
-        seconds(press.until)
+        endSeconds(press.until)
       );
     // After the press is stored, so it stands whatever becomes of the mails.
     if (addresses.length > 0) deps.mail(addresses);
     const body: AnnouncedPayload = {
-      until: seconds(press.until),
+      until: endSeconds(press.until),
       mailed: addresses.length,
     };
     return Response.json(body, { headers: PRIVATE });

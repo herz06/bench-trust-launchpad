@@ -30,7 +30,11 @@ import "server-only";
  *   request after the other, so a large fan-out takes few of the team's
  *   requests a second (10 by default) from the codes that go out meanwhile.
  *   Each batch follows the rules above, and a batch that wasn't sent is one
- *   fixed line with its size (`[mail] batch of 100 not sent: timeout`).
+ *   fixed line with its size (`[mail] batch of 100 not sent: timeout`). A
+ *   batch Resend refuses as invalid (400, 422) is sent again one mail at a
+ *   time: one address it won't take then costs that mail alone, not the
+ *   other 99 (Resend's docs name no way to take a batch's valid mails and
+ *   leave its invalid ones).
  */
 
 /** Resend's API for sending one mail. */
@@ -177,13 +181,13 @@ export function createMailer(deps: {
     });
 
   /**
-   * A request, and once more after a 429: whether Resend took it. Rejects
-   * where fetch does; the caller turns that into a fixed line.
+   * A request, and once more after a 429: whether Resend took it, and the
+   * status of its last answer. Rejects where fetch does; the caller turns
+   * that into a fixed line.
    */
-  async function delivered(
-    request: () => Promise<Response>,
-    failed: (failure: Failure) => false
-  ): Promise<boolean> {
+  async function answered(
+    request: () => Promise<Response>
+  ): Promise<{ ok: boolean; status: number }> {
     let response = await request();
     if (statusOf(response) === 429) {
       // Too many requests in this second: once more, a little later.
@@ -193,36 +197,49 @@ export function createMailer(deps: {
       response = await request();
     }
     drop(response);
-    if (!response.ok) return failed(`rejected ${statusOf(response)}`);
-    return true;
+    return { ok: response.ok, status: statusOf(response) };
   }
 
-  /** One batch, never more than `MAIL_BATCH_SIZE`: whether Resend took it. Never throws. */
-  async function sendBatch(mails: readonly Mail[]): Promise<boolean> {
+  /** One mail (see `send`). Never throws. */
+  async function sendOne(mail: Mail): Promise<boolean> {
+    try {
+      if (!apiKey) {
+        if (!outbox) return notSent("not_configured");
+        outbox.add(mail);
+        return true;
+      }
+      if (!from) return notSent("not_configured");
+      const { ok, status } = await answered(() => post(mail));
+      return ok || notSent(`rejected ${status}`);
+    } catch (error) {
+      // No answer, or an outbox that failed. The error's text is dropped.
+      return notSent(timedOut(error) ? "timeout" : "unreachable");
+    }
+  }
+
+  /**
+   * One batch, never more than `MAIL_BATCH_SIZE`: taken; refused as invalid
+   * (400, 422), so that its mails can go one at a time; or not sent. Never
+   * throws.
+   */
+  async function sendBatch(
+    mails: readonly Mail[]
+  ): Promise<"taken" | "invalid" | "failed"> {
     const failed = batchNotSent(mails.length);
     try {
-      return await delivered(() => postBatch(mails), failed);
+      const { ok, status } = await answered(() => postBatch(mails));
+      if (ok) return "taken";
+      failed(`rejected ${status}`);
+      return status === 400 || status === 422 ? "invalid" : "failed";
     } catch (error) {
       // No answer. The error's text is dropped.
-      return failed(timedOut(error) ? "timeout" : "unreachable");
+      failed(timedOut(error) ? "timeout" : "unreachable");
+      return "failed";
     }
   }
 
   return {
-    async send(mail) {
-      try {
-        if (!apiKey) {
-          if (!outbox) return notSent("not_configured");
-          outbox.add(mail);
-          return true;
-        }
-        if (!from) return notSent("not_configured");
-        return await delivered(() => post(mail), notSent);
-      } catch (error) {
-        // No answer, or an outbox that failed. The error's text is dropped.
-        return notSent(timedOut(error) ? "timeout" : "unreachable");
-      }
-    },
+    send: sendOne,
 
     async sendEach(mails) {
       if (mails.length === 0) return 0;
@@ -250,7 +267,12 @@ export function createMailer(deps: {
       let taken = 0;
       for (let start = 0; start < mails.length; start += MAIL_BATCH_SIZE) {
         const batch = mails.slice(start, start + MAIL_BATCH_SIZE);
-        if (await sendBatch(batch)) taken += batch.length;
+        const sent = await sendBatch(batch);
+        if (sent === "taken") taken += batch.length;
+        // An address Resend won't take would cost the whole batch: its
+        // mails go one at a time, so that it costs only its own.
+        else if (sent === "invalid")
+          for (const mail of batch) if (await sendOne(mail)) taken += 1;
       }
       return taken;
     },

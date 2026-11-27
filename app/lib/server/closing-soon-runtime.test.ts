@@ -256,6 +256,23 @@ describe("the mails of a press", () => {
     expect(errors).toEqual(["[closing-soon] 2 of 3 mails not sent"]);
   });
 
+  test("a host that can't keep work alive after the answer: the mails start at once, one fixed line, and nothing thrown", async () => {
+    const { mailer, sent } = bulk((mails) => mails.length);
+    const mail = createClosingSoonMail({
+      after: () => {
+        throw new Error("after() was called outside a request scope");
+      },
+      mailer: async () => mailer,
+      appUrl: APP,
+    });
+    expect(() => mail(["mira@member.example"])).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent.map((mails) => mails.map((m) => m.to))).toEqual([
+      ["mira@member.example"],
+    ]);
+    expect(errors).toEqual(["[closing-soon] mails can't be kept alive"]);
+  });
+
   test("no mailer: one fixed line, and nothing thrown", async () => {
     const { mail, tasks } = mailing(async () => {
       throw new Error("RESEND_API_KEY=re_secret is broken");

@@ -17,6 +17,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { CLOSING_SOON_SECONDS } from "../closing-soon/types";
+import { endSeconds, signalEnd } from "./closing-soon";
 import type {
   ConnectionsLimits,
   ConnectionsOverview,
@@ -445,7 +446,9 @@ function personOf(member: {
  * A connection who has said, less than 3 days before `now`, that they are
  * closing their trusted sale soon carries until when that shows
  * (closing-soon.ts; docs/creator-withdrawal-model.md, Closing the trusted
- * sale, rule 7). Only connections' rows do: an invite's sender isn't one.
+ * sale, rule 7), and comes first in their list, so that the green circle
+ * their mail speaks of is on the first page whatever the list's length.
+ * Only connections' rows do: an invite's sender isn't one.
  */
 export async function connectionsOverview(
   me: InviteMember,
@@ -537,7 +540,12 @@ export async function connectionsOverview(
         )
       )
       .where(connectedWhere)
-      .orderBy(desc(connections.createdAt), desc(connections.requestId))
+      .orderBy(
+        // Those whose signal shows first, then the newest.
+        desc(sql`${closingSoon.activatedAt} is not null`),
+        desc(connections.createdAt),
+        desc(connections.requestId)
+      )
       .limit(listSize(limits.connected)),
     database
       .select({ total: count() })
@@ -574,7 +582,7 @@ export async function connectionsOverview(
       at: seconds(row.createdAt),
       person: personOf(row.person),
       closingSoonUntil: row.closingSoonAt
-        ? seconds(row.closingSoonAt) + CLOSING_SOON_SECONDS
+        ? endSeconds(signalEnd(row.closingSoonAt))
         : null,
     })),
   };
