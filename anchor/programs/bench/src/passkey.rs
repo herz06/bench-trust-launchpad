@@ -101,15 +101,17 @@ const ADVANCE_NONCE_ACCOUNT: [u8; 4] = [4, 0, 0, 0];
 /// The transaction must not be a durable-nonce one (the audit's finding
 /// S001, 2026-11-26). Such a transaction can be signed now and sent at any
 /// time later, so a step the owner's wallet authorizes could land long after
-/// the signing session that signed it has ended. `close_sale` and the two
-/// key steps Bench approves (`register_pull_key`, `start_pull_key_recovery`)
-/// refuse it.
+/// the signing session that signed it has ended. `close_sale`, the pull
+/// (`dlmm_withdraw_all`) and every key step the wallet signs
+/// (`register_pull_key`, `add_pull_key`, `remove_pull_key`,
+/// `start_pull_key_recovery`) refuse it.
 ///
-/// The runtime treats a transaction as a durable-nonce one exactly when its
-/// first instruction is the System Program's `AdvanceNonceAccount`: its data
-/// starts with the instruction's tag, whatever follows, in every version of
-/// transaction. That instruction is what's refused here, read through the
-/// Instructions sysvar.
+/// The runtime treats a transaction as a durable-nonce one only when its
+/// first instruction is the System Program's `AdvanceNonceAccount`, whose
+/// data starts with the instruction's tag, whatever follows, in every version
+/// of transaction (and its nonce account is a writable account of the
+/// transaction's own). Any such first instruction is refused here, read
+/// through the Instructions sysvar: a little more than the runtime's rule.
 pub fn refuse_durable_nonce(instructions: &AccountInfo) -> Result<()> {
     let first = instructions_sysvar::load_instruction_at_checked(0, instructions)?;
     let advances_nonce = first.program_id.to_bytes() == system_program::ID.to_bytes()

@@ -843,6 +843,31 @@ pub fn send_v1_signed(pad: &mut Launchpad, payer: &Keypair, signers: &[&Keypair]
     result
 }
 
+/// `ixs` as `send_v1_signed` sends them, but as a durable-nonce transaction:
+/// `AdvanceNonceAccount` first, which `payer` advances, and the stored nonce
+/// as its lifetime, as a signature made long ago and sent now would be.
+pub fn send_v1_on_nonce(
+    pad: &mut Launchpad,
+    nonce: &Pubkey,
+    payer: &Keypair,
+    signers: &[&Keypair],
+    ixs: &[Instruction],
+) -> TxResult {
+    let config = v1::TransactionConfig::empty()
+        .with_compute_unit_limit(1_400_000)
+        .with_loaded_accounts_data_size_limit(4 * 1024 * 1024);
+    let mut all_ixs = vec![advance_nonce_ix(nonce, &payer.pubkey())];
+    all_ixs.extend_from_slice(ixs);
+    let lifetime = stored_nonce(&pad.env, nonce);
+    let message = v1::Message::try_compile_with_config(&payer.pubkey(), &all_ixs, lifetime, config).unwrap();
+    let mut all: Vec<&Keypair> = vec![payer];
+    all.extend(signers.iter().copied().filter(|signer| signer.pubkey() != payer.pubkey()));
+    let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &all).unwrap();
+    let result = pad.env.svm.send_transaction(tx);
+    pad.env.svm.expire_blockhash();
+    result
+}
+
 impl Launchpad {
     pub fn dlmm_withdraw_all_ix(&self, payer: &Pubkey, approval: PasskeyApproval) -> Instruction {
         let a = self.dlmm_addresses();

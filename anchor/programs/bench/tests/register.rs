@@ -487,6 +487,30 @@ fn refuses_an_approval_that_verifies_something_else() {
     assert!(env.pull_keys(&owner.pubkey()).is_none());
 }
 
+/// Each of the three instruction indices on its own (the independent review,
+/// 2026-11-27): anything but `0xFFFF` is refused, even 0, which names this
+/// very instruction and so passes the precompile.
+#[test]
+fn refuses_an_approval_with_any_one_index_elsewhere() {
+    let mut env = Env::new();
+    env.ensure_test_approver();
+    let owner = Keypair::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let approver = test_approver();
+    let message = key_approval_preimage(&PROGRAM_ID, &owner.pubkey(), &passkey.key(), FIRST_KEY, env.now() + 240);
+    let signature: [u8; 64] = approver.sign_message(&message).as_ref().try_into().unwrap();
+    // The signature's, the key's and the message's instruction index sit at
+    // bytes 4, 8 and 14 of the precompile's data.
+    for at in [4usize, 8, 14] {
+        let mut data = ed25519_data(&approver.pubkey().to_bytes(), &signature, &message, 1, 0xFFFF);
+        data[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+        let (proof_ix, ix) = without_approval(&mut env, &owner, &passkey);
+        fails_bench(env.send(&[ed25519_ix(data), proof_ix, ix], &[&owner]), 2, BenchError::BadApprovalSignature);
+    }
+    assert!(env.pull_keys(&owner.pubkey()).is_none());
+    ok(env.register(&owner, &passkey));
+}
+
 /// A rotated approval key: approvals by the old one stop working.
 #[test]
 fn follows_the_approval_signers_rotation() {

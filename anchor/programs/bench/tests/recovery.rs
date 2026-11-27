@@ -88,6 +88,40 @@ fn a_new_start_restarts_the_clock() {
     );
 }
 
+/// Bench's approval of a replacement and the replacement's proof name no
+/// counter, so while both are current the same instructions can be sent
+/// again in a new transaction the wallet signs: the same replacement starts
+/// again, to the same key, its 7 days from then. Accepted (decided
+/// 2026-11-27 after the independent review): Bench's approval lasts at most
+/// 300 s, so it moves the 7 days by minutes at most and makes approvals in
+/// flight fail once, and the key is always the one Bench approved, one of
+/// the owner's own sign-in passkeys.
+#[test]
+fn the_same_replacement_can_be_sent_again_while_its_approval_lasts() {
+    let mut env = Env::new();
+    let (owner, _) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    let approval_ix = env.key_approval_ix(&o, &r.key(), REPLACEMENT);
+    let (proof_ix, proof) = env.proof(&r, &o, &r.key(), &Opts::default());
+    let ixs = [approval_ix, proof_ix, start_recovery_ix(&o, r.key(), proof)];
+    ok(env.send(&ixs, &[&owner]));
+    assert_eq!(env.pull_keys(&o).unwrap().counter, 1);
+
+    env.advance(60);
+    ok(env.send(&ixs, &[&owner]));
+    let pull_keys = env.pull_keys(&o).unwrap();
+    assert_eq!(pull_keys.recovery_key, r.key());
+    assert_eq!(pull_keys.recovery_started_at, NOW + 60);
+    assert_eq!(pull_keys.counter, 2);
+
+    // Once Bench's approval has run out (240 s, as Bench's backend gives
+    // it), never again.
+    env.set_time(NOW + 241);
+    fails_bench(env.send(&ixs, &[&owner]), 2, BenchError::KeyApprovalExpired);
+    assert_eq!(env.pull_keys(&o).unwrap().counter, 2);
+}
+
 #[test]
 fn starting_needs_the_wallet() {
     let mut env = Env::new();

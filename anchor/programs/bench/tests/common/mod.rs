@@ -1030,6 +1030,23 @@ pub fn advance_nonce_ix(nonce: &Pubkey, authority: &Pubkey) -> Instruction {
     }
 }
 
+/// The System Program's `WithdrawNonceAccount` (tag 5): `authority` takes
+/// `lamports` out of the nonce account `nonce` to `to`. Everything taken out
+/// closes the account.
+pub fn withdraw_nonce_ix(nonce: &Pubkey, to: &Pubkey, authority: &Pubkey, lamports: u64) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(*nonce, false),
+            AccountMeta::new(*to, false),
+            AccountMeta::new_readonly(RECENT_BLOCKHASHES_ID, false),
+            AccountMeta::new_readonly(RENT_SYSVAR_ID, false),
+            AccountMeta::new_readonly(*authority, true),
+        ],
+        data: [5u32.to_le_bytes().as_slice(), &lamports.to_le_bytes()].concat(),
+    }
+}
+
 /// A new nonce account at `nonce`, which signs, that `authority` advances;
 /// Bench's payer pays for it.
 pub fn create_nonce_account(env: &mut Env, nonce: &Keypair, authority: &Pubkey) {

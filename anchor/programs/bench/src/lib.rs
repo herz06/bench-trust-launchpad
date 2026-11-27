@@ -83,13 +83,13 @@
 //! pays their fees by policy but can't block them.
 //!
 //! Signatures that can't be kept for later, and SOL only to plain wallets
-//! (the audit's findings S001 and S003, 2026-11-26): `close_sale` and the two
-//! key steps Bench approves refuse a durable-nonce transaction, which could
-//! be sent long after its signatures were made. And the program pays SOL only
-//! into a plain wallet, an account of the System Program without data: a
-//! pull's payout for a wallet that isn't one stays in the token's SOL vault,
-//! a refund waits in its ticket, and a fee claim, `claim_refund` or a
-//! withdrawal to one is refused.
+//! (the audit's findings S001 and S003, 2026-11-26): `close_sale`, the pull
+//! and every key step the wallet signs refuse a durable-nonce transaction,
+//! which could be sent long after its signatures were made. And the program
+//! pays SOL only into a plain wallet, an account of the System Program
+//! without data: a pull's payout for a wallet that isn't one stays in the
+//! token's SOL vault, a refund waits in its ticket, and a fee claim,
+//! `claim_refund` or a withdrawal to one is refused.
 //!
 //! Layout: this file holds the constants and the instructions' entry points
 //! with their rules. Their bodies and accounts are in `instructions/`, the
@@ -485,7 +485,7 @@ pub mod bench {
 
     /// Adds a pull key. The two secp256r1 instructions directly before are an
     /// approval by a registered key (action `KEY_CHANGE_ADD`), then the new
-    /// key's proof.
+    /// key's proof. Not in a durable-nonce transaction.
     pub fn add_pull_key(
         ctx: Context<ChangePullKeys>,
         new_key: [u8; PASSKEY_LEN],
@@ -497,6 +497,7 @@ pub mod bench {
 
     /// Removes a pull key. The secp256r1 instruction directly before is an
     /// approval by a registered key (any of them, the removed one included).
+    /// Not in a durable-nonce transaction.
     pub fn remove_pull_key(
         ctx: Context<ChangePullKeys>,
         key: [u8; PASSKEY_LEN],
@@ -661,18 +662,19 @@ pub mod bench {
     /// The owner's pull (`docs/creator-withdrawal-model.md`, Requirement 2,
     /// Pull and restart, Pull without warning; `docs/dlmm-pro.md`, section 2,
     /// item 4). One instruction, top-level only, signed by the owner's
-    /// wallet; the secp256r1 instruction directly before must be an approval
-    /// of exactly this pull by one of the owner's registered passkeys, made
-    /// on Bench's site, current and unused. Then: claims the position's fees
-    /// and splits them 50/50 with Bench, takes everything out of the
-    /// position, sells a little of it into a buy order of its own at the
-    /// floor so that the price ends exactly there, takes the order back,
-    /// puts the unsold tokens back, and pays the owner. Nothing is left owed
-    /// for a later instruction. A payout the owner's wallet can't take (it
-    /// isn't a plain wallet any more, or would stay below its rent minimum)
-    /// waits in the token's SOL vault. A position that holds less SOL than twice
-    /// the order keeps it for the next pull; the fees are paid all the same.
-    /// No signature of Bench's is needed: `payer` is whoever pays the fee.
+    /// wallet, not in a durable-nonce transaction; the secp256r1 instruction
+    /// directly before must be an approval of exactly this pull by one of the
+    /// owner's registered passkeys, made on Bench's site, current and unused.
+    /// Then: claims the position's fees and splits them 50/50 with Bench,
+    /// takes everything out of the position, sells a little of it into a buy
+    /// order of its own at the floor so that the price ends exactly there,
+    /// takes the order back, puts the unsold tokens back, and pays the owner.
+    /// Nothing is left owed for a later instruction. A payout the owner's
+    /// wallet can't take (it isn't a plain wallet any more, or would stay
+    /// below its rent minimum) waits in the token's SOL vault. A position
+    /// that holds less SOL than twice the order keeps it for the next pull;
+    /// the fees are paid all the same. No signature of Bench's is needed:
+    /// `payer` is whoever pays the fee.
     pub fn dlmm_withdraw_all(ctx: Context<DlmmWithdrawAll>, approval: PasskeyApproval) -> Result<()> {
         instructions::handle_dlmm_withdraw_all(ctx, approval)
     }

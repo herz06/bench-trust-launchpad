@@ -83,7 +83,9 @@ use super::math::{position_lamports, sqrt_price_at_tick, token_only_liquidity};
 use crate::dlmm_pro;
 use crate::error::BenchError;
 use crate::events::Pulled;
-use crate::passkey::{require_top_level, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID};
+use crate::passkey::{
+    refuse_durable_nonce, require_top_level, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID,
+};
 use crate::state::{DlmmPool, Global, LaunchRecord, PullKeys, SalePhase, TokenState};
 use crate::{
     AMM_DLMM_PRO, ASSOCIATED_TOKEN_PROGRAM, BENCH_FEES_SEED, DLMM_ORDER_NFT_MINT_SEED, DLMM_POOL_SEED,
@@ -100,9 +102,12 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     let a = &mut *ctx.accounts;
 
     // Top-level only: the instruction before is then the one the transaction
-    // carries, and no program stands between the owner and the pull.
+    // carries, and no program stands between the owner and the pull. And not
+    // in a durable-nonce transaction (the audit's finding S001): a pull lands
+    // while the blockhash its signatures name is recent, or never.
     let instructions = a.instructions.to_account_info();
     require_top_level(&instructions)?;
+    refuse_durable_nonce(&instructions)?;
     require!(a.token_state.phase == SalePhase::Live, BenchError::NotLive);
     require!(a.launch_record.amm == AMM_DLMM_PRO, BenchError::WrongAmm);
 

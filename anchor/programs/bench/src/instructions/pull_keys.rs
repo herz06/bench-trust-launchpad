@@ -79,6 +79,7 @@ pub fn handle_add_pull_key(
 ) -> Result<()> {
     let instructions = ctx.accounts.instructions.to_account_info();
     require_top_level(&instructions)?;
+    refuse_durable_nonce(&instructions)?;
     let now = Clock::get()?.unix_timestamp;
     let origin = ctx.accounts.global.origin();
     let pull_keys = &mut ctx.accounts.pull_keys;
@@ -109,6 +110,7 @@ pub fn handle_remove_pull_key(
 ) -> Result<()> {
     let instructions = ctx.accounts.instructions.to_account_info();
     require_top_level(&instructions)?;
+    refuse_durable_nonce(&instructions)?;
     let now = Clock::get()?.unix_timestamp;
     let origin = ctx.accounts.global.origin();
     let pull_keys = &mut ctx.accounts.pull_keys;
