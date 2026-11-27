@@ -239,6 +239,11 @@ pub const SEAL_DOMAIN: &[u8] = b"bench-trust-level-v1";
 /// A ticket's seal once its payout has paid its tokens and its refund waits
 /// in it, for `claim_refund`.
 pub const REFUND_WAITING: [u8; 32] = [0xFF; 32];
+/// The first 24 bytes of a ticket's seal once its payout has worked out its
+/// tokens but its token account couldn't take them; the last 8 hold the
+/// tokens, little-endian (`Ticket::tokens_waiting`), for `claim_tokens`.
+/// A deposit's seal never starts so (`BadSeal`).
+pub const TOKENS_WAITING_PREFIX: [u8; 24] = [0xFE; 24];
 /// After a close, the orders' trust levels may take this long to be
 /// revealed: 24 hours, in seconds (decided 2026-11-26, step 15). Until then
 /// the fill waits for every order; after it, anyone can fill with the
@@ -441,7 +446,7 @@ pub mod bench {
 
     /// Opens launches for every token, once and for good: from then on owners
     /// can close their trusted sales. No instruction turns it off again.
-    /// Admin only. Needs the template and the treasury to be set.
+    /// Admin only. Needs the template set and frozen, and the treasury set.
     pub fn open_launches(ctx: Context<ChangeLaunchSettings>) -> Result<()> {
         instructions::handle_open_launches(ctx)
     }
@@ -463,7 +468,9 @@ pub mod bench {
     /// of it back. The ticket closes, refunding its rent to Bench's payer. A
     /// refund the wallet can't take yet (it would hold less than its rent
     /// minimum, or it isn't a plain wallet any more) waits in the ticket for
-    /// `claim_refund`.
+    /// `claim_refund`. Tokens the account can't take safely (it isn't there,
+    /// is held by another wallet, or has a delegate or a close authority)
+    /// wait in the payout vault, owed by the ticket, for `claim_tokens`.
     pub fn payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         instructions::handle_payout(ctx)
     }
@@ -650,6 +657,17 @@ pub mod bench {
     /// Bench's payer. Anyone can send it.
     pub fn claim_refund(ctx: Context<ClaimRefund>) -> Result<()> {
         instructions::handle_claim_refund(ctx)
+    }
+
+    /// Pays the tokens that wait in a ticket, because the depositor's token
+    /// account couldn't take them at the payout, into a token account of the
+    /// mint the depositor holds with no delegate and no close authority:
+    /// their associated one for anyone who sends it, any other only with the
+    /// depositor's signature. The ticket closes, refunding its rent to
+    /// Bench's payer, unless a refund still waits in it. The last claim after
+    /// the last payout closes the payout vault.
+    pub fn claim_tokens(ctx: Context<ClaimTokens>) -> Result<()> {
+        instructions::handle_claim_tokens(ctx)
     }
 
     /// Closes the fill book of a close that lapsed or was replaced by a newer

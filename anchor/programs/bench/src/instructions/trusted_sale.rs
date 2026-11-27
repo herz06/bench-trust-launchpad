@@ -18,7 +18,7 @@ use crate::passkey::{require_top_level, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, SalePhase, Ticket, TokenState};
 use crate::wallet::is_plain_wallet;
 use crate::{
-    GLOBAL_SEED, MIN_DEPOSIT_LAMPORTS, REFUND_WAITING, SALE_VAULT_SEED, TICKET_SEED,
+    GLOBAL_SEED, MIN_DEPOSIT_LAMPORTS, REFUND_WAITING, SALE_VAULT_SEED, TICKET_SEED, TOKENS_WAITING_PREFIX,
     TOKEN_STATE_SEED,
 };
 
@@ -41,7 +41,10 @@ pub fn handle_presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Resu
     let depositor = ctx.accounts.depositor.key();
     let mint = ctx.accounts.token_state.mint;
     let (expires_at, seal) = check_approval_message(&message, &depositor, &mint)?;
-    require!(seal != [0u8; 32] && seal != REFUND_WAITING, BenchError::BadSeal);
+    require!(
+        seal != [0u8; 32] && seal != REFUND_WAITING && seal[..24] != TOKENS_WAITING_PREFIX,
+        BenchError::BadSeal
+    );
     let now = Clock::get()?.unix_timestamp;
     check_deposit_approval_expiry(expires_at, now)?;
     let ticket = &mut ctx.accounts.ticket;
@@ -167,6 +170,8 @@ pub fn handle_presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
 
 pub fn handle_close_ticket(ctx: Context<CloseTicket>) -> Result<()> {
     let ticket = &ctx.accounts.ticket;
+    // Tokens that wait are owed by the ticket: `claim_tokens` closes it.
+    require!(ticket.tokens_waiting().is_none(), BenchError::TokensStillWaiting);
     require!(ticket.amount == 0, BenchError::TicketNotEmpty);
     require!(
         Clock::get()?.unix_timestamp > ticket.last_approval_expires_at,

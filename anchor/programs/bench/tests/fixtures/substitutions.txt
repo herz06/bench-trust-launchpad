@@ -727,6 +727,91 @@ data cut short: Bench: InstructionFallbackNotFound
 data one byte longer: ACCEPTED
 another discriminator: Bench: InstructionFallbackNotFound
 
+## claim_tokens
+global (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [global]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [global]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [global]
+  the System program: Bench: AccountOwnedByWrongProgram [global]
+  another account (token_state, launch_record, ticket): Bench: AccountDiscriminatorMismatch [global]
+  another account (bench_payer, payout_vault, token_vault, depositor, destination, token_program): Bench: AccountOwnedByWrongProgram [global]
+bench_payer (checked by Bench)
+  a fresh wallet: Bench: NotBenchPayer [bench_payer]
+  its data elsewhere, another owner: Bench: NotBenchPayer [bench_payer]
+  the System program: Bench: ConstraintMut [bench_payer]
+  another account (global, token_state, launch_record, payout_vault, token_vault, ticket, depositor, destination, token_program): Bench: NotBenchPayer [bench_payer]
+token_state (checked by Bench)
+  the other token's: Bench: WrongMint [token_state]
+  a fresh wallet: Bench: AccountNotInitialized [token_state]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [token_state]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_state]
+  the System program: Bench: AccountOwnedByWrongProgram [token_state]
+  another account (global, launch_record, ticket): Bench: AccountDiscriminatorMismatch [token_state]
+  another account (bench_payer, payout_vault, token_vault, depositor, destination, token_program): Bench: AccountOwnedByWrongProgram [token_state]
+launch_record (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [launch_record]
+  a fresh wallet: Bench: AccountNotInitialized [launch_record]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [launch_record]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [launch_record]
+  the System program: Bench: AccountOwnedByWrongProgram [launch_record]
+  read-only: Bench: ConstraintMut [launch_record]
+  another account (global, token_state, ticket): Bench: AccountDiscriminatorMismatch [launch_record]
+  another account (bench_payer, payout_vault, token_vault, depositor, destination, token_program): Bench: AccountOwnedByWrongProgram [launch_record]
+payout_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [payout_vault]
+  a fresh wallet: Bench: AccountNotInitialized [payout_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [payout_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [payout_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [payout_vault]
+  read-only: Bench: ConstraintMut [payout_vault]
+  another account (global, bench_payer, token_state, launch_record, ticket, depositor, token_program): Bench: AccountOwnedByWrongProgram [payout_vault]
+  another account (destination): Bench: ConstraintDuplicateMutableAccount [destination]
+  another account (token_vault): Bench: ConstraintDuplicateMutableAccount [token_vault]
+token_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_vault]
+  a fresh wallet: Bench: AccountNotInitialized [token_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [token_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [token_vault]
+  read-only: Bench: ConstraintMut [token_vault]
+  another account (global, bench_payer, token_state, launch_record, ticket, depositor, token_program): Bench: AccountOwnedByWrongProgram [token_vault]
+  another account (destination): Bench: ConstraintDuplicateMutableAccount [destination]
+  another account (payout_vault): Bench: ConstraintDuplicateMutableAccount [token_vault]
+ticket (checked by Bench)
+  the other token's: Bench: WrongMint [token_state]
+  a fresh wallet: Bench: AccountNotInitialized [ticket]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [ticket]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [ticket]
+  the System program: Bench: AccountOwnedByWrongProgram [ticket]
+  read-only: Bench: ConstraintMut [ticket]
+  another account (global, token_state, launch_record): Bench: AccountDiscriminatorMismatch [ticket]
+  another account (bench_payer, payout_vault, token_vault, depositor, destination, token_program): Bench: AccountOwnedByWrongProgram [ticket]
+depositor (checked by Bench)
+  the other token's: Bench: WrongPayoutWallet [depositor]
+  a fresh wallet: Bench: WrongPayoutWallet [depositor]
+  its data elsewhere, another owner: Bench: WalletNotSystemOwned [depositor]
+  the System program: Bench: WalletNotSystemOwned [depositor]
+  another account (global, token_state, launch_record, payout_vault, token_vault, ticket, destination, token_program): Bench: WalletNotSystemOwned [depositor]
+  another account (bench_payer): Bench: WrongPayoutWallet [depositor]
+destination (checked by Bench)
+  the other token's: Bench: DestinationNotClean [destination]
+  a fresh wallet: Bench: AccountNotInitialized [destination]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [destination]
+  an empty token account of the same token and holder: Bench: OtherAccountNeedsDepositor [destination]
+  the System program: Bench: AccountOwnedByWrongProgram [destination]
+  read-only: Bench: ConstraintMut [destination]
+  another account (global, bench_payer, token_state, launch_record, ticket, depositor, token_program): Bench: AccountOwnedByWrongProgram [destination]
+  another account (payout_vault, token_vault): Bench: ConstraintDuplicateMutableAccount [destination]
+token_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_program]
+  the System program: Bench: InvalidProgramId [token_program]
+  another account (global, bench_payer, token_state, launch_record, payout_vault, token_vault, ticket, depositor, destination): Bench: InvalidProgramId [token_program]
+all of the other token's accounts: ACCEPTED
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionFallbackNotFound
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
 ## register_pull_key
 payer (free)
   its data elsewhere, another owner: nobody can sign it

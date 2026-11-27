@@ -30,9 +30,15 @@ pub fn handle_freeze_template(ctx: Context<ChangeLaunchSettings>) -> Result<()> 
 }
 
 /// Opens launches for good. Needs the template, as `freeze_template` does,
-/// and the treasury (`TreasuryNotSet`); a second call fails with
-/// `LaunchesAlreadyOpen`. Emits `LaunchesOpened`. Nothing in the program sets
-/// the switch back.
+/// frozen (`TemplateNotFrozen`), and the treasury (`TreasuryNotSet`); a second
+/// call fails with `LaunchesAlreadyOpen`. Emits `LaunchesOpened`. Nothing in
+/// the program sets the switch back.
+///
+/// Frozen first (the first review's H017, 2026-11-27): while the admin can
+/// still change the template, a sale closed under one template could launch
+/// under another one set between its close and its launch, at a price its
+/// depositors never saw. With the freeze required here, every close happens
+/// under the one template that stays.
 ///
 /// The treasury, because setting it creates `["bench_fees"]`: no token can
 /// then go live before the account Bench's half of the fees collects in
@@ -41,6 +47,7 @@ pub fn handle_freeze_template(ctx: Context<ChangeLaunchSettings>) -> Result<()> 
 pub fn handle_open_launches(ctx: Context<ChangeLaunchSettings>) -> Result<()> {
     let global = &mut ctx.accounts.global;
     require!(!global.launches_open, BenchError::LaunchesAlreadyOpen);
+    require!(global.template_frozen, BenchError::TemplateNotFrozen);
     require!(ctx.accounts.dlmm_settings.has_template(), BenchError::LaunchSettingsNotSet);
     require!(global.has_treasury(), BenchError::TreasuryNotSet);
     global.launches_open = true;

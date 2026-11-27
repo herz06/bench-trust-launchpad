@@ -115,10 +115,28 @@ pub const LAUNCH_BUY_DOES_NOTHING: u8 = 21;
 pub const LAUNCH_BUY_PAYS_NOTHING: u8 = 22;
 /// The launch's buy takes half the SOL and pays one base unit.
 pub const LAUNCH_BUY_TAKES_HALF: u8 = 23;
+/// The fee claim approves a delegate on Bench's token vault, with the token
+/// state's signature: no balance changes (the first review's H012).
+pub const CLAIM_APPROVES_A_DELEGATE: u8 = 24;
+/// The fee claim sets a close authority on Bench's token vault.
+pub const CLAIM_SETS_A_CLOSE_AUTHORITY: u8 = 25;
+/// The fee claim hands Bench's token vault to another holder.
+pub const CLAIM_HANDS_THE_VAULT_AWAY: u8 = 26;
+/// The removal approves a delegate on Bench's token vault.
+pub const REMOVAL_APPROVES_A_DELEGATE: u8 = 27;
+/// A launch's second step whose add takes the supply and approves a delegate
+/// on Bench's token vault; the buy is `LAUNCH`'s.
+pub const LAUNCH_ADD_APPROVES_A_DELEGATE: u8 = 28;
 
 /// SPL Token's address and its `Transfer` instruction.
 const TOKEN_PROGRAM: Pubkey = pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const TOKEN_TRANSFER: u8 = 3;
+/// SPL Token's `Approve` and `SetAuthority`, and the two kinds of authority
+/// the footholds take: the holder, and the close authority.
+const TOKEN_APPROVE: u8 = 4;
+const TOKEN_SET_AUTHORITY: u8 = 6;
+const AUTHORITY_HOLDER: u8 = 2;
+const AUTHORITY_CLOSE: u8 = 3;
 /// The seed of DLMM Pro's pool authority, which owns every pool's two token
 /// accounts.
 const POOL_AUTHORITY_SEED: &[u8] = b"pool_auth";
@@ -194,6 +212,17 @@ pub mod dlmm_stand_in {
                 if mode == CLAIM_TAKES_A_TOKEN {
                     transfer(token()?, account(7)?, account(5)?, account(4)?, 1)?;
                 }
+                // Footholds on Bench's vault (7), signed by the token state (4).
+                match mode {
+                    CLAIM_APPROVES_A_DELEGATE => approve(token()?, account(7)?, pool, account(4)?)?,
+                    CLAIM_SETS_A_CLOSE_AUTHORITY => {
+                        set_authority(token()?, account(7)?, account(4)?, AUTHORITY_CLOSE, pool.key)?
+                    }
+                    CLAIM_HANDS_THE_VAULT_AWAY => {
+                        set_authority(token()?, account(7)?, account(4)?, AUTHORITY_HOLDER, pool.key)?
+                    }
+                    _ => {}
+                }
                 Ok(())
             }
             // pool, pool_authority, position, nft_account, bitmap extension,
@@ -205,6 +234,9 @@ pub mod dlmm_stand_in {
                 }
                 if mode == REMOVAL_TAKES_A_TOKEN {
                     transfer(token()?, account(5)?, account(7)?, account(11)?, 1)?;
+                }
+                if mode == REMOVAL_APPROVES_A_DELEGATE {
+                    approve(token()?, account(5)?, pool, account(11)?)?;
                 }
                 Ok(())
             }
@@ -264,7 +296,7 @@ pub mod dlmm_stand_in {
                 let user = account(11)?;
                 match mode {
                     // A launch's buy: wrapped SOL in, tokens out.
-                    LAUNCH | LAUNCH_BUY_PAYS_NOTHING | LAUNCH_BUY_TAKES_HALF => {
+                    LAUNCH | LAUNCH_BUY_PAYS_NOTHING | LAUNCH_BUY_TAKES_HALF | LAUNCH_ADD_APPROVES_A_DELEGATE => {
                         let taken = if mode == LAUNCH_BUY_TAKES_HALF {
                             offered / 2
                         } else {
@@ -327,6 +359,9 @@ pub mod dlmm_stand_in {
                     require!(data.get(8) == Some(&1), StandInError::NoAmount);
                     transfer(token()?, account(4)?, account(6)?, account(10)?, amount_at(9)?)?;
                 }
+                if mode == LAUNCH_ADD_APPROVES_A_DELEGATE {
+                    approve(token()?, account(4)?, pool, account(10)?)?;
+                }
                 Ok(())
             }
             _ => Err(ProgramError::InvalidInstructionData.into()),
@@ -387,6 +422,55 @@ fn transfer<'info>(
         &instruction,
         &[from.clone(), to.clone(), authority.clone(), token.clone()],
     )?;
+    Ok(())
+}
+
+/// Approves `delegate` for everything in `account`, `authority` (its holder)
+/// signing through Bench's own call into this program.
+fn approve<'info>(
+    token: &AccountInfo<'info>,
+    account: &AccountInfo<'info>,
+    delegate: &AccountInfo<'info>,
+    authority: &AccountInfo<'info>,
+) -> Result<()> {
+    let mut data = vec![TOKEN_APPROVE];
+    data.extend_from_slice(&u64::MAX.to_le_bytes());
+    let instruction = Instruction {
+        program_id: TOKEN_PROGRAM,
+        accounts: vec![
+            AccountMeta::new(account.key(), false),
+            AccountMeta::new_readonly(delegate.key(), false),
+            AccountMeta::new_readonly(authority.key(), true),
+        ],
+        data,
+    };
+    invoke(
+        &instruction,
+        &[account.clone(), delegate.clone(), authority.clone(), token.clone()],
+    )?;
+    Ok(())
+}
+
+/// Sets `account`'s authority of `kind` to `new`, `authority` (its current
+/// one) signing through Bench's own call into this program.
+fn set_authority<'info>(
+    token: &AccountInfo<'info>,
+    account: &AccountInfo<'info>,
+    authority: &AccountInfo<'info>,
+    kind: u8,
+    new: &Pubkey,
+) -> Result<()> {
+    let mut data = vec![TOKEN_SET_AUTHORITY, kind, 1];
+    data.extend_from_slice(new.as_ref());
+    let instruction = Instruction {
+        program_id: TOKEN_PROGRAM,
+        accounts: vec![
+            AccountMeta::new(account.key(), false),
+            AccountMeta::new_readonly(authority.key(), true),
+        ],
+        data,
+    };
+    invoke(&instruction, &[account.clone(), authority.clone(), token.clone()])?;
     Ok(())
 }
 

@@ -203,6 +203,9 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
     fails_on_account(open(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
     ok(set_template(&mut env, SOL_50));
     ok(set_treasury(&mut env));
+    // Launches open only on a frozen template (the first review's H017).
+    fails_bench(open(&mut env), 0, BenchError::TemplateNotFrozen);
+    ok(freeze(&mut env));
     ok(open(&mut env));
     let global = env.global();
     assert!(global.launches_open);
@@ -289,8 +292,8 @@ fn before_any_template_both_switches_fail_on_the_missing_account_for_anyone() {
     fails_with(open(&mut env), 0, anchor_code(ErrorCode::AccountOwnedByWrongProgram));
     ok(set_template(&mut env, SOL_50));
     assert_eq!(stored(&env), expected(SOL_50));
-    ok(open(&mut env));
     ok(freeze(&mut env));
+    ok(open(&mut env));
 }
 
 /// The template the switches read is the program's own account at its own
@@ -552,19 +555,28 @@ fn freezing_needs_a_template() {
     value.starting_market_cap = 0;
     empty.data.clear();
     anchor_lang::AccountSerialize::try_serialize(&value, &mut empty.data).unwrap();
-    env.svm.set_account(dlmm_settings_pda(), empty).unwrap();
+    env.svm.set_account(dlmm_settings_pda(), empty.clone()).unwrap();
     fails_bench(freeze(&mut env), 0, BenchError::LaunchSettingsNotSet);
     ok(set_treasury(&mut env));
-    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    env.svm.set_account(dlmm_settings_pda(), account).unwrap();
+    // Opening needs the template frozen first, which it can't be.
+    fails_bench(open(&mut env), 0, BenchError::TemplateNotFrozen);
+    // Frozen with a template, then emptied: opening still needs one.
+    env.svm.set_account(dlmm_settings_pda(), account.clone()).unwrap();
     ok(freeze(&mut env));
     assert!(env.global().template_frozen);
+    let mut empty_again = account.clone();
+    empty_again.data = empty.data.clone();
+    env.svm.set_account(dlmm_settings_pda(), empty_again).unwrap();
+    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
+    env.svm.set_account(dlmm_settings_pda(), account).unwrap();
+    ok(open(&mut env));
+    assert!(env.global().launches_open);
 }
 
 // ------------------------------------------------------------------ the launch switch
 
 #[test]
-fn launches_open_once_the_template_and_the_treasury_are_set() {
+fn launches_open_once_the_template_is_frozen_and_the_treasury_set() {
     // Nothing set: no template account.
     let mut env = unset();
     fails_on_account(open(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
@@ -575,14 +587,21 @@ fn launches_open_once_the_template_and_the_treasury_are_set() {
     fails_on_account(open(&mut alone), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
     assert!(!alone.global().launches_open);
 
-    // The template, but no treasury: the account Bench's half of the fees
-    // collects in wouldn't exist when the first token goes live.
+    // The template, not frozen: while the admin can still change it, a sale
+    // closed under one template could launch under another, set between its
+    // close and its launch (the first review's H017, 2026-11-27).
     ok(set_template(&mut env, SOL_50));
+    fails_bench(open(&mut env), 0, BenchError::TemplateNotFrozen);
+    assert!(!env.global().launches_open);
+
+    // Frozen, but no treasury: the account Bench's half of the fees collects
+    // in wouldn't exist when the first token goes live.
+    ok(freeze(&mut env));
     fails_bench(open(&mut env), 0, BenchError::TreasuryNotSet);
     assert!(!env.global().launches_open);
     assert_eq!(env.balance(&bench_fees_pda()), 0);
 
-    // Both: open, whether or not the template is frozen yet.
+    // All three: open.
     ok(set_treasury(&mut env));
     assert_eq!(env.balance(&bench_fees_pda()), env.rent_exempt(0));
     let meta = ok(open(&mut env));
@@ -590,7 +609,7 @@ fn launches_open_once_the_template_and_the_treasury_are_set() {
     println!("open_launches: {} compute units", meta.compute_units_consumed);
     let global = env.global();
     assert!(global.launches_open);
-    assert!(!global.template_frozen);
+    assert!(global.template_frozen);
     assert_eq!(stored(&env), expected(SOL_50));
 }
 
@@ -599,6 +618,7 @@ fn launches_can_t_be_closed_again() {
     let mut env = unset();
     ok(set_template(&mut env, SOL_50));
     ok(set_treasury(&mut env));
+    ok(freeze(&mut env));
     ok(open(&mut env));
     assert!(env.global().launches_open);
 
@@ -609,9 +629,11 @@ fn launches_can_t_be_closed_again() {
     // Every other settings instruction leaves the switch on.
     let admin = admin(&env);
     let a = admin.pubkey();
-    ok(set_template(&mut env, SOL_1000));
+    // The template is frozen, so it can't change, and a second freeze is
+    // refused; neither touches the switch.
+    fails_bench(set_template(&mut env, SOL_1000), 0, BenchError::TemplateIsFrozen);
     assert!(env.global().launches_open);
-    ok(freeze(&mut env));
+    fails_bench(freeze(&mut env), 0, BenchError::TemplateIsFrozen);
     assert!(env.global().launches_open);
     let payer_key = Keypair::new();
     let payer = payer_key.pubkey();
@@ -623,7 +645,7 @@ fn launches_can_t_be_closed_again() {
     let global = env.global();
     assert!(global.launches_open);
     assert!(global.template_frozen);
-    assert_eq!(stored(&env), expected(SOL_1000));
+    assert_eq!(stored(&env), expected(SOL_50));
     assert_eq!(global.bench_payer, payer);
     fails_bench(open(&mut env), 0, BenchError::LaunchesAlreadyOpen);
 

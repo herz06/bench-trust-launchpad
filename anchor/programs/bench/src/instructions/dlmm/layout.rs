@@ -149,10 +149,15 @@ const TICK_LEN: usize = 160;
 const TICK_SQRT_PRICE: usize = 0;
 const TICK_ID: usize = 88;
 
-// An SPL token account, of either token program: mint, holder, amount.
+// An SPL token account, of either token program: mint, holder, amount, and
+// the tags of the two optional authorities (a `COption`: 4 bytes, 0 for none,
+// then 32). A classic SPL token account is 165 bytes.
 const TOKEN_ACCOUNT_MINT: usize = 0;
 const TOKEN_ACCOUNT_HOLDER: usize = 32;
 const TOKEN_ACCOUNT_AMOUNT: usize = 64;
+const TOKEN_ACCOUNT_DELEGATE_TAG: usize = 72;
+const TOKEN_ACCOUNT_CLOSE_AUTHORITY_TAG: usize = 129;
+const TOKEN_ACCOUNT_LEN: usize = 165;
 
 fn key_at(data: &[u8], offset: usize) -> Pubkey {
     let mut bytes = [0u8; 32];
@@ -411,9 +416,34 @@ pub(super) fn token_amount(account: &AccountInfo) -> Result<u64> {
     Ok(u64_at(&data, TOKEN_ACCOUNT_AMOUNT))
 }
 
+/// The token vault is still whole: held by the token state, with no delegate
+/// and no close authority, read from its bytes as they stand after a call
+/// into DLMM Pro. Else `VaultNotIntact`.
+///
+/// The token state signs Bench's calls into DLMM Pro with the vault writable,
+/// so a hostile or broken DLMM Pro build could use that signature to approve
+/// a delegate, set a close authority or hand the vault to another holder,
+/// none of which changes its balance (the first review's H012, 2026-11-27).
+/// Checked after every such call, the change reverts with the instruction.
+pub(super) fn token_vault_intact(token_vault: &AccountInfo, token_state: &Pubkey) -> Result<()> {
+    let data = token_vault.try_borrow_data()?;
+    require!(
+        *token_vault.owner == anchor_spl::token::ID
+            && data.len() == TOKEN_ACCOUNT_LEN
+            && key_at(&data, TOKEN_ACCOUNT_HOLDER) == *token_state
+            && data[TOKEN_ACCOUNT_DELEGATE_TAG..TOKEN_ACCOUNT_DELEGATE_TAG + 4] == [0; 4]
+            && data[TOKEN_ACCOUNT_CLOSE_AUTHORITY_TAG..TOKEN_ACCOUNT_CLOSE_AUTHORITY_TAG + 4] == [0; 4],
+        BenchError::VaultNotIntact
+    );
+    Ok(())
+}
+
 /// What Bench's token vault and its wrapped-SOL account hold: (tokens,
-/// lamports of wrapped SOL).
-pub(super) fn balances(token_vault: &AccountInfo, wsol: &AccountInfo) -> Result<(u64, u64)> {
+/// lamports of wrapped SOL). Every call also checks that the token vault is
+/// still whole (`token_vault_intact`), so each read after a call into DLMM
+/// Pro is that check too.
+pub(super) fn balances(token_vault: &AccountInfo, wsol: &AccountInfo, token_state: &Pubkey) -> Result<(u64, u64)> {
+    token_vault_intact(token_vault, token_state)?;
     Ok((token_amount(token_vault)?, token_amount(wsol)?))
 }
 

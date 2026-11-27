@@ -176,7 +176,8 @@ fn assert_launched(pad: &Launchpad, presale: u64, depositors: u32) {
     // Every order of the harness's deposits has no limit: the fill took the
     // whole sale.
     assert_eq!(record.filled_total, pad.state().presale_total);
-    assert_eq!(record.reserved, [0u8; 42]);
+    assert_eq!(record.parked_tokens, 0);
+    assert_eq!(record.reserved, [0u8; 34]);
 
     // The whole supply went into the position, rounding aside, and the
     // trusted sale's buy took its tokens out of the pool again.
@@ -896,6 +897,12 @@ fn template_50_sol_at_64(admin: &Pubkey) -> (Instruction, Value) {
     (ix, template)
 }
 
+/// Devnet's settings: launches open and the template not frozen. Since the
+/// first review's H017 no instruction leads there.
+fn unfreeze(pad: &mut Launchpad) {
+    pad.rewrite::<bench::Global>(global_pda(), |global| global.template_frozen = false);
+}
+
 /// The token's DLMM Pro record, byte for byte.
 fn dlmm_record_bytes(pad: &Launchpad) -> Vec<u8> {
     pad.env.svm.get_account(&dlmm_pool_pda(&pad.mint)).unwrap().data
@@ -909,7 +916,11 @@ fn a_template_changed_while_a_sale_is_closed_is_the_one_its_pool_takes() {
     let admin = pad.env.admin.insecure_clone();
     // Then the admin changes the template, which isn't frozen. Nothing ties a
     // closed sale to the template of its close: its first step takes the
-    // template as it is when the step runs.
+    // template as it is when the step runs. Since the first review's H017
+    // launches open only on a frozen template, so only devnet's settings
+    // (opened before that, and never frozen) can still get here: the test
+    // writes that state.
+    unfreeze(&mut pad);
     let (ix, template) = template_50_sol_at_64(&admin.pubkey());
     ok(pad.env.send(&[ix], &[&admin]));
     let settings = pad.dlmm_settings().unwrap();
@@ -963,7 +974,9 @@ fn a_template_changed_between_the_steps_reaches_neither_the_launch_nor_a_pull() 
     let admin = pad.env.admin.insecure_clone();
     send_dlmm_create_pool(&mut pad, &payer);
     let created = dlmm_record_bytes(&pad);
-    // ... then the admin changes every value of the template.
+    // ... then the admin changes every value of the template (devnet's
+    // settings only, as above).
+    unfreeze(&mut pad);
     let (ix, _) = template_50_sol_at_64(&admin.pubkey());
     ok(pad.env.send(&[ix], &[&admin]));
     let changed = pad.dlmm_settings().unwrap();
@@ -1295,4 +1308,29 @@ fn the_fee_follows_the_clock_only_136_years_after_the_launch() {
     let (buy, sale, sale_brought) = fees_at(&mut pad, created - 1);
     assert_eq!(buy, fee_of(SOL, floor));
     assert_eq!(sale, fee_of(sale_brought, floor));
+}
+
+/// A token vault that isn't whole (no instruction leads there; the first
+/// review's H012) is refused at both steps' entry, before any call into
+/// DLMM Pro.
+#[test]
+fn a_token_vault_that_isn_t_whole_stops_both_steps_of_the_launch() {
+    // Delegate tag at 72, close-authority tag at 129, holder at 32.
+    for (offset, value) in [(72usize, 1u8), (129, 1), (32, 7)] {
+        let (mut pad, _) = closed(&[SOL]);
+        let payer = pad.env.payer.insecure_clone();
+        let vault = token_vault_pda(&pad.mint);
+        let whole = pad.env.svm.get_account(&vault).unwrap();
+        let mut spoiled = whole.clone();
+        spoiled.data[offset] = value;
+        pad.env.svm.set_account(vault, spoiled.clone()).unwrap();
+        fails_bench(try_dlmm_create_pool(&mut pad, &payer, DLMM_RENT_BUDGET), 0, BenchError::VaultNotIntact);
+        // The first step on a whole vault, then the vault spoiled for the second.
+        pad.env.svm.set_account(vault, whole).unwrap();
+        send_dlmm_create_pool(&mut pad, &payer);
+        let mut now = pad.env.svm.get_account(&vault).unwrap();
+        now.data[offset] = value;
+        pad.env.svm.set_account(vault, now).unwrap();
+        fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::VaultNotIntact);
+    }
 }

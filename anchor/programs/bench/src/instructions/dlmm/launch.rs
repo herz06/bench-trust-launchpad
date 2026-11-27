@@ -152,7 +152,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     // 2. The whole supply into the position, tokens only, from the floor up.
     //    DLMM Pro deposits the largest liquidity the supply funds, so a few
     //    base units of rounding may stay in the vault.
-    let before_add = balances(&token_vault, &launch_wsol)?;
+    let before_add = balances(&token_vault, &launch_wsol, &token_state_key)?;
     let supply = before_add.0;
     pool.add_tokens_only(
         &position,
@@ -163,7 +163,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         supply,
         &[state_seeds],
     )?;
-    let after_add = balances(&token_vault, &launch_wsol)?;
+    let after_add = balances(&token_vault, &launch_wsol, &token_state_key)?;
     took_at_most(before_add, after_add, supply, 0)?;
     require!(after_add.0 <= SUPPLY_DUST, BenchError::SupplyNotInPool);
     let liquidity = BenchPool::read(&pool_info)?.liquidity;
@@ -182,7 +182,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         1,
         &[payer_seeds],
     )?;
-    let after_buy = balances(&token_vault, &launch_wsol)?;
+    let after_buy = balances(&token_vault, &launch_wsol, &token_state_key)?;
     took_at_most(after_add, after_buy, 0, buy)?;
 
     // 4. The buy used the whole presale (dust aside) and bought tokens. Both
@@ -274,7 +274,8 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     record.last_pull_at = 0;
     record.amm = AMM_DLMM_PRO;
     record.filled_total = buy;
-    record.reserved = [0u8; 42];
+    record.parked_tokens = 0;
+    record.reserved = [0u8; 34];
     a.token_state.phase = SalePhase::Live;
     a.fill_book.refunds = refunds;
     a.fill_book.phase = FillPhase::Launched;
@@ -330,7 +331,13 @@ pub struct DlmmLaunch<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     /// The trusted sale's deposits.

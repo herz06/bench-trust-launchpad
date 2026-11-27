@@ -12,13 +12,13 @@ use anchor_lang::system_program;
 use anchor_lang::AccountsClose;
 use anchor_spl::token::{self, CloseAccount, Token, TokenAccount, Transfer};
 
-use crate::events::{PaidOut, PayoutCompleted, RefundWaiting};
+use crate::events::{PaidOut, PayoutCompleted, RefundWaiting, TokensClaimed, TokensWaiting};
 use crate::wallet::is_plain_wallet;
 use crate::fill::{is_orders_of, tokens_of, Orders};
 use crate::state::{FillBook, FillPhase, Global, LaunchRecord, Ticket, TokenState};
 use crate::{
     BenchError, FILL_BOOK_SEED, FILL_ORDERS_SEED, GLOBAL_SEED, LAUNCH_SEED, PAYOUT_VAULT_SEED,
-    REFUND_WAITING, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
+    REFUND_WAITING, TICKET_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
 };
 
 /// A ticket this batch pays.
@@ -26,11 +26,13 @@ struct Paid<'info> {
     ticket: &'info AccountInfo<'info>,
     wallet: &'info AccountInfo<'info>,
     destination: &'info AccountInfo<'info>,
-    depositor: Pubkey,
     tokens: u64,
     refund: u64,
     /// The wallet can't take the refund yet: it stays in the ticket.
     waits: bool,
+    /// The token account can't take the tokens safely: they stay in the
+    /// payout vault, owed by the ticket, for `claim_tokens`.
+    parked: bool,
 }
 
 /// Pays one batch. `ctx.remaining_accounts` come in threes `[ticket, wallet,
@@ -49,8 +51,8 @@ struct Paid<'info> {
 ///   `amount - fill` back in SOL; an order nobody revealed gets its whole
 ///   amount back and no tokens;
 /// - tokens go only to the depositor's associated token account of this mint
-///   (classic SPL Token), initialized and owned by the depositor, else
-///   `WrongPayoutDestination`; it isn't checked when there are no tokens;
+///   (classic SPL Token), else `WrongPayoutDestination`; it isn't checked
+///   when there are no tokens;
 /// - the ticket is written back BEFORE any transfer, so a ticket named twice
 ///   in one batch is paid once;
 /// - `launch_record.unpaid_tickets` goes down by one.
@@ -63,16 +65,32 @@ struct Paid<'info> {
 /// S003, 2026-11-26), since another program, or a nonce's authority, could
 /// then take what's paid into it.
 ///
+/// Tokens the account can't take safely wait too (the second review's H-04
+/// and the first review's H015, 2026-11-27): when the account isn't there
+/// (never opened, or closed by its holder), is held by another wallet, or
+/// has a delegate or a close authority (`clean_for`), or when the depositor's
+/// wallet isn't an account of the System Program any more (a multisig of SPL
+/// Token's acts for it then). A delegate could move
+/// whatever arrives without the depositor, and one signature from a copied
+/// session sets it for good. The tokens then stay in the payout vault: the
+/// ticket's seal becomes `Ticket::tokens_waiting_seal(tokens)` (its amount
+/// keeps any refund that waits), `launch_record.parked_tokens` grows by
+/// them, and `claim_tokens` pays them once the depositor has a clean
+/// account. The ticket counts as paid, so a stuck account no longer holds up
+/// the last payout.
+///
 /// Order matters: every transfer by a call (CPI) comes first; only then do
 /// lamports move directly (the refunds out of the fill book, the paid
 /// tickets' rent to Bench's payer). Changing lamports directly before a CPI
 /// fails the runtime's balance check unless every changed account is part of
 /// that CPI.
 ///
-/// When `unpaid_tickets` reaches 0: what's left in the payout vault (the
-/// flooring dust) goes to the token vault, the payout vault closes (its rent
-/// to Bench's payer), `PayoutCompleted` is emitted, and, after every other
-/// move, the fill book and its orders close, their rent to Bench's payer.
+/// When `unpaid_tickets` reaches 0: what's left in the payout vault beyond the
+/// tokens that wait (the flooring dust) goes to the token vault, the payout
+/// vault closes (its rent to Bench's payer) unless tokens wait in it,
+/// `PayoutCompleted` is emitted, and, after every other move, the fill book
+/// and its orders close, their rent to Bench's payer. With tokens waiting,
+/// the last `claim_tokens` closes the payout vault.
 pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
     let remaining = ctx.remaining_accounts;
     require!(remaining.len().is_multiple_of(3), BenchError::OddPayoutAccounts);
@@ -89,6 +107,7 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
     let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
 
     let mut unpaid = a.launch_record.unpaid_tickets;
+    let mut parked_tokens = a.launch_record.parked_tokens;
     let mut paid: Vec<Paid<'info>> = Vec::with_capacity(remaining.len() / 3);
 
     // 1. What each ticket gets, and the tickets marked paid. Nothing here
@@ -104,11 +123,11 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         for three in remaining.chunks_exact(3) {
             let (ticket_info, wallet, destination) = (&three[0], &three[1], &three[2]);
             // Already paid (closed), emptied by a withdrawal before the close,
-            // or its refund waits in it: nothing to do.
+            // or its refund or its tokens wait in it: nothing to do.
             let Some(ticket) = Ticket::read(ticket_info, &mint)? else {
                 continue;
             };
-            if ticket.amount == 0 || ticket.seal == REFUND_WAITING {
+            if ticket.amount == 0 || ticket.seal == REFUND_WAITING || ticket.tokens_waiting().is_some() {
                 continue;
             }
             require!(
@@ -130,15 +149,27 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
             let waits = refund > 0
                 && (!is_plain_wallet(wallet)
                     || wallet.lamports().saturating_add(refund) < wallet_minimum);
+            // The wallet must still be the System Program's too: SPL Token
+            // lets the signers of a multisig act for a holder that is a
+            // Token-program account of a multisig's size, so a wallet made
+            // one (`Allocate`, `Assign`, `InitializeMultisig2`, all signed by
+            // its own key, a copied session's will do) hands every token
+            // account it holds to the multisig's signers, though none of them
+            // shows a delegate. A wallet assigned to another program could be
+            // made one later without its key.
+            let parked = tokens > 0
+                && (!destination_takes(destination, &mint, &ticket.depositor)?
+                    || *wallet.owner != system_program::ID);
 
             // Paid from here on: the ticket is written back first, so the
             // same ticket named again reads as empty or as waiting.
             let mut written = ticket.clone();
-            if waits {
-                written.amount = refund;
+            written.amount = if waits { refund } else { 0 };
+            if parked {
+                written.seal = Ticket::tokens_waiting_seal(tokens);
+                parked_tokens = parked_tokens.checked_add(tokens).ok_or(BenchError::Overflow)?;
+            } else if waits {
                 written.seal = REFUND_WAITING;
-            } else {
-                written.amount = 0;
             }
             write_ticket(ticket_info, &written)?;
             unpaid = unpaid.checked_sub(1).ok_or(BenchError::Overflow)?;
@@ -157,22 +188,29 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
                     refund,
                 });
             }
+            if parked {
+                emit!(TokensWaiting {
+                    mint,
+                    depositor: ticket.depositor,
+                    tokens,
+                });
+            }
             paid.push(Paid {
                 ticket: ticket_info,
                 wallet,
                 destination,
-                depositor: ticket.depositor,
                 tokens,
                 refund,
                 waits,
+                parked,
             });
         }
     }
     a.launch_record.unpaid_tickets = unpaid;
+    a.launch_record.parked_tokens = parked_tokens;
 
     // 2. The token transfers. Still nothing moves lamports.
-    for entry in paid.iter().filter(|entry| entry.tokens > 0) {
-        check_destination(entry.destination, &mint, &entry.depositor)?;
+    for entry in paid.iter().filter(|entry| entry.tokens > 0 && !entry.parked) {
         token::transfer(
             CpiContext::new_with_signer(
                 a.token_program.key(),
@@ -188,10 +226,14 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
     }
 
     // 3. Everyone is paid: the flooring dust joins the unsold tokens, and the
-    //    payout vault closes. Still CPIs only.
+    //    payout vault closes unless tokens wait in it. Still CPIs only.
     if unpaid == 0 {
         a.payout_vault.reload()?;
-        let dust = a.payout_vault.amount;
+        let dust = a
+            .payout_vault
+            .amount
+            .checked_sub(parked_tokens)
+            .ok_or(BenchError::Overflow)?;
         if dust > 0 {
             token::transfer(
                 CpiContext::new_with_signer(
@@ -206,15 +248,17 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
                 dust,
             )?;
         }
-        token::close_account(CpiContext::new_with_signer(
-            a.token_program.key(),
-            CloseAccount {
-                account: a.payout_vault.to_account_info(),
-                destination: a.bench_payer.to_account_info(),
-                authority: a.token_state.to_account_info(),
-            },
-            &[state_seeds],
-        ))?;
+        if parked_tokens == 0 {
+            token::close_account(CpiContext::new_with_signer(
+                a.token_program.key(),
+                CloseAccount {
+                    account: a.payout_vault.to_account_info(),
+                    destination: a.bench_payer.to_account_info(),
+                    authority: a.token_state.to_account_info(),
+                },
+                &[state_seeds],
+            ))?;
+        }
         emit!(PayoutCompleted { mint, dust });
     }
 
@@ -235,7 +279,7 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
                 .ok_or(BenchError::Overflow)?;
         }
     }
-    for entry in paid.iter().filter(|entry| !entry.waits) {
+    for entry in paid.iter().filter(|entry| !entry.waits && !entry.parked) {
         Account::<Ticket>::try_from(entry.ticket)?.close(bench_payer.clone())?;
     }
 
@@ -280,17 +324,21 @@ pub(crate) fn close_orders(orders: &AccountInfo, to: &AccountInfo) -> Result<()>
 pub const ASSOCIATED_TOKEN_PROGRAM: Pubkey =
     pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 
-/// The destination must be the depositor's associated token account of `mint`
-/// (classic SPL Token), initialized and still theirs. Only that one: anyone
+/// Whether the payout can pay the tokens into `info` now: true for a clean
+/// account (`clean_for`), false when they must wait (`claim_tokens`).
+///
+/// The account must be the depositor's associated token account of `mint`
+/// (classic SPL Token), else `WrongPayoutDestination`. Only that one: anyone
 /// may send a payout, and any other token account of theirs, which anyone can
-/// open for them, would leave their tokens where Bench's pages don't look
-/// (decided 2026-11-13, step 10).
-fn check_destination(info: &AccountInfo, mint: &Pubkey, depositor: &Pubkey) -> Result<()> {
-    let (associated, _) = Pubkey::find_program_address(
-        &[depositor.as_ref(), token::ID.as_ref(), mint.as_ref()],
-        &ASSOCIATED_TOKEN_PROGRAM,
-    );
-    require!(info.key == &associated, BenchError::WrongPayoutDestination);
+/// open for them, would leave their tokens where Bench's trades don't look
+/// (decided 2026-11-13, step 10). The tokens wait when it isn't there (never
+/// opened, or closed by its holder: the System Program owns the address and
+/// it has no data), or isn't clean.
+fn destination_takes(info: &AccountInfo, mint: &Pubkey, depositor: &Pubkey) -> Result<bool> {
+    require!(*info.key == associated_address(depositor, mint), BenchError::WrongPayoutDestination);
+    if info.owner == &system_program::ID && info.data_is_empty() {
+        return Ok(false);
+    }
     require!(info.owner == &token::ID, BenchError::WrongPayoutDestination);
     let data = info.try_borrow_data()?;
     // Unpacking checks the size and that the account is initialized. The
@@ -299,8 +347,24 @@ fn check_destination(info: &AccountInfo, mint: &Pubkey, depositor: &Pubkey) -> R
     // (classic SPL Token lets the holder hand the account to another wallet).
     let account = TokenAccount::try_deserialize(&mut &data[..])
         .map_err(|_| error!(BenchError::WrongPayoutDestination))?;
-    require!(account.owner == *depositor, BenchError::WrongPayoutDestination);
-    Ok(())
+    Ok(clean_for(&account, depositor))
+}
+
+/// `depositor`'s associated token account of `mint` (classic SPL Token).
+pub(crate) fn associated_address(depositor: &Pubkey, mint: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(
+        &[depositor.as_ref(), token::ID.as_ref(), mint.as_ref()],
+        &ASSOCIATED_TOKEN_PROGRAM,
+    )
+    .0
+}
+
+/// A token account the depositor's tokens can be paid into safely: held by
+/// the depositor, with no delegate (who could move whatever arrives, without
+/// them) and no close authority (who could close it once it is empty, or
+/// lock a wrapped-SOL account).
+pub(crate) fn clean_for(account: &TokenAccount, depositor: &Pubkey) -> bool {
+    account.owner == *depositor && account.delegate.is_none() && account.close_authority.is_none()
 }
 
 /// Writes `ticket` back into its account.
@@ -310,10 +374,10 @@ fn write_ticket(info: &AccountInfo, ticket: &Ticket) -> Result<()> {
     ticket.try_serialize(&mut writer)
 }
 
-/// Permissionless: any fee payer may send it. The depositors' token accounts
-/// are created beforehand, by whoever sends it (Bench's backend adds an
-/// idempotent associated-token-account creation for each depositor who gets
-/// tokens to the same transaction).
+/// Permissionless: any fee payer may send it. A depositor's token account is
+/// theirs to open, and Bench's deposit opens it (the second review's H-11,
+/// 2026-11-27: Bench's payer no longer pays a depositor's token account);
+/// where it isn't there, their tokens wait.
 #[derive(Accounts)]
 pub struct Payout<'info> {
     #[account(
@@ -355,7 +419,13 @@ pub struct Payout<'info> {
     #[account(
         mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
-        bump = token_state.token_vault_bump
+        bump = token_state.token_vault_bump,
+        // Whole: the token state's, with no delegate and no close authority
+        // (the first review's H012; `dlmm::layout::token_vault_intact` checks
+        // the same after every call into DLMM Pro).
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
@@ -376,4 +446,165 @@ pub struct Payout<'info> {
         bump = fill_book.orders_bump
     )]
     pub fill_orders: UncheckedAccount<'info>,
+}
+
+/// Pays the tokens that wait in a ticket into a clean token account of the
+/// depositor's (`clean_for`). Anyone can send it into the depositor's
+/// associated token account, the one Bench's pages trade from, as the payout
+/// pays only there (decided 2026-11-13, step 10). Into any other account of
+/// theirs only with the depositor's signature, so a depositor whose
+/// associated account was handed away, or carries someone else's close
+/// authority, can still be paid, and nobody else can send their tokens where
+/// Bench's pages don't trade from.
+///
+/// The ticket's seal goes back to `REFUND_WAITING` when a refund still waits
+/// in it, for `claim_refund`; otherwise the ticket closes, its rent to
+/// Bench's payer. `launch_record.parked_tokens` goes down by the tokens. The
+/// last claim after the last payout empties the payout vault into the token
+/// vault (anything sent to it since) and closes it, its rent to Bench's
+/// payer.
+pub fn handle_claim_tokens(ctx: Context<ClaimTokens>) -> Result<()> {
+    let a = ctx.accounts;
+    let tokens = a.ticket.tokens_waiting().ok_or(BenchError::TokensNotWaiting)?;
+    let mint = a.token_state.mint;
+    let owner = a.token_state.owner;
+    let depositor = a.ticket.depositor;
+    let state_bump = [a.token_state.bump];
+    let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
+
+    token::transfer(
+        CpiContext::new_with_signer(
+            a.token_program.key(),
+            Transfer {
+                from: a.payout_vault.to_account_info(),
+                to: a.destination.to_account_info(),
+                authority: a.token_state.to_account_info(),
+            },
+            &[state_seeds],
+        ),
+        tokens,
+    )?;
+    let parked = a
+        .launch_record
+        .parked_tokens
+        .checked_sub(tokens)
+        .ok_or(BenchError::Overflow)?;
+    a.launch_record.parked_tokens = parked;
+    emit!(TokensClaimed {
+        mint,
+        depositor,
+        tokens,
+        destination: a.destination.key(),
+    });
+
+    if parked == 0 && a.launch_record.unpaid_tickets == 0 {
+        a.payout_vault.reload()?;
+        let left = a.payout_vault.amount;
+        if left > 0 {
+            token::transfer(
+                CpiContext::new_with_signer(
+                    a.token_program.key(),
+                    Transfer {
+                        from: a.payout_vault.to_account_info(),
+                        to: a.token_vault.to_account_info(),
+                        authority: a.token_state.to_account_info(),
+                    },
+                    &[state_seeds],
+                ),
+                left,
+            )?;
+        }
+        token::close_account(CpiContext::new_with_signer(
+            a.token_program.key(),
+            CloseAccount {
+                account: a.payout_vault.to_account_info(),
+                destination: a.bench_payer.to_account_info(),
+                authority: a.token_state.to_account_info(),
+            },
+            &[state_seeds],
+        ))?;
+    }
+
+    if a.ticket.amount > 0 {
+        a.ticket.seal = REFUND_WAITING;
+        Ok(())
+    } else {
+        a.ticket.close(a.bench_payer.to_account_info())
+    }
+}
+
+/// Accounts of `claim_tokens`.
+#[derive(Accounts)]
+pub struct ClaimTokens<'info> {
+    #[account(
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet
+    )]
+    pub global: Box<Account<'info, Global>>,
+    /// Bench's payer, which paid the ticket's and the payout vault's rent and
+    /// gets it back.
+    /// CHECK: the address is the settings' (checked here); it only receives.
+    #[account(mut, address = global.bench_payer @ BenchError::NotBenchPayer)]
+    pub bench_payer: UncheckedAccount<'info>,
+    /// The token's state: the payout vault's authority.
+    #[account(
+        seeds = [TOKEN_STATE_SEED, token_state.owner.as_ref()],
+        bump = token_state.bump,
+        constraint = token_state.mint == ticket.mint @ BenchError::WrongMint
+    )]
+    pub token_state: Box<Account<'info, TokenState>>,
+    #[account(
+        mut,
+        seeds = [LAUNCH_SEED, token_state.mint.as_ref()],
+        bump = launch_record.bump
+    )]
+    pub launch_record: Box<Account<'info, LaunchRecord>>,
+    /// The tokens that wait.
+    #[account(
+        mut,
+        seeds = [PAYOUT_VAULT_SEED, token_state.mint.as_ref()],
+        bump = launch_record.payout_vault_bump
+    )]
+    pub payout_vault: Box<Account<'info, TokenAccount>>,
+    /// The token vault: gets what's left in the payout vault at the end.
+    #[account(
+        mut,
+        seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
+        bump = token_state.token_vault_bump,
+        constraint = token_vault.owner == token_state.key()
+            && token_vault.delegate.is_none()
+            && token_vault.close_authority.is_none() @ BenchError::VaultNotIntact
+    )]
+    pub token_vault: Box<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        seeds = [TICKET_SEED, ticket.mint.as_ref(), ticket.depositor.as_ref()],
+        bump = ticket.bump
+    )]
+    pub ticket: Box<Account<'info, Ticket>>,
+    /// The ticket's depositor. Signs only to have the tokens paid into an
+    /// account other than their associated one (`destination`). Still an
+    /// account of the System Program: one that SPL Token could take for a
+    /// multisig would let others move what it holds (`handle_payout`).
+    /// CHECK: the address is the ticket's depositor, and its owner the System
+    /// Program (both checked here); nothing else is read from it.
+    #[account(
+        address = ticket.depositor @ BenchError::WrongPayoutWallet,
+        constraint = *depositor.owner == system_program::ID @ BenchError::WalletNotSystemOwned
+    )]
+    pub depositor: UncheckedAccount<'info>,
+    /// A token account of the mint, held by the ticket's depositor, with no
+    /// delegate and no close authority: their associated one, or with their
+    /// signature any other.
+    #[account(
+        mut,
+        constraint = destination.mint == ticket.mint
+            && clean_for(&destination, &ticket.depositor) @ BenchError::DestinationNotClean,
+        constraint = depositor.is_signer
+            || destination.key() == associated_address(&ticket.depositor, &ticket.mint)
+            @ BenchError::OtherAccountNeedsDepositor
+    )]
+    pub destination: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
 }

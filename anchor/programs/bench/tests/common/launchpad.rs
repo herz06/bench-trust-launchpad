@@ -172,12 +172,14 @@ impl Launchpad {
     }
 
     /// The same with the template `set_dlmm_template` (an instruction the
-    /// admin signs) sets.
+    /// admin signs) sets. The template is frozen first, as `open_launches`
+    /// requires (the first review's H017, 2026-11-27).
     pub fn open_launches_with(&mut self, set_dlmm_template: Instruction) {
         let admin = self.env.admin.insecure_clone();
         super::dlmm::load_dlmm_program(&mut self.env);
         ok(self.env.send(&[set_dlmm_template], &[&admin]));
         self.set_treasury();
+        ok(self.env.send(&[freeze_template_ix(&admin.pubkey())], &[&admin]));
         ok(self.env.send(&[open_launches_ix(&admin.pubkey())], &[&admin]));
     }
 

@@ -589,10 +589,20 @@ fn a_refund_to_a_wallet_that_isn_t_plain_waits_and_stays() {
         let sender = stranger(&mut pad);
         let meta = ok(payout(&mut pad, &sender, &threes));
         logged(&meta.logs, &RefundWaiting { mint: pad.mint, depositor: taken.pubkey(), refund });
-        // The tokens are paid all the same; the refund waits in the ticket.
-        assert_eq!(pad.token_amount(&accounts[0]), owed[&taken.pubkey()].0, "{how:?}");
         let ticket = pad.ticket(&taken.pubkey()).unwrap();
-        assert_eq!((ticket.amount, ticket.seal), (refund, REFUND_WAITING), "{how:?}");
+        let tokens = owed[&taken.pubkey()].0;
+        if let NotPlain::HandedAway = how {
+            // A wallet handed to another program gets no tokens either: that
+            // program could make it a token multisig (`tests/parked_tokens.rs`).
+            // The tokens wait beside the refund.
+            assert_eq!(pad.token_amount(&accounts[0]), 0, "{how:?}");
+            assert_eq!((ticket.amount, ticket.tokens_waiting()), (refund, Some(tokens)), "{how:?}");
+        } else {
+            // Still the System Program's: the tokens are paid all the same; the
+            // refund waits in the ticket.
+            assert_eq!(pad.token_amount(&accounts[0]), tokens, "{how:?}");
+            assert_eq!((ticket.amount, ticket.seal), (refund, REFUND_WAITING), "{how:?}");
+        }
         assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
 
         let claim = claim_refund_ix(&pad.env.payer.pubkey(), &pad.mint, &taken.pubkey());
@@ -822,8 +832,10 @@ fn a_deposit_s_approval_must_be_v2_with_a_seal() {
     .concat();
     let approval = signed_ed25519_ix(&pad.approver, &v1);
     fails_bench(pad.env.send(&[approval, deposit.clone()], &[&wallet]), 1, BenchError::BadApprovalMessage);
-    // An all-zero seal, and the mark of a waiting refund.
-    for seal in [[0u8; 32], REFUND_WAITING] {
+    // An all-zero seal, the mark of a waiting refund, and the mark of tokens
+    // that wait (the second review's H-04): a deposit with that seal would
+    // look paid, and its tokens claimable from the payout vault.
+    for seal in [[0u8; 32], REFUND_WAITING, bench::Ticket::tokens_waiting_seal(5)] {
         let message = approval_preimage_sealed(&PROGRAM_ID, &wallet.pubkey(), &pad.mint, expires_at, &seal);
         let approval = signed_ed25519_ix(&pad.approver, &message);
         fails_bench(pad.env.send(&[approval, deposit.clone()], &[&wallet]), 1, BenchError::BadSeal);

@@ -27,7 +27,9 @@ use common::pulls::*;
 use common::*;
 // The crate by its full path: it also exports a module of its own name.
 use ::dlmm_stand_in::{
-    ADD_TAKES_WRAPPED_SOL, CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL, CLAIM_TAKES_A_TOKEN, FEES, HONEST,
+    ADD_TAKES_WRAPPED_SOL, CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL, CLAIM_APPROVES_A_DELEGATE,
+    CLAIM_HANDS_THE_VAULT_AWAY, CLAIM_SETS_A_CLOSE_AUTHORITY, CLAIM_TAKES_A_TOKEN, FEES, HONEST,
+    LAUNCH_ADD_APPROVES_A_DELEGATE, REMOVAL_APPROVES_A_DELEGATE,
     INIT_SQRT_PRICE_OFFSET, LAUNCH, LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_PAYS_NOTHING, LAUNCH_BUY_TAKES_HALF,
     LIQUIDITY_OFFSET, MODE_OFFSET, ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA, ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER,
     ORDER_TAKES_A_LAMPORT_MORE, ORDER_TAKES_THE_PAYER_S_ACCOUNT, PAID_OUT, REFRESH_CHANGES_THE_LIQUIDITY,
@@ -137,6 +139,47 @@ fn a_fee_claim_that_takes_a_token_is_refused() {
     fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
     fails_bench(pad.try_dlmm_claim(), 0, BenchError::DlmmTookTooMuch);
     fails_bench(pad.try_dlmm_collect(), 0, BenchError::DlmmTookTooMuch);
+}
+
+/// The first review's H012: DLMM Pro gets the token state's signature with
+/// Bench's token vault writable. A call that approves a delegate on the
+/// vault, sets its close authority or hands it to another holder moves no
+/// balance, so the amount checks alone would pass it; the vault check after
+/// every call refuses it, and the foothold reverts with the instruction.
+#[test]
+fn a_call_that_takes_a_foothold_on_the_vault_is_refused() {
+    for mode in [CLAIM_APPROVES_A_DELEGATE, CLAIM_SETS_A_CLOSE_AUTHORITY, CLAIM_HANDS_THE_VAULT_AWAY] {
+        let mut pad = stand_in(mode);
+        let vault = token_vault_pda(&pad.mint);
+        let before = pad.env.svm.get_account(&vault).unwrap();
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::VaultNotIntact);
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::VaultNotIntact);
+        // The permissionless collection too: anyone could otherwise make
+        // Bench sign such a call on every live token.
+        fails_bench(pad.try_dlmm_collect(), 0, BenchError::VaultNotIntact);
+        assert_eq!(pad.env.svm.get_account(&vault).unwrap(), before, "mode {mode}");
+    }
+    let mut pad = stand_in(REMOVAL_APPROVES_A_DELEGATE);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::VaultNotIntact);
+    let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH_ADD_APPROVES_A_DELEGATE);
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::VaultNotIntact);
+}
+
+/// A vault that has a foothold already (no instruction leads there now) is
+/// refused at every instruction's entry, before any call into DLMM Pro.
+#[test]
+fn a_vault_with_a_foothold_is_refused_at_entry() {
+    // Delegate tag at 72, close-authority tag at 129, holder at 32.
+    for (offset, value) in [(72usize, 1u8), (129, 1), (32, 7)] {
+        let mut pad = stand_in(HONEST);
+        let vault = token_vault_pda(&pad.mint);
+        let mut account = pad.env.svm.get_account(&vault).unwrap();
+        account.data[offset] = value;
+        pad.env.svm.set_account(vault, account).unwrap();
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::VaultNotIntact);
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::VaultNotIntact);
+        fails_bench(pad.try_dlmm_collect(), 0, BenchError::VaultNotIntact);
+    }
 }
 
 #[test]
