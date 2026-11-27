@@ -7,7 +7,10 @@
  *    the token, the wallet, the member's accounts, the referral account
  *    (chain.ts).
  * 2. The checks that ran on the screen run again on that state, for the
- *    same amount (plan.ts). What they refuse isn't built.
+ *    same amount (plan.ts). What they refuse isn't built: a wallet that
+ *    isn't a plain wallet any more among them (the second review's H-23),
+ *    and a buy into an account someone else may move its tokens out of
+ *    (H-04).
  * 3. The trade is built for the amount the member saw, for at least their
  *    slippage less than the quote that was on their screen
  *    (docs/creator-withdrawal-model.md, Fees: Slippage). If the price has
@@ -27,8 +30,9 @@
  *    the simulation, the limits and the signature all cover, and goes to
  *    Jito's block engines first (send.ts). Every other trade goes as it
  *    always has. Nothing of it is shown.
- * 5. It is simulated, signed by the member's wallet, sent and followed
- *    (send.ts).
+ * 5. It is built with a wrapped-SOL account of its own, at an address
+ *    from a seed drawn for this trade (instructions.ts: wrapTradeSwap), and
+ *    simulated, signed by the member's wallet, sent and followed (send.ts).
  *
  * Rejects with a `TradeRefusedError` (refusal.ts) for a trade the checks
  * refuse, with a `TradeSendError` (send.ts) for one that didn't go through
@@ -40,7 +44,11 @@ import { getTradeInstructionsFor } from "../amm/trade-instructions";
 import type { BlockEngineClient } from "../jito/block-engine";
 import { loadTradeState, type TradeChainReader } from "./chain";
 import type { TradeProtectionConfig } from "./config";
-import { findTraderAccounts, type PoolRef } from "./instructions";
+import {
+  findTraderAccounts,
+  newTradeWsolSeed,
+  type PoolRef,
+} from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
 import { protectionFor } from "./protection";
 import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "./quote";
@@ -70,6 +78,8 @@ export type TradeDeps = {
    * and carries no tip.
    */
   blockEngine?: BlockEngineClient | null;
+  /** Draws the seed of the trade's own wrapped-SOL account. Default: a random one (instructions.ts: newTradeWsolSeed). */
+  wsolSeed?(): string;
 };
 
 export type TradeRequest = {
@@ -149,8 +159,18 @@ export async function makeTrade(
   });
 
   // A sale of everything closes the member's token account, and its rent is
-  // theirs again.
-  const sellsAll = order.side === "sell" && order.amountIn === member.holding;
+  // theirs again: unless someone else holds its close authority, who alone
+  // can close it then. The sale goes through all the same, and leaves the
+  // account empty.
+  const sellsAll =
+    order.side === "sell" &&
+    order.amountIn === member.holding &&
+    member.tokenAccount.closeAuthority === null;
+  // The trade's own wrapped-SOL account, opened with a token account's rent.
+  const wsol = {
+    seed: (deps.wsolSeed ?? newTradeWsolSeed)(),
+    rent: request.rents.tokenAccount,
+  };
   return sendTrade(
     {
       network: deps.network,
@@ -168,6 +188,7 @@ export async function makeTrade(
           amountIn: order.amountIn,
           minimumOut: minimum,
           referralAccount,
+          wsol,
           sellsAll,
           protection: tip,
         }),

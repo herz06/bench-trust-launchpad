@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Address } from "@solana/kit";
 import type { MarketToken } from "../market/types";
-import type { Holdings } from "./holdings";
+import type { HeldWaiting, Holdings } from "./holdings";
 import {
   costOf,
   holdsToken,
@@ -45,6 +45,8 @@ function holdings(fields: Partial<Holdings>): Holdings {
     lamports: fields.lamports ?? 0n,
     tokens: fields.tokens ?? new Map(),
     deposits: fields.deposits ?? new Map(),
+    waiting: fields.waiting ?? new Map(),
+    permissions: fields.permissions ?? [],
   };
 }
 
@@ -138,6 +140,55 @@ describe("positionsOf", () => {
         [token(10, MINT_A, "1e-6")]
       )
     ).toEqual([]);
+  });
+});
+
+describe("a sale's tokens that wait for the wallet (the second review's H-04)", () => {
+  const waits = {
+    tokens: 9_000_000n,
+    refund: 0n,
+    number: 10,
+    reason: "no_account" as const,
+  };
+
+  test("go with the token's position, there even where the wallet holds none; neither its worth nor what it holds counts them", () => {
+    const positions = positionsOf(
+      holdings({
+        tokens: new Map([
+          [MINT_B, { accounts: [ACCOUNT], amount: 1_000_000n }],
+        ]),
+        waiting: new Map<Address, HeldWaiting>([
+          [MINT_A, waits],
+          [MINT_B, { ...waits, number: 11, reason: "delegate" }],
+          // Not a live token of the list: no position.
+          [MINT_D, waits],
+        ]),
+      }),
+      [token(10, MINT_A, "0.001"), token(11, MINT_B, "0.001")]
+    );
+    expect(
+      positions.map((one) =>
+        one.kind === "token"
+          ? [one.token.number, one.amount, one.value, one.waiting?.reason]
+          : null
+      )
+    ).toEqual([
+      [11, 1_000_000n, 1_000_000n, "delegate"],
+      [10, 0n, 0n, "no_account"],
+    ]);
+    const nothingHeld = positions[1];
+    expect(nothingHeld.kind === "token" && nothingHeld.accounts).toEqual([]);
+    expect(totalsOf(positions, null).value).toBe(1_000_000n);
+  });
+
+  test("a held token without tokens waiting has no waiting at all", () => {
+    const [position] = positionsOf(
+      holdings({
+        tokens: new Map([[MINT_A, { accounts: [ACCOUNT], amount: 1n }]]),
+      }),
+      [token(10, MINT_A, "1")]
+    );
+    expect(position.kind === "token" && "waiting" in position).toBe(false);
   });
 });
 

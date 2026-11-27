@@ -13,6 +13,8 @@ import {
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import { findAssociatedTokenPda } from "@solana-program/token";
+import { tokensWaitingSeal } from "../chain/ticket-seal";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
   createPortfolioReader,
@@ -46,6 +48,8 @@ function tokenAccount(fields: {
   amount?: bigint;
   state?: number;
   size?: number;
+  delegate?: Address;
+  closeAuthority?: Address;
 }): Uint8Array {
   const data = new Uint8Array(fields.size ?? 165);
   const key = getAddressEncoder();
@@ -53,6 +57,14 @@ function tokenAccount(fields: {
   data.set(key.encode(fields.owner ?? WALLET), 32);
   new DataView(data.buffer).setBigUint64(64, fields.amount ?? 0n, true);
   if (data.length > 108) data[108] = fields.state ?? 1;
+  if (fields.delegate) {
+    data[72] = 1;
+    data.set(key.encode(fields.delegate), 76);
+  }
+  if (fields.closeAuthority) {
+    data[129] = 1;
+    data.set(key.encode(fields.closeAuthority), 133);
+  }
   return data;
 }
 
@@ -107,11 +119,19 @@ function fakeReader(answers: {
   tickets?: FoundAccount[];
   /** By mint: the token states found naming it; a function may throw. */
   states?: Record<string, FoundAccount[] | (() => FoundAccount[])>;
+  /** By address: what lives there, read directly. */
+  accounts?: Record<string, { owner: Address; data: Uint8Array }>;
   fail?: "balance" | "tokens" | "tickets";
-}): PortfolioReader & { asked: Ask[] } {
+}): PortfolioReader & { asked: Ask[]; read: Address[][] } {
   const asked: Ask[] = [];
+  const read: Address[][] = [];
   return {
     asked,
+    read,
+    async accounts(addresses) {
+      read.push([...addresses]);
+      return addresses.map((address) => answers.accounts?.[address] ?? null);
+    },
     async balance(wallet) {
       expect(wallet).toBe(WALLET);
       if (answers.fail === "balance") throw new Error("no answer");
@@ -166,6 +186,158 @@ describe("loadHoldings", () => {
       [MINT_B, { accounts: [ACCOUNT_3], amount: 0n }],
     ]);
     expect(holdings.deposits.size).toBe(0);
+    expect(holdings.waiting.size).toBe(0);
+    expect(holdings.permissions).toEqual([]);
+    // Nothing waits: no account is read besides the wallet's own.
+    expect(reader.read).toEqual([]);
+  });
+
+  test("the permissions others hold on the wallet's usable accounts, of any mint: a delegate, a close authority (the second review's H-04)", async () => {
+    const reader = fakeReader({
+      tokenAccounts: [
+        at(
+          tokenAccount({ mint: MINT_A, amount: 5n, delegate: OTHER }),
+          ACCOUNT_1
+        ),
+        at(tokenAccount({ mint: MINT_B, closeAuthority: OTHER }), ACCOUNT_2),
+        at(
+          tokenAccount({
+            mint: MINT_C,
+            delegate: OTHER,
+            closeAuthority: PLACE,
+          }),
+          ACCOUNT_3
+        ),
+        // Clean, frozen, or another wallet's: none.
+        at(tokenAccount({ mint: MINT_A }), ACCOUNT_4),
+        at(tokenAccount({ mint: MINT_A, delegate: OTHER, state: 2 }), PLACE),
+        at(
+          tokenAccount({ mint: MINT_A, owner: OTHER, delegate: OTHER }),
+          PLACE
+        ),
+      ],
+    });
+    const holdings = await loadHoldings(reader, {
+      wallet: WALLET,
+      programId: BENCH_PROGRAM_ADDRESS,
+    });
+    expect(holdings.permissions).toEqual([
+      {
+        account: ACCOUNT_1,
+        mint: MINT_A,
+        delegate: OTHER,
+        closeAuthority: null,
+      },
+      {
+        account: ACCOUNT_2,
+        mint: MINT_B,
+        delegate: null,
+        closeAuthority: OTHER,
+      },
+      {
+        account: ACCOUNT_3,
+        mint: MINT_C,
+        delegate: OTHER,
+        closeAuthority: PLACE,
+      },
+    ]);
+    // The tokens are still the wallet's.
+    expect(holdings.tokens.get(MINT_A)?.amount).toBe(5n);
+  });
+
+  test("a sale's tokens that wait: no deposit, with the refund beside them and why they wait, as the wallet's associated account says (the second review's H-04)", async () => {
+    const ata = async (mint: Address) =>
+      (
+        await findAssociatedTokenPda({
+          owner: WALLET,
+          mint,
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        })
+      )[0];
+    const [ataA, ataB, ataC] = await Promise.all([
+      ata(MINT_A),
+      ata(MINT_B),
+      ata(MINT_C),
+    ]);
+    const waiting = (mint: Address, amount: bigint, tokens: bigint) =>
+      at(ticket({ mint, amount, seal: tokensWaitingSeal(tokens) }));
+    // A: the account has a delegate. B: none is there. C: another wallet holds it.
+    const reader = fakeReader({
+      tokenAccounts: [
+        at(tokenAccount({ mint: MINT_A, delegate: OTHER }), ataA),
+      ],
+      tickets: [
+        waiting(MINT_A, 0n, 1_000n),
+        waiting(MINT_B, 2_000_000_000n, 2_000n),
+        waiting(MINT_C, 0n, 3_000n),
+      ],
+      states: { [MINT_A]: [at(tokenState({ mint: MINT_A, number: 7 }))] },
+      accounts: {
+        [ataC]: {
+          owner: TOKEN_PROGRAM_ADDRESS,
+          data: tokenAccount({ mint: MINT_C, owner: OTHER, amount: 9n }),
+        },
+      },
+    });
+    const holdings = await loadHoldings(reader, {
+      wallet: WALLET,
+      programId: BENCH_PROGRAM_ADDRESS,
+    });
+    expect(holdings.deposits.size).toBe(0);
+    expect([...holdings.waiting]).toEqual([
+      [MINT_A, { tokens: 1_000n, refund: 0n, number: 7, reason: "delegate" }],
+      [
+        MINT_B,
+        {
+          tokens: 2_000n,
+          refund: 2_000_000_000n,
+          number: null,
+          reason: "no_account",
+        },
+      ],
+      [
+        MINT_C,
+        { tokens: 3_000n, refund: 0n, number: null, reason: "handed_away" },
+      ],
+    ]);
+    // Only the two accounts the wallet's own list doesn't hold are read, in one request.
+    expect(reader.read).toEqual([[ataB, ataC]]);
+  });
+
+  test("tokens that wait in an account with someone else's close authority, or in a clear one the claim can pay into", async () => {
+    const [ata] = await findAssociatedTokenPda({
+      owner: WALLET,
+      mint: MINT_A,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const reason = async (data: Uint8Array) =>
+      (
+        await loadHoldings(
+          fakeReader({
+            tokenAccounts: [at(data, ata)],
+            tickets: [
+              at(
+                ticket({
+                  mint: MINT_A,
+                  amount: 0n,
+                  seal: tokensWaitingSeal(5n),
+                })
+              ),
+            ],
+          }),
+          { wallet: WALLET, programId: BENCH_PROGRAM_ADDRESS }
+        )
+      ).waiting.get(MINT_A)?.reason;
+    expect(
+      await reason(tokenAccount({ mint: MINT_A, closeAuthority: OTHER }))
+    ).toBe("close_authority");
+    // A delegate is said first: Revoke can take it back.
+    expect(
+      await reason(
+        tokenAccount({ mint: MINT_A, closeAuthority: OTHER, delegate: OTHER })
+      )
+    ).toBe("delegate");
+    expect(await reason(tokenAccount({ mint: MINT_A }))).toBe("clear");
   });
 
   test("the deposits: the wallet's tickets above 0, each with its sale's number; the tickets are found by their depositor", async () => {
@@ -414,6 +586,36 @@ describe("the browser's own reader", () => {
         { programId: TOKEN_PROGRAM_ADDRESS },
         { encoding: "base64", commitment: "confirmed" },
       ]);
+    } finally {
+      rpc.restore();
+    }
+  });
+
+  test('accounts read directly: one request at "confirmed", in the order asked, nothing where nothing lives; none for none', async () => {
+    const held = tokenAccount({ mint: MINT_A, owner: OTHER });
+    const rpc = node(() => ({
+      context: { slot: 1 },
+      value: [accountInfo(TOKEN_PROGRAM_ADDRESS, held), null],
+    }));
+    try {
+      const reader = createPortfolioReader("https://rpc.example");
+      expect(await reader.accounts([ACCOUNT_1, ACCOUNT_2])).toEqual([
+        { owner: TOKEN_PROGRAM_ADDRESS, data: held },
+        null,
+      ]);
+      expect(rpc.calls).toEqual([
+        {
+          method: "getMultipleAccounts",
+          params: [
+            [ACCOUNT_1, ACCOUNT_2],
+            { encoding: "base64", commitment: "confirmed" },
+          ],
+        },
+      ]);
+      expect(await reader.accounts([])).toEqual([]);
+      expect(rpc.calls).toHaveLength(1);
+      // An answer that doesn't line up with the question is no answer.
+      await expect(reader.accounts([ACCOUNT_1])).rejects.toThrow();
     } finally {
       rpc.restore();
     }

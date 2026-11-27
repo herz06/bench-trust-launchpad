@@ -17,6 +17,7 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
+import { CLEAR_STANDING } from "../chain/token-account";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import {
   TOKEN_2022_PROGRAM_ADDRESS,
@@ -61,6 +62,10 @@ function tokenAccount(fields: {
   state?: number;
   size?: number;
   program?: Address;
+  /** A delegate (the Token program's Approve), at its COption. */
+  delegate?: Address;
+  /** A close authority, at its COption. */
+  closeAuthority?: Address;
 }): TradeChainAccount {
   const data = new Uint8Array(fields.size ?? 165);
   const key = getAddressEncoder();
@@ -68,6 +73,14 @@ function tokenAccount(fields: {
   data.set(key.encode(fields.owner), 32);
   new DataView(data.buffer).setBigUint64(64, fields.amount ?? 0n, true);
   if (data.length > 108) data[108] = fields.state ?? 1;
+  if (fields.delegate) {
+    data[72] = 1;
+    data.set(key.encode(fields.delegate), 76);
+  }
+  if (fields.closeAuthority) {
+    data[129] = 1;
+    data.set(key.encode(fields.closeAuthority), 133);
+  }
   return {
     owner: fields.program ?? TOKEN_PROGRAM_ADDRESS,
     lamports: 2_039_280n,
@@ -330,10 +343,12 @@ describe("what a trade is worked out from", () => {
     expect(loaded?.pool).toEqual(recorded.read);
     expect(loaded?.member).toEqual({
       walletLamports: 1_500_000_000n,
+      walletPlain: true,
       holding: 123_456n,
       hasTokenAccount: true,
-      // A trade creates the wrapped-SOL account and closes it again.
-      hasWsolAccount: false,
+      tokenAccount: CLEAR_STANDING,
+      wsolAccount: CLEAR_STANDING,
+      delegated: [],
       ownsToken: false,
     });
     expect(loaded?.referralAccount).toBe(referral);
@@ -354,9 +369,13 @@ describe("what a trade is worked out from", () => {
   test("a member who has never traded: no accounts, nothing held, an empty wallet", async () => {
     expect((await load({}).state)?.member).toEqual({
       walletLamports: 0n,
+      // Nothing at the address: a payment would make a plain wallet there.
+      walletPlain: true,
       holding: 0n,
       hasTokenAccount: false,
-      hasWsolAccount: false,
+      tokenAccount: CLEAR_STANDING,
+      wsolAccount: CLEAR_STANDING,
+      delegated: [],
       ownsToken: false,
     });
   });
@@ -381,11 +400,94 @@ describe("what a trade is worked out from", () => {
       expect(loaded?.member?.holding).toBe(0n);
       expect(loaded?.member?.hasTokenAccount).toBe(false);
     }
-    // The wrapped-SOL account, where it exists and is theirs.
-    const wrapped = await load({
-      [WSOL]: tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: WALLET }),
-    }).state;
-    expect(wrapped?.member?.hasWsolAccount).toBe(true);
+  });
+
+  test("a wallet that isn't plain any more: given to another program, given data, or made a nonce account (the second review's H-23)", async () => {
+    const plain = async (account: TradeChainAccount | null) =>
+      (await load({ [WALLET]: account }).state)?.member?.walletPlain;
+    expect(await plain(walletAccount)).toBe(true);
+    expect(await plain(null)).toBe(true);
+    expect(await plain({ ...walletAccount, owner: OTHER })).toBe(false);
+    // A nonce account: the System Program's, with its 80 bytes of data.
+    expect(await plain({ ...walletAccount, data: new Uint8Array(80) })).toBe(
+      false
+    );
+    expect(await plain({ ...walletAccount, data: new Uint8Array(1) })).toBe(
+      false
+    );
+  });
+
+  test("what stands on the member's two accounts: a delegate, a close authority, an account another wallet holds (the second review's H-04)", async () => {
+    const standing = async (accounts: Record<string, TradeChainAccount>) =>
+      (await load(accounts).state)?.member;
+    // A delegate on the token's account: it still holds the tokens, and
+    // Revoke takes the delegate back.
+    const delegated = await standing({
+      [TOKENS]: tokenAccount({
+        mint: MINT,
+        owner: WALLET,
+        amount: 7n,
+        delegate: OTHER,
+      }),
+    });
+    expect(delegated?.holding).toBe(7n);
+    expect(delegated?.tokenAccount).toEqual({
+      ...CLEAR_STANDING,
+      delegate: OTHER,
+    });
+    expect(delegated?.delegated).toEqual([TOKENS]);
+    // A close authority on it: only its holder can take it back, so it
+    // isn't Revoke's.
+    const closable = await standing({
+      [TOKENS]: tokenAccount({
+        mint: MINT,
+        owner: WALLET,
+        closeAuthority: OTHER,
+      }),
+    });
+    expect(closable?.tokenAccount).toEqual({
+      ...CLEAR_STANDING,
+      closeAuthority: OTHER,
+    });
+    expect(closable?.delegated).toEqual([]);
+    // Handed to another wallet: nothing of it is the member's.
+    const away = await standing({
+      [TOKENS]: tokenAccount({ mint: MINT, owner: OTHER, amount: 9n }),
+    });
+    expect(away?.holding).toBe(0n);
+    expect(away?.hasTokenAccount).toBe(false);
+    expect(away?.tokenAccount).toEqual({ ...CLEAR_STANDING, handedAway: true });
+    // The wrapped-SOL account: a delegate is revoked with the token's; a
+    // close authority on it is only said.
+    const wrapped = await standing({
+      [TOKENS]: tokenAccount({ mint: MINT, owner: WALLET, delegate: OTHER }),
+      [WSOL]: tokenAccount({
+        mint: WSOL_MINT_ADDRESS,
+        owner: WALLET,
+        delegate: OTHER,
+        closeAuthority: OTHER,
+      }),
+    });
+    expect(wrapped?.wsolAccount).toEqual({
+      delegate: OTHER,
+      closeAuthority: OTHER,
+      handedAway: false,
+    });
+    expect(wrapped?.delegated).toEqual([TOKENS, WSOL]);
+    // Another mint's account at the address says nothing, nor does a
+    // Token-2022 one or one never initialized.
+    for (const account of [
+      tokenAccount({ mint: OTHER, owner: OTHER, delegate: OTHER }),
+      tokenAccount({
+        mint: MINT,
+        owner: OTHER,
+        program: TOKEN_2022_PROGRAM_ADDRESS,
+      }),
+      tokenAccount({ mint: MINT, owner: OTHER, state: 0 }),
+    ])
+      expect((await standing({ [TOKENS]: account }))?.tokenAccount).toEqual(
+        CLEAR_STANDING
+      );
   });
 
   test("the token is the member's own where the program's token state of their wallet is this token's", async () => {

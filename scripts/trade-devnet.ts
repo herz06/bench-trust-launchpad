@@ -94,6 +94,7 @@ import {
 import { makeTrade } from "../app/lib/trade/client";
 import {
   findTraderAccounts,
+  newTradeWsolSeed,
   TRADE_FEE_LAMPORTS,
   type PoolRef,
 } from "../app/lib/trade/instructions";
@@ -431,18 +432,17 @@ async function tradeAndCheck(
         `${held} received, ${quote.amountOut} quoted`
       );
       // The amount, the network fee, and the rent of a token account that
-      // wasn't there. The wrapped-SOL account's rent comes back.
+      // wasn't there. The trade's own wrapped-SOL account's rent comes back.
       const expected = -(
         amountIn +
         TRADE_FEE_LAMPORTS +
         (before.member.hasTokenAccount ? 0n : setting.rents.tokenAccount)
       );
-      if (!before.member.hasWsolAccount)
-        check(
-          "the wallet paid the amount, the network fee and a new token account's rent, and nothing else",
-          walletChange === expected,
-          `${walletChange} lamports, ${expected} expected`
-        );
+      check(
+        "the wallet paid the amount, the network fee and a new token account's rent, and nothing else",
+        walletChange === expected,
+        `${walletChange} lamports, ${expected} expected`
+      );
     } else {
       check(
         "the tokens sold are the order's",
@@ -456,12 +456,11 @@ async function tradeAndCheck(
         quote.amountOut -
         TRADE_FEE_LAMPORTS +
         (closed ? (tokenAccount?.lamports ?? 0n) : 0n);
-      if (!before.member.hasWsolAccount)
-        check(
-          "the wallet received the quote's SOL to the lamport, less the network fee",
-          walletChange === expected,
-          `${walletChange} lamports, ${expected} expected`
-        );
+      check(
+        "the wallet received the quote's SOL to the lamport, less the network fee",
+        walletChange === expected,
+        `${walletChange} lamports, ${expected} expected`
+      );
       if (amountIn === before.member.holding)
         check("a sale of everything closed the token account", closed);
     }
@@ -789,6 +788,10 @@ async function checks(
                 amountIn: DEFAULT_BUY_LAMPORTS,
                 minimumOut: minimumOut(quote.amountOut),
                 referralAccount: missing,
+                wsol: {
+                  seed: newTradeWsolSeed(),
+                  rent: setting.rents.tokenAccount,
+                },
               }),
           }
         ).then(

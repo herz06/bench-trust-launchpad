@@ -11,6 +11,8 @@
  * empties it, and the launch pays it out.
  *
  *   findTicketAddress(mint, depositor)  → where the ticket lives
+ *   ticketOf(account, expected)         → an order, or what waits after
+ *                                         the payout: a refund, or tokens
  *   orderOf(account, expected)          → its lamports and its seal, null
  *                                         without an order
  *   depositOf(account, expected)        → the lamports it holds, 0 without one
@@ -39,6 +41,7 @@ import {
   TICKET_SEED,
   TOKEN_NUMBER_DISCRIMINATOR,
 } from "../../generated/bench";
+import { refundWaits, tokensWaitingIn } from "../chain/ticket-seal";
 
 /** A depositor's ticket in a mint's trusted sale: `["ticket", mint, depositor]`. */
 export async function findTicketAddress(
@@ -72,17 +75,35 @@ export type TicketOrder = {
 };
 
 /**
- * `depositor`'s order in `mint`'s trusted sale, from the account at their
- * ticket's address; null where nothing lives there, where what lives there
- * isn't the program's ticket of this depositor for this mint (nothing else
- * is taken for one), where it holds nothing, and where it holds a refund
- * that waits after the payout (its seal all 0xFF, the program's
- * `REFUND_WAITING`): that is no order any more.
+ * What a ticket holds: an order, or what waits for the depositor after the
+ * payout (app/lib/chain/ticket-seal.ts says which by the seal).
+ *
+ * - `refund_waiting` (the seal all 0xFF, `REFUND_WAITING`): the payout
+ *   paid the tokens; the refund, the ticket's amount, waits for
+ *   `claim_refund`.
+ * - `tokens_waiting` (the seal 24 bytes of 0xFE, then the tokens): the
+ *   depositor's token account couldn't take the tokens (the second
+ *   review's H-04), which wait in the payout vault for `claim_tokens`. The
+ *   ticket's amount is a refund that waits too, or 0.
+ *
+ * Neither is an order: nothing of it is in the sale any more.
  */
-export function orderOf(
+export type TicketHolding =
+  | { kind: "order"; order: TicketOrder }
+  | { kind: "refund_waiting"; refund: bigint }
+  | { kind: "tokens_waiting"; tokens: bigint; refund: bigint };
+
+/**
+ * What `depositor`'s ticket in `mint`'s trusted sale holds, from the
+ * account at its address (`TicketHolding`); null where nothing lives
+ * there, where what lives there isn't the program's ticket of this
+ * depositor for this mint (nothing else is taken for one), and where it
+ * holds nothing at all.
+ */
+export function ticketOf(
   account: TicketAccount | null,
   expected: { mint: Address; depositor: Address; programAddress?: Address }
-): TicketOrder | null {
+): TicketHolding | null {
   const programAddress = expected.programAddress ?? BENCH_PROGRAM_ADDRESS;
   if (
     !account ||
@@ -97,15 +118,33 @@ export function orderOf(
   } catch {
     return null;
   }
-  if (
-    ticket.mint !== expected.mint ||
-    ticket.depositor !== expected.depositor ||
-    ticket.amount === 0n
-  )
+  if (ticket.mint !== expected.mint || ticket.depositor !== expected.depositor)
     return null;
   const seal = Uint8Array.from(ticket.seal);
-  if (isAll(seal, 0xff)) return null;
-  return { amount: ticket.amount, seal };
+  // Tokens that wait are something held, with or without a refund beside
+  // them.
+  const tokens = tokensWaitingIn(seal);
+  if (tokens !== null)
+    return { kind: "tokens_waiting", tokens, refund: ticket.amount };
+  if (ticket.amount === 0n) return null;
+  if (refundWaits(seal))
+    return { kind: "refund_waiting", refund: ticket.amount };
+  return { kind: "order", order: { amount: ticket.amount, seal } };
+}
+
+/**
+ * `depositor`'s order in `mint`'s trusted sale, from the account at their
+ * ticket's address; null where `ticketOf` finds none: nothing there, not
+ * the program's ticket of this depositor for this mint, nothing in it, or
+ * what waits after the payout (a refund, or tokens): that is no order any
+ * more.
+ */
+export function orderOf(
+  account: TicketAccount | null,
+  expected: { mint: Address; depositor: Address; programAddress?: Address }
+): TicketOrder | null {
+  const held = ticketOf(account, expected);
+  return held?.kind === "order" ? held.order : null;
 }
 
 /**
@@ -120,14 +159,16 @@ export function depositOf(
 }
 
 /**
- * What a ticket's seal says of its level: `none` without an order,
+ * What a ticket's seal says of its level: `none` without an order (and
+ * after the payout: a refund or tokens that wait, ticket-seal.ts),
  * `unsealed` for a ticket from before levels existed (no limit, nothing to
  * look up), `sealed` for one whose level only its seal names.
  */
 export function sealKind(
   seal: Uint8Array | null
 ): "none" | "unsealed" | "sealed" {
-  if (seal === null || isAll(seal, 0xff)) return "none";
+  if (seal === null || refundWaits(seal) || tokensWaitingIn(seal) !== null)
+    return "none";
   return isAll(seal, 0) ? "unsealed" : "sealed";
 }
 

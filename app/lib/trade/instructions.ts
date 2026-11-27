@@ -10,13 +10,18 @@
  * (`wrapTradeSwap`) and the checks of its amounts first
  * (`assertTradeAmounts`).
  *
- * - A buy: the member's token account and their wrapped-SOL account are
- *   created if they are missing, the SOL to spend is wrapped, the swap runs,
- *   and the wrapped-SOL account is closed again.
- * - A sale: the wrapped-SOL account is created if it is missing, the swap
- *   runs, and the account is closed, which puts the SOL received into the
- *   wallet. A sale of everything the member holds closes their token account
- *   too.
+ * - **Every trade has a wrapped-SOL account of its own** (the second
+ *   review's H-04, 2026-11-27): made for the trade at an address worked
+ *   out from the member's wallet and a seed drawn for the trade, and closed
+ *   at its end. A trade never touches the member's associated wrapped-SOL
+ *   account, so a close authority that a copied session set on that one
+ *   can't stop every trade (`wrapTradeSwap`).
+ * - A buy: the member's token account is created if it is missing, the
+ *   trade's wrapped-SOL account is opened with the SOL to spend in it, the
+ *   swap runs, and the account is closed again.
+ * - A sale: the trade's wrapped-SOL account is opened, the swap runs, and
+ *   the account is closed, which puts the SOL received into the wallet. A
+ *   sale of everything the member holds closes their token account too.
  * - A large trade, on a cluster that sends those privately through Jito
  *   (protection.ts), ends with its tip: a transfer from the wallet to one of
  *   Jito's tip accounts, naming the generic marker (jito/tip.ts).
@@ -31,11 +36,13 @@ import {
   findAssociatedTokenPda,
   getCloseAccountInstruction,
   getCreateAssociatedTokenIdempotentInstruction,
-  getSyncNativeInstruction,
+  getInitializeAccount3Instruction,
 } from "@solana-program/token";
 import {
   AccountRole,
   address,
+  createAddressWithSeed,
+  getAddressEncoder,
   getStructEncoder,
   getU32Encoder,
   getU64Encoder,
@@ -56,6 +63,12 @@ import type { TradeProtection } from "./protection";
 const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 /** The System Program's instruction 2: Transfer { lamports }. */
 const TRANSFER_INSTRUCTION = 2;
+/** The System Program's instruction 9: AllocateWithSeed { base, seed, space, owner }. */
+const ALLOCATE_WITH_SEED_INSTRUCTION = 9;
+/** A token account's size: what a trade's wrapped-SOL account is given. */
+export const TRADE_WSOL_ACCOUNT_SIZE = 165n;
+/** The longest seed an address made with a seed takes (the System Program's MAX_SEED_LEN). */
+const MAX_SEED_BYTES = 32;
 /** The most a token account holds, so the most a trade can pay or ask for. */
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -76,6 +89,41 @@ const signing = (
   signer: TransactionSigner,
   role: AccountRole.READONLY_SIGNER | AccountRole.WRITABLE_SIGNER
 ): AccountSignerMeta => ({ address: signer.address, role, signer });
+
+/**
+ * A seed for a trade's own wrapped-SOL account: 16 hexadecimal digits from
+ * 8 random bytes, drawn afresh for each trade. Nobody can open an account
+ * at its address before the trade does without the wallet's signature
+ * (`getAllocateWithSeedInstruction`), and a copied session that guessed
+ * seeds ahead would have to hit the one drawn later, at a 2^-64 chance a
+ * guess.
+ */
+export function newTradeWsolSeed(
+  random: (bytes: Uint8Array) => Uint8Array = (bytes) =>
+    globalThis.crypto.getRandomValues(bytes)
+): string {
+  return Array.from(random(new Uint8Array(8)), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+/**
+ * A trade's own wrapped-SOL account: the address made from the member's
+ * wallet, `seed` and the Token program, which owns the account once it is
+ * opened (the System Program's address with a seed). Rejects a seed that
+ * is empty or longer than 32 bytes.
+ */
+export async function findTradeWsolAccount(
+  wallet: Address,
+  seed: string
+): Promise<Address> {
+  if (seed.length === 0) throw new RangeError("A trade's account has a seed");
+  return createAddressWithSeed({
+    baseAddress: wallet,
+    programAddress: TOKEN_PROGRAM_ADDRESS,
+    seed,
+  });
+}
 
 /** The member's two token accounts: their associated ones for the token and for wrapped SOL. */
 export async function findTraderAccounts(
@@ -126,6 +174,44 @@ export function getTransferInstruction(input: {
   };
 }
 
+/**
+ * The System Program's AllocateWithSeed of `account` (the address made from
+ * `base`, `seed` and `owner`): `space` bytes, handed to `owner`. Encoded by
+ * hand, as the program reads it: the instruction as a u32, the base, the
+ * seed as a u64 length and its bytes, the space as a u64, the owner. The
+ * base signs; the account itself can't, and needn't. It takes an account
+ * that already holds lamports, as long as nobody has given it data or
+ * another program: a transfer to the address ahead of the trade (anyone
+ * can make one) doesn't stop it, as it would stop CreateAccountWithSeed.
+ */
+export function getAllocateWithSeedInstruction(input: {
+  account: Address;
+  base: TransactionSigner;
+  seed: string;
+  space: bigint;
+  owner: Address;
+}): Instruction {
+  const seed = new TextEncoder().encode(input.seed);
+  if (seed.length === 0 || seed.length > MAX_SEED_BYTES)
+    throw new RangeError("A seed is 1 to 32 bytes");
+  const key = getAddressEncoder();
+  return {
+    programAddress: SYSTEM_PROGRAM_ADDRESS,
+    accounts: [
+      writable(input.account),
+      signing(input.base, AccountRole.READONLY_SIGNER),
+    ],
+    data: Uint8Array.from([
+      ...getU32Encoder().encode(ALLOCATE_WITH_SEED_INSTRUCTION),
+      ...key.encode(input.base.address),
+      ...getU64Encoder().encode(BigInt(seed.length)),
+      ...seed,
+      ...getU64Encoder().encode(input.space),
+      ...key.encode(input.owner),
+    ]),
+  };
+}
+
 export type TradeInput = {
   /**
    * The member's wallet: it pays the fee, signs, and trades between its own
@@ -140,6 +226,13 @@ export type TradeInput = {
   minimumOut: bigint;
   /** The treasury's wrapped-SOL account, if it exists (referral.ts); null to name none. */
   referralAccount: Address | null;
+  /**
+   * The trade's own wrapped-SOL account (`wrapTradeSwap`): the seed drawn
+   * for it (`newTradeWsolSeed`), and the rent it is opened with: what the
+   * cluster asks a token account to hold (165 bytes), which comes back when
+   * it closes.
+   */
+  wsol: { seed: string; rent: bigint };
   /**
    * A sale of everything the member holds: their token account is closed
    * after it, and its rent is theirs again. The account must then be empty,
@@ -203,36 +296,54 @@ export function assertTradeAmounts(
 
 /**
  * The instructions of one trade around its `swap`, in order: what the
- * member's wrapped SOL and token accounts need before and after it, and a
- * private trade's tip. The swap is DLMM Pro's
+ * trade's wrapped-SOL account and the member's token account need before
+ * and after it, and a private trade's tip. The swap is DLMM Pro's
  * (app/lib/amm/trade-instructions.ts) between the member's associated token
- * accounts for `mint` and for wrapped SOL.
+ * account for `mint` and the trade's own wrapped-SOL account
+ * (`findTradeWsolAccount` of `input.wsol.seed`), which it must name.
+ *
+ * **The trade's own wrapped-SOL account** is opened in three steps that
+ * only the wallet's signature can take, and closed at the end:
+ * - the lamports it starts with, from the wallet: its rent, and for a buy
+ *   the SOL to spend;
+ * - the System Program's AllocateWithSeed: 165 bytes, handed to the Token
+ *   program (`getAllocateWithSeedInstruction`);
+ * - the Token program's InitializeAccount3, for wrapped SOL, held by the
+ *   wallet: everything in it above its rent is then wrapped SOL, so a buy
+ *   needs no `sync_native`.
+ * Nobody else signs for it, so a Turnkey session signs a trade as before
+ * (docs/connections-and-approvals.md: the session's scope refuses only a
+ * System `AdvanceNonceAccount` first). Nobody can set a delegate or a close
+ * authority on it before the swap, and the close at the end is the
+ * wallet's: it pays everything in it to the wallet.
  *
  * A buy of `amountIn` lamports:
  * 1. the member's token account, created if it is missing;
- * 2. their wrapped-SOL account, created if it is missing;
- * 3. `amountIn` lamports from the wallet into the wrapped-SOL account;
- * 4. `sync_native`, which makes them wrapped SOL;
- * 5. the swap;
- * 6. the wrapped-SOL account closed: its rent is SOL in the wallet again.
+ * 2. the rent and `amountIn` lamports from the wallet into the trade's
+ *    account, which is allocated and initialized (above);
+ * 3. the swap;
+ * 4. the trade's account closed: its rent is SOL in the wallet again.
  *
  * A sale of `amountIn` base units:
- * 1. the member's wrapped-SOL account, created if it is missing;
+ * 1. the rent from the wallet into the trade's account, which is allocated
+ *    and initialized;
  * 2. the swap;
- * 3. the wrapped-SOL account closed: the SOL received, and the account's
- *    rent, are in the wallet;
+ * 3. the trade's account closed: the SOL received, and the account's rent,
+ *    are in the wallet;
  * 4. with `sellsAll`, the token account closed: its rent comes back too.
  *
  * With a `protection`, either ends with the tip, last in the transaction as
  * Bench's tips always are (jito/tip.ts). It is paid only if the trade lands.
  *
- * Both accounts are the member's associated token accounts. Each is created
- * by an instruction that does nothing where the account exists, so a trade
+ * The token account is the member's associated one, created by an
+ * instruction that does nothing where the account exists, so a trade
  * doesn't depend on what the page last read.
  *
  * Throws for a tip outside a trade's limits (TRADE_MIN_TIP_LAMPORTS to
  * TRADE_MAX_TIP_LAMPORTS) or to an account that isn't one of Jito's
- * (jito/tip.ts). The amounts are `assertTradeAmounts`'s to check.
+ * (jito/tip.ts), for a seed that isn't 1 to 32 bytes, and for a rent that,
+ * with what a buy spends, isn't a u64. The amounts are
+ * `assertTradeAmounts`'s to check.
  */
 export async function wrapTradeSwap(
   mint: Address,
@@ -240,47 +351,58 @@ export async function wrapTradeSwap(
   swap: Instruction
 ): Promise<Instruction[]> {
   const { trader, side, amountIn } = input;
-  const accounts = await findTraderAccounts(trader.address, mint);
-  const create = (account: Address, of: Address): Instruction =>
-    getCreateAssociatedTokenIdempotentInstruction({
-      payer: trader,
-      ata: account,
-      owner: trader.address,
-      mint: of,
-      tokenProgram: TOKEN_PROGRAM_ADDRESS,
-    });
+  const [{ tokens }, wsol] = await Promise.all([
+    findTraderAccounts(trader.address, mint),
+    findTradeWsolAccount(trader.address, input.wsol.seed),
+  ]);
   const close = (account: Address): Instruction =>
     getCloseAccountInstruction({
       account,
       destination: trader.address,
       owner: trader,
     });
-  // Closing the wrapped-SOL account pays everything in it to the wallet: what
-  // the swap left or brought, the account's rent, and any wrapped SOL the
-  // member held there for another reason. That is unwrapped with the rest;
-  // it is their SOL either way.
-  const closeWsol = close(accounts.wsol);
+  const lamports = input.wsol.rent + (side === "buy" ? amountIn : 0n);
+  if (input.wsol.rent < 0n || lamports > U64_MAX)
+    throw new RangeError("Not an amount to open a trade's account with");
+  const open: Instruction[] = [
+    getTransferInstruction({ from: trader, to: wsol, lamports }),
+    getAllocateWithSeedInstruction({
+      account: wsol,
+      base: trader,
+      seed: input.wsol.seed,
+      space: TRADE_WSOL_ACCOUNT_SIZE,
+      owner: TOKEN_PROGRAM_ADDRESS,
+    }),
+    getInitializeAccount3Instruction({
+      account: wsol,
+      mint: WSOL_MINT_ADDRESS,
+      owner: trader.address,
+    }),
+  ];
+  // Closing the trade's account pays everything in it to the wallet: what
+  // the swap left or brought, and the account's rent.
+  const closeWsol = close(wsol);
   const tip = input.protection ? [tipOf(trader, input.protection)] : [];
 
   if (side === "buy")
     return [
-      create(accounts.tokens, mint),
-      create(accounts.wsol, WSOL_MINT_ADDRESS),
-      getTransferInstruction({
-        from: trader,
-        to: accounts.wsol,
-        lamports: amountIn,
+      getCreateAssociatedTokenIdempotentInstruction({
+        payer: trader,
+        ata: tokens,
+        owner: trader.address,
+        mint,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
       }),
-      getSyncNativeInstruction({ account: accounts.wsol }),
+      ...open,
       swap,
       closeWsol,
       ...tip,
     ];
   return [
-    create(accounts.wsol, WSOL_MINT_ADDRESS),
+    ...open,
     swap,
     closeWsol,
-    ...(input.sellsAll ? [close(accounts.tokens)] : []),
+    ...(input.sellsAll ? [close(tokens)] : []),
     ...tip,
   ];
 }
@@ -292,22 +414,22 @@ export async function wrapTradeSwap(
  * sale with `needed`.
  *
  * - `needed`: the network fee, and the rent of each account the trade
- *   creates: the wrapped-SOL account, and for a buy the member's token
- *   account. `tokenAccountRent` is what the cluster asks for a token
- *   account (165 bytes); both accounts are that size. A trade that goes
- *   privately pays its tip as well (`tipLamports`; before the press the
- *   most it can be: protection.ts, tipToCount), which the page counts as
- *   part of the network fee.
+ *   opens: its own wrapped-SOL account, every time (`wrapTradeSwap`), and
+ *   for a buy the member's token account if it isn't there.
+ *   `tokenAccountRent` is what the cluster asks for a token account (165
+ *   bytes); both accounts are that size. A trade that goes privately pays
+ *   its tip as well (`tipLamports`; before the press the most it can be:
+ *   protection.ts, tipToCount), which the page counts as part of the
+ *   network fee.
  * - `returned`: the part of `needed` that is in the wallet again when the
- *   trade has landed: the rent of the wrapped-SOL account it created, which
- *   it closes. So `needed - returned` is what the trade costs besides the
+ *   trade has landed: the rent of its wrapped-SOL account, which it
+ *   closes. So `needed - returned` is what the trade costs besides the
  *   trading: the fee, and on a first buy the token account's rent, which
  *   stays in that account until a sale of everything closes it.
  *
  * Not in here:
- * - What closing an account the trade didn't create pays the wallet on top:
- *   the lamports of a wrapped-SOL account that was there already, and after
- *   a sale of everything the token account's rent.
+ * - What a sale of everything pays the wallet on top: the token account's
+ *   rent.
  * - The wallet's own rent minimum. Solana takes a fee only from a wallet
  *   that keeps that minimum afterwards (or nothing at all), which matters
  *   to a wallet within the fee of it: its trade fails in the simulation.
@@ -316,7 +438,6 @@ export async function wrapTradeSwap(
 export function tradeCosts(input: {
   side: "buy" | "sell";
   hasTokenAccount: boolean;
-  hasWsolAccount: boolean;
   tokenAccountRent: bigint;
   /** The tip of a trade that goes privately; none by default. */
   tipLamports?: bigint;
@@ -326,7 +447,7 @@ export function tradeCosts(input: {
     input.side === "buy" && !input.hasTokenAccount
       ? input.tokenAccountRent
       : 0n;
-  const lent = input.hasWsolAccount ? 0n : input.tokenAccountRent;
+  const lent = input.tokenAccountRent;
   const fee = TRADE_FEE_LAMPORTS + (input.tipLamports ?? 0n);
   return { needed: fee + kept + lent, returned: lent };
 }

@@ -5,8 +5,10 @@
  * out from a member's wallet):
  *
  *   loadHoldings(reader, …)  → the wallet's SOL, its Bench tokens by mint
- *                              (every token account of each), and its
- *                              deposits in trusted sales
+ *                              (every token account of each), its
+ *                              deposits in trusted sales, the tokens of a
+ *                              sale's payout that wait for it, and the
+ *                              permissions others hold on its accounts
  *
  * The header's balance and portfolio, "You hold" on the Trade page and My
  * Portfolio are worked out from this (positions.ts).
@@ -28,15 +30,27 @@
  *   The program's token state of the sale holds both, and is found the same
  *   way by its mint; a number never changes, so each is looked up once per
  *   page. One that can't be found leaves the number out, nothing else.
+ * - **Tokens that wait** (the second review's H-04, 2026-11-27): a ticket
+ *   whose seal says its payout's tokens wait in the payout vault
+ *   (app/lib/chain/ticket-seal.ts) is no deposit any more. What the page
+ *   can see of why they wait is read from the wallet's associated token
+ *   account of the mint: not there, held by another wallet (read directly:
+ *   the wallet's own accounts don't list it), or there with a delegate or a
+ *   close authority. One without either is clear: the settle job's claim
+ *   pays the tokens into it.
+ * - **The permissions others hold** on the wallet's accounts, of any mint:
+ *   a delegate (Revoke takes it back) or a close authority (only its
+ *   holder can), as the Token program keeps them
+ *   (app/lib/chain/token-account.ts). The pages pick the accounts of Bench's
+ *   tokens and the associated wrapped-SOL account.
  *
  * The reader is a parameter, so tests pass their own. No server-only code.
  */
+import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   createSolanaRpc,
-  getAddressDecoder,
   getBase58Decoder,
   getBase64Encoder,
-  getU64Decoder,
   type Address,
   type Base58EncodedBytes,
   type ReadonlyUint8Array,
@@ -49,6 +63,12 @@ import {
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import {
+  decodeTokenAccount,
+  standingOf,
+  TOKEN_ACCOUNT_INITIALIZED,
+} from "../chain/token-account";
+import { refundWaits, tokensWaitingIn } from "../chain/ticket-seal";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 
 /** An account as the reader gives it: where it lives and what it holds. */
@@ -79,6 +99,14 @@ export type PortfolioReader = {
     kind: AccountKind,
     naming: { offset: number; address: Address }
   ): Promise<FoundAccount[]>;
+  /**
+   * Several accounts as they are now, at "confirmed", in `addresses`'
+   * order: the program that owns each and what it holds, null where
+   * nothing lives.
+   */
+  accounts(
+    addresses: readonly Address[]
+  ): Promise<({ owner: Address; data: Uint8Array } | null)[]>;
 };
 
 /** How long the browser's RPC gets for one read. */
@@ -196,15 +224,22 @@ export function createPortfolioReader(
       }
       return accounts;
     },
+    async accounts(addresses) {
+      if (addresses.length === 0) return [];
+      const { value } = await rpc
+        .getMultipleAccounts([...addresses], {
+          encoding: "base64",
+          commitment: "confirmed",
+        })
+        .send(inTime());
+      if (value.length !== addresses.length)
+        throw new Error("The accounts read don't match the ones asked for");
+      return value.map((account) =>
+        account ? { owner: account.owner, data: bytes(account.data) } : null
+      );
+    },
   };
 }
-
-/** An SPL token account: its size, and where its mint, owner, amount and state sit. */
-const TOKEN_ACCOUNT_SIZE = 165;
-const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
-const TOKEN_ACCOUNT_AMOUNT_OFFSET = 64;
-const TOKEN_ACCOUNT_STATE_OFFSET = 108;
-const TOKEN_ACCOUNT_INITIALIZED = 1;
 
 /** Where a ticket names its depositor: after the discriminator (8). */
 export const TICKET_DEPOSITOR_OFFSET = 8;
@@ -221,25 +256,17 @@ const TOKEN_STATE: AccountKind = {
 };
 
 /**
- * The mint and amount of a token account of `wallet`'s, or null if `data`
- * isn't one that can be used: a token account's size, owned by the wallet,
- * initialized and not frozen.
+ * A token account of `wallet`'s, or null if `data` isn't one that can be
+ * used: a token account (app/lib/chain/token-account.ts), owned by the
+ * wallet, initialized and not frozen.
  */
-function tokenAccountOf(
-  data: Uint8Array,
-  wallet: Address
-): { mint: Address; amount: bigint } | null {
-  if (data.length !== TOKEN_ACCOUNT_SIZE) return null;
-  const key = getAddressDecoder();
-  if (
-    key.decode(data, TOKEN_ACCOUNT_OWNER_OFFSET) !== wallet ||
-    data[TOKEN_ACCOUNT_STATE_OFFSET] !== TOKEN_ACCOUNT_INITIALIZED
-  )
-    return null;
-  return {
-    mint: key.decode(data, 0),
-    amount: getU64Decoder().decode(data, TOKEN_ACCOUNT_AMOUNT_OFFSET),
-  };
+function tokenAccountOf(data: Uint8Array, wallet: Address) {
+  const read = decodeTokenAccount(data);
+  return read &&
+    read.owner === wallet &&
+    read.state === TOKEN_ACCOUNT_INITIALIZED
+    ? read
+    : null;
 }
 
 /** What a wallet holds in one mint. */
@@ -258,6 +285,38 @@ export type HeldDeposit = {
   number: number | null;
 };
 
+/**
+ * Why a sale's tokens wait for the wallet, as the page sees its associated
+ * token account of the mint now: there is none; someone else may move
+ * tokens out of it (a delegate) or close it (a close authority); another
+ * wallet holds it; or it is clear, and the settle job's claim pays the
+ * tokens into it.
+ */
+export type WaitingReason =
+  "no_account" | "delegate" | "close_authority" | "handed_away" | "clear";
+
+/** A trusted sale's tokens that wait for the wallet, from its ticket. */
+export type HeldWaiting = {
+  /** The tokens, in base units, in the sale's payout vault. */
+  tokens: bigint;
+  /** A refund that waits in the ticket beside them, in lamports; 0 for none. */
+  refund: bigint;
+  /** The sale's token number; null where it couldn't be found. */
+  number: number | null;
+  /** Why they wait (above). */
+  reason: WaitingReason;
+};
+
+/** A permission someone else holds on one of the wallet's token accounts. */
+export type HeldPermission = {
+  account: Address;
+  mint: Address;
+  /** Who may move tokens out of it; null for nobody. */
+  delegate: Address | null;
+  /** Who may close it; null for nobody. */
+  closeAuthority: Address | null;
+};
+
 /** What a member holds, read from the chain a moment ago. */
 export type Holdings = {
   /** The wallet's SOL, in lamports. */
@@ -266,6 +325,10 @@ export type Holdings = {
   tokens: ReadonlyMap<Address, HeldToken>;
   /** By mint: the wallet's deposits in trusted sales, each above 0. */
   deposits: ReadonlyMap<Address, HeldDeposit>;
+  /** By mint: a sale's tokens that wait for the wallet. */
+  waiting: ReadonlyMap<Address, HeldWaiting>;
+  /** Every usable token account of the wallet's, of any mint, with a delegate or a close authority. */
+  permissions: readonly HeldPermission[];
 };
 
 /** Token numbers by program and mint, found once per page: a number never changes. */
@@ -330,17 +393,32 @@ export async function loadHoldings(
   ]);
 
   const tokens = new Map<Address, { accounts: Address[]; amount: bigint }>();
+  const permissions: HeldPermission[] = [];
+  /** The wallet's usable token accounts, by address. */
+  const own = new Map<
+    Address,
+    NonNullable<ReturnType<typeof tokenAccountOf>>
+  >();
   for (const { address, data } of tokenAccounts) {
     const held = tokenAccountOf(data, wallet);
     if (!held) continue;
+    own.set(address, held);
     const entry = tokens.get(held.mint) ?? { accounts: [], amount: 0n };
     entry.accounts.push(address);
     entry.amount += held.amount;
     tokens.set(held.mint, entry);
+    if (held.delegate !== null || held.closeAuthority !== null)
+      permissions.push({
+        account: address,
+        mint: held.mint,
+        delegate: held.delegate,
+        closeAuthority: held.closeAuthority,
+      });
   }
 
   const decoder = getTicketDecoder();
   const deposited = new Map<Address, bigint>();
+  const parked = new Map<Address, { tokens: bigint; refund: bigint }>();
   for (const { data } of tickets) {
     let ticket;
     try {
@@ -349,37 +427,102 @@ export async function loadHoldings(
       continue;
     }
     // A ticket names one depositor and one mint: the program's seeds hold it so.
-    if (ticket.depositor !== wallet || ticket.amount === 0n) continue;
+    if (ticket.depositor !== wallet) continue;
+    const seal = Uint8Array.from(ticket.seal);
+    // Tokens that wait for the wallet (ticket-seal.ts), with the refund that
+    // waits beside them, if any: no deposit any more.
+    const waits = tokensWaitingIn(seal);
+    if (waits !== null) {
+      parked.set(ticket.mint, { tokens: waits, refund: ticket.amount });
+      continue;
+    }
+    if (ticket.amount === 0n) continue;
     // A refund that waits in its ticket for the wallet (its seal all 0xFF,
     // step 15) is no deposit any more: the portfolio's outcome line of the
     // token shows it (sale-outcome.ts).
-    if (Uint8Array.from(ticket.seal).every((byte) => byte === 0xff)) continue;
+    if (refundWaits(seal)) continue;
     deposited.set(
       ticket.mint,
       (deposited.get(ticket.mint) ?? 0n) + ticket.amount
     );
   }
+  /** The sale's number, or null; the site going quiet stops the whole read. */
+  const numberOf = (mint: Address) =>
+    saleNumber(reader, programId, mint).catch((error: unknown) => {
+      if (error instanceof PortfolioReadStopped) throw error;
+      return null;
+    });
   // In the order the tickets were read, whichever number is found first.
   const deposits = new Map<Address, HeldDeposit>(
     await Promise.all(
       [...deposited].map(
         async ([mint, lamports]) =>
+          [mint, { lamports, number: await numberOf(mint) }] as const
+      )
+    )
+  );
+  const reasons = await waitingReasons(reader, wallet, [...parked.keys()], own);
+  const waiting = new Map<Address, HeldWaiting>(
+    await Promise.all(
+      [...parked].map(
+        async ([mint, { tokens: waits, refund }]) =>
           [
             mint,
             {
-              lamports,
-              number: await saleNumber(reader, programId, mint).catch(
-                (error: unknown) => {
-                  // The site went quiet: the whole read stops.
-                  if (error instanceof PortfolioReadStopped) throw error;
-                  return null;
-                }
-              ),
+              tokens: waits,
+              refund,
+              number: await numberOf(mint),
+              reason: reasons.get(mint) ?? "no_account",
             },
           ] as const
       )
     )
   );
 
-  return { lamports, tokens, deposits };
+  return { lamports, tokens, deposits, waiting, permissions };
+}
+
+/**
+ * Why each mint's tokens wait for `wallet` (`WaitingReason`), from its
+ * associated token account of the mint: from the wallet's own accounts
+ * where it is one of them, else read directly, all in one request. A
+ * delegate counts before a close authority: Revoke can take it back.
+ */
+async function waitingReasons(
+  reader: PortfolioReader,
+  wallet: Address,
+  mints: readonly Address[],
+  own: ReadonlyMap<Address, NonNullable<ReturnType<typeof tokenAccountOf>>>
+): Promise<Map<Address, WaitingReason>> {
+  const reasons = new Map<Address, WaitingReason>();
+  const unread: { mint: Address; address: Address }[] = [];
+  for (const mint of mints) {
+    const [address] = await findAssociatedTokenPda({
+      owner: wallet,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const held = own.get(address);
+    if (held && held.mint === mint)
+      reasons.set(
+        mint,
+        held.delegate !== null
+          ? "delegate"
+          : held.closeAuthority !== null
+            ? "close_authority"
+            : "clear"
+      );
+    else unread.push({ mint, address });
+  }
+  if (unread.length === 0) return reasons;
+  const read = await reader.accounts(unread.map(({ address }) => address));
+  unread.forEach(({ mint }, at) => {
+    const standing = standingOf(read[at] ?? null, {
+      mint,
+      wallet,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    reasons.set(mint, standing.handedAway ? "handed_away" : "no_account");
+  });
+  return reasons;
 }

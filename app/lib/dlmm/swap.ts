@@ -101,12 +101,19 @@ export type DlmmSwapInput = {
    * (pool.ts: swapTickArraysOf), which is what Meteora's SDK names.
    */
   tickArrayIndexes?: readonly number[];
+  /**
+   * The trader's wrapped-SOL account the swap pays from (a buy) or into (a
+   * sale). Left out, their associated one. A trade on Bench names its own
+   * (app/lib/trade/instructions.ts: findTradeWsolAccount).
+   */
+  wsolAccount?: Address;
 };
 
 /**
- * One `swap` on the pool between the trader's associated token accounts
- * for the token and for wrapped SOL, and nothing around it: the accounts
- * must exist, and a buy's SOL must be wrapped already.
+ * One `swap` on the pool between the trader's associated token account for
+ * the token and their wrapped-SOL account (`wsolAccount`, or their
+ * associated one), and nothing around it: the accounts must exist, and a
+ * buy's SOL must be wrapped already.
  *
  * Throws a RangeError for an amount that isn't between 1 and the largest
  * u64, or a minimum that isn't between 0 and it.
@@ -132,10 +139,9 @@ export async function getDlmmSwapInstruction(
       indexes.map((index) => findDlmmTickArrayAddress(pool.address, index))
     ),
   ]);
+  const wsol = input.wsolAccount ?? accounts.wsol;
   const [from, to] =
-    side === "buy"
-      ? [accounts.wsol, accounts.tokens]
-      : [accounts.tokens, accounts.wsol];
+    side === "buy" ? [wsol, accounts.tokens] : [accounts.tokens, wsol];
   const signer: AccountSignerMeta = {
     address: trader.address,
     role: AccountRole.READONLY_SIGNER,

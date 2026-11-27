@@ -11,12 +11,14 @@ import {
   getTokenNumberEncoder,
   TICKET_SEED,
 } from "../../generated/bench";
+import { REFUND_WAITING_SEAL, tokensWaitingSeal } from "../chain/ticket-seal";
 import {
   depositOf,
   findTicketAddress,
   loadOwnPosition,
   orderOf,
   sealKind,
+  ticketOf,
   type TicketAccount,
 } from "./ticket";
 
@@ -152,6 +154,56 @@ function numberRecord(
     data: Uint8Array.from(getTokenNumberEncoder().encode({ mint, bump: 255 })),
   };
 }
+
+describe("what waits after the payout (the second review's H-04)", () => {
+  test("tokens that wait are no order, and no plain waiting refund: the tokens from the seal, a refund beside them from the amount", () => {
+    const seal = tokensWaitingSeal(1_186_939_000_000n);
+    // The refund was paid: the amount is 0, and the tokens still wait.
+    expect(ticketOf(ticket(0n, { seal }), mine)).toEqual({
+      kind: "tokens_waiting",
+      tokens: 1_186_939_000_000n,
+      refund: 0n,
+    });
+    // The refund waits beside them.
+    expect(ticketOf(ticket(2_000_000_000n, { seal }), mine)).toEqual({
+      kind: "tokens_waiting",
+      tokens: 1_186_939_000_000n,
+      refund: 2_000_000_000n,
+    });
+    for (const amount of [0n, 2_000_000_000n]) {
+      expect(orderOf(ticket(amount, { seal }), mine)).toBeNull();
+      expect(depositOf(ticket(amount, { seal }), mine)).toBe(0n);
+    }
+    expect(sealKind(seal)).toBe("none");
+    // Even tokens of 0 or the most there are.
+    for (const tokens of [0n, (1n << 64n) - 1n])
+      expect(
+        ticketOf(ticket(5n, { seal: tokensWaitingSeal(tokens) }), mine)
+      ).toEqual({ kind: "tokens_waiting", tokens, refund: 5n });
+  });
+
+  test("a refund that waits, an order, and nothing at all, each as itself", () => {
+    expect(ticketOf(ticket(7n, { seal: REFUND_WAITING_SEAL }), mine)).toEqual({
+      kind: "refund_waiting",
+      refund: 7n,
+    });
+    expect(ticketOf(ticket(7n), mine)).toEqual({
+      kind: "order",
+      order: { amount: 7n, seal: SEAL },
+    });
+    expect(ticketOf(ticket(0n), mine)).toBeNull();
+    expect(
+      ticketOf(ticket(0n, { seal: REFUND_WAITING_SEAL }), mine)
+    ).toBeNull();
+    // Another depositor's tokens waiting are none of this wallet's.
+    expect(
+      ticketOf(
+        ticket(0n, { seal: tokensWaitingSeal(5n), depositor: OTHER }),
+        mine
+      )
+    ).toBeNull();
+  });
+});
 
 describe("a member's own side of a sale", () => {
   const asking = {

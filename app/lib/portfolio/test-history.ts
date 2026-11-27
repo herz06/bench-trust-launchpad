@@ -16,7 +16,11 @@ import {
   getPaidOutEventEncoder,
   PAYOUT_DISCRIMINATOR,
 } from "../../generated/bench";
-import { payoutVaultsOf } from "../chain/payouts";
+import {
+  payoutVaultsOf,
+  TOKENS_CLAIMED_EVENT_DISCRIMINATOR,
+  TOKENS_WAITING_EVENT_DISCRIMINATOR,
+} from "../chain/payouts";
 import { DLMM_SIDE, dlmmSwapRan } from "../chain/test-dlmm-swaps";
 import {
   toChainTransaction,
@@ -192,13 +196,49 @@ export const paidOutLine = (paid: PaidTicket, mint: Address = MINT): string => {
 };
 
 /**
+ * `TokensWaiting { mint, depositor, tokens }` as Bench's program logs it
+ * (app/lib/chain/payouts.ts): written here byte by byte, its discriminator,
+ * the two addresses and the tokens as a u64.
+ */
+export const tokensWaitingLine = (
+  depositor: Address,
+  tokens: bigint,
+  mint: Address = MINT
+): string =>
+  DATA +
+  base64([
+    ...TOKENS_WAITING_EVENT_DISCRIMINATOR,
+    ...getAddressEncoder().encode(mint),
+    ...getAddressEncoder().encode(depositor),
+    ...u64(tokens),
+  ]);
+
+/** `TokensClaimed { mint, depositor, tokens, destination }`, byte by byte. */
+export const tokensClaimedLine = (
+  depositor: Address,
+  tokens: bigint,
+  destination: Address,
+  mint: Address = MINT
+): string =>
+  DATA +
+  base64([
+    ...TOKENS_CLAIMED_EVENT_DISCRIMINATOR,
+    ...getAddressEncoder().encode(mint),
+    ...getAddressEncoder().encode(depositor),
+    ...u64(tokens),
+    ...getAddressEncoder().encode(destination),
+  ]);
+
+/**
  * A payout as Bench's program runs it: the instruction with its
  * `[ticket, destination]` pairs, a Transfer out of the payout vault for
  * each ticket that pays tokens, and the logs: Bench's frame, the Token
- * program's frame inside it for each transfer, then the `PaidOut` line.
+ * program's frame inside it for each transfer, then the `PaidOut` line. A
+ * ticket that `waits` (the second review's H-04) moves no tokens: its
+ * `PaidOut` line is followed by its `TokensWaiting`.
  */
 export function payoutRan(
-  tickets: readonly PaidTicket[],
+  tickets: readonly (PaidTicket & { waits?: boolean })[],
   programId: Address = BENCH_PROGRAM_ADDRESS
 ): { instructions: WatchInstruction[]; logs: string[] } {
   const token = `Program ${TOKEN_PROGRAM_ADDRESS}`;
@@ -208,7 +248,7 @@ export function payoutRan(
   ];
   const transfers: WatchInstruction[] = [];
   for (const paid of tickets) {
-    if (paid.tokens > 0n) {
+    if (paid.tokens > 0n && !paid.waits) {
       transfers.push(
         transferRan(PAYOUT_VAULT, paid.account, paid.tokens, TOKEN_STATE)
       );
@@ -220,6 +260,7 @@ export function payoutRan(
       );
     }
     logs.push(paidOutLine(paid));
+    if (paid.waits) logs.push(tokensWaitingLine(paid.wallet, paid.tokens));
   }
   logs.push(
     `Program ${programId} consumed 31000 of 200000 compute units`,
@@ -596,12 +637,18 @@ export class TestChain {
   /**
    * A payout batch as Bench's launcher sends it: an idempotent creation of
    * each depositor's account, then the payout, which pays each ticket out
-   * of the payout vault.
+   * of the payout vault. A ticket that `waits` gets neither: its tokens
+   * stay in the payout vault (the second review's H-04).
    */
-  payout(tickets: readonly PaidTicket[], made: Partial<Made> = {}): Signature {
+  payout(
+    tickets: readonly (PaidTicket & { waits?: boolean })[],
+    made: Partial<Made> = {}
+  ): Signature {
     const { instructions, logs } = payoutRan(tickets);
     const [payout, ...transfers] = instructions;
-    const creates = tickets.filter(({ account }) => !this.tokens.has(account));
+    const creates = tickets.filter(
+      ({ account, waits }) => !waits && !this.tokens.has(account)
+    );
     return this.land({
       payer: BENCH_PAYER,
       instructions: [
@@ -620,7 +667,7 @@ export class TestChain {
           owner: wallet,
         })),
         ...tickets
-          .filter(({ tokens }) => tokens > 0n)
+          .filter(({ tokens, waits }) => tokens > 0n && !waits)
           .map(({ account, tokens }) => ({
             kind: "move" as const,
             from: PAYOUT_VAULT,
@@ -629,6 +676,57 @@ export class TestChain {
           })),
       ],
       ...made,
+    });
+  }
+
+  /**
+   * `claim_tokens` as Bench's program runs it, sent by anyone (here
+   * Bench's payer): the tokens that waited for `wallet`, out of the payout
+   * vault into `account`, a clean token account of the wallet's, with
+   * `TokensClaimed` in Bench's frame. The ticket is named, as the program
+   * names it.
+   */
+  claimTokens(
+    wallet: Address,
+    account: Address,
+    tokens: bigint,
+    made: Partial<Made> & { ticket?: Address } = {}
+  ): Signature {
+    const { ticket, ...rest } = made;
+    const token = `Program ${TOKEN_PROGRAM_ADDRESS}`;
+    return this.land({
+      payer: BENCH_PAYER,
+      instructions: [
+        {
+          ran: {
+            programAddress: BENCH_PROGRAM_ADDRESS,
+            accounts: [
+              TOKEN_STATE,
+              PAYOUT_VAULT,
+              ticket ?? addressOf(9, 0),
+              account,
+              TOKEN_PROGRAM_ADDRESS,
+            ],
+            data: Uint8Array.of(2),
+          },
+          called: [transferRan(PAYOUT_VAULT, account, tokens, TOKEN_STATE)],
+        },
+      ],
+      logs: [
+        `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+        "Program log: Instruction: ClaimTokens",
+        `${token} invoke [2]`,
+        "Program log: Instruction: Transfer",
+        `${token} consumed 4645 of 180000 compute units`,
+        `${token} success`,
+        tokensClaimedLine(wallet, tokens, account),
+        `Program ${BENCH_PROGRAM_ADDRESS} consumed 21000 of 200000 compute units`,
+        `Program ${BENCH_PROGRAM_ADDRESS} success`,
+      ],
+      moves: [
+        { kind: "move", from: PAYOUT_VAULT, to: account, amount: tokens },
+      ],
+      ...rest,
     });
   }
 

@@ -8,7 +8,8 @@
  *   bun test --conditions=react-server app/lib/amm/trade-errors.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import type { Signature } from "@solana/kit";
+import type { Address, Signature } from "@solana/kit";
+import { CLEAR_STANDING } from "../chain/token-account";
 import {
   DLMM_AMOUNT_IS_ZERO,
   DLMM_EXCEEDED_SLIPPAGE,
@@ -162,6 +163,8 @@ function everyRefusal(): Record<TradeRefusalCode, TradeRefusal[]> {
   const base: TradeAttempt = {
     side: "buy",
     ownToken: false,
+    walletPlain: true,
+    tokenAccount: CLEAR_STANDING,
     amountIn: 1_000n,
     quote,
     sellsForAtMost: null,
@@ -176,6 +179,15 @@ function everyRefusal(): Record<TradeRefusalCode, TradeRefusal[]> {
   const sell = { ...base, side: "sell" as const };
   const attempts: TradeAttempt[] = [
     { ...base, ownToken: true },
+    { ...base, walletPlain: false },
+    { ...base, tokenAccount: { ...CLEAR_STANDING, handedAway: true } },
+    {
+      ...base,
+      tokenAccount: {
+        ...CLEAR_STANDING,
+        delegate: "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address,
+      },
+    },
     { ...sell, holding: 0n },
     { ...sell, maxSell: 0n },
     { ...sell, sellsForAtMost: 0n },
@@ -214,6 +226,9 @@ describe("nothing a member reads names an AMM", () => {
     // until it is named, and then until an attempt above gets it.
     const codes: Record<TradeRefusalCode, true> = {
       own_token: true,
+      wallet_not_plain: true,
+      account_handed_away: true,
+      account_delegated: true,
       not_traded_here: true,
       not_an_amount: true,
       no_amount: true,

@@ -177,7 +177,9 @@ describe("one step of the replay (applyEffect)", () => {
       fc.assert(
         fc.property(
           stateArb,
-          fc.constantFrom<CostStep["kind"]>(
+          // The steps that move what is held (a payout that waits and its
+          // claim are cost.test.ts's).
+          fc.constantFrom<Exclude<CostStep["kind"], "waits" | "claim">>(
             "buy",
             "payout",
             "sale",

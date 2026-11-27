@@ -13,13 +13,18 @@
  *   would bring, as the leaderboard counts it (part 9).
  * - **A deposit** in a trusted sale is worth what was deposited and not
  *   taken back, and cost the same, until the launch pays it out in tokens.
+ * - **Tokens that wait** for the wallet after a sale's payout (holdings.ts:
+ *   the second review's H-04) go with the token's position, which is there
+ *   for them even where the wallet holds none of the token yet. They count
+ *   once they are in the wallet: until then they are said in words, and
+ *   neither its worth nor its cost counts them.
  * - **What a token position cost** is the average cost of the tokens held
  *   now, worked out from the history of its accounts (load-costs.ts). Until
  *   every one is known, the total isn't: it is never guessed.
  */
 import type { Address } from "@solana/kit";
 import type { MarketToken } from "../market/types";
-import type { Holdings } from "./holdings";
+import type { HeldWaiting, Holdings } from "./holdings";
 
 export type TokenPosition = {
   kind: "token";
@@ -31,6 +36,8 @@ export type TokenPosition = {
   accounts: readonly Address[];
   /** At the market's price, in lamports, rounded down. */
   value: bigint;
+  /** A trusted sale's tokens that wait for the wallet, where some do (holdings.ts). */
+  waiting?: HeldWaiting;
 };
 
 export type DepositPosition = {
@@ -105,7 +112,8 @@ function numberOf(position: Position): number {
 
 /**
  * The member's positions (see above), the largest first: every live token
- * of the list the wallet holds some of, and every deposit.
+ * of the list the wallet holds some of, or whose sale's tokens wait for it,
+ * and every deposit.
  */
 export function positionsOf(
   holdings: Holdings,
@@ -113,8 +121,14 @@ export function positionsOf(
 ): Position[] {
   const listed = new Map(tokens.map((token) => [token.mint, token]));
   const positions: Position[] = [];
-  for (const [mint, held] of holdings.tokens) {
-    if (held.amount === 0n) continue;
+  const mints = new Set([
+    ...holdings.tokens.keys(),
+    ...holdings.waiting.keys(),
+  ]);
+  for (const mint of mints) {
+    const held = holdings.tokens.get(mint) ?? { accounts: [], amount: 0n };
+    const waits = holdings.waiting.get(mint);
+    if (held.amount === 0n && !waits) continue;
     const token = listed.get(mint);
     if (!token) continue;
     const value = valueOf(held.amount, token.price.sol);
@@ -126,6 +140,7 @@ export function positionsOf(
       amount: held.amount,
       accounts: held.accounts,
       value,
+      ...(waits ? { waiting: waits } : {}),
     });
   }
   for (const [mint, deposit] of holdings.deposits)

@@ -12,17 +12,21 @@ import {
   outcomeSentence,
   SALE_OUTCOME_LISTED,
   SALE_OUTCOME_MOST_FETCHED,
+  tokensWaitingSentence,
+  waitingSentence,
   type SaleOutcome,
 } from "./sale-outcome";
 import {
   ACCOUNT,
   addressOf,
   BENCH_PAYER,
+  createAccountRan,
   MINT,
   nodeOver,
   own,
   payoutRan,
   TestChain,
+  tokensWaitingLine,
   WALLET,
   type PaidTicket,
 } from "./test-history";
@@ -100,6 +104,7 @@ describe("a member's own outcome in a trusted sale", () => {
       refund: 2_000_000_000n,
       tokens: 1_186_939_000_000n,
       refundWaits: false,
+      tokensWait: false,
     });
     expect(reader.asked).toEqual([
       `list ${ticket} before=- until=- limit=${SALE_OUTCOME_LISTED}`,
@@ -126,6 +131,7 @@ describe("a member's own outcome in a trusted sale", () => {
       refund: 10_000_000_000n,
       tokens: 0n,
       refundWaits: false,
+      tokensWait: false,
     });
   });
 
@@ -138,6 +144,7 @@ describe("a member's own outcome in a trusted sale", () => {
       refund: 0n,
       tokens: 1_186_939_000_000n,
       refundWaits: false,
+      tokensWait: false,
     });
   });
 
@@ -156,6 +163,7 @@ describe("a member's own outcome in a trusted sale", () => {
     expect(await read(waits.chain, waits.launchedAt)).toMatchObject({
       refund: 2_000_000_000n,
       refundWaits: true,
+      tokensWait: false,
     });
 
     const claimed = chainWithDeposit();
@@ -173,6 +181,7 @@ describe("a member's own outcome in a trusted sale", () => {
     ]);
     expect(await read(claimed.chain, claimed.launchedAt)).toMatchObject({
       refundWaits: false,
+      tokensWait: false,
     });
     // Another member's refund, waiting or paid, isn't theirs.
     const others = chainWithDeposit();
@@ -192,6 +201,7 @@ describe("a member's own outcome in a trusted sale", () => {
     });
     expect(await read(others.chain, others.launchedAt)).toMatchObject({
       refundWaits: false,
+      tokensWait: false,
     });
   });
 
@@ -312,6 +322,7 @@ describe("what My Portfolio says of it", () => {
     refund: 2_000_000_000n,
     tokens: 1_186_939_000_000n,
     refundWaits: false,
+    tokensWait: false,
   };
 
   test("what bought how many tokens, at what average price, and what came back", () => {
@@ -342,5 +353,103 @@ describe("what My Portfolio says of it", () => {
         null
       )
     ).toBe("Trusted sale: nothing bought. 10 SOL came back.");
+  });
+});
+
+describe("tokens that wait for the member (the second review's H-04)", () => {
+  const WAITS = { ...ORDER, waits: true };
+
+  test("a payout whose tokens waited says so, until a newer claim pays them", async () => {
+    const waits = chainWithDeposit();
+    waits.chain.payout([SOMEONE, WAITS], { names: [ticket] });
+    expect(await read(waits.chain, waits.launchedAt)).toEqual({
+      deposit: 10_000_000_000n,
+      filled: 8_000_000_000n,
+      refund: 2_000_000_000n,
+      tokens: 1_186_939_000_000n,
+      refundWaits: false,
+      tokensWait: true,
+    });
+
+    // The member opens their account; the settle job's claim pays it.
+    const claimed = chainWithDeposit();
+    claimed.chain.payout([WAITS], { names: [ticket] });
+    claimed.chain.land({
+      payer: WALLET,
+      instructions: own(createAccountRan(WALLET, ACCOUNT)),
+      moves: [{ kind: "create", account: ACCOUNT, owner: WALLET }],
+    });
+    claimed.chain.claimTokens(WALLET, ACCOUNT, ORDER.tokens, { ticket });
+    expect(await read(claimed.chain, claimed.launchedAt)).toMatchObject({
+      tokens: 1_186_939_000_000n,
+      tokensWait: false,
+    });
+  });
+
+  test("another member's tokens waiting aren't theirs", async () => {
+    const { logs } = payoutRan([ORDER]);
+    const others = chainWithDeposit();
+    others.chain.payout([ORDER], {
+      names: [ticket],
+      logs: [
+        ...logs.slice(0, -2),
+        tokensWaitingLine(SOMEONE.wallet, ORDER.tokens),
+        ...logs.slice(-2),
+      ],
+    });
+    expect(await read(others.chain, others.launchedAt)).toMatchObject({
+      tokensWait: false,
+    });
+  });
+
+  test("what the line says: why they wait, as the page sees the account, and what to do", () => {
+    const money = (lamports: bigint) => `${Number(lamports) / 1e9} SOL`;
+    const outcome: SaleOutcome = {
+      deposit: 10_000_000_000n,
+      filled: 8_000_000_000n,
+      refund: 2_000_000_000n,
+      tokens: 1_186_939_000_000n,
+      refundWaits: false,
+      tokensWait: true,
+    };
+    const head =
+      "Trusted sale: 8 SOL bought 1,186,939 tokens, 0.00000674 SOL each on average.";
+    expect(
+      outcomeSentence(outcome, money, null, { reason: "no_account" })
+    ).toBe(
+      `${head} Your tokens are waiting: you have no account of this token yet. Open it, and they are paid to you automatically. 2 SOL came back.`
+    );
+    expect(tokensWaitingSentence("delegate")).toBe(
+      "Your tokens are waiting: someone else may move tokens out of your account of this token. Revoke that, and they are paid to you automatically."
+    );
+    expect(tokensWaitingSentence("close_authority")).toBe(
+      "Your tokens are waiting: someone else can close your account of this token. Your tokens will go to a new account of yours."
+    );
+    expect(tokensWaitingSentence("handed_away")).toBe(
+      "Your tokens are waiting: your account of this token was handed to another wallet. Your tokens will go to a new account of yours."
+    );
+    expect(tokensWaitingSentence("clear")).toBe(
+      "Your tokens are waiting: your account of this token can take them now, and they are paid to you automatically."
+    );
+    // Where the page can't tell why.
+    expect(outcomeSentence(outcome, money, null)).toBe(
+      `${head} Your tokens are waiting: they are paid to you automatically once your account of this token can take them. 2 SOL came back.`
+    );
+    // The ticket says they wait though the events read didn't: said all the same.
+    expect(
+      outcomeSentence({ ...outcome, tokensWait: false }, money, null, {
+        reason: "delegate",
+      })
+    ).toContain("Revoke that");
+    // Paid: nothing of it.
+    expect(
+      outcomeSentence({ ...outcome, tokensWait: false }, money, null)
+    ).toBe(`${head} 2 SOL came back.`);
+    // Without an outcome to say them with.
+    expect(
+      waitingSentence({ tokens: 1_186_939_000_000n, reason: "handed_away" })
+    ).toBe(
+      "Trusted sale: 1,186,939 tokens. Your tokens are waiting: your account of this token was handed to another wallet. Your tokens will go to a new account of yours."
+    );
   });
 });

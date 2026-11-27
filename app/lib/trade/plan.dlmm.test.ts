@@ -10,6 +10,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { maxBuyOn, quoteBuyOn, type TradePool } from "../amm/trade";
+import { CLEAR_STANDING } from "../chain/token-account";
 import { largestBuyLamports } from "../dlmm/quote";
 import { poolNamed } from "../dlmm/test-pools";
 import type { TradeState } from "./chain";
@@ -37,14 +38,23 @@ const NONE = poolNamed("one-token-below-the-top");
 /** A launch's pool after a buy for 1 SOL: no wallet can buy its range. */
 const FULL = poolNamed("after-1-sol");
 const MOST = largestBuyLamports(THIN);
+/** What every trade lends its own wrapped-SOL account while it runs (instructions.ts: tradeCosts). */
+const LENT = 2_039_280n;
 
 type Member = NonNullable<TradeState["member"]>;
-/** A member with both accounts: a buy needs only the fee besides its amount. */
+/**
+ * A member with their token account: a buy needs the fee besides its
+ * amount, and while it runs the rent of its own wrapped-SOL account, which
+ * comes back (`LENT`).
+ */
 const ready = (walletLamports: bigint, more: Partial<Member> = {}): Member => ({
   walletLamports,
+  walletPlain: true,
   holding: 0n,
   hasTokenAccount: true,
-  hasWsolAccount: true,
+  tokenAccount: CLEAR_STANDING,
+  wsolAccount: CLEAR_STANDING,
+  delegated: [],
   ownsToken: false,
   ...more,
 });
@@ -118,24 +128,20 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
     // One that holds less: all it can pay.
     const small = ready(2n * SOL);
     expect(maxBuyLamports(small, RENTS, { pool: THIN, protection: null })).toBe(
-      2n * SOL - FEE
+      2n * SOL - FEE - LENT
     );
     // A first buy puts the accounts' rent aside.
-    const first = ready(2n * SOL, {
-      hasTokenAccount: false,
-      hasWsolAccount: false,
-    });
+    const first = ready(2n * SOL, { hasTokenAccount: false });
     const { needed } = tradeCosts({
       side: "buy",
       hasTokenAccount: false,
-      hasWsolAccount: false,
       tokenAccountRent: RENTS.tokenAccount,
     });
     expect(maxBuyLamports(first, RENTS, { pool: THIN, protection: null })).toBe(
       2n * SOL - needed
     );
     // No pool, no line: what it was before.
-    expect(maxBuyLamports(rich, RENTS)).toBe(400_000n * SOL - FEE);
+    expect(maxBuyLamports(rich, RENTS)).toBe(400_000n * SOL - FEE - LENT);
   });
 
   test("Max with a large buy's tip put aside is capped the same way, and can be paid", () => {
@@ -156,7 +162,7 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
     expect(all.refusal).toBeNull();
     // A wallet just short of the line and its tip: below the line, and
     // what it can pay.
-    const short = ready(MOST + FEE);
+    const short = ready(MOST + FEE + LENT);
     const capped = maxBuyLamports(short, RENTS, {
       pool: THIN,
       protection: BAND,
@@ -225,7 +231,7 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
       const pool = poolNamed(name);
       expect(maxBuyOn(pool)).toBe(U64_MAX);
       expect(maxBuyLamports(rich, RENTS, { pool, protection: null })).toBe(
-        400_000n * SOL - FEE
+        400_000n * SOL - FEE - LENT
       );
       // A million SOL is quoted, and nothing stands against it.
       const large = check(pool, 10n ** 15n, 10n ** 16n);

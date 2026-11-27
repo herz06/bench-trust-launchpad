@@ -5,13 +5,15 @@
  * its interface file (anchor/idls/dlmm_pro.json), each pool account as the
  * program's own test recorded it against mainnet's DLMM Pro
  * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json: tokens[]), and
- * the member's two accounts as the Token program derives them; around it,
- * what wrapped SOL and a private trade's tip need, as
- * app/lib/trade/instructions.ts wraps a swap: the whole trade written out
- * by hand (below). No network:
+ * the member's token account as the Token program derives it and the
+ * trade's own wrapped-SOL account as the System Program does (an address
+ * with a seed); around it, what that account and a private trade's tip
+ * need, as app/lib/trade/instructions.ts wraps a swap: the whole trade
+ * written out by hand (below). No network:
  *   bun test --conditions=react-server app/lib/amm/trade-instructions.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   AccountRole,
@@ -20,8 +22,12 @@ import {
   compileTransaction,
   createNoopSigner,
   createTransactionMessage,
+  fillTransactionMessageProvisoryResourceLimits,
+  getAddressDecoder,
   getAddressEncoder,
   getCompiledTransactionMessageDecoder,
+  getTransactionSize,
+  getTransactionSizeLimit,
   getProgramDerivedAddress,
   getU32Encoder,
   getU64Encoder,
@@ -69,20 +75,41 @@ const PAST = recordedBenchPool(DLMM_RECORD.trades[6]);
 const CROSSED = recordedBenchPool(DLMM_RECORD.trades[23]);
 const venue = venueOf({ mint: LIFE.mint, pool: LIFE.pool, amm: 1 });
 
+/**
+ * The trade's own wrapped-SOL account (the second review's H-04): a seed as
+ * the page draws one (16 hexadecimal digits), and the rent it is opened
+ * with, a token account's at mainnet's rate.
+ */
+const SEED = "00c0ffee15bad5ee";
+const RENT = 2_039_280n;
+
+/**
+ * An address with a seed, worked out by hand as the System Program does:
+ * sha256 of the base, the seed and the program that will own the account.
+ */
+const withSeed = (base: Address | string, seed: string, owner: Address) =>
+  getAddressDecoder().decode(
+    createHash("sha256")
+      .update(Uint8Array.from(getAddressEncoder().encode(address(base))))
+      .update(seed)
+      .update(Uint8Array.from(getAddressEncoder().encode(owner)))
+      .digest()
+  );
+
 /** `swap` as the interface file has it: its discriminator, and each account's name and roles. */
 const swapOfIdl = idl.instructions.find((entry) => entry.name === "swap")!;
 
-/** The member's associated token accounts for the token and for wrapped SOL. */
+/** The member's associated token account for the token, and the trade's own wrapped-SOL account. */
 async function memberAccounts(mint: Address) {
-  const of = async (one: Address) =>
-    (
-      await findAssociatedTokenPda({
-        owner: trader.address,
-        mint: one,
-        tokenProgram: TOKEN_PROGRAM_ADDRESS,
-      })
-    )[0];
-  return { tokens: await of(mint), wsol: await of(WSOL_MINT_ADDRESS) };
+  const [tokens] = await findAssociatedTokenPda({
+    owner: trader.address,
+    mint,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+  return {
+    tokens,
+    wsol: withSeed(trader.address, SEED, TOKEN_PROGRAM_ADDRESS),
+  };
 }
 
 /**
@@ -149,6 +176,7 @@ const order = (
   amountIn: 1_500_000_000n,
   minimumOut: 403_333_661n,
   referralAccount: null,
+  wsol: { seed: SEED, rent: RENT },
   ...input,
 });
 
@@ -195,11 +223,12 @@ describe("a sale on DLMM Pro", () => {
         pool,
         order({ side: "sell", amountIn: 1_000_000n })
       );
-      expect(built).toHaveLength(3);
-      expect(accountsOf(built[1])).toEqual(
+      // The trade's wrapped-SOL account's three, then the swap.
+      expect(built).toHaveLength(5);
+      expect(accountsOf(built[3])).toEqual(
         await expectedSwap(LIFE, "sell", [LIFE.floorTickArray])
       );
-      expect(built[1].data).toEqual(swapData(1_000_000n, 403_333_661n));
+      expect(built[3].data).toEqual(swapData(1_000_000n, 403_333_661n));
     }
   });
 
@@ -211,7 +240,7 @@ describe("a sale on DLMM Pro", () => {
       empty,
       order({ side: "sell", amountIn: 10n })
     );
-    expect(built[1].accounts!.slice(17).map(({ address }) => address)).toEqual(
+    expect(built[3].accounts!.slice(17).map(({ address }) => address)).toEqual(
       [state.topTickArrayAddress, state.floorTickArrayAddress].map((one) =>
         address(one)
       )
@@ -267,7 +296,7 @@ describe("what a DLMM Pro trade can carry", () => {
         withIt,
         order({ side })
       );
-      expect(accountsOf(built[side === "buy" ? 4 : 1])).toEqual(
+      expect(accountsOf(built[side === "buy" ? 4 : 3])).toEqual(
         await expectedSwap(
           token,
           side,
@@ -352,7 +381,6 @@ const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const ASSOCIATED_TOKEN_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const WRAPPED_SOL = "So11111111111111111111111111111111111111112";
-const RENT_SYSVAR = "SysvarRent111111111111111111111111111111111";
 const POOL_AUTHORITY = "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru";
 const EVENT_AUTHORITY = "6D8NF9HL6eTrheURXz9fLvrL1L7Uzfy5JAA2bCAUEN13";
 const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
@@ -370,9 +398,11 @@ const associated = async (wallet: string, mint: string) =>
       ),
     })
   )[0] as string;
-/** The trader's two accounts: for `life`'s token, and for wrapped SOL. */
+/** The trader's account of `life`'s token, and the trade's own wrapped-SOL account. */
 const TOKENS = await associated(WALLET, LIFE.mint);
-const WSOL = await associated(WALLET, WRAPPED_SOL);
+const WSOL = withSeed(WALLET, SEED, address(TOKEN_PROGRAM)) as string;
+/** The trader's associated wrapped-SOL account, which no trade names any more. */
+const ASSOCIATED_WSOL = await associated(WALLET, WRAPPED_SOL);
 
 const hex = (bytes: ArrayLike<number>) =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -425,21 +455,48 @@ const createAccount = (account: string, mint: string) => ({
   data: "01",
 });
 
-/** The System Program's instruction 2, Transfer: a u32, then the lamports as a u64, lowest byte first. */
-const wrap = (lamportsHex: string) => ({
+/**
+ * The System Program's instruction 2, Transfer, from the wallet to the
+ * trade's account: a u32, then the lamports as a u64, lowest byte first.
+ * The rent, and for a buy what it spends.
+ */
+const fund = (lamports: bigint) => ({
   program: SYSTEM_PROGRAM,
   accounts: [signsAndWrites(WALLET), writes(WSOL)],
-  data: `02000000${lamportsHex}`,
+  data: `02000000${u64(lamports)}`,
 });
 
-/** The Token program's instruction 17, SyncNative: the lamports sent to a wrapped-SOL account become wrapped SOL. */
-const syncNative = {
-  program: TOKEN_PROGRAM,
-  // The Token client names the Rent sysvar besides the account; the program
-  // takes it or leaves it.
-  accounts: [writes(WSOL), reads(RENT_SYSVAR)],
-  data: "11",
+/**
+ * The System Program's instruction 9, AllocateWithSeed, of the trade's
+ * account: a u32, the base (the wallet), the seed as a u64 length and its
+ * bytes, the space (165, a token account's) as a u64, and the owner (the
+ * Token program). The wallet signs as the base.
+ */
+const allocate = {
+  program: SYSTEM_PROGRAM,
+  accounts: [writes(WSOL), signs(WALLET)],
+  data:
+    "09000000" +
+    hex(getAddressEncoder().encode(address(WALLET))) +
+    u64(BigInt(SEED.length)) +
+    Buffer.from(SEED).toString("hex") +
+    u64(165n) +
+    hex(getAddressEncoder().encode(address(TOKEN_PROGRAM))),
 };
+
+/**
+ * The Token program's instruction 18, InitializeAccount3: the account, for
+ * wrapped SOL, held by the wallet (its address after the tag). Everything
+ * in it above its rent is then wrapped SOL: no SyncNative.
+ */
+const initialize = {
+  program: TOKEN_PROGRAM,
+  accounts: [writes(WSOL), reads(WRAPPED_SOL)],
+  data: "12" + hex(getAddressEncoder().encode(address(WALLET))),
+};
+
+/** How the trade's own account opens: with `lamports`, allocated, initialized. */
+const open = (lamports: bigint) => [fund(lamports), allocate, initialize];
 
 /** The Token program's instruction 9, CloseAccount: everything in the account goes to the wallet. */
 const closeAccount = (account: string) => ({
@@ -531,34 +588,56 @@ const sale = {
 } as const;
 
 describe("a DLMM Pro trade, written out by hand", () => {
+  test("the trade's own wrapped-SOL account is the System Program's address with the seed, owned by the Token program; another seed, another account", async () => {
+    expect(SEED).toHaveLength(16);
+    // The address the swap names is worked out by hand from the wallet,
+    // the seed and the Token program (above), never the associated one.
+    expect(WSOL).not.toBe(ASSOCIATED_WSOL);
+    const other = await getTradeInstructionsFor(
+      venue,
+      BELOW,
+      order({ side: "buy", wsol: { seed: "ffffffffffffffff", rent: RENT } })
+    );
+    const otherAccount = withSeed(
+      WALLET,
+      "ffffffffffffffff",
+      address(TOKEN_PROGRAM)
+    );
+    expect(otherAccount).not.toBe(WSOL);
+    expect(other[4].accounts![5].address).toBe(otherAccount);
+  });
+
   describe("a buy", () => {
-    test("creates both accounts if they are missing, wraps the SOL, swaps it for the token and closes the wrapped-SOL account", async () => {
+    test("creates the token account if it is missing, opens its own wrapped-SOL account with the SOL in it, swaps it for the token and closes that account", async () => {
       expect(SWAP).toBe("f8c69e91e17587c8");
       expect(await trade({ side: "buy" })).toEqual([
         createAccount(TOKENS, LIFE.mint),
-        createAccount(WSOL, WRAPPED_SOL),
-        wrap("002f685900000000"),
-        syncNative,
+        ...open(RENT + 1_500_000_000n),
         // Wrapped SOL in, the token out.
         swap(WSOL, TOKENS, NO_REFERRAL, BUY_PARAMETERS, BUY_ARRAYS),
         closeAccount(WSOL),
       ]);
     });
 
-    test("wraps exactly what it trades", async () => {
+    test("wraps exactly what it trades, on top of the rent", async () => {
       for (const [amountIn, lamportsHex] of [
         [1n, "0100000000000000"],
         // 0.001 SOL and 100 SOL.
         [1_000_000n, "40420f0000000000"],
         [100_000_000_000n, "00e8764817000000"],
-        [(1n << 64n) - 1n, "ffffffffffffffff"],
+        // The most a buy can wrap: the account's rent on top fills a u64.
+        [(1n << 64n) - 1n - RENT, u64((1n << 64n) - 1n - RENT)],
       ] as const) {
         const instructions = await trade({ side: "buy", amountIn });
-        expect(instructions[2]).toEqual(wrap(lamportsHex));
+        expect(instructions[1]).toEqual(fund(RENT + amountIn));
         expect(instructions[4].data).toBe(
           SWAP + lamportsHex + "1d620a1800000000" + "00000000"
         );
       }
+      // One lamport more, and what the account would open with isn't a u64.
+      await expect(
+        trade({ side: "buy", amountIn: (1n << 64n) - RENT })
+      ).rejects.toThrow(RangeError);
     });
 
     test("never closes the token account, whatever it is told", async () => {
@@ -570,10 +649,24 @@ describe("a DLMM Pro trade, written out by hand", () => {
     });
   });
 
+  test("no trade names the member's associated wrapped-SOL account: a close authority someone else set on it can't stop one (the second review's H-04)", async () => {
+    for (const input of [
+      { side: "buy" } as const,
+      { side: "buy", referralAccount: REFERRAL } as const,
+      sale,
+      { ...sale, sellsAll: true },
+      { side: "buy", protection: TIP } as const,
+    ])
+      for (const instruction of await trade(input))
+        expect(instruction.accounts.map(([account]) => account)).not.toContain(
+          ASSOCIATED_WSOL
+        );
+  });
+
   describe("a sale", () => {
-    test("creates the wrapped-SOL account if it is missing, swaps the token for SOL and closes the account again", async () => {
+    test("opens its own wrapped-SOL account with the rent, swaps the token for SOL into it and closes it", async () => {
       expect(await trade(sale)).toEqual([
-        createAccount(WSOL, WRAPPED_SOL),
+        ...open(RENT),
         // The token in, wrapped SOL out.
         swap(TOKENS, WSOL, NO_REFERRAL, SALE_PARAMETERS, SALE_ARRAYS),
         closeAccount(WSOL),
@@ -582,14 +675,14 @@ describe("a DLMM Pro trade, written out by hand", () => {
 
     test("of everything also closes the token account, after the swap and last", async () => {
       expect(await trade({ ...sale, sellsAll: true })).toEqual([
-        createAccount(WSOL, WRAPPED_SOL),
+        ...open(RENT),
         swap(TOKENS, WSOL, NO_REFERRAL, SALE_PARAMETERS, SALE_ARRAYS),
         closeAccount(WSOL),
         closeAccount(TOKENS),
       ]);
       // A sale of a part: the same, without the last close.
       expect(await trade({ ...sale, sellsAll: false })).toEqual([
-        createAccount(WSOL, WRAPPED_SOL),
+        ...open(RENT),
         swap(TOKENS, WSOL, NO_REFERRAL, SALE_PARAMETERS, SALE_ARRAYS),
         closeAccount(WSOL),
       ]);
@@ -599,19 +692,18 @@ describe("a DLMM Pro trade, written out by hand", () => {
       const partial = await trade(sale);
       expect(await trade({ ...sale, sellsAll: false })).toEqual(partial);
       expect(await trade({ ...sale, sellsAll: undefined })).toEqual(partial);
-      expect(partial).toHaveLength(3);
+      expect(partial).toHaveLength(5);
       expect(partial).not.toContainEqual(closeAccount(TOKENS));
     });
 
-    test("wraps nothing and creates no token account: there is one, or nothing to sell", async () => {
+    test("wraps nothing but the rent its own account borrows, and creates no token account: there is one, or nothing to sell", async () => {
       for (const sellsAll of [false, true]) {
         const instructions = await trade({ ...sale, sellsAll });
         expect(
           instructions.filter(
             (instruction) => instruction.program === SYSTEM_PROGRAM
           )
-        ).toEqual([]);
-        expect(instructions).not.toContainEqual(syncNative);
+        ).toEqual([fund(RENT), allocate]);
         expect(instructions).not.toContainEqual(
           createAccount(TOKENS, LIFE.mint)
         );
@@ -708,7 +800,7 @@ describe("a DLMM Pro trade, written out by hand", () => {
         swap(WSOL, TOKENS, writes(REFERRAL_ACCOUNT), BUY_PARAMETERS, BUY_ARRAYS)
       );
       const sold = await trade({ ...sale, referralAccount: REFERRAL });
-      expect(sold[1]).toEqual(
+      expect(sold[3]).toEqual(
         swap(
           TOKENS,
           WSOL,
@@ -733,7 +825,7 @@ describe("a DLMM Pro trade, written out by hand", () => {
       const buy = await trade({ side: "buy", referralAccount: null });
       expect(buy[4].accounts[7]).toEqual(NO_REFERRAL);
       const sold = await trade({ ...sale, referralAccount: null });
-      expect(sold[1].accounts[7]).toEqual(NO_REFERRAL);
+      expect(sold[3].accounts[7]).toEqual(NO_REFERRAL);
       for (const instructions of [buy, sold])
         expect(JSON.stringify(instructions)).not.toContain(REFERRAL_ACCOUNT);
     });
@@ -779,12 +871,14 @@ describe("a DLMM Pro trade, written out by hand", () => {
         expect(await parametersOf({ side, amountIn: 1n, minimumOut: 1n })).toBe(
           "0100000000000000" + "0100000000000000" + "00000000"
         );
-        // The largest u64 in, 2^63 out at least.
+        // The largest u64 in, 2^63 out at least (with no rent on top of a
+        // buy's, which would make its account's lamports more than a u64).
         expect(
           await parametersOf({
             side,
             amountIn: (1n << 64n) - 1n,
             minimumOut: 1n << 63n,
+            wsol: { seed: SEED, rent: 0n },
           })
         ).toBe("ffffffffffffffff" + "0000000000000080" + "00000000");
         // 0x0102030405060708 and 0x1112131415161718: no byte out of place.
@@ -836,15 +930,16 @@ describe("a DLMM Pro trade, written out by hand", () => {
           await expect(
             getTradeInstructionsFor(venue, BELOW, order({ side, amountIn }))
           ).rejects.toThrow(RangeError);
-        // The smallest and the largest there are.
-        for (const amount of [1n, tooMuch - 1n])
+        // The smallest and the largest there are: a buy's with the rent of
+        // its own account on top.
+        for (const amount of [1n, tooMuch - 1n - (side === "buy" ? RENT : 0n)])
           expect(
             await getTradeInstructionsFor(
               venue,
               BELOW,
               order({ side, amountIn: amount, minimumOut: amount })
             )
-          ).toHaveLength(side === "buy" ? 6 : 3);
+          ).toHaveLength(side === "buy" ? 6 : 5);
       }
       await expect(
         getTradeInstructionsFor(
@@ -922,8 +1017,9 @@ describe("a DLMM Pro trade, written out by hand", () => {
         TOKEN_PROGRAM,
         DLMM_PRO,
       ];
-      // The member's three, and the pool's own: its reserves, its oracle and
-      // the tick arrays the swap walks.
+      // The member's wallet and token account, the trade's own wrapped-SOL
+      // account, and the pool's own: its reserves, its oracle and the tick
+      // arrays the swap walks.
       const written = [
         WALLET,
         TOKENS,
@@ -987,14 +1083,12 @@ describe("a DLMM Pro trade, written out by hand", () => {
   test("a token on DLMM Pro: DLMM Pro's swap, wrapped as written out above, for a buy and for a sale, with and without what a trade can carry", async () => {
     const buy = (referral: Named) => [
       createAccount(TOKENS, LIFE.mint),
-      createAccount(WSOL, WRAPPED_SOL),
-      wrap("002f685900000000"),
-      syncNative,
+      ...open(RENT + 1_500_000_000n),
       swap(WSOL, TOKENS, referral, BUY_PARAMETERS, BUY_ARRAYS),
       closeAccount(WSOL),
     ];
     const sold = (referral: Named) => [
-      createAccount(WSOL, WRAPPED_SOL),
+      ...open(RENT),
       swap(TOKENS, WSOL, referral, SALE_PARAMETERS, SALE_ARRAYS),
       closeAccount(WSOL),
     ];
@@ -1016,5 +1110,77 @@ describe("a DLMM Pro trade, written out by hand", () => {
     ];
     for (const [input, expected] of cases)
       expect(await trade(input)).toEqual(expected);
+  });
+});
+
+/** A trade's largest transaction (below), in bytes: a buy's, and a sale of everything's. */
+const BUY_WORST_BYTES = 1_086;
+const SALE_WORST_BYTES = 1_018;
+
+describe("a trade's size (the second review's H-04: its own wrapped-SOL account in three instructions)", () => {
+  /**
+   * The largest a trade gets: a pool with a bitmap extension (the swap
+   * names it), a referral account, a private trade's tip, and the longest
+   * seed there is. In the version 1 message the page sends (send.ts), with
+   * the resource limits it sets.
+   */
+  test("every trade fits a version 1 transaction, and a legacy packet's 1,232 bytes too", async () => {
+    const token = recordedToken("calls-with-extension");
+    const pool = recordedBenchPool(
+      (
+        DLMM_RECORD.calls as {
+          token: string;
+          instruction: string;
+          pool?: string;
+        }[]
+      ).find(
+        (call) =>
+          call.token === token.name && call.instruction === "dlmm_withdraw_all"
+      ) as unknown as Parameters<typeof recordedBenchPool>[0]
+    );
+    expect(pool.bitmapExtensionInitialized).toBeTrue();
+    const at = venueOf({ mint: token.mint, pool: token.pool, amm: 1 });
+    const sizes: number[] = [];
+    for (const input of [
+      { side: "buy" } as const,
+      { side: "sell", sellsAll: true } as const,
+    ]) {
+      const instructions = await getTradeInstructionsFor(
+        at,
+        pool,
+        order({
+          ...input,
+          referralAccount: REFERRAL,
+          protection: {
+            tipAccount: JITO_TIP_ACCOUNTS[0],
+            tipLamports: 500_000n,
+          },
+          wsol: { seed: "f".repeat(32), rent: RENT },
+        })
+      );
+      const transaction = compileTransaction(
+        pipe(
+          createTransactionMessage({ version: 1 }),
+          (m) => setTransactionMessageFeePayerSigner(trader, m),
+          (m) =>
+            setTransactionMessageLifetimeUsingBlockhash(
+              {
+                blockhash:
+                  "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash,
+                lastValidBlockHeight: 1000n,
+              },
+              m
+            ),
+          (m) => appendTransactionMessageInstructions(instructions, m),
+          (m) => fillTransactionMessageProvisoryResourceLimits(m)
+        )
+      );
+      const size = getTransactionSize(transaction);
+      expect(size).toBeLessThanOrEqual(getTransactionSizeLimit(transaction));
+      expect(size).toBeLessThanOrEqual(1_232);
+      sizes.push(size);
+    }
+    // Written down: a buy's and a sale of everything's worst case.
+    expect(sizes).toEqual([BUY_WORST_BYTES, SALE_WORST_BYTES]);
   });
 });

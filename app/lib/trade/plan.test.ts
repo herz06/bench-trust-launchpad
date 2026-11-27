@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CLEAR_STANDING } from "../chain/token-account";
 import { maxSellTokens, quoteBuy, quoteSell } from "../dlmm/quote";
 import { poolNamed } from "../dlmm/test-pools";
 import { tokensForProceeds } from "./amounts";
@@ -41,9 +42,12 @@ const AFTER_A_BUY = poolNamed("after-1-sol");
 type Member = NonNullable<TradeState["member"]>;
 const member = (more: Partial<Member> = {}): Member => ({
   walletLamports: 10n * SOL,
+  walletPlain: true,
   holding: 0n,
   hasTokenAccount: false,
-  hasWsolAccount: false,
+  tokenAccount: CLEAR_STANDING,
+  wsolAccount: CLEAR_STANDING,
+  delegated: [],
   ownsToken: false,
   ...more,
 });
@@ -366,9 +370,11 @@ describe("a large trade's tip, where large trades go privately", () => {
     tipHighLamports: 90_000n,
   };
   const FEE = 5_000n;
-  /** A member with both accounts: a buy needs only the fee besides its amount. */
+  /** The rent a trade lends its own wrapped-SOL account while it runs, and gets back (instructions.ts). */
+  const LENT = RENTS.tokenAccount;
+  /** A member with their token account: a buy needs the fee and what it lends besides its amount. */
   const ready = (walletLamports: bigint) =>
-    member({ walletLamports, hasTokenAccount: true, hasWsolAccount: true });
+    member({ walletLamports, hasTokenAccount: true });
   const from = largeTradeFrom(AFTER_A_BUY)!;
 
   test("counts as network fee at the band's high end, for a large trade only", () => {
@@ -383,21 +389,22 @@ describe("a large trade's tip, where large trades go privately", () => {
         words: EXACT,
         protection: BAND,
       }).refusal;
-    // A large buy needs its amount, the fee and the most the tip can be.
-    expect(check(from, from + FEE + 90_000n)).toBeNull();
-    expect(check(from, from + FEE + 89_999n)).toEqual({
+    // A large buy needs its amount, the fee, what it lends and the most the
+    // tip can be.
+    expect(check(from, from + FEE + LENT + 90_000n)).toBeNull();
+    expect(check(from, from + FEE + LENT + 89_999n)).toEqual({
       code: "not_enough_sol",
-      message: `Not enough SOL. This buy needs ${from + FEE + 90_000n} lamports in your wallet, and you have ${from + FEE + 89_999n} lamports. The network fee comes on top of the amount.`,
+      message: `Not enough SOL. This buy needs ${from + FEE + LENT + 90_000n} lamports in your wallet, and you have ${from + FEE + LENT + 89_999n} lamports. ${LENT} lamports of it comes back with the trade.`,
     });
     // A lamport less is a buy that goes the normal way: no tip.
-    expect(check(from - 1n, from - 1n + FEE)).toBeNull();
+    expect(check(from - 1n, from - 1n + FEE + LENT)).toBeNull();
     // Without a band, nothing of it.
     expect(
       checkTrade({
         side: "buy",
         amountIn: from,
         pool: AFTER_A_BUY,
-        member: ready(from + FEE),
+        member: ready(from + FEE + LENT),
         ownToken: false,
         rents: RENTS,
         words: EXACT,
@@ -414,15 +421,16 @@ describe("a large trade's tip, where large trades go privately", () => {
         pool: AFTER_A_BUY,
         member: { ...ready(walletLamports), holding: tokens },
         ownToken: false,
-        // No wallet minimum here, so that the fee and the tip are all it needs.
+        // No wallet minimum here, so that the fee, what the sale lends and
+        // the tip are all it needs.
         rents: { ...RENTS, wallet: 0n },
         words: EXACT,
         protection: BAND,
       }).refusal?.code ?? null;
-    expect(sale(tokens, FEE + 90_000n)).toBeNull();
-    expect(sale(tokens, FEE + 89_999n)).toBe("not_enough_sol");
+    expect(sale(tokens, FEE + LENT + 90_000n)).toBeNull();
+    expect(sale(tokens, FEE + LENT + 89_999n)).toBe("not_enough_sol");
     // A base unit fewer brings less than the line: no tip.
-    expect(sale(tokens - 1n, FEE)).toBeNull();
+    expect(sale(tokens - 1n, FEE + LENT)).toBeNull();
   });
 
   test("Max puts the most the tip can be aside for a large buy, and the plan pays exactly that", () => {
@@ -431,7 +439,7 @@ describe("a large trade's tip, where large trades go privately", () => {
       pool: AFTER_A_BUY,
       protection: BAND,
     })!;
-    expect(most).toBe(10n * SOL - FEE - 90_000n);
+    expect(most).toBe(10n * SOL - FEE - LENT - 90_000n);
     const all = plan({
       member: wallet,
       form: form({ buyAll: true }),
@@ -457,7 +465,7 @@ describe("a large trade's tip, where large trades go privately", () => {
   test("where the tip would take a buy below the line, Max is the largest buy that goes the normal way", () => {
     // The wallet pays for a large buy, but not for its tip besides.
     for (const short of [1n, 45_000n, 90_000n]) {
-      const wallet = ready(from + FEE + 90_000n - short);
+      const wallet = ready(from + FEE + LENT + 90_000n - short);
       const most = maxBuyLamports(wallet, RENTS, {
         pool: AFTER_A_BUY,
         protection: BAND,
@@ -478,7 +486,7 @@ describe("a large trade's tip, where large trades go privately", () => {
     }
     // With exactly enough for it, the large buy.
     expect(
-      maxBuyLamports(ready(from + FEE + 90_000n), RENTS, {
+      maxBuyLamports(ready(from + FEE + LENT + 90_000n), RENTS, {
         pool: AFTER_A_BUY,
         protection: BAND,
       })
@@ -489,7 +497,7 @@ describe("a large trade's tip, where large trades go privately", () => {
         pool: AFTER_A_BUY,
         protection: BAND,
       })
-    ).toBe(SOL / 10n - FEE);
+    ).toBe(SOL / 10n - FEE - LENT);
   });
 });
 
@@ -552,13 +560,10 @@ describe("Max for a buy: all the wallet can pay", () => {
     expect(maxBuyLamports(first, RENTS)).toBe(
       SOL - FEE - RENTS.tokenAccount - RENTS.tokenAccount
     );
-    // With both accounts there already, only the fee is put aside.
-    const again = member({
-      walletLamports: SOL,
-      hasTokenAccount: true,
-      hasWsolAccount: true,
-    });
-    expect(maxBuyLamports(again, RENTS)).toBe(SOL - FEE);
+    // With the token account there already, the fee and what the trade
+    // lends its own wrapped-SOL account are put aside.
+    const again = member({ walletLamports: SOL, hasTokenAccount: true });
+    expect(maxBuyLamports(again, RENTS)).toBe(SOL - FEE - RENTS.tokenAccount);
   });
 
   test("the plan pays exactly that, whatever was typed, and nothing refuses it", () => {

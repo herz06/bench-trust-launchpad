@@ -28,11 +28,9 @@
  */
 import {
   createSolanaRpc,
-  getAddressDecoder,
   getAddressEncoder,
   getBase64Encoder,
   getProgramDerivedAddress,
-  getU64Decoder,
   type Address,
   type Blockhash,
   type ReadonlyUint8Array,
@@ -56,6 +54,13 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { venueOf, type DlmmVenue, type TokenVenue } from "../amm/venue";
+import { isPlainWallet } from "../chain/plain-wallet";
+import {
+  decodeTokenAccount,
+  standingOf,
+  TOKEN_ACCOUNT_INITIALIZED,
+  type AccountStanding,
+} from "../chain/token-account";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { inspectBenchPool, type DlmmBenchPool } from "../dlmm/pool";
@@ -266,49 +271,66 @@ function ownedMint(
   }
 }
 
-/** An SPL token account: its size, and where its mint, its owner, its amount and its state sit. */
-const TOKEN_ACCOUNT_SIZE = 165;
-const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
-const TOKEN_ACCOUNT_AMOUNT_OFFSET = 64;
-const TOKEN_ACCOUNT_STATE_OFFSET = 108;
-const TOKEN_ACCOUNT_INITIALIZED = 1;
-
 /**
  * What a token account of `wallet` for `mint` holds, or null if `account`
- * isn't one: the Token program's, of a token account's size, for that mint,
- * owned by that wallet, and usable (initialized, not frozen).
+ * isn't one: the Token program's, a token account (app/lib/chain/
+ * token-account.ts), for that mint, owned by that wallet, and usable
+ * (initialized, not frozen).
  */
 function tokenAmount(
   account: TradeChainAccount | null,
   mint: Address,
   wallet: Address
 ): bigint | null {
+  if (!account || account.owner !== TOKEN_PROGRAM_ADDRESS) return null;
+  const read = decodeTokenAccount(account.data);
   if (
-    !account ||
-    account.owner !== TOKEN_PROGRAM_ADDRESS ||
-    account.data.length !== TOKEN_ACCOUNT_SIZE
+    !read ||
+    read.mint !== mint ||
+    read.owner !== wallet ||
+    read.state !== TOKEN_ACCOUNT_INITIALIZED
   )
     return null;
-  const key = getAddressDecoder();
-  if (
-    key.decode(account.data, 0) !== mint ||
-    key.decode(account.data, TOKEN_ACCOUNT_OWNER_OFFSET) !== wallet ||
-    account.data[TOKEN_ACCOUNT_STATE_OFFSET] !== TOKEN_ACCOUNT_INITIALIZED
-  )
-    return null;
-  return getU64Decoder().decode(account.data, TOKEN_ACCOUNT_AMOUNT_OFFSET);
+  return read.amount;
 }
 
 /** The member's side of a trade's state. */
-type TradeMember = {
+export type TradeMember = {
   /** The SOL in the wallet, in lamports. */
   walletLamports: bigint;
+  /**
+   * The wallet is a plain wallet, as Bench's program decides it
+   * (app/lib/chain/plain-wallet.ts): the System Program's, without data.
+   * One that isn't (a copied session made it a nonce account, say: the
+   * second review's H-23) doesn't trade on Bench: what a sale pays into it
+   * could be taken by someone else (refusal.ts).
+   */
+  walletPlain: boolean;
   /** The member's tokens, in base units: 0 without a token account. */
   holding: bigint;
   /** Whether the member's token account for the mint exists. */
   hasTokenAccount: boolean;
-  /** Whether the member's wrapped-SOL account exists (a trade creates and closes it). */
-  hasWsolAccount: boolean;
+  /**
+   * What stands on the member's associated token account for the mint,
+   * where a buy's tokens go and a sale's come from: a delegate, a close
+   * authority, or that it was handed to another wallet (the second
+   * review's H-04). A buy isn't paid into an account with a delegate or
+   * one handed away (refusal.ts), a sale of everything doesn't close one
+   * with a close authority (client.ts), and the box warns of each.
+   */
+  tokenAccount: AccountStanding;
+  /**
+   * What stands on the member's associated wrapped-SOL account. Trades
+   * don't use it any more (each has its own: instructions.ts), so a close
+   * authority on it changes nothing; a delegate is revoked with the
+   * token's (revoke.ts).
+   */
+  wsolAccount: AccountStanding;
+  /**
+   * The member's accounts of the two above with a delegate, the token's
+   * first: what Revoke takes back (revoke.ts).
+   */
+  delegated: readonly Address[];
   /**
    * The token is the member's own: the program's token state of their
    * wallet is this token's. An owner doesn't trade their token
@@ -480,12 +502,25 @@ export async function loadTradeState(
       3 + tickArrays.length
     );
     const holding = tokenAmount(tokens, mint, member.wallet);
+    const standing = (account: TradeChainAccount | null, of: Address) =>
+      standingOf(account, {
+        mint: of,
+        wallet: member.wallet,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      });
+    const tokenAccount = standing(tokens, mint);
+    const wsolAccount = standing(wsol, WSOL_MINT_ADDRESS);
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
+      walletPlain: isPlainWallet(wallet),
       holding: holding ?? 0n,
       hasTokenAccount: holding !== null,
-      hasWsolAccount:
-        tokenAmount(wsol, WSOL_MINT_ADDRESS, member.wallet) !== null,
+      tokenAccount,
+      wsolAccount,
+      delegated: [
+        ...(tokenAccount.delegate ? [member.tokens] : []),
+        ...(wsolAccount.delegate ? [member.wsol] : []),
+      ],
       ownsToken: ownedMint(tokenState, programId, member.wallet) === mint,
     };
   }

@@ -44,7 +44,9 @@ import type { WatchInstruction } from "./transactions";
  * it). The event names both: `filled`, what the tokens cost, and `refund`.
  * A ticket whose share floors to 0 moves no tokens and still emits its
  * event. With the last batch it moves the flooring dust into Bench's token
- * vault.
+ * vault. A ticket whose depositor's token account can't take its tokens
+ * moves none either: they wait, and a later claim pays them (below:
+ * `TokensWaiting`, `TokensClaimed`).
  *
  * Devnet's history holds the events of before (16 bytes shorter, without
  * `filled` and `refund`): their tokens cost the whole deposit.
@@ -177,16 +179,141 @@ export function paidOutEventsOf(
   // No logs at all: nothing can be said of what was emitted.
   if (!logMessages) return { events: [], readable: false };
   const { data, readable } = readProgramData(logMessages, programAddress);
-  const decoder = getPaidOutEventDecoder();
-  const earlier = getEarlierPaidOutDecoder();
   const events: PaidOut[] = [];
   for (const bytes of data) {
-    if (!PAID_OUT_EVENT_DISCRIMINATOR.every((byte, at) => bytes[at] === byte))
-      continue;
-    if (bytes.length === PAID_OUT_SIZE) events.push(decoder.decode(bytes));
-    else if (bytes.length === EARLIER_PAID_OUT_SIZE)
-      events.push({ ...earlier.decode(bytes), filled: null, refund: null });
-    else return { events, readable: false };
+    if (!startsWith(bytes, PAID_OUT_EVENT_DISCRIMINATOR)) continue;
+    const event = paidOutOf(bytes);
+    if (!event) return { events, readable: false };
+    events.push(event);
+  }
+  return { events, readable };
+}
+
+const startsWith = (bytes: Uint8Array, discriminator: ArrayLike<number>) =>
+  bytes.length >= 8 &&
+  Array.from(discriminator).every((byte, at) => bytes[at] === byte);
+
+/** A `PaidOut` line's bytes as the event, in today's shape or the one before the fill; null in any other. */
+function paidOutOf(bytes: Uint8Array): PaidOut | null {
+  if (bytes.length === PAID_OUT_SIZE)
+    return getPaidOutEventDecoder().decode(bytes);
+  if (bytes.length === EARLIER_PAID_OUT_SIZE)
+    return {
+      ...getEarlierPaidOutDecoder().decode(bytes),
+      filled: null,
+      refund: null,
+    };
+  return null;
+}
+
+// ---------------------------------------------------------------- tokens that wait, and their claim
+
+/*
+ * Since the second review's H-04 (2026-11-27) a payout doesn't fail over a
+ * depositor's token account that can't take the tokens (it isn't there, is
+ * held by another wallet, or has a delegate or a close authority): the
+ * tokens wait in the payout vault (app/lib/chain/ticket-seal.ts). The
+ * payout emits `PaidOut` as before, for what the ticket is owed, and
+ * `TokensWaiting` beside it; it moves no tokens for that ticket. A later
+ * `claim_tokens`, which anyone may send, pays them out of the payout vault
+ * into a clean token account of the depositor's and emits `TokensClaimed`.
+ *
+ * Bench's client isn't generated from the program with these yet, so both
+ * are read here by hand, as Anchor writes an event: its discriminator (the
+ * first 8 bytes of sha256("event:<Name>"), payouts.test.ts works them out),
+ * then its fields in Borsh, an address as its 32 bytes and a u64
+ * little-endian. Only an event of exactly its size is read.
+ */
+
+/** `TokensWaiting`'s discriminator: sha256("event:TokensWaiting")[0..8]. */
+export const TOKENS_WAITING_EVENT_DISCRIMINATOR: Uint8Array = Uint8Array.from([
+  39, 136, 250, 32, 110, 4, 156, 96,
+]);
+/** `TokensClaimed`'s discriminator: sha256("event:TokensClaimed")[0..8]. */
+export const TOKENS_CLAIMED_EVENT_DISCRIMINATOR: Uint8Array = Uint8Array.from([
+  25, 128, 244, 55, 241, 136, 200, 91,
+]);
+
+/** `TokensWaiting { mint, depositor, tokens }`: a payout's tokens for `depositor` wait in the payout vault. */
+export type TokensWaiting = {
+  mint: Address;
+  depositor: Address;
+  tokens: bigint;
+};
+/** `TokensClaimed { mint, depositor, tokens, destination }`: they were paid into `destination`. */
+export type TokensClaimed = TokensWaiting & { destination: Address };
+
+/** The discriminator, two addresses and a u64. */
+export const TOKENS_WAITING_EVENT_SIZE = 8 + 32 + 32 + 8;
+/** The same, then the destination's address. */
+export const TOKENS_CLAIMED_EVENT_SIZE = TOKENS_WAITING_EVENT_SIZE + 32;
+
+/** `bytes` as a `TokensWaiting` event: its discriminator, and exactly its size; else null. */
+export function decodeTokensWaiting(bytes: Uint8Array): TokensWaiting | null {
+  if (
+    bytes.length !== TOKENS_WAITING_EVENT_SIZE ||
+    !startsWith(bytes, TOKENS_WAITING_EVENT_DISCRIMINATOR)
+  )
+    return null;
+  const key = getAddressDecoder();
+  return {
+    mint: key.decode(bytes, 8),
+    depositor: key.decode(bytes, 40),
+    tokens: getU64Decoder().decode(bytes, 72),
+  };
+}
+
+/** `bytes` as a `TokensClaimed` event: its discriminator, and exactly its size; else null. */
+export function decodeTokensClaimed(bytes: Uint8Array): TokensClaimed | null {
+  if (
+    bytes.length !== TOKENS_CLAIMED_EVENT_SIZE ||
+    !startsWith(bytes, TOKENS_CLAIMED_EVENT_DISCRIMINATOR)
+  )
+    return null;
+  const key = getAddressDecoder();
+  return {
+    mint: key.decode(bytes, 8),
+    depositor: key.decode(bytes, 40),
+    tokens: getU64Decoder().decode(bytes, 72),
+    destination: key.decode(bytes, 80),
+  };
+}
+
+/** One of the events of Bench's that say where a sale's tokens went. */
+export type PayoutEvent =
+  | ({ kind: "paid_out" } & PaidOut)
+  | ({ kind: "tokens_waiting" } & TokensWaiting)
+  | ({ kind: "tokens_claimed" } & TokensClaimed);
+
+/**
+ * Bench's `PaidOut`, `TokensWaiting` and `TokensClaimed` events in a landed
+ * transaction, in the order the program logged them, from its own frames
+ * only, as `paidOutEventsOf` reads `PaidOut`. A line with one of their
+ * discriminators and another length than the event's is of a shape this
+ * client doesn't know: nothing after it is trusted, and the logs count as
+ * not readable.
+ */
+export function payoutEventsOf(
+  logMessages: readonly string[] | null,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): { events: PayoutEvent[]; readable: boolean } {
+  if (!logMessages) return { events: [], readable: false };
+  const { data, readable } = readProgramData(logMessages, programAddress);
+  const events: PayoutEvent[] = [];
+  for (const bytes of data) {
+    let event: PayoutEvent | null;
+    if (startsWith(bytes, PAID_OUT_EVENT_DISCRIMINATOR)) {
+      const paid = paidOutOf(bytes);
+      event = paid && { kind: "paid_out", ...paid };
+    } else if (startsWith(bytes, TOKENS_WAITING_EVENT_DISCRIMINATOR)) {
+      const waiting = decodeTokensWaiting(bytes);
+      event = waiting && { kind: "tokens_waiting", ...waiting };
+    } else if (startsWith(bytes, TOKENS_CLAIMED_EVENT_DISCRIMINATOR)) {
+      const claimed = decodeTokensClaimed(bytes);
+      event = claimed && { kind: "tokens_claimed", ...claimed };
+    } else continue;
+    if (!event) return { events, readable: false };
+    events.push(event);
   }
   return { events, readable };
 }

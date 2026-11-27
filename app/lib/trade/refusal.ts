@@ -1,4 +1,5 @@
 import type { TradeQuote } from "../amm/trade";
+import type { AccountStanding } from "../chain/token-account";
 import { lamportsRounded } from "../money";
 import { commaInAmount, formatTokens, type AmountUnit } from "./amounts";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
@@ -13,6 +14,9 @@ import { TRADE_FEE_LAMPORTS } from "./instructions";
 
 export type TradeRefusalCode =
   | "own_token"
+  | "wallet_not_plain"
+  | "account_handed_away"
+  | "account_delegated"
   | "not_traded_here"
   | "not_an_amount"
   | "no_amount"
@@ -47,6 +51,28 @@ export const NOT_TRADED_HERE: TradeRefusal = {
   message: "This token can't be traded on Bench right now.",
 };
 
+/**
+ * The member's wallet isn't a plain wallet any more (the second review's
+ * H-23): a copied session can make it a nonce account, say, whose
+ * authority then takes what a sale pays into it. Bench names no other
+ * wallet to trade from (decided 2026-11-26), as for a pull or a take-back
+ * (app/lib/my-token/screen.ts: WALLET_NOT_PLAIN_PULL_TEXT).
+ */
+export const WALLET_NOT_PLAIN_TRADE_TEXT =
+  "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. Bench doesn't trade from it, and has no way yet to trade from another wallet.";
+
+/**
+ * A buy whose tokens would go into an account that someone else may move
+ * them out of (a delegate: the second review's H-04). The box offers
+ * Revoke beside it (trade-box.tsx).
+ */
+export const ACCOUNT_DELEGATED_TEXT =
+  "Someone else may move tokens out of your account of this token. Revoke that first: they could take what you buy.";
+
+/** A buy whose tokens would go into the member's account of the token, which another wallet now holds. */
+export const ACCOUNT_HANDED_AWAY_TEXT =
+  "Your account of this token was handed to another wallet, so what you buy can't be paid into it.";
+
 /** What was typed into the amount field isn't an amount (plan.ts). */
 export const NOT_AN_AMOUNT: TradeRefusal = {
   code: "not_an_amount",
@@ -74,6 +100,10 @@ export type TradeAttempt = {
   side: "buy" | "sell";
   /** The token is the member's own. */
   ownToken: boolean;
+  /** The member's wallet is a plain wallet (chain.ts: TradeMember.walletPlain). */
+  walletPlain: boolean;
+  /** What stands on the member's account of the token, where a buy's tokens go (chain.ts: TradeMember.tokenAccount). */
+  tokenAccount: AccountStanding;
   /**
    * What the member typed came to: lamports to pay for a buy, base units to
    * sell for a sale. Null if nothing was typed, or what was typed is no
@@ -160,6 +190,14 @@ export function tradeWords(solUsd: number | null): TradeWords {
  *   tokens they could sell: their income is the token's fees and what a
  *   pull pays (docs/creator-withdrawal-model.md, Rule). The program can't
  *   tell an owner's wallet from another, so the page refuses.
+ * - **A wallet that isn't plain doesn't trade** (the second review's
+ *   H-23): Bench's program pays SOL only into a plain wallet, and a trade
+ *   would pay a sale's SOL into one that someone else may control.
+ * - **A buy isn't paid into an account that isn't safe to hold it** (the
+ *   second review's H-04): one another wallet holds now, or one with a
+ *   delegate, who could move the tokens out at once. Revoke removes the
+ *   delegate (revoke.ts). A close authority can close the account only
+ *   once it is empty, so a buy into it goes through.
  * - **A sale the pool can't pay for.** At its lowest price a pool holds no
  *   SOL: nobody can sell until someone has bought. Above it a sale is filled
  *   whole or not at all, up to what the pool can pay.
@@ -178,9 +216,10 @@ export function tradeWords(solUsd: number | null): TradeWords {
  *   trade; a sale needs the fee and the rent it gets back. A trade that goes
  *   privately pays a tip too, which counts as network fee. And never less
  *   than the fee and the wallet's own rent minimum: the chain takes a fee
- *   only from a wallet that keeps that minimum. This matters only to a
- *   small trade that creates no account: every trade ends by closing the
- *   wrapped-SOL account, whose rent is in the wallet again by then.
+ *   only from a wallet that keeps that minimum. Every trade lends its own
+ *   wrapped-SOL account a token account's rent (instructions.ts), which is
+ *   more than a wallet's minimum, so that is what decides now; the
+ *   minimum stays the chain's rule, and is checked all the same.
  */
 export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
   const { side, amountIn, quote, holding, maxSell, costs, words } = attempt;
@@ -190,6 +229,12 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
       message:
         "You can't trade your own token. What it earns you is its fees, and what a pull pays.",
     };
+  if (!attempt.walletPlain)
+    return { code: "wallet_not_plain", message: WALLET_NOT_PLAIN_TRADE_TEXT };
+  if (side === "buy" && attempt.tokenAccount.handedAway)
+    return { code: "account_handed_away", message: ACCOUNT_HANDED_AWAY_TEXT };
+  if (side === "buy" && attempt.tokenAccount.delegate !== null)
+    return { code: "account_delegated", message: ACCOUNT_DELEGATED_TEXT };
 
   if (side === "sell") {
     if (holding === 0n)
