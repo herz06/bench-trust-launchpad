@@ -503,46 +503,19 @@ export async function signWithTurnkey(
   );
 }
 
-/** Ends Bench's session and deletes this browser's signing key. */
+/**
+ * Ends Bench's session and deletes this browser's signing key. The session
+ * at Turnkey stays until the member's next sign-in anywhere, which ends
+ * every other session (`invalidateExisting`), or until its expiry: the
+ * session's profile allows signing alone, so the session can't delete its
+ * own key (since 2026-11-27, app/lib/server/session-profile.ts; from
+ * 2026-11-25 until then sign-out deleted it).
+ */
 export async function signOut(): Promise<void> {
   await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
   const client = await getTurnkeyClient().catch(() => null);
-  if (client) await deleteSessionKeyAtTurnkey(client);
   await client
     ?.clearSession({ sessionKey: TURNKEY_SESSION_KEY })
     .catch(() => {});
   await client?.clearUnusedKeyPairs().catch(() => {});
-}
-
-/**
- * Before the key is cleared here, it is deleted at Turnkey: a copy of it
- * taken from this browser then stops working too, not only at its expiry.
- * The session's profile allows it this (app/lib/server/session-profile.ts).
- * Best effort: sign-out goes on whatever Turnkey answers, and the next
- * sign-in anywhere ends every other session anyway (`invalidateExisting`).
- */
-export async function deleteSessionKeyAtTurnkey(
-  client: Pick<TurnkeyClient, "getSession" | "httpClient">
-): Promise<void> {
-  try {
-    const session = await client.getSession({
-      sessionKey: TURNKEY_SESSION_KEY,
-    });
-    if (!session?.publicKey || !session.userId) return;
-    const { apiKeys } = await client.httpClient.getApiKeys({
-      userId: session.userId,
-      organizationId: session.organizationId,
-    });
-    const own = (apiKeys ?? []).find(
-      (key) => key.credential?.publicKey === session.publicKey
-    );
-    if (!own) return;
-    await client.httpClient.deleteApiKeys({
-      userId: session.userId,
-      apiKeyIds: [own.apiKeyId],
-      organizationId: session.organizationId,
-    });
-  } catch {
-    // Sign-out goes on: the key is cleared here, and it expires there.
-  }
 }

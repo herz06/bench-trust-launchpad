@@ -10,11 +10,23 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AccountRole,
+  address,
+  appendTransactionMessageInstructions,
+  blockhash,
+  compileTransaction,
+  createTransactionMessage,
   generateKeyPair,
   getAddressFromPublicKey,
   getTransactionDecoder,
+  getTransactionEncoder,
+  pipe,
+  setTransactionMessageFeePayer,
+  setTransactionMessageLifetimeUsingBlockhash,
   verifySignature,
   getPublicKeyFromAddress,
+  type Address,
+  type Instruction,
 } from "@solana/kit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { TEST_APP_ORIGIN } from "./test-env";
@@ -104,7 +116,7 @@ function stamped(
 beforeEach(() => resetFakeTurnkey());
 
 describe("a signing-only session (Bench's session profile)", () => {
-  test("reads and signs, nothing else; deleting its own key ends it", async () => {
+  test("reads and signs, nothing else: not even deleting its own key (since 2026-11-27)", async () => {
     const lena = await signIn("lena");
     const body = { organizationId: lena.organizationId };
     expect(
@@ -141,10 +153,86 @@ describe("a signing-only session (Bench's session profile)", () => {
         parameters: { userId: "any", apiKeyIds: [own!.apiKeyId] },
       }
     );
-    expect(deleted.status).toBe(200);
+    expect(deleted.status).toBe(403);
+    expect(await deleted.text()).toContain("doesn't allow");
+    // The session still works: it ends at the next sign-in, or its expiry.
     expect(
       (await stamped("public/v1/query/list_wallets", lena.key, body)).status
-    ).not.toBe(200);
+    ).toBe(200);
+  });
+
+  test("signs no transaction that starts by advancing a durable nonce (the audit's finding S001)", async () => {
+    const lena = await signIn("lena");
+    const wallet = await fakeWalletAddress(fakeXUserId("lena"));
+    const payer = await getAddressFromPublicKey(
+      (await generateKeyPair()).publicKey
+    );
+    const system = address("11111111111111111111111111111111");
+    const advance = (extra: number[] = []): Instruction => ({
+      programAddress: system,
+      accounts: [
+        {
+          address: address("Nonce11111111111111111111111111111111111111"),
+          role: AccountRole.WRITABLE,
+        },
+        {
+          address: address("SysvarRecentB1ockHashes11111111111111111111"),
+          role: AccountRole.READONLY,
+        },
+        { address: wallet, role: AccountRole.READONLY_SIGNER },
+      ],
+      data: Uint8Array.of(4, 0, 0, 0, ...extra),
+    });
+    const transfer: Instruction = {
+      programAddress: system,
+      accounts: [
+        { address: wallet, role: AccountRole.WRITABLE_SIGNER },
+        { address: payer, role: AccountRole.WRITABLE },
+      ],
+      data: Uint8Array.of(2, 0, 0, 0, 0, 202, 154, 59, 0, 0, 0, 0),
+    };
+    const wire = (instructions: Instruction[], feePayer: Address = payer) =>
+      new Uint8Array(
+        getTransactionEncoder().encode(
+          compileTransaction(
+            pipe(
+              createTransactionMessage({ version: 1 }),
+              (m) => setTransactionMessageFeePayer(feePayer, m),
+              (m) =>
+                setTransactionMessageLifetimeUsingBlockhash(
+                  {
+                    blockhash: blockhash("11111111111111111111111111111111"),
+                    lastValidBlockHeight: 0n,
+                  },
+                  m
+                ),
+              (m) => appendTransactionMessageInstructions(instructions, m)
+            )
+          )
+        )
+      );
+    const sign = (bytes: Uint8Array) =>
+      stamped("public/v1/submit/sign_transaction", lena.key, {
+        type: "ACTIVITY_TYPE_SIGN_TRANSACTION_V2",
+        timestampMs: String(Date.now()),
+        organizationId: lena.organizationId,
+        parameters: {
+          signWith: wallet,
+          unsignedTransaction: bytesToHex(bytes),
+          type: "TRANSACTION_TYPE_SOLANA",
+        },
+      });
+    for (const refused of [
+      wire([advance(), transfer]),
+      wire([advance([0xff]), transfer]),
+    ]) {
+      const response = await sign(refused);
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain("durable nonce");
+    }
+    // The same instructions in another order, or no advance at all: signed.
+    for (const signed of [wire([transfer, advance()]), wire([transfer])])
+      expect((await sign(signed)).status).toBe(200);
   });
 });
 
@@ -231,7 +319,7 @@ describe("oauthLogin: Turnkey's nonce rule and session tokens", () => {
       public_key: named.publicKey,
       organization_id: organizationId,
       // Signing only: the session is made under Bench's profile (session-profile.ts).
-      session_type: "bench-signing",
+      session_type: "bench-signing-v3",
       session_profile_id: FAKE_SESSION_PROFILE_ID,
     });
     // A token changed by anyone else no longer verifies.

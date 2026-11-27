@@ -34,7 +34,11 @@ import {
   FAKE_X_CREDENTIAL_ID,
   serverEnv,
 } from "./env";
-import { SESSION_PROFILE_NAME, SESSION_PROFILE_SCOPE } from "./session-profile";
+import {
+  SESSION_PROFILE_NAME,
+  SESSION_PROFILE_SCOPE,
+  sessionScopeRefuses,
+} from "./session-profile";
 import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
 import {
   sealWallet,
@@ -735,7 +739,6 @@ const SCOPED_PATHS = new Set([
   "public/v1/query/list_api_keys",
   "public/v1/query/get_api_keys",
   "public/v1/submit/sign_transaction",
-  "public/v1/submit/delete_api_keys",
 ]);
 
 /** A user's live session keys, as Turnkey lists API keys: each expires. */
@@ -823,6 +826,13 @@ async function signTransaction(
   const transaction = getTransactionDecoder().decode(
     hexToBytes(String(parameters.unsignedTransaction ?? ""))
   );
+  // A signing-only session signs no durable-nonce transaction, as the
+  // profile's scope says (session-profile.ts).
+  if (session.sessionProfileId && sessionScopeRefuses(transaction.messageBytes))
+    throw new FakeTurnkeyError(
+      7,
+      "The session's profile doesn't allow this transaction: it starts by advancing a durable nonce"
+    );
   // Turnkey adds only the signer's signature, and none if it isn't a required
   // signer (Turnkey team, 2026-11-09); every other byte stays as sent.
   const signatures = { ...transaction.signatures };
@@ -867,8 +877,8 @@ export async function handleFakeTurnkeyRequest(
     }
     if (parsed.organizationId !== session.organizationId)
       throw new FakeTurnkeyError(7, "The session is for another organization");
-    // A signing-only session (Bench's profile): reads, signing and deleting
-    // its own key, nothing else, as the profile's scope says.
+    // A signing-only session (Bench's profile): reads and signing, nothing
+    // else, as the profile's scope says.
     if (session.sessionProfileId && !SCOPED_PATHS.has(path))
       throw new FakeTurnkeyError(
         7,
