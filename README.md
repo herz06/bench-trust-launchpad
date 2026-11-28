@@ -264,7 +264,7 @@ What a member holds is read by their own browser through the browser's RPC, neve
 - **Signed in with X:** your browser signs with your Turnkey wallet first (`app/lib/turnkey/`), and the relay takes you from Bench's session. Locally that's the fake Turnkey organization (see Sign in with X below).
 - **Dev members** (`dev_<handle>`): the relay signs for their dev wallets on the server.
 
-Since 2026-11-26 a first key and a replacement are one of the signed-in member's sign-in passkeys, and carry Bench's approval of it, from `POST /api/pull-keys/approval` (`docs/connections-and-approvals.md`, Wallet authority, item 2). A dev member has no sign-in passkeys, so the page gives one no first key and no replacement; adding, removing and cancelling work for both kinds. `scripts/close-and-launch-devnet.ts` registers its generated owners' keys with the dev approval key.
+Since 2026-11-26 a first key and a replacement are one of the signed-in member's sign-in passkeys, and carry Bench's approval of it, from `POST /api/pull-keys/approval` (`docs/connections-and-approvals.md`, Wallet authority, item 2). A dev member has no sign-in passkeys, so the page gives one no first key and no replacement; cancelling works for both kinds. Adding and removing are gone since 2026-11-28: an owner has one pull key, changed only by a replacement. `scripts/close-and-launch-devnet.ts` registers its generated owners' keys with the dev approval key.
 
 The page and `/api/dev/members` exist only in dev builds (`*.dev.tsx` / `*.dev.ts`).
 
@@ -470,7 +470,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
 
    ```bash
    npm run settle-sales -- --dry-run            # lists what a run would do and simulates each launch; sends nothing
-   npm run settle-sales -- --run --max-sol 0.5  # does it, and stops before bench_payer has spent more than 0.5 SOL
+   npm run settle-sales -- --run --max-sol 2    # does it, and stops before it has spent more than 2 SOL, as it counts its own fees and rent
    ```
 
    - Everything is decided from the chain's state, so it can run next to the app, and again at any time. It isn't scheduled yet.
