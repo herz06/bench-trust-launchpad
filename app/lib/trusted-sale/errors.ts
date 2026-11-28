@@ -79,6 +79,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_a_bench_token",
   "sale_not_open",
   "owner_unknown",
+  "owner_barred",
   "own_token",
   "not_connected",
   "not_own_wallet",
@@ -168,6 +169,9 @@ function refusalText(action: SaleAction, code: string): string {
         : "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now.";
     case "owner_unknown":
       return "Bench can't tell who owns this token, so nobody can deposit into its sale right now.";
+    // The owner is barred (the verification round's N-26); take-backs stay open.
+    case "owner_barred":
+      return "This trusted sale takes no deposits for now. You can still take a deposit back.";
     case "own_token":
       return "You can't deposit into your own trusted sale.";
     case "not_connected":

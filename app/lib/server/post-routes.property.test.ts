@@ -1480,6 +1480,7 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
     const approvals = { signed: 0 };
     saleDeps = {
       accounts: chain.reader,
+      memberBarred: async () => false,
       memberIdForWallet: async (wallet) =>
         Object.entries(wallets).find(([, w]) => w === wallet)?.[0] ?? null,
       areConnected: async (a, b) =>

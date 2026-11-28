@@ -52,9 +52,12 @@ import { guardedSigner, refuseTestKey } from "./server-keys";
  * file outside git (APPROVAL_SIGNER_KEYPAIR_PATH): on local and devnet the
  * developer's, in production a secret the host holds as a file (decided
  * 2026-11-27: the user generates the key and shares only its public key;
- * server-keys.ts). Only deposits and Bench's approval of a key load it: a
- * take-back, a withdrawal or a pull never waits on it (the second review's
- * H-26).
+ * server-keys.ts). In production the server loads it at start, with
+ * bench_payer (instrumentation.ts); elsewhere deposits and Bench's approval
+ * of a key load it. A take-back, a withdrawal or a pull never waits on it:
+ * bench_payer signs whatever the program's settings say of the approval
+ * key, so a rotation of it stops approvals alone (the second review's
+ * H-26; the verification round's N-10; server-keys.ts).
  */
 
 export const APPROVAL_DOMAIN = "bench-approval-v2";
@@ -181,21 +184,38 @@ export async function loadApprovalSigner(
   );
 }
 
-let signer: Promise<MessageSigner> | undefined;
+/**
+ * The loaded key, on `globalThis`: one per process however Next splits the
+ * instrumentation's modules from the routes', so the key the start check
+ * loaded is the one every route signs with (the verification round's N-25).
+ */
+const SIGNER_KEY = Symbol.for("bench.approvalSigner");
+type SignerScope = { [SIGNER_KEY]?: Promise<MessageSigner> };
 
 /**
  * Bench's approval key for this environment, loaded once. It signs only
- * once the program's global settings name it as the approval signer, and
- * bench_payer as Bench's payer (server-keys.ts: guardedSigner).
+ * while the program's global settings name it as the approval signer
+ * (server-keys.ts: guardedSigner).
  */
 export function approvalSigner(): Promise<MessageSigner> {
-  signer ??= loadApprovalSigner(serverEnv)
+  const scope = globalThis as SignerScope;
+  const loading = (scope[SIGNER_KEY] ??= loadApprovalSigner(serverEnv)
     .then((loaded) => guardedSigner(loaded, "approval"))
     .catch((error: unknown) => {
-      signer = undefined; // a fixed setting works on the next request
+      delete scope[SIGNER_KEY]; // a fixed setting works on the next request
       throw error;
-    });
-  return signer;
+    }));
+  return loading;
+}
+
+/**
+ * The approval key's address where this process has one configured, else
+ * none: for the checks that keep another key from being it (the uploader's,
+ * token-opening-runtime.ts).
+ */
+export async function approvalKeyAddresses(): Promise<Address[]> {
+  if (!serverEnv.APPROVAL_SIGNER_KEYPAIR_PATH) return [];
+  return [(await approvalSigner()).address];
 }
 
 export type SignedApproval = Required<ApprovalTerms> & {

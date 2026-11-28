@@ -11,7 +11,32 @@ import {
  * `next build` works without them. Phase 1's wallet-crypto.ts, kept unchanged,
  * reads WALLET_ENCRYPTION_KEY and DEV_MOCKS from here. `.env.example` lists
  * every variable.
+ *
+ * - **A production build runs as production** (the verification round's
+ *   N-25): Next writes NODE_ENV into the build (`next build` inlines
+ *   `process.env.NODE_ENV` as "production"), and a production build started
+ *   with another NODE_ENV, as a host whose variables were copied from a dev
+ *   file would, doesn't start, rather than run with dev rules: dev mocks,
+ *   no address header, no keys, unsigned cookies.
+ * - **Turnkey's parent key is a file** (R-H-07): TURNKEY_API_PRIVATE_KEY_PATH,
+ *   as Bench's other server keys are; the key itself in a variable,
+ *   TURNKEY_API_PRIVATE_KEY, only on a dev machine. On Railway the start
+ *   command writes the file (scripts/start-with-key-files.sh).
+ * - **Scripts and jobs have a key of their own** (R-H-07):
+ *   TURNKEY_SCRIPT_API_PUBLIC_KEY and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH,
+ *   another Turnkey API user's. Next's server, which Next marks
+ *   (NEXT_RUNTIME), takes the server's key and refuses the scripts'; a
+ *   process Next doesn't run (a job, a script) refuses the server's in
+ *   production, and asks Turnkey with the scripts' (turnkey-api-key.ts). The
+ *   two public keys may never be one.
  */
+
+/**
+ * NODE_ENV as the build has it: Next writes the word into its server
+ * bundles, so in a production build this is "production" whatever the
+ * process is told. Under node or bun, with no build, it is the process's.
+ */
+const BUILT_NODE_ENV = process.env.NODE_ENV;
 
 const optionalString = z
   .string()
@@ -160,8 +185,16 @@ const runtimeEnvSchema = z
     /** Turnkey: the X login, members' wallets and their browsers' signing sessions. */
     TURNKEY_API_URL: optionalString.pipe(z.url().optional()),
     TURNKEY_ORGANIZATION_ID: optionalString,
+    /** The server's API key pair in Bench's parent organization: its public half, and its private half as a file. */
     TURNKEY_API_PUBLIC_KEY: optionalString,
+    TURNKEY_API_PRIVATE_KEY_PATH: optionalString,
+    /** The server's private key itself, in the variable: a dev machine only; refused in production. */
     TURNKEY_API_PRIVATE_KEY: optionalString,
+    /** The scripts' and jobs' own API key pair, another Turnkey user's (turnkey-api-key.ts). */
+    TURNKEY_SCRIPT_API_PUBLIC_KEY: optionalString,
+    TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: optionalString,
+    /** Set by Next for the processes it runs ("nodejs"): what tells the server from a job. */
+    NEXT_RUNTIME: optionalString,
     /**
      * The session profile every member's signing session is made under: it
      * may only sign transactions, and delete its own key at sign-out
@@ -245,7 +278,17 @@ const runtimeEnvSchema = z
     ),
   })
   .transform((env, context) => {
-    const devMocks = env.BENCH_DEV_MOCKS && env.NODE_ENV !== "production";
+    const built = builtNodeEnvFor.current;
+    // A production build says production, whatever it was told (N-25).
+    if (built === "production" && env.NODE_ENV !== "production")
+      context.addIssue({
+        code: "custom",
+        path: ["NODE_ENV"],
+        message:
+          "must be production: this is a production build, which never runs with dev rules",
+      });
+    const production = env.NODE_ENV === "production" || built === "production";
+    const devMocks = env.BENCH_DEV_MOCKS && !production;
     if (env.BENCH_DEV_MOCKS && env.NODE_ENV === "production") {
       context.addIssue({
         code: "custom",
@@ -302,6 +345,77 @@ const runtimeEnvSchema = z
         message: publicRpc,
       });
     }
+    // Turnkey over https: the server's stamped requests and the X tokens
+    // in them cross no network in the clear (the verification round's
+    // N-18); http only on this machine, outside production.
+    if (env.TURNKEY_API_URL) {
+      const url = new URL(env.TURNKEY_API_URL);
+      if (
+        url.protocol !== "https:" &&
+        !(
+          url.protocol === "http:" &&
+          LOOPBACK_HOSTS.has(url.hostname) &&
+          !production
+        )
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["TURNKEY_API_URL"],
+          message:
+            "must be https (http only on this machine, outside production)",
+        });
+    }
+    // Turnkey's API keys (R-H-07): which process holds which, and never one key for both.
+    const inServer = Boolean(env.NEXT_RUNTIME);
+    if (env.TURNKEY_API_PRIVATE_KEY && env.TURNKEY_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY"],
+        message:
+          "and TURNKEY_API_PRIVATE_KEY_PATH are both set: set only the path",
+      });
+    if (production && env.TURNKEY_API_PRIVATE_KEY)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY"],
+        message:
+          "must not be set in production: the key is a file, named by TURNKEY_API_PRIVATE_KEY_PATH",
+      });
+    if (production && inServer && env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH"],
+        message:
+          "must not be set for the server: the scripts' key is theirs alone",
+      });
+    if (production && !inServer && env.TURNKEY_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY_PATH"],
+        message:
+          "must not be set for a job or script: they use TURNKEY_SCRIPT_API_PUBLIC_KEY and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH",
+      });
+    if (
+      env.TURNKEY_SCRIPT_API_PUBLIC_KEY &&
+      env.TURNKEY_API_PUBLIC_KEY &&
+      env.TURNKEY_SCRIPT_API_PUBLIC_KEY.toLowerCase() ===
+        env.TURNKEY_API_PUBLIC_KEY.toLowerCase()
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PUBLIC_KEY"],
+        message: "must be another key than the server's TURNKEY_API_PUBLIC_KEY",
+      });
+    if (
+      Boolean(env.TURNKEY_SCRIPT_API_PUBLIC_KEY) !==
+      Boolean(env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PUBLIC_KEY"],
+        message:
+          "and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH go together: set both or neither",
+      });
     if (
       env.WALLET_ENCRYPTION_KEY &&
       Buffer.from(env.WALLET_ENCRYPTION_KEY, "base64").length !== 32
@@ -321,7 +435,10 @@ const runtimeEnvSchema = z
         APP_URL: env.APP_URL,
         TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID,
         TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY,
-        TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY,
+        // The server's own key file; a job's key is asked for when it calls Turnkey.
+        ...(inServer
+          ? { TURNKEY_API_PRIVATE_KEY_PATH: env.TURNKEY_API_PRIVATE_KEY_PATH }
+          : {}),
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
         TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
@@ -370,7 +487,6 @@ const runtimeEnvSchema = z
       ? {
           TURNKEY_ORGANIZATION_ID: FAKE_TURNKEY_ORGANIZATION_ID,
           TURNKEY_API_PUBLIC_KEY: "",
-          TURNKEY_API_PRIVATE_KEY: "",
           TURNKEY_X_OAUTH2_CREDENTIAL_ID: FAKE_X_CREDENTIAL_ID,
           TURNKEY_X_CLIENT_ID: FAKE_X_CLIENT_ID,
           TURNKEY_SESSION_PROFILE_ID: FAKE_SESSION_PROFILE_ID,
@@ -378,14 +494,36 @@ const runtimeEnvSchema = z
       : {
           TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID ?? "",
           TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY ?? "",
-          TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY ?? "",
           TURNKEY_X_OAUTH2_CREDENTIAL_ID:
             env.TURNKEY_X_OAUTH2_CREDENTIAL_ID ?? "",
           TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID ?? "",
           TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID ?? "",
         };
+    const keys = fake
+      ? {
+          TURNKEY_API_PRIVATE_KEY: "",
+          TURNKEY_API_PRIVATE_KEY_PATH: "",
+          TURNKEY_SCRIPT_API_PUBLIC_KEY: "",
+          TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: "",
+        }
+      : {
+          TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY ?? "",
+          TURNKEY_API_PRIVATE_KEY_PATH: env.TURNKEY_API_PRIVATE_KEY_PATH ?? "",
+          TURNKEY_SCRIPT_API_PUBLIC_KEY:
+            env.TURNKEY_SCRIPT_API_PUBLIC_KEY ?? "",
+          TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH:
+            env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH ?? "",
+        };
+    const hasApiKey = Boolean(
+      keys.TURNKEY_API_PRIVATE_KEY ||
+      keys.TURNKEY_API_PRIVATE_KEY_PATH ||
+      keys.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH
+    );
     return {
       ...turnkey,
+      ...keys,
+      /** Which Turnkey key this process takes (turnkey-api-key.ts): the server's in Next's server, the scripts' elsewhere. */
+      PROCESS_KIND: (inServer ? "server" : "script") as "server" | "script",
       TURNKEY_FAKE: fake,
       TURNKEY_SERVER_REQUESTS_PER_SECOND:
         env.TURNKEY_SERVER_REQUESTS_PER_SECOND ??
@@ -393,7 +531,8 @@ const runtimeEnvSchema = z
       TURNKEY_JOB_REQUESTS_PER_SECOND:
         env.TURNKEY_JOB_REQUESTS_PER_SECOND ?? DEFAULT_JOB_REQUESTS_PER_SECOND,
       /** Sign-in with X works only with every Turnkey setting in place, or the fake org. */
-      SIGN_IN_CONFIGURED: fake || Object.values(turnkey).every(Boolean),
+      SIGN_IN_CONFIGURED:
+        fake || (Object.values(turnkey).every(Boolean) && hasApiKey),
       TURNKEY_API_URL: fake
         ? `${appUrl}/api/dev/turnkey`
         : (env.TURNKEY_API_URL ?? "https://api.turnkey.com").replace(
@@ -442,10 +581,20 @@ export type ServerEnv = z.infer<typeof runtimeEnvSchema>;
 
 let parsed: ServerEnv | undefined;
 
-/** Validates settings (the process environment by default). Exported for tests. */
+/** The build's NODE_ENV for the parse under way (`parseServerEnv`'s `built`). */
+const builtNodeEnvFor: { current: string | undefined } = {
+  current: BUILT_NODE_ENV,
+};
+
+/**
+ * Validates settings (the process environment by default). Exported for
+ * tests, which may say what the build's NODE_ENV is (`built`).
+ */
 export function parseServerEnv(
-  source: Record<string, string | undefined> = process.env
+  source: Record<string, string | undefined> = process.env,
+  { built = BUILT_NODE_ENV }: { built?: string } = {}
 ): ServerEnv {
+  builtNodeEnvFor.current = built;
   const result = runtimeEnvSchema.safeParse(source);
   if (!result.success) {
     // Names and reasons only, never values.

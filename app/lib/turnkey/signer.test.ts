@@ -224,3 +224,93 @@ describe("signing with the member's Turnkey wallet", () => {
     ).rejects.toMatchObject({ code: "changed_transaction" });
   });
 });
+
+describe("Turnkey's refusals for its rate or quota (the verification round's N-01)", () => {
+  /** As @turnkey/core throws a 429: its own error, the request's as the cause. */
+  const refused = (message: string, outer = "Failed to sign transaction") =>
+    Object.assign(new Error(outer), {
+      code: "SIGN_TRANSACTION_ERROR",
+      cause: Object.assign(new Error(`Turnkey error 8: ${message}`), {
+        code: 8,
+      }),
+    });
+
+  test("become a refusal the member can read, and are told to Bench, whichever call Turnkey refused", async () => {
+    const cases = [
+      {
+        turnkey: client({
+          fetchWallets: async () => {
+            throw refused(
+              "Resource exhausted; please wait a minute",
+              "Failed to fetch wallets"
+            );
+          },
+        }),
+        code: "busy",
+        told: ["rate", "fetchWallets"],
+        message: "Turnkey is busy right now. Wait a minute, then try again.",
+      },
+      {
+        turnkey: client({
+          signTransaction: async () => {
+            throw refused(
+              "this sub-organization cannot execute activities because its parent is over its allotted quota"
+            );
+          },
+        }),
+        code: "quota",
+        told: ["quota", "signTransaction"],
+        message: "Turnkey isn't signing for Bench right now. Try again later.",
+      },
+    ] as const;
+    for (const { turnkey, code, told, message } of cases) {
+      const reports: string[][] = [];
+      const error = await signTurnkeySolanaTransaction(turnkey, {
+        expectedAddress: memberAddress,
+        transaction: register,
+        onRefusal: (refusal, call) => reports.push([refusal, call]),
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TurnkeySigningError);
+      expect(error).toMatchObject({ code, message });
+      expect(reports).toEqual([[...told]]);
+      // Turnkey's own words, which can name the organization, stay out.
+      expect((error as Error).message).not.toContain("sub-organization");
+    }
+  });
+
+  test("anything else is thrown as it was, and nothing is told; a listener that throws changes nothing", async () => {
+    const other = new Error("Failed to sign transaction");
+    const reports: string[] = [];
+    await expect(
+      signTurnkeySolanaTransaction(
+        client({
+          signTransaction: async () => {
+            throw other;
+          },
+        }),
+        {
+          expectedAddress: memberAddress,
+          transaction: register,
+          onRefusal: (refusal) => reports.push(refusal),
+        }
+      )
+    ).rejects.toBe(other);
+    expect(reports).toEqual([]);
+    await expect(
+      signTurnkeySolanaTransaction(
+        client({
+          fetchWallets: async () => {
+            throw refused("Too many requests in a short period of time.");
+          },
+        }),
+        {
+          expectedAddress: memberAddress,
+          transaction: register,
+          onRefusal: () => {
+            throw new Error("the report broke");
+          },
+        }
+      )
+    ).rejects.toMatchObject({ code: "busy" });
+  });
+});

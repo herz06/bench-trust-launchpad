@@ -66,7 +66,13 @@ export async function loadKeypairFile(path: string): Promise<MessageSigner> {
   return { address, sign: (message) => signBytes(keyPair.privateKey, message) };
 }
 
-let payer: Promise<MessageSigner> | undefined;
+/**
+ * The loaded payer, on `globalThis`: one per process however Next splits the
+ * instrumentation's modules from the routes', as the approval key is
+ * (approval-signer.ts; the verification round's N-25).
+ */
+const PAYER_KEY = Symbol.for("bench.benchPayer");
+type PayerScope = { [PAYER_KEY]?: Promise<MessageSigner> };
 
 /**
  * Bench's payer, loaded once: refused if its key's secret is public
@@ -79,13 +85,13 @@ export function benchPayer(): Promise<MessageSigner> {
   const path = serverEnv.BENCH_PAYER_KEYPAIR_PATH;
   if (!path)
     return Promise.reject(new Error("BENCH_PAYER_KEYPAIR_PATH is not set"));
-  payer ??= loadKeypairFile(path)
+  const scope = globalThis as PayerScope;
+  return (scope[PAYER_KEY] ??= loadKeypairFile(path)
     .then((loaded) =>
       guardedSigner(refuseTestKey(loaded, "Bench's payer"), "payer")
     )
     .catch((error: unknown) => {
-      payer = undefined; // a fixed file can be loaded on the next request
+      delete scope[PAYER_KEY]; // a fixed file can be loaded on the next request
       throw error;
-    });
-  return payer;
+    }));
 }

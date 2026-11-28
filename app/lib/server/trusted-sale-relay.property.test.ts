@@ -631,6 +631,7 @@ function bench() {
     NAMES.find((name) => ID[name] === id) ?? null;
   const deps: TrustedSaleDependencies = {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (wallet) => idOf(wallet),
     areConnected: async (a, b) => {
       const [x, y] = [nameOfId(a), nameOfId(b)];

@@ -34,7 +34,8 @@
     "portfolio:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/portfolio-devnet.ts",
     "trusted-sale:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/trusted-sale-devnet.ts",
     "turnkey:drift-sweep": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/turnkey-drift-sweep.ts",
-    "turnkey:session-profile": "node --env-file-if-exists=.env.local --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/turnkey-session-profile.ts"
+    "turnkey:session-profile": "node --env-file-if-exists=.env.local --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/turnkey-session-profile.ts",
+    "turnkey:webhook": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/turnkey-webhook.ts"
   },
   "description": "Next.js, Tailwind, @solana/kit, Anchor vault program",
   "keywords": [

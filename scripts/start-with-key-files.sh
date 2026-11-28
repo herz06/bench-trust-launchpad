@@ -6,12 +6,17 @@
 #   sh scripts/start-with-key-files.sh npm run open-tokens
 #
 # Bench loads its keys only from files, by path (BENCH_PAYER_KEYPAIR_PATH,
-# APPROVAL_SIGNER_KEYPAIR_PATH, METADATA_UPLOADER_KEYPAIR_PATH), never from a
-# variable: a variable is copied into every child process. Railway hands
-# secrets over only as variables (a sealed one is hidden from its dashboard,
-# not from the process). So on Railway each key is a sealed variable holding
-# the keypair file's text (BENCH_PAYER_KEYPAIR, APPROVAL_SIGNER_KEYPAIR,
-# METADATA_UPLOADER_KEYPAIR), and this script, for each one that is set:
+# APPROVAL_SIGNER_KEYPAIR_PATH, METADATA_UPLOADER_KEYPAIR_PATH, and Turnkey's
+# TURNKEY_API_PRIVATE_KEY_PATH for the server, TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH
+# for the jobs), never from a variable: a variable is copied into every child
+# process. Railway hands secrets over only as variables (a sealed one is
+# hidden from its dashboard, not from the process). So on Railway each key is
+# a sealed variable holding the key file's text: a Solana keypair file's JSON
+# array of 64 numbers (BENCH_PAYER_KEYPAIR, APPROVAL_SIGNER_KEYPAIR,
+# METADATA_UPLOADER_KEYPAIR), or a Turnkey API private key's 64 hex digits
+# (TURNKEY_API_PRIVATE_KEY, the server's; TURNKEY_SCRIPT_API_PRIVATE_KEY, the
+# jobs'). Each is checked for its own form, and this script, for each one
+# that is set:
 #
 #   1. writes it into a file in a new folder only this user can read (folder
 #      0700; the file is made 0400, never anything wider), under /dev/shm when
@@ -32,7 +37,17 @@
 
 set -eu
 
-KEY_VARIABLES="BENCH_PAYER_KEYPAIR APPROVAL_SIGNER_KEYPAIR METADATA_UPLOADER_KEYPAIR"
+KEYPAIR_VARIABLES="BENCH_PAYER_KEYPAIR APPROVAL_SIGNER_KEYPAIR METADATA_UPLOADER_KEYPAIR"
+HEX_KEY_VARIABLES="TURNKEY_API_PRIVATE_KEY TURNKEY_SCRIPT_API_PRIVATE_KEY"
+KEY_VARIABLES="$KEYPAIR_VARIABLES $HEX_KEY_VARIABLES"
+
+# Whether the variable named $1 holds a Turnkey key's hex, not a keypair's array.
+is_hex_variable() {
+  case " $HEX_KEY_VARIABLES " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
 
 refuse() {
   printf 'start-with-key-files: %s\n' "$1" >&2
@@ -58,11 +73,19 @@ for name in $KEY_VARIABLES; do
     refuse "$name and ${name}_PATH are both set: set only $name"
   fi
   read_key_text "$name"
-  case "$key_text" in
-    "") refuse "$name is empty" ;;
-    \[*\]) ;;
-    *) refuse "$name doesn't hold a keypair file's text (a JSON array of 64 numbers)" ;;
-  esac
+  [ -n "$key_text" ] || refuse "$name is empty"
+  if is_hex_variable "$name"; then
+    case "$key_text" in
+      *[!0-9a-fA-F]*) refuse "$name doesn't hold a Turnkey API private key (64 hex digits)" ;;
+    esac
+    [ "${#key_text}" -eq 64 ] ||
+      refuse "$name doesn't hold a Turnkey API private key (64 hex digits)"
+  else
+    case "$key_text" in
+      \[*\]) ;;
+      *) refuse "$name doesn't hold a keypair file's text (a JSON array of 64 numbers)" ;;
+    esac
+  fi
 done
 
 key_dir=""
@@ -80,7 +103,11 @@ for name in $KEY_VARIABLES; do
     chmod 700 "$key_dir"
   fi
   read_key_text "$name"
-  file="$key_dir/$name.json"
+  if is_hex_variable "$name"; then
+    file="$key_dir/$name.hex"
+  else
+    file="$key_dir/$name.json"
+  fi
   umask 377
   printf '%s' "$key_text" >"$file" || refuse "can't write $name into its file"
   umask "$command_umask"

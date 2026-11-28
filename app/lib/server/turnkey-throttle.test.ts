@@ -2,8 +2,9 @@
  * The server's Turnkey throttle (turnkey-throttle.ts; the second review's
  * H-02): every call spaced to the plan's rate, sign-ins before jobs, a
  * sign-in refused rather than kept waiting, and Turnkey's refusals for the
- * rate logged by name and lane alone, paused for and retried a bounded number
- * of times. Time is a fake clock.
+ * rate alerts by name, lane and whose call it was (the verification round's
+ * N-01), paused for and retried a bounded number of times. Time is a fake
+ * clock.
  */
 import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import "./test-env";
@@ -12,6 +13,7 @@ import {
   DEFAULT_SERVER_REQUESTS_PER_SECOND,
   parseServerEnv,
 } from "./env";
+import { withTurnkeyMember } from "./turnkey-alerts";
 import {
   createTurnkeyThrottle,
   isTurnkeyOverQuota,
@@ -102,14 +104,18 @@ function client(
 
 function throttleOn(clock: FakeClock, options: TurnkeyThrottleOptions = {}) {
   const logs: string[] = [];
+  const alerts: string[] = [];
   const throttle = createTurnkeyThrottle({
     sleep: clock.sleep,
     now: clock.now,
     log: (line) => logs.push(line),
+    alert: (line) => alerts.push(line),
     ...options,
   });
-  return { throttle, logs };
+  return { throttle, logs, alerts };
 }
+
+const NOBODY = "member unknown, sub-organization unknown";
 
 describe("the server's Turnkey throttle", () => {
   test("spaces every call to the plan's 3 a second, in the order they came, and passes calls through", async () => {
@@ -205,10 +211,10 @@ describe("the server's Turnkey throttle", () => {
     expect(logs.join(" ")).not.toContain("wallet-");
   });
 
-  test("a rate-limit refusal is logged by name and lane, pauses every call a moment and jobs a minute, then is retried", async () => {
+  test("a rate-limit refusal is an alert by name and lane, pauses every call a moment and jobs a minute, then is retried", async () => {
     const clock = new FakeClock();
     const { api, starts } = client(clock, { getUsers: 1 });
-    const { throttle, logs } = throttleOn(clock);
+    const { throttle, logs, alerts } = throttleOn(clock);
     const signIn = throttle.wrap(api, "sign-in");
     const job = throttle.wrap(api, "job");
     const [first, second, third] = await clock.run(
@@ -227,11 +233,12 @@ describe("the server's Turnkey throttle", () => {
       ["getUsers", 1334], // the retry, in line again
       ["getWalletAccounts", 60_000], // the job: a minute
     ]);
-    expect(logs).toEqual([
-      "[turnkey] rate limited: getUsers (sign-in), retry 1 of 2",
+    expect(alerts).toEqual([
+      `[turnkey-alert] rate limited: getUsers (server, sign-in), retry 1 of 2; ${NOBODY}`,
     ]);
+    expect(logs).toEqual([]);
     // Nothing of what the call was asked with.
-    expect(logs.join(" ")).not.toContain("Wa11et");
+    expect(alerts.join(" ")).not.toContain("Wa11et");
   });
 
   test("gives up after the retries, with Turnkey's error: a sign-in after 2, a job after 3", async () => {
@@ -241,15 +248,16 @@ describe("the server's Turnkey throttle", () => {
     ] as const) {
       const clock = new FakeClock();
       const { api, starts } = client(clock, { getUsers: 99 });
-      const { throttle, logs } = throttleOn(clock);
+      const { throttle, alerts } = throttleOn(clock);
       const error = await clock.run(throttle.wrap(api, lane).getUsers()).then(
         () => undefined,
         (caught: unknown) => caught
       );
       expect(isTurnkeyRateLimited(error)).toBe(true);
       expect(starts).toHaveLength(retries + 1);
-      expect(logs.at(-1)).toBe(
-        `[turnkey] rate limited: getUsers (${lane}), given up`
+      expect(alerts).toHaveLength(retries + 1);
+      expect(alerts.at(-1)).toBe(
+        `[turnkey-alert] rate limited: getUsers (server, ${lane}), given up; ${NOBODY}`
       );
     }
     // A job's retries are a minute apart.
@@ -262,23 +270,91 @@ describe("the server's Turnkey throttle", () => {
     expect(starts.map((start) => start.at)).toEqual([0, 60_000]);
   });
 
-  test("the monthly quota is logged and never retried", async () => {
+  test("the monthly quota is an alert and never retried", async () => {
     const clock = new FakeClock();
     const { api, starts } = client(clock, { oauthLogin: overQuota });
-    const { throttle, logs } = throttleOn(clock);
+    const { throttle, alerts } = throttleOn(clock);
     await expect(
       clock.run(throttle.wrap(api, "sign-in").oauthLogin())
     ).rejects.toThrow("allotted quota");
     expect(starts).toHaveLength(1);
-    expect(logs).toEqual([
-      "[turnkey] over the signing quota: oauthLogin (sign-in)",
+    expect(alerts).toEqual([
+      `[turnkey-alert] over the signing quota: oauthLogin (server, sign-in); ${NOBODY}`,
     ]);
+  });
+
+  test("an alert names whose call it was: the member and sub-organization the work said, else the sub-organization the call names, never the parent", async () => {
+    const clock = new FakeClock();
+    const { api } = client(clock, { getUsers: 99, oauthLogin: overQuota });
+    const { throttle, alerts } = throttleOn(clock, {
+      signInRetries: 0,
+      jobRetries: 0,
+      parentOrganizationId: "parent-org",
+    });
+    const signIn = throttle.wrap(api, "sign-in");
+    const settle = (promise: Promise<unknown>) =>
+      clock.run(promise).catch(() => undefined);
+    // Said by the work around the call.
+    await settle(
+      withTurnkeyMember(
+        { memberId: "member-1", subOrganizationId: "sub-1" },
+        () => signIn.getUsers({ organizationId: "sub-other" })
+      )
+    );
+    // The member said, the sub-organization not yet: the call's.
+    await settle(
+      withTurnkeyMember({ memberId: "member-2" }, () =>
+        signIn.oauthLogin({ organizationId: "sub-2" })
+      )
+    );
+    // Nothing said, and the call names the parent: nobody.
+    await settle(signIn.getUsers({ organizationId: "parent-org" }));
+    // A script's own process, and a call that names a sub-organization.
+    const script = throttleOn(clock, {
+      source: "script",
+      jobRetries: 0,
+      parentOrganizationId: "parent-org",
+    });
+    await settle(
+      script.throttle.wrap(api, "job").getUsers({ organizationId: "sub-3" })
+    );
+    expect([...alerts, ...script.alerts]).toEqual([
+      "[turnkey-alert] rate limited: getUsers (server, sign-in), given up; member member-1, sub-organization sub-1",
+      "[turnkey-alert] over the signing quota: oauthLogin (server, sign-in); member member-2, sub-organization sub-2",
+      `[turnkey-alert] rate limited: getUsers (server, sign-in), given up; ${NOBODY}`,
+      "[turnkey-alert] rate limited: getUsers (script, job), given up; member unknown, sub-organization sub-3",
+    ]);
+  });
+
+  test('a user\'s own limit (code 8, "exceeded maximum") is neither: thrown at once, no retry, no alert', async () => {
+    const clock = new FakeClock();
+    let calls = 0;
+    const { throttle, alerts } = throttleOn(clock);
+    const wrapped = throttle.wrap(
+      {
+        oauthLogin: async () => {
+          calls++;
+          throw Object.assign(
+            new Error(
+              "Turnkey error 8: user has exceeded maximum short-lived api keys"
+            ),
+            { code: 8 }
+          );
+        },
+      },
+      "sign-in"
+    );
+    await expect(clock.run(wrapped.oauthLogin())).rejects.toThrow(
+      "exceeded maximum"
+    );
+    expect(calls).toBe(1);
+    expect(alerts).toEqual([]);
   });
 
   test("other errors are thrown at once, without a retry or a log", async () => {
     const clock = new FakeClock();
     let calls = 0;
-    const { throttle, logs } = throttleOn(clock);
+    const { throttle, logs, alerts } = throttleOn(clock);
     const wrapped = throttle.wrap(
       {
         getUsers: async () => {
@@ -293,6 +369,7 @@ describe("the server's Turnkey throttle", () => {
     await expect(clock.run(wrapped.getUsers())).rejects.toThrow("not found");
     expect(calls).toBe(1);
     expect(logs).toEqual([]);
+    expect(alerts).toEqual([]);
   });
 
   test("refuses a rate that isn't a positive number, and retries that aren't whole", () => {

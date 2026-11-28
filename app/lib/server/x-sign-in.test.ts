@@ -14,6 +14,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { connectionRequests, users, walletClaims } from "@bench-network/db";
@@ -40,8 +41,10 @@ import {
   SESSION_DAYS,
 } from "./session";
 import { signInWithX } from "./signup";
+import { currentTurnkeyMember } from "./turnkey-alerts";
 import type { TurnkeyServer } from "./turnkey-server";
 import { WalletMismatchError } from "./turnkey-wallet";
+import { memberWalletDetails } from "./wallets";
 import { openWallet, sealWallet } from "./wallet-crypto";
 import {
   beginXSignIn,
@@ -228,6 +231,102 @@ run("sign-in with X against Postgres and the fake Turnkey organization", () => {
       { database }
     );
     expect(again.userId).toBe(first.userId);
+  });
+
+  test("a barred member's X step writes nothing: their displayed X profile stays as it was (the verification round's N-26)", async () => {
+    const first = await signInWithXAndTurnkey(
+      turnkey,
+      signInInput("lena").input,
+      { database }
+    );
+    await database
+      .update(users)
+      .set({ barredAt: new Date(), xHandle: "lena_before", xName: "Before" })
+      .where(eq(users.id, first.userId));
+    await expect(
+      beginXSignIn(turnkey, signInInput("lena").input, { database })
+    ).rejects.toBeInstanceOf(MemberBarredError);
+    const row = await loadUser(first.userId);
+    expect([row.xHandle, row.xName]).toEqual(["lena_before", "Before"]);
+  });
+
+  test("barred while Turnkey opened the session: it goes to nobody, no sign-in is written, and an alert says until when its key works (N-26's race)", async () => {
+    const first = await signInWithXAndTurnkey(
+      turnkey,
+      signInInput("lena").input,
+      { database }
+    );
+    const before = (await loadUser(first.userId)).lastLoginAt;
+    const { input } = signInInput("lena");
+    const start = await beginXSignIn(turnkey, input, { database });
+    // The bar commits while Turnkey answers the login.
+    const barring: TurnkeyServer = {
+      ...turnkey,
+      api: {
+        ...turnkey.api,
+        oauthLogin: async (args) => {
+          const answer = await turnkey.api.oauthLogin(args);
+          await database
+            .update(users)
+            .set({ barredAt: new Date() })
+            .where(eq(users.id, first.userId));
+          return answer;
+        },
+      },
+    };
+    const alerts: string[] = [];
+    const error = spyOn(console, "error").mockImplementation((line) => {
+      alerts.push(String(line));
+    });
+    try {
+      await expect(
+        openSignInSession(
+          barring,
+          {
+            userId: start.userId,
+            oidcToken: start.oidcToken,
+            publicKey: input.publicKey,
+          },
+          { database }
+        )
+      ).rejects.toBeInstanceOf(MemberBarredError);
+    } finally {
+      error.mockRestore();
+    }
+    expect((await loadUser(first.userId)).lastLoginAt).toEqual(before);
+    const wallet = await memberWalletDetails(first.userId, database);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toStartWith(
+      "[turnkey-alert] barred while signing in: Turnkey opened a session in that moment, handed to nobody; its key works at Turnkey until 20"
+    );
+    expect(alerts[0]).toEndWith(
+      `; member ${first.userId}, sub-organization ${wallet!.turnkeySubOrganizationId}`
+    );
+  });
+
+  test("Turnkey's refusals during the X step name the member and their sub-organization once known (N-01)", async () => {
+    const first = await signInWithXAndTurnkey(
+      turnkey,
+      signInInput("lena").input,
+      { database }
+    );
+    const wallet = await memberWalletDetails(first.userId, database);
+    const seen: string[] = [];
+    const watching: TurnkeyServer = {
+      ...turnkey,
+      api: {
+        ...turnkey.api,
+        getUsers: async (args) => {
+          const who = currentTurnkeyMember();
+          seen.push(`${who.memberId} ${who.subOrganizationId}`);
+          return turnkey.api.getUsers(args);
+        },
+      },
+    };
+    await beginXSignIn(watching, signInInput("lena").input, { database });
+    expect(seen).toEqual([
+      `${first.userId} ${wallet!.turnkeySubOrganizationId}`,
+    ]);
   });
 
   test("open sign-up: no invitation needed, and no access request is written", async () => {

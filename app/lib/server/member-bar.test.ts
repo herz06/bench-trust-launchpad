@@ -25,11 +25,13 @@ import type { Database } from "./db";
 import {
   barMember,
   barReport,
+  isMemberBarred,
   liftBar,
   masked,
   NoSuchMemberError,
   type BarTurnkey,
 } from "./member-bar";
+import { currentTurnkeyMember } from "./turnkey-alerts";
 import { findSessionUser, insertSession } from "./session";
 import { sealWallet } from "./wallet-crypto";
 
@@ -312,6 +314,30 @@ run("barring a member", () => {
     const result = await barMember(deps(turnkey), lena);
     expect(result.turnkey).toEqual({ kind: "none" });
     expect(asked.map((call) => call.name)).toEqual(["getUsers"]);
+  });
+
+  test("whether a member is barred, for the checks that turn their sale and invites away (the verification round's N-26)", async () => {
+    expect(await isMemberBarred(lena, appDb)).toBe(false);
+    await barMember(deps(null), lena);
+    expect(await isMemberBarred(lena, appDb)).toBe(true);
+    expect(await isMemberBarred(mira, appDb)).toBe(false);
+    for (const id of ["00000000-0000-4000-8000-000000000000", "not-an-id", ""])
+      expect(await isMemberBarred(id, appDb)).toBe(false);
+    await liftBar(appDb, lena);
+    expect(await isMemberBarred(lena, appDb)).toBe(false);
+  });
+
+  test("Turnkey's refusals during a bar name the member and their sub-organization (N-01)", async () => {
+    const seen: unknown[] = [];
+    const watching = {
+      getUsers: async () => {
+        seen.push(currentTurnkeyMember());
+        return { users: [{ userId: TURNKEY_USER, apiKeys: [] }] };
+      },
+      deleteApiKeys: async () => ({ activity: {} }),
+    } as unknown as BarTurnkey;
+    await barMember(deps(watching), lena);
+    expect(seen).toEqual([{ memberId: lena, subOrganizationId: SUB_ORG }]);
   });
 
   test("an id that is no member's bars nobody", async () => {

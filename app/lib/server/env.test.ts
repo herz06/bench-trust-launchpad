@@ -17,7 +17,9 @@ const production = {
   APP_URL: "https://bench.markets",
   TURNKEY_ORGANIZATION_ID: "org-id",
   TURNKEY_API_PUBLIC_KEY: "public-key",
-  TURNKEY_API_PRIVATE_KEY: "private-key",
+  TURNKEY_API_PRIVATE_KEY_PATH: "/run/secrets/turnkey-api.key",
+  // Next's server: Next sets this for the processes it runs.
+  NEXT_RUNTIME: "nodejs",
   TURNKEY_X_OAUTH2_CREDENTIAL_ID: "credential-id",
   TURNKEY_X_CLIENT_ID: "client-id",
   TURNKEY_SESSION_PROFILE_ID: "profile-id",
@@ -62,6 +64,151 @@ describe("which environment this is (the second review's H-34)", () => {
     // A dev machine says so, and gets them.
     expect(parseServerEnv({ ...base, TURNKEY_FAKE: "1" }).TURNKEY_FAKE).toBe(
       true
+    );
+  });
+});
+
+describe("a production build (the verification round's N-25)", () => {
+  test("runs as production only: told development or test, it doesn't start; told production, it does", () => {
+    for (const NODE_ENV of ["development", "test"]) {
+      let message = "";
+      try {
+        parseServerEnv({ ...base, NODE_ENV }, { built: "production" });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain(
+        "NODE_ENV: must be production: this is a production build, which never runs with dev rules"
+      );
+    }
+    expect(parseServerEnv(production, { built: "production" }).NODE_ENV).toBe(
+      "production"
+    );
+    // Outside a build (node, bun), the process's word is the build's.
+    expect(parseServerEnv(base, { built: "development" }).DEV_MOCKS).toBe(true);
+  });
+
+  test("takes no dev mocks, whatever else it is told", () => {
+    expect(() =>
+      parseServerEnv(
+        { ...production, BENCH_DEV_MOCKS: "1" },
+        { built: "production" }
+      )
+    ).toThrow(/BENCH_DEV_MOCKS/);
+    expect(parseServerEnv(production, { built: "production" }).DEV_MOCKS).toBe(
+      false
+    );
+  });
+});
+
+describe("Turnkey's API keys (the verification round's R-H-07)", () => {
+  const job: Record<string, string> = { ...production };
+  delete job.NEXT_RUNTIME;
+  delete job.TURNKEY_API_PRIVATE_KEY_PATH;
+  const SCRIPT_KEY = {
+    TURNKEY_SCRIPT_API_PUBLIC_KEY: "script-public-key",
+    TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: "/run/secrets/turnkey-script.key",
+  };
+  const problem = (source: Record<string, string>) => {
+    try {
+      parseServerEnv(source);
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+
+  test("the server's private key is a file in production: the key itself in a variable is refused, without its value", () => {
+    const message = problem({
+      ...production,
+      TURNKEY_API_PRIVATE_KEY: "a-secret-private-key",
+    });
+    expect(message).toContain(
+      "TURNKEY_API_PRIVATE_KEY: must not be set in production: the key is a file, named by TURNKEY_API_PRIVATE_KEY_PATH"
+    );
+    expect(message).not.toContain("a-secret-private-key");
+    expect(parseServerEnv(production).TURNKEY_API_PRIVATE_KEY_PATH).toBe(
+      "/run/secrets/turnkey-api.key"
+    );
+    // A dev machine may name the key itself, but not both.
+    expect(
+      parseServerEnv({ ...base, TURNKEY_API_PRIVATE_KEY: "dev-key" })
+        .TURNKEY_API_PRIVATE_KEY
+    ).toBe("dev-key");
+    expect(
+      problem({
+        ...base,
+        TURNKEY_API_PRIVATE_KEY: "dev-key",
+        TURNKEY_API_PRIVATE_KEY_PATH: "/dev/key",
+      })
+    ).toContain(
+      "TURNKEY_API_PRIVATE_KEY: and TURNKEY_API_PRIVATE_KEY_PATH are both set"
+    );
+  });
+
+  test("Next's server takes the server's key and refuses the scripts'; a job takes the scripts' and refuses the server's", () => {
+    expect(parseServerEnv(production).PROCESS_KIND).toBe("server");
+    expect(problem({ ...production, ...SCRIPT_KEY })).toContain(
+      "TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: must not be set for the server"
+    );
+    const jobEnv = parseServerEnv({ ...job, ...SCRIPT_KEY });
+    expect(jobEnv.PROCESS_KIND).toBe("script");
+    expect(jobEnv.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH).toBe(
+      "/run/secrets/turnkey-script.key"
+    );
+    // A job that doesn't call Turnkey needs neither key.
+    expect(parseServerEnv(job).PROCESS_KIND).toBe("script");
+    expect(
+      problem({
+        ...job,
+        TURNKEY_API_PRIVATE_KEY_PATH: "/run/secrets/turnkey-api.key",
+      })
+    ).toContain(
+      "TURNKEY_API_PRIVATE_KEY_PATH: must not be set for a job or script"
+    );
+    // On a dev machine a script may use the one key there is.
+    expect(
+      parseServerEnv({ ...base, TURNKEY_API_PRIVATE_KEY_PATH: "/dev/key" })
+        .PROCESS_KIND
+    ).toBe("script");
+  });
+
+  test("the scripts' key is never the server's, and its two halves go together", () => {
+    expect(
+      problem({
+        ...job,
+        TURNKEY_SCRIPT_API_PUBLIC_KEY: "PUBLIC-KEY",
+        TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: "/k",
+      })
+    ).toContain(
+      "TURNKEY_SCRIPT_API_PUBLIC_KEY: must be another key than the server's TURNKEY_API_PUBLIC_KEY"
+    );
+    const halves: Record<string, string>[] = [
+      { TURNKEY_SCRIPT_API_PUBLIC_KEY: "script-public-key" },
+      { TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: "/k" },
+    ];
+    for (const half of halves)
+      expect(problem({ ...job, ...half })).toContain(
+        "and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH go together"
+      );
+  });
+
+  test("Turnkey is reached over https; http only on this machine, outside production (N-18)", () => {
+    expect(
+      problem({ ...production, TURNKEY_API_URL: "http://api.turnkey.com" })
+    ).toContain("TURNKEY_API_URL: must be https");
+    expect(
+      problem({ ...production, TURNKEY_API_URL: "http://localhost:8080" })
+    ).toContain("TURNKEY_API_URL: must be https");
+    expect(
+      problem({ ...base, TURNKEY_API_URL: "http://turnkey.example" })
+    ).toContain("TURNKEY_API_URL: must be https");
+    expect(
+      parseServerEnv({ ...base, TURNKEY_API_URL: "http://localhost:8080/" })
+        .TURNKEY_API_URL
+    ).toBe("http://localhost:8080");
+    expect(parseServerEnv(production).TURNKEY_API_URL).toBe(
+      "https://api.turnkey.com"
     );
   });
 });
@@ -140,7 +287,7 @@ describe("server settings", () => {
       "APP_URL",
       "TURNKEY_ORGANIZATION_ID",
       "TURNKEY_API_PUBLIC_KEY",
-      "TURNKEY_API_PRIVATE_KEY",
+      "TURNKEY_API_PRIVATE_KEY_PATH",
       "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
       "TURNKEY_X_CLIENT_ID",
       "TURNKEY_SESSION_PROFILE_ID",

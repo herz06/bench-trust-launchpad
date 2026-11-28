@@ -227,6 +227,7 @@ function deps(
   };
   return {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (address) =>
       Object.entries(wallets).find(([, w]) => w === address)?.[0] ?? null,
     areConnected: async (a, b) => connected.has(pair(a, b)),

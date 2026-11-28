@@ -1,18 +1,23 @@
 /**
  * The go-live sweep: every member with a wallet, checked against Turnkey's
- * record without a sign-in, the drift check included
- * (app/lib/server/turnkey-drift-sweep.ts). Read-only.
+ * record without a sign-in, the drift check included, with sign-in's rules:
+ * at most one live key, and that one Bench's session under its profile
+ * (app/lib/server/turnkey-drift-sweep.ts; the verification round's N-18).
+ * Read-only.
  *
  *   npm run turnkey:drift-sweep
  *
  * Runs under node with the server's settings from the environment or
- * .env.local, one Turnkey request a second. Prints counts, and the internal
- * ids of members whose record isn't clean; never a wallet. Exit code 0 when
- * every member checked out, 1 otherwise.
+ * .env.local, with the scripts' own Turnkey key in production
+ * (app/lib/server/turnkey-api-key.ts), one Turnkey request a second. Prints
+ * counts, and the internal ids of members whose record isn't clean, with
+ * the reason; never a wallet. Exit code 0 when every member checked out, 1
+ * otherwise.
  */
 import { serverEnv } from "../app/lib/server/env";
 import { checkWithTurnkey } from "../app/lib/server/token-opening-runtime";
 import {
+  driftSweepRules,
   membersWithWallets,
   sweepTurnkeyDrift,
 } from "../app/lib/server/turnkey-drift-sweep";
@@ -32,11 +37,13 @@ function redacted(error: unknown): string {
 
 let code = 1;
 try {
+  const rules = driftSweepRules(serverEnv.TURNKEY_SESSION_PROFILE_ID);
   const result = await sweepTurnkeyDrift({
     members: () => membersWithWallets(),
-    check: checkWithTurnkey,
+    check: (member) => checkWithTurnkey(member, rules),
     onFailure: (id, error) =>
       console.error(`[drift-sweep] ${id} not checked: ${redacted(error)}`),
+    onDrift: (id, reason) => console.log(`[drift-sweep] ${id}: ${reason}`),
   });
   console.log(`[drift-sweep] ${result.checked} members checked out`);
   for (const [label, ids] of [

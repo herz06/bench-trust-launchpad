@@ -576,6 +576,7 @@ export async function createDlmmWorld(name: string) {
     (saleDeps ??= {
       trustLevels: levels,
       accounts: createAccountReader(rpcUrl),
+      memberBarred: async () => false,
       memberIdForWallet: async (wallet) =>
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
           ?.id ?? null,

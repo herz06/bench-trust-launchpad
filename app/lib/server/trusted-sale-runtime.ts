@@ -3,6 +3,7 @@ import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { TERMS_VERSION } from "../onboarding/terms";
 import { toHex } from "../trusted-sale/seal";
 import { approvalSigner } from "./approval-signer";
+import { isMemberBarred } from "./member-bar";
 import { benchPayer } from "./bench-payer";
 import { asOneReader, sharedPacedSender } from "./chain-history";
 import { areConnected } from "./connections";
@@ -84,6 +85,7 @@ export async function createTrustedSaleDependencies(
   return {
     accounts,
     memberIdForWallet: (wallet) => memberIdForWallet(wallet),
+    memberBarred: (memberId) => isMemberBarred(memberId),
     areConnected: (memberA, memberB) => areConnected(memberA, memberB),
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     memberWallet: (memberId) => memberWallet(memberId),
