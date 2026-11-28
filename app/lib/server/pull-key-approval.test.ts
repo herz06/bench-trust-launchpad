@@ -390,7 +390,7 @@ describe("POST /api/pull-keys/approval", () => {
     });
   });
 
-  test("not a network member: 403 not_in_network, and nothing read or signed", async () => {
+  test("not a network member: 403 not_in_network, and nothing read or signed; the limit counted it first (the second review's H-14)", async () => {
     const { deps, noted } = world({ isNetworkMember: async () => false });
     const response = await handleKeyApprovalRequest(
       post(body("replacement", SIGN_IN)),
@@ -400,10 +400,76 @@ describe("POST /api/pull-keys/approval", () => {
       403,
       "not_in_network",
     ]);
-    expect([noted.signed, noted.rowsRead, noted.allowed]).toEqual([[], [], []]);
+    expect([noted.signed, noted.rowsRead, noted.allowed]).toEqual([
+      [],
+      [],
+      [SIGNED_UP.id],
+    ]);
   });
 
-  test("from another site, or a body that isn't the route's: refused before the session is read", async () => {
+  test("the session, the limit and the network come before the body: signed out or over the limit, not a byte of it is read (H-14)", async () => {
+    let networkAsked = 0;
+    for (const overrides of [
+      { sessionUser: async () => null },
+      { allow: () => false },
+    ] satisfies Partial<KeyApprovalHandlerDependencies>[]) {
+      let reads = 0;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            reads += 1;
+            controller.enqueue(
+              new TextEncoder().encode(
+                JSON.stringify(body("first_key", SIGN_IN))
+              )
+            );
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const { deps, noted } = world({
+        ...overrides,
+        isNetworkMember: async () => {
+          networkAsked += 1;
+          return true;
+        },
+      });
+      const response = await handleKeyApprovalRequest(
+        new Request(`${ORIGIN}/api/pull-keys/approval`, {
+          method: "POST",
+          headers: { origin: ORIGIN, "content-type": "application/json" },
+          body: stream,
+          duplex: "half",
+        } as RequestInit),
+        deps
+      );
+      expect([401, 429]).toContain(response.status);
+      expect(reads).toBe(0);
+      expect(noted.signed).toEqual([]);
+    }
+    // Over the limit, the network isn't asked either.
+    expect(networkAsked).toBe(0);
+  });
+
+  test("a body over 16 KiB: 413 too_large, nothing read of the member's or signed", async () => {
+    const { deps, noted } = world();
+    const response = await handleKeyApprovalRequest(
+      post({ ...body("first_key", SIGN_IN), padding: "x".repeat(17_000) }),
+      deps
+    );
+    expect([response.status, (await errorOf(response))?.code]).toEqual([
+      413,
+      "too_large",
+    ]);
+    expect([noted.signed, noted.rowsRead, noted.walletsRead]).toEqual([
+      [],
+      [],
+      [],
+    ]);
+  });
+
+  test("from another site: refused before the session is read; a body that isn't the route's: 400, nothing of the member's read or signed", async () => {
     let sessionsRead = 0;
     const counting = () =>
       world({
@@ -421,6 +487,7 @@ describe("POST /api/pull-keys/approval", () => {
       fromElsewhere.status,
       (await errorOf(fromElsewhere))?.code,
     ]).toEqual([403, "forbidden"]);
+    expect(sessionsRead).toBe(0);
     const hex = bytesToHex(SIGN_IN);
     for (const sent of [
       {},
@@ -442,9 +509,12 @@ describe("POST /api/pull-keys/approval", () => {
       const response = await handleKeyApprovalRequest(post(sent), deps);
       expect({ sent, status: response.status }).toEqual({ sent, status: 400 });
       expect((await errorOf(response))?.code).toBe("bad_request");
-      expect(noted.signed).toEqual([]);
+      expect([noted.signed, noted.rowsRead, noted.walletsRead]).toEqual([
+        [],
+        [],
+        [],
+      ]);
     }
-    expect(sessionsRead).toBe(0);
     expect(elsewhere.noted.signed).toEqual([]);
   });
 

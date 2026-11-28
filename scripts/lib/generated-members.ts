@@ -26,8 +26,8 @@ import {
   secretFromSigned,
   secretTransaction,
 } from "../../app/lib/trusted-sale/seal";
+import { notLoopbackDatabase } from "./loopback-database";
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const GENERATED_PREFIX = fakeXUserId("");
 
 /** A generated member: a `users` row whose X account id the fake organization made. */
@@ -43,15 +43,8 @@ export function generatedMembersOnlyRefusal(): string | null {
     return "dev builds only: needs BENCH_DEV_MOCKS=1";
   if (!serverEnv.TURNKEY_FAKE)
     return "needs the fake Turnkey organization: TURNKEY_FAKE=1";
-  let host: string;
-  try {
-    host = new URL(serverEnv.DATABASE_URL).hostname;
-  } catch {
-    return "DATABASE_URL isn't a URL";
-  }
-  if (!LOCAL_HOSTS.has(host))
-    return "only a local database: generated members only, never real ones";
-  return null;
+  // A database on this machine only: generated members, never real ones.
+  return notLoopbackDatabase(serverEnv.DATABASE_URL);
 }
 
 /** Every generated member, by handle. */

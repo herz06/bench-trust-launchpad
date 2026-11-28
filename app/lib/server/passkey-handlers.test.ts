@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { SignInStep } from "@/app/lib/passkeys/wire";
 import { PasskeyFlowError } from "./passkey-flows";
 import {
+  NO_STEP,
   handleAddPasskey,
   handlePasskeyList,
   handlePasskeyOptions,
@@ -19,6 +20,7 @@ import {
   handleStopOptions,
   type PasskeyRouteDependencies,
 } from "./passkey-handlers";
+import { MAX_PASSKEY_BODY_BYTES } from "./read-body";
 import { TEST_APP_ORIGIN } from "./test-env";
 import { TurnkeyBusyError } from "./turnkey-throttle";
 import { MemberBarredError } from "./x-sign-in";
@@ -352,6 +354,147 @@ describe("sign-in", () => {
     const { deps } = fakes();
     const response = await handlePendingStep(
       new Request(`${TEST_APP_ORIGIN}/api/auth/pending`),
+      deps
+    );
+    expect(response.status).toBe(200);
+  });
+
+  test("without a step cookie: no step, answered at once, counted nowhere and logged nowhere (the second review's H-03)", async () => {
+    // console.error is the file's own spy (beforeAll): what it saw from here on.
+    const errors = spyOn(console, "error");
+    for (const token of [undefined, ""]) {
+      const counted: string[] = [];
+      const logged = errors.mock.calls.length;
+      const { deps, calls } = fakes({
+        stepToken: async () => token,
+        allow: (key, route) => {
+          counted.push(`${route} ${key}`);
+          return true;
+        },
+      });
+      const response = await handlePendingStep(
+        new Request(`${TEST_APP_ORIGIN}/api/auth/pending`),
+        deps
+      );
+      expect(response.status).toBe(410);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "step_expired",
+          message: "This sign-in has run out. Sign in with X again.",
+        },
+      });
+      // Nothing asked of the step, and no key in any limit's map.
+      expect(calls).toEqual([]);
+      expect(counted).toEqual([]);
+      expect(errors.mock.calls.slice(logged)).toEqual([]);
+    }
+    // With the cookie, the browser counts.
+    const counted: string[] = [];
+    const { deps } = fakes({
+      allow: (key, route) => {
+        counted.push(`${route} ${key}`);
+        return true;
+      },
+    });
+    await handlePendingStep(
+      new Request(`${TEST_APP_ORIGIN}/api/auth/pending`),
+      deps
+    );
+    expect(counted).toEqual(["step 203.0.113.7"]);
+  });
+
+  test("the answer without a cookie is the flows' own for a step that isn't there", async () => {
+    // The flows' refusal for no token, read without a database: the step's
+    // lookup asks nothing for a missing token.
+    const untouched = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("the database was asked");
+        },
+      }
+    );
+    const flows = await import("./passkey-flows");
+    const refused = await flows
+      .currentSignInStep(
+        {
+          database: {
+            transaction: async (run: (tx: unknown) => unknown) =>
+              run(untouched),
+          },
+          now: () => new Date(),
+        } as unknown as Parameters<typeof flows.currentSignInStep>[0],
+        undefined
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(refused).toBeInstanceOf(PasskeyFlowError);
+    const error = refused as PasskeyFlowError;
+    expect({
+      code: error.code,
+      status: error.status,
+      message: error.message,
+    }).toEqual({ ...NO_STEP });
+  });
+});
+
+describe("bodies (the second review's H-14)", () => {
+  test("every POST takes a body up to 32 KiB, after its limit, and refuses a larger one with 413 before anything is done", async () => {
+    for (const [path, handler, body] of POSTS) {
+      const asked: string[] = [];
+      const { deps, calls } = fakes({
+        allow: (key, route) => {
+          asked.push(route);
+          return true;
+        },
+      });
+      const padded = {
+        ...(body as Record<string, unknown>),
+        padding: "x".repeat(MAX_PASSKEY_BODY_BYTES),
+      };
+      const response = await handler(post(path, padded), deps);
+      expect({ path, status: response.status }).toEqual({ path, status: 413 });
+      expect((await response.json()).error.code).toBe("too_large");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(calls).toEqual([]);
+      // The limit first, and for X sign-in only the browser's: everyone's
+      // counts only a body that is one.
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked).not.toContain("all");
+    }
+  });
+
+  test("the largest body Bench's pages send fits: a new passkey's attestation with the approving passkey's answer, every field at its longest", async () => {
+    const longest = (length: number) => "A".repeat(length);
+    const add = {
+      attestation: {
+        credentialId: longest(1364),
+        clientDataJSON: longest(2800),
+        attestationObject: longest(12000),
+        transports: [
+          "ble",
+          "cable",
+          "hybrid",
+          "internal",
+          "nfc",
+          "smart-card",
+          "usb",
+        ],
+      },
+      approval: {
+        credentialId: longest(1364),
+        authenticatorData: longest(1400),
+        clientDataJSON: longest(2800),
+        signature: longest(100),
+      },
+    };
+    expect(JSON.stringify(add).length).toBeLessThan(MAX_PASSKEY_BODY_BYTES);
+    const { deps } = fakes();
+    const response = await handleAddPasskey(
+      post("/api/passkeys/add", add),
       deps
     );
     expect(response.status).toBe(200);

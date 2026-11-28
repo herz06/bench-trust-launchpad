@@ -7,6 +7,7 @@ import {
   type CloseSaleDependencies,
   type CloseSaleMember,
 } from "./close-sale-relay";
+import { readJsonBody } from "./read-body";
 
 /**
  * POST /api/close-sale/prepare and POST /api/close-sale/relay (the route
@@ -20,6 +21,10 @@ import {
  *   of the sign-up before a close, not only the pages (decided 2026-11-12,
  *   docs/docs-index.md, step 9, part 4, Known limits). Asked before prepare
  *   and before the relay.
+ * - The session, the route's limit per member (close-sale-runtime.ts), the
+ *   network and the sign-up come before the body, which is read with a cap
+ *   (read-body.ts; the second review's H-14). Every request counts, the
+ *   relay's "close pending" answers too: each of them is a request read.
  * - prepare: `{}`. The sale is the member's own, so the request names
  *   nothing. Answers `{ transaction }`, the unsigned v1 transaction for the
  *   member to sign with their Turnkey wallet.
@@ -47,7 +52,9 @@ export type CloseSaleHandlerDependencies = {
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
   /** Whether the member accepted Bench's terms as they stand now (onboarding.ts: hasAcceptedTerms with TERMS_VERSION). */
   acceptedTerms(memberId: string): Promise<boolean>;
-  /** prepare's or relay's dependencies (their rate limit included). */
+  /** The route's limit per member (close-sale-runtime.ts), asked before the body. Asking counts. */
+  allow(memberId: string): boolean;
+  /** prepare's or relay's dependencies; a limit among them isn't asked again. */
   dependencies(): Promise<CloseSaleDependencies>;
 };
 
@@ -92,10 +99,17 @@ async function handle(
       "forbidden",
       "Send close requests from Bench's own page"
     );
-  const body = await request.json().catch(() => null);
   try {
     const member = await deps.sessionUser();
     if (!member) return errorResponse(401, "signed_out", "Sign in first");
+    if (!deps.allow(member.id)) {
+      console.error(`[close-sale] ${what} refused: rate_limited`);
+      return errorResponse(
+        429,
+        "rate_limited",
+        "Too many requests; try again in a few minutes"
+      );
+    }
     if (!(await deps.isNetworkMember(member)))
       return errorResponse(
         403,
@@ -108,6 +122,13 @@ async function handle(
         "not_set_up",
         "Finish signing up first: accept the terms and confirm your email address"
       );
+    const body = await readJsonBody(request);
+    if (body.tooLarge)
+      return errorResponse(
+        413,
+        "too_large",
+        "That request is too large for Bench to take"
+      );
     let dependencies: CloseSaleDependencies;
     try {
       dependencies = await deps.dependencies();
@@ -119,7 +140,11 @@ async function handle(
         "Closing a trusted sale isn't available right now"
       );
     }
-    return await run({ id: member.id }, body, dependencies);
+    // The member's limit was asked above, once.
+    return await run({ id: member.id }, body.value ?? null, {
+      ...dependencies,
+      allow: undefined,
+    });
   } catch (error) {
     if (error instanceof CloseSaleError) {
       console.error(`[close-sale] ${what} refused: ${error.code}`);

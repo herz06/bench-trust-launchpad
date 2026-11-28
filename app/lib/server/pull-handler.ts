@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { PullError, relayPull, type PullRelayDependencies } from "./pull-relay";
+import { readJsonBody } from "./read-body";
 
 /**
  * POST /api/pull/relay (the route file passes the real dependencies; tests
@@ -8,6 +9,9 @@ import { PullError, relayPull, type PullRelayDependencies } from "./pull-relay";
  *
  * - The member is the signed-in one (Bench's session) and must be a network
  *   member: only network members have a token. Same-origin requests only.
+ * - The session, the member's limit (5 per 10 minutes, pull-runtime.ts:
+ *   allowPullRelay) and then the network come before the body, which is
+ *   read with a cap (read-body.ts; the second review's H-14).
  * - The body is `{ transaction, lastValidBlockHeight }`: the pull, built and
  *   approved with the passkey in the member's browser and signed with their
  *   wallet, and its blockhash's last valid block height as the browser read
@@ -33,7 +37,9 @@ export type PullHandlerDependencies = {
   sameOrigin(request: Request): boolean;
   sessionUser(): Promise<{ id: string; xUserId: string } | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
-  /** The relay's dependencies (its rate limit included). */
+  /** The route's limit per member (pull-runtime.ts: allowPullRelay), asked before the body. Asking counts. */
+  allow(memberId: string): boolean;
+  /** The relay's dependencies; a limit among them isn't asked again. */
   dependencies(): Promise<PullRelayDependencies>;
 };
 
@@ -60,16 +66,29 @@ export async function handlePullRelay(
 ): Promise<Response> {
   if (!deps.sameOrigin(request))
     return errorResponse(403, "forbidden", "Send a pull from Bench's own page");
-  const parsed = relaySchema.safeParse(await request.json().catch(() => null));
   try {
     const member = await deps.sessionUser();
     if (!member) return errorResponse(401, "signed_out", "Sign in first");
+    if (!deps.allow(member.id))
+      return errorResponse(
+        429,
+        "rate_limited",
+        "Too many requests; try again in a few minutes"
+      );
     if (!(await deps.isNetworkMember(member)))
       return errorResponse(
         403,
         "not_in_network",
         "Only network members have a token: you need an invitation first"
       );
+    const body = await readJsonBody(request);
+    if (body.tooLarge)
+      return errorResponse(
+        413,
+        "too_large",
+        "That request is too large for Bench to take"
+      );
+    const parsed = relaySchema.safeParse(body.value);
     if (!parsed.success)
       return errorResponse(
         400,
@@ -92,7 +111,8 @@ export async function handlePullRelay(
         transaction: parsed.data.transaction,
         lastValidBlockHeight: BigInt(parsed.data.lastValidBlockHeight),
       },
-      dependencies
+      // The member's limit was asked above, once.
+      { ...dependencies, allow: undefined }
     );
     return Response.json(result, { headers: { "cache-control": "no-store" } });
   } catch (error) {

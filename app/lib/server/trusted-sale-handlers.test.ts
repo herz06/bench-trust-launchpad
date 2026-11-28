@@ -132,6 +132,7 @@ function handlerDeps(
   return {
     sameOrigin: (request) => request.headers.get("origin") === ORIGIN,
     sessionUser: async () => member,
+    allow: () => true,
     dependencies,
     ...overrides,
   };
@@ -430,6 +431,104 @@ describe("POST /api/trusted-sale/prepare", () => {
     const text = JSON.stringify(await response.json());
     expect(text).not.toContain("api-key");
     expect(errors.join("\n")).not.toContain("api-key");
+  });
+});
+
+describe("the session before the body (the second review's H-14)", () => {
+  /** A request whose body notes whether it was read. */
+  function watched(body: unknown) {
+    let read = false;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const request = new Request(`${ORIGIN}/api/trusted-sale/x`, {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            read = true;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      duplex: "half",
+    } as RequestInit);
+    return { request, read: () => read };
+  }
+
+  test("signed out or over the limit: refused, the body never read, nothing of the chain", async () => {
+    for (const handler of [handlePrepareRequest, handleRelayRequest]) {
+      member = null;
+      const signedOut = watched(depositBody());
+      expect(
+        (
+          await handler(
+            signedOut.request,
+            handlerDeps(() => tradeDeps())
+          )
+        ).status
+      ).toBe(401);
+      expect(signedOut.read()).toBe(false);
+
+      member = {
+        id: BUYER_ID,
+        onboardedAt: new Date("2026-01-01T00:00:00Z"),
+        walletCiphertext: "sealed",
+      };
+      const limited = watched(depositBody());
+      let built = 0;
+      const response = await handler(
+        limited.request,
+        handlerDeps(
+          () => {
+            built += 1;
+            return tradeDeps();
+          },
+          { allow: () => false }
+        )
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        429,
+        "rate_limited",
+      ]);
+      expect(limited.read()).toBe(false);
+      expect(built).toBe(0);
+    }
+    expect(chain.reads).toEqual([]);
+    expect(errors).toEqual([
+      "[trusted-sale] prepare refused: rate_limited",
+      "[trusted-sale] relay refused: rate_limited",
+    ]);
+  });
+
+  test("every request counts, by the member, once: the relay's own limit isn't asked again", async () => {
+    const counted: string[] = [];
+    const response = await handlePrepareRequest(
+      post(depositBody()),
+      handlerDeps(() => tradeDeps({ allow: () => false }), {
+        allow: (memberId) => {
+          counted.push(memberId);
+          return true;
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(counted).toEqual([BUYER_ID]);
+  });
+
+  test("a body over 16 KiB: 413 too_large, and nothing of the chain read", async () => {
+    for (const handler of [handlePrepareRequest, handleRelayRequest]) {
+      const response = await handler(
+        post({ ...depositBody(), padding: "x".repeat(17_000) }),
+        handlerDeps(() => tradeDeps())
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        413,
+        "too_large",
+      ]);
+    }
+    expect(chain.reads).toEqual([]);
   });
 });
 

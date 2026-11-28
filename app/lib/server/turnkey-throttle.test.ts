@@ -5,12 +5,19 @@
  * rate logged by name and lane alone, paused for and retried a bounded number
  * of times. Time is a fake clock.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import "./test-env";
+import {
+  DEFAULT_JOB_REQUESTS_PER_SECOND,
+  DEFAULT_SERVER_REQUESTS_PER_SECOND,
+  parseServerEnv,
+} from "./env";
 import {
   createTurnkeyThrottle,
   isTurnkeyOverQuota,
   isTurnkeyRateLimited,
+  processShare,
+  serverTurnkeyThrottle,
   TurnkeyBusyError,
   type TurnkeyThrottleOptions,
 } from "./turnkey-throttle";
@@ -314,6 +321,113 @@ describe("the server's Turnkey throttle", () => {
     expect(await source("token-opening-runtime.ts")).toContain(
       'turnkeyServer("job")'
     );
+  });
+});
+
+describe("each process's share of the plan's rate (the passkey review's finding 5)", () => {
+  test("by default the server takes 2 a second and a job run on its own 1: 3 together, the Pro plan's rate", () => {
+    const settings = parseServerEnv(process.env);
+    expect([
+      settings.TURNKEY_SERVER_REQUESTS_PER_SECOND,
+      settings.TURNKEY_JOB_REQUESTS_PER_SECOND,
+    ]).toEqual([2, 1]);
+    expect(
+      DEFAULT_SERVER_REQUESTS_PER_SECOND + DEFAULT_JOB_REQUESTS_PER_SECOND
+    ).toBe(3);
+    expect(processShare(settings, true)).toEqual({
+      requestsPerSecond: 2,
+      jobRequestsPerSecond: 1,
+    });
+    expect(processShare(settings, false)).toEqual({
+      requestsPerSecond: 1,
+      jobRequestsPerSecond: 1,
+    });
+  });
+
+  test("each is a setting; a job's calls never take more than their process has", () => {
+    const settings = parseServerEnv({
+      ...process.env,
+      TURNKEY_SERVER_REQUESTS_PER_SECOND: "2.5",
+      TURNKEY_JOB_REQUESTS_PER_SECOND: "0.5",
+    });
+    expect(processShare(settings, true)).toEqual({
+      requestsPerSecond: 2.5,
+      jobRequestsPerSecond: 1,
+    });
+    expect(processShare(settings, false)).toEqual({
+      requestsPerSecond: 0.5,
+      jobRequestsPerSecond: 0.5,
+    });
+    for (const value of ["0", "-1", "abc", "1e3", "100", "0.0"])
+      expect(() =>
+        parseServerEnv({
+          ...process.env,
+          TURNKEY_JOB_REQUESTS_PER_SECOND: value,
+        })
+      ).toThrow("TURNKEY_JOB_REQUESTS_PER_SECOND: requests a second");
+  });
+
+  test("the process's throttle is one, kept on globalThis, made at its first call", () => {
+    const key = Symbol.for("bench.turnkeyThrottle");
+    const scope = globalThis as { [key]?: unknown };
+    serverTurnkeyThrottle.wrap({ getUsers: async () => 1 }, "job");
+    const first = scope[key];
+    expect(first).toBeDefined();
+    serverTurnkeyThrottle.wrap({ getUsers: async () => 2 }, "sign-in");
+    expect(scope[key]).toBe(first);
+  });
+
+  test("the header says what holds: a job in another process can hold a sign-in up, its share is what stops it", async () => {
+    const source = await Bun.file(
+      new URL("./turnkey-throttle.ts", import.meta.url)
+    ).text();
+    // The comment's words, without its line breaks and stars.
+    const words = source.replace(/\n\s*\*/g, " ").replace(/\s+/g, " ");
+    expect(words).not.toContain(
+      "the go-live job and the token opener never hold a sign-in up"
+    );
+    expect(words).toContain(
+      "A job in another process can: only its share keeps it from it."
+    );
+  });
+});
+
+describe("the throttle's clock (the passkey review's finding 6)", () => {
+  test("is monotonic by default: a wall clock set back an hour doesn't make a sign-in wait, or refuse it", async () => {
+    const calls: number[] = [];
+    const throttle = createTurnkeyThrottle({ log: () => {} });
+    const signIn = throttle.wrap(
+      { getUsers: async () => calls.push(performance.now()) },
+      "sign-in"
+    );
+    await signIn.getUsers();
+    // NTP steps the wall clock back an hour after a suspend: Date.now with it.
+    setSystemTime(new Date(Date.now() - 3_600_000));
+    try {
+      const started = performance.now();
+      await signIn.getUsers();
+      // Only the plan's spacing: a third of a second, not the hour.
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(calls).toHaveLength(2);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("with a clock of the test's, the times are that clock's alone", async () => {
+    const clock = new FakeClock();
+    const { api, starts } = client(clock);
+    const { throttle } = throttleOn(clock);
+    const signIn = throttle.wrap(api, "sign-in");
+    const stepped = spyOn(Date, "now").mockReturnValue(0);
+    try {
+      await clock.run(
+        Promise.all([signIn.getUsers(), signIn.getUsers(), signIn.getUsers()])
+      );
+    } finally {
+      stepped.mockRestore();
+    }
+    expect(starts.map((start) => start.at)).toEqual([0, 334, 668]);
   });
 });
 

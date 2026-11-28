@@ -2,6 +2,11 @@ import "server-only";
 import { isIPv4, isIPv6 } from "node:net";
 import { cookies } from "next/headers";
 import { after } from "next/server";
+import {
+  clientAddressOf,
+  DEVELOPMENT_CLIENT_ADDRESS,
+  type ClientAddressSource,
+} from "./client-address";
 import { allowCodeMail } from "./code-mail-limit";
 import { db } from "./db";
 import { serverEnv } from "./env";
@@ -33,7 +38,7 @@ import {
   signInCookieName,
   signInCookieOptions,
 } from "./pending-sign-in";
-import { createRateLimiter } from "./rate-limit";
+import { createRateLimiter, type RateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { createSession, currentSessionId, getSessionUser } from "./session";
 import { turnkeyServer } from "./turnkey-server";
@@ -64,9 +69,11 @@ import { beginXSignIn } from "./x-sign-in";
  * - `settings`: 120 per member in 10 minutes (a page reads its list when it
  *   loads); `settingsChange`: 30 per member in 10 minutes.
  *
- * A browser is its address (`clientOf`): by `cf-connecting-ip` only where
- * every request comes through Cloudflare (BEHIND_CLOUDFLARE=1), otherwise by
- * the first address of `x-forwarded-for`; an IPv6 address by its /64.
+ * A browser is its address (`clientOf`), from the header the server's
+ * CLIENT_ADDRESS_HEADER names (client-address.ts): `cf-connecting-ip` where
+ * every request comes through Cloudflare, or the address the outermost of
+ * the proxies in front of Bench added to `x-forwarded-for`, never the one a
+ * client wrote first; an IPv6 address by its /64.
  */
 
 const MINUTE = 60_000;
@@ -92,7 +99,7 @@ const limiters = Object.fromEntries(
     route,
     createRateLimiter(limit, windowMs),
   ])
-) as Record<PasskeyRoute, (key: string) => boolean>;
+) as Record<PasskeyRoute, RateLimiter>;
 const allSignIns = createRateLimiter(SIGN_INS_PER_MINUTE, MINUTE);
 
 /**
@@ -157,19 +164,24 @@ export function clientKey(address: string | null | undefined): string {
 }
 
 /**
- * The browser's address as the proxy in front of Bench gives it, as a
- * limit's key (`clientKey`). `cf-connecting-ip` only where every request
- * comes through Cloudflare (`behindCloudflare`): anywhere else a client
- * could send it, so it is never read there. Without Cloudflare, the first
- * address of `x-forwarded-for`.
+ * The browser's address as the proxies in front of Bench give it, as a
+ * limit's key (`clientKey`), from the header the setting names
+ * (client-address.ts): a header nothing in front of Bench sets is never
+ * read, and of `x-forwarded-for` only the entry the outermost proxy added.
+ * Production names its setting, or doesn't start; development and tests
+ * without one take the right-most `x-forwarded-for` entry, which Next sets
+ * to the socket's address where no proxy did.
  */
 export function clientOf(
   request: Request,
-  behindCloudflare: boolean = serverEnv.BEHIND_CLOUDFLARE
+  source: ClientAddressSource | null = serverEnv.CLIENT_ADDRESS,
+  production: boolean = serverEnv.NODE_ENV === "production"
 ): string {
-  if (behindCloudflare)
-    return clientKey(request.headers.get("cf-connecting-ip"));
-  return clientKey(request.headers.get("x-forwarded-for")?.split(",")[0]);
+  if (source === null && production)
+    throw new Error("CLIENT_ADDRESS_HEADER is required in production");
+  return clientKey(
+    clientAddressOf(request.headers, source ?? DEVELOPMENT_CLIENT_ADDRESS)
+  );
 }
 
 /** The flows' dependencies for this server. */

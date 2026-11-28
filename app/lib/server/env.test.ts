@@ -3,6 +3,7 @@ import { SECRET_RPC_URL } from "./test-env";
 import { parseServerEnv } from "./env";
 
 const base = {
+  NODE_ENV: "development",
   DATABASE_URL: "postgres://unused@localhost:5433/unused",
   BENCH_DEV_MOCKS: "1",
 };
@@ -25,6 +26,45 @@ const production = {
   MAIL_FROM: "Bench <hello@bench.markets>",
   TWITTERAPI_IO_KEY: "twitterapi-secret-key",
 };
+
+describe("which environment this is (the second review's H-34)", () => {
+  test("is said, never assumed: without NODE_ENV, or with another word, nothing starts", () => {
+    const unsaid: Record<string, string> = { ...base };
+    delete unsaid.NODE_ENV;
+    for (const source of [
+      unsaid,
+      { ...base, NODE_ENV: "" },
+      { ...base, NODE_ENV: "staging" },
+    ]) {
+      let message = "";
+      try {
+        parseServerEnv(source);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain(
+        "NODE_ENV: must be production on a production host or development on a dev machine (in .env.local): nothing assumes one"
+      );
+      // Not the value, whatever it was.
+      expect(message).not.toContain("staging");
+    }
+  });
+
+  test("a job told it runs in production takes no dev mocks and no fake Turnkey", () => {
+    for (const fake of [
+      "BENCH_DEV_MOCKS",
+      "TURNKEY_FAKE",
+      "PERMANENT_STORAGE_FAKE",
+    ])
+      expect(() => parseServerEnv({ ...production, [fake]: "1" })).toThrow(
+        new RegExp(fake)
+      );
+    // A dev machine says so, and gets them.
+    expect(parseServerEnv({ ...base, TURNKEY_FAKE: "1" }).TURNKEY_FAKE).toBe(
+      true
+    );
+  });
+});
 
 describe("server settings", () => {
   test("a passkey's origin is Bench's own, and its RP ID is the app's host or a domain it ends in", () => {
@@ -257,6 +297,7 @@ describe("server settings", () => {
     );
     expect(() =>
       parseServerEnv({
+        NODE_ENV: "development",
         DATABASE_URL: base.DATABASE_URL,
         WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
         TURNKEY_FAKE: "1",
@@ -276,6 +317,7 @@ describe("server settings", () => {
     ).toThrow(/PERMANENT_STORAGE_FAKE/);
     expect(() =>
       parseServerEnv({
+        NODE_ENV: "development",
         DATABASE_URL: base.DATABASE_URL,
         WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
         PERMANENT_STORAGE_FAKE: "1",

@@ -8,6 +8,7 @@ import type {
   ClosingSoonPayload,
 } from "../closing-soon/types";
 import { endSeconds, type Press } from "./closing-soon";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * My Token's "closing soon" routes (the route files pass the real
@@ -20,9 +21,11 @@ import { endSeconds, type Press } from "./closing-soon";
  * - **The owner's own only.** Whose signal it is comes from the session and
  *   from nothing a browser sends: a press names nothing (`{}`), and their
  *   token is found from their own wallet on the chain.
- * - **Who asks:** the signed-in member (`signed_out`), in the network
- *   (`not_in_network`: only network members have a token), within their
- *   limit (`rate_limited`). A press also needs Bench's own origin
+ * - **Who asks:** the signed-in member (`signed_out`), within their limit
+ *   (`rate_limited`), in the network (`not_in_network`: only network members
+ *   have a token), in that order: the limit before the network's database
+ *   read, and a body is read last, with a cap (read-body.ts; the second
+ *   review's H-14). A press also needs Bench's own origin
  *   (`forbidden`, before the session is read), and a member who has
  *   finished signing up and accepted the terms as they stand now
  *   (`not_set_up`), as publishing does (profile-handlers.ts).
@@ -127,9 +130,9 @@ export async function handleClosingSoon(
   try {
     const member = await deps.member();
     if (!member || !member.id) return signedOut();
+    if (!deps.allow(member.id, "read")) return rateLimited();
     if (!(await deps.isNetworkMember({ xUserId: member.xUserId })))
       return notInNetwork();
-    if (!deps.allow(member.id, "read")) return rateLimited();
     const until = await deps.until(member.id, new Date(deps.now()));
     const body: ClosingSoonPayload = {
       until: until ? endSeconds(until) : null,
@@ -162,10 +165,12 @@ export async function handleAnnounceClosingSoon(
     if (!member || !member.id) return signedOut();
     if (!member.setUp)
       return errorResponse(403, "not_set_up", "Finish signing up first");
+    if (!deps.allow(member.id, "announce")) return rateLimited();
     if (!(await deps.isNetworkMember({ xUserId: member.xUserId })))
       return notInNetwork();
-    if (!deps.allow(member.id, "announce")) return rateLimited();
-    if (!pressSchema.safeParse(await request.json().catch(() => null)).success)
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    if (!pressSchema.safeParse(requestBody.value).success)
       return errorResponse(400, "bad_request", "Send an empty object");
 
     const wallet = await deps.memberWallet(member.id);

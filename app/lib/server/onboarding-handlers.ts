@@ -17,6 +17,7 @@ import type {
   OnboardingState,
 } from "../onboarding/types";
 import { OnboardingError } from "./onboarding";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * Signing up after the first X sign-in: the four routes (the route files
@@ -199,9 +200,9 @@ export function handleAcceptTerms(
   deps: OnboardingHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "terms", async (memberId) => {
-    const parsed = termsSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = termsSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(
         400,
@@ -225,9 +226,9 @@ export function handleSignUpProfile(
   deps: OnboardingHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "profile", async (memberId) => {
-    const parsed = profileSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = profileSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(
         400,
@@ -257,9 +258,9 @@ export function handleConfirmEmail(
   deps: OnboardingHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "confirm", async (memberId) => {
-    const parsed = confirmSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = confirmSchema.safeParse(requestBody.value);
     const code = parsed.success ? emailCodeOf(parsed.data.code) : null;
     // Not a wrong guess: nothing is counted for text that can't be a code.
     if (code === null)

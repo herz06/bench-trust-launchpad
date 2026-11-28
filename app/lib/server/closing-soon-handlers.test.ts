@@ -129,10 +129,11 @@ describe("GET /api/my-token/closing-soon", () => {
       // Rounded up: the page counts it as over only once a press is taken again.
       body: { until: NOW_S + 3601 },
     });
+    // The limit before the network's database read (the second review's H-14).
     expect(asked).toEqual([
       "member",
-      "network",
       "allow:read",
+      "network",
       "until:true:true",
     ]);
   });
@@ -202,8 +203,8 @@ describe("POST /api/my-token/closing-soon/announce", () => {
     expect(asked).toEqual([
       "origin",
       "member",
-      "network",
       "allow:announce",
+      "network",
       "wallet",
       "sale:true",
       "recipients",
@@ -306,6 +307,30 @@ describe("POST /api/my-token/closing-soon/announce", () => {
       });
       expect(asked).not.toContain("wallet");
     }
+  });
+
+  test("a body over 16 KiB: 413, after the checks of who asks, and nothing pressed (the second review's H-14)", async () => {
+    asked = [];
+    const { status, body: refusal } = await answer(
+      await handleAnnounceClosingSoon(
+        press({ padding: "x".repeat(17_000) }),
+        deps()
+      )
+    );
+    expect({ status, code: refusal.error.code }).toEqual({
+      status: 413,
+      code: "too_large",
+    });
+    expect(asked).toEqual(["origin", "member", "allow:announce", "network"]);
+  });
+
+  test("past the limit, the network isn't asked", async () => {
+    asked = [];
+    const { status } = await answer(
+      await handleAnnounceClosingSoon(press(), deps({ allow: () => false }))
+    );
+    expect(status).toBe(429);
+    expect(asked).not.toContain("network");
   });
 
   test("the sale must be open, and launches too: no token, closed, live, launches closed", async () => {

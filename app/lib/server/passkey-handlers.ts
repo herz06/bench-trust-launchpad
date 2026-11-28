@@ -20,6 +20,11 @@ import {
 } from "../passkeys/wire";
 import { PasskeyFlowError, type StartedStep } from "./passkey-flows";
 import type { SignedInMember } from "./passkey-flows";
+import {
+  bodyTooLarge,
+  MAX_PASSKEY_BODY_BYTES,
+  readJsonBody,
+} from "./read-body";
 import { isTurnkeyRateLimited, TurnkeyBusyError } from "./turnkey-throttle";
 import { WalletMismatchError } from "./turnkey-wallet";
 import { MemberBarredError, type XSignInStart } from "./x-sign-in";
@@ -60,6 +65,11 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  *   everyone (the second review's H-01): its challenge is made without a row
  *   (passkey-flows.ts: stopPageOptions), and a stop counts per passkey once
  *   its answer verified, which only the passkey's holder can make happen.
+ *   `GET /api/auth/pending` without a step cookie has no step to show: it is
+ *   answered at once and counts nowhere (the second review's H-03), so other
+ *   sites' pages can't fill a limit through their visitors' browsers.
+ * - **Bodies are read with a cap,** 32 KiB, after the limit (read-body.ts;
+ *   the second review's H-14): a larger one is refused with 413.
  * - Every answer is `private, no-store`. Errors answer
  *   `{ error: { code, message } }`; logs carry a route's name and a
  *   refusal's code, never a member, an address, a key or a code.
@@ -184,14 +194,29 @@ const badRequest = () =>
   refusal("bad_request", "That request isn't one Bench takes here", 400);
 const signedOut = () => refusal("signed_out", "Sign in first", 401);
 
-/** What a route's body is under its schema, or null. */
+/** What a route's body is under its schema, or the answer that refuses it: 413 for one over the cap, 400 for one that isn't the route's. */
 async function bodyOf<T>(
   request: Request,
   schema: z.ZodType<T>
-): Promise<T | null> {
-  const parsed = schema.safeParse(await request.json().catch(() => undefined));
-  return parsed.success ? parsed.data : null;
+): Promise<{ ok: true; data: T } | { ok: false; refusal: Response }> {
+  const body = await readJsonBody(request, MAX_PASSKEY_BODY_BYTES);
+  if (body.tooLarge) return { ok: false, refusal: bodyTooLarge() };
+  const parsed = schema.safeParse(body.value);
+  return parsed.success
+    ? { ok: true, data: parsed.data }
+    : { ok: false, refusal: badRequest() };
 }
+
+/**
+ * The step's answer without a step cookie: the flows' own refusal for a step
+ * that isn't there (passkey-flows.ts: refuse.stepExpired), without asking the
+ * database. Logged nowhere: anyone can ask for it.
+ */
+export const NO_STEP = {
+  code: "step_expired",
+  status: 410,
+  message: "This sign-in has run out. Sign in with X again.",
+} as const;
 
 /** A flow's refusal as its answer; anything else as a fixed one, logged by kind. */
 function failure(route: string, error: unknown): Response {
@@ -262,14 +287,14 @@ export async function handleSignInX(
     );
   if (!deps.allow(deps.clientOf(request), "signInX")) return rateLimited();
   const body = await bodyOf(request, signInXSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   // Everyone's X sign-ins, for Turnkey's sake: only those whose body is one count.
   if (!deps.allow("all", "signInX")) return rateLimited();
   try {
-    const start = await deps.beginXSignIn(body);
+    const start = await deps.beginXSignIn(body.data);
     const started = await deps.startStep(
       start,
-      body.publicKey,
+      body.data.publicKey,
       await deps.stepToken()
     );
     await deps.setStepToken(started.token, started.expiresAt);
@@ -279,14 +304,16 @@ export async function handleSignInX(
   }
 }
 
-/** GET /api/auth/pending: the step the cookie names, again. */
+/** GET /api/auth/pending: the step the cookie names, again. Without the cookie: no step, counted nowhere. */
 export async function handlePendingStep(
   request: Request,
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
+  const token = await deps.stepToken();
+  if (!token) return refusal(NO_STEP.code, NO_STEP.message, NO_STEP.status);
   if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
   try {
-    return answer(await deps.currentStep(await deps.stepToken()));
+    return answer(await deps.currentStep(token));
   } catch (error) {
     return failure("step", error);
   }
@@ -313,11 +340,11 @@ export async function handleSignInPasskey(
   if (!deps.sameOrigin(request)) return forbidden();
   if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
   const body = await bodyOf(request, signInPasskeyRequestSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
     return await signedIn(
       deps,
-      await deps.signIn(await deps.stepToken(), body)
+      await deps.signIn(await deps.stepToken(), body.data)
     );
   } catch (error) {
     return failure("passkey", error);
@@ -332,11 +359,11 @@ export async function handleSignInCreate(
   if (!deps.sameOrigin(request)) return forbidden();
   if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
   const body = await bodyOf(request, signInCreateRequestSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
     return await signedIn(
       deps,
-      await deps.signInFirst(await deps.stepToken(), body)
+      await deps.signInFirst(await deps.stepToken(), body.data)
     );
   } catch (error) {
     return failure("first passkey", error);
@@ -352,7 +379,8 @@ export async function handleRecoveryCode(
 ): Promise<Response> {
   if (!deps.sameOrigin(request)) return forbidden();
   if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
-  if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
+  const body = await bodyOf(request, z.object({}).strict());
+  if (!body.ok) return body.refusal;
   try {
     return answer(await deps.requestCode(await deps.stepToken()));
   } catch (error) {
@@ -368,9 +396,11 @@ export async function handleRecoveryConfirm(
   if (!deps.sameOrigin(request)) return forbidden();
   if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
   const body = await bodyOf(request, recoveryConfirmRequestSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
-    return answer(await deps.confirmCode(await deps.stepToken(), body.code));
+    return answer(
+      await deps.confirmCode(await deps.stepToken(), body.data.code)
+    );
   } catch (error) {
     return failure("recovery confirm", error);
   }
@@ -384,9 +414,12 @@ export async function handleRecoveryPasskey(
   if (!deps.sameOrigin(request)) return forbidden();
   if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
   const body = await bodyOf(request, recoveryPasskeyRequestSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
-    const requested = await deps.finishRecovery(await deps.stepToken(), body);
+    const requested = await deps.finishRecovery(
+      await deps.stepToken(),
+      body.data
+    );
     await deps.clearStepToken();
     return answer(requested);
   } catch (error) {
@@ -405,7 +438,8 @@ export async function handleStopOptions(
   // Per browser only: a challenge is made without a row, so nothing a flood
   // writes, and no count of everyone's that it could fill.
   if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
-  if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
+  const body = await bodyOf(request, z.object({}).strict());
+  if (!body.ok) return body.refusal;
   try {
     return answer(await deps.stopOptions());
   } catch (error) {
@@ -423,10 +457,10 @@ export async function handleStop(
   // everyone's, which a flood could fill while a member's stop waits.
   if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
   const body = await bodyOf(request, stopRequestSchema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
     return answer(
-      await deps.stopFromPage(body, (credentialId) =>
+      await deps.stopFromPage(body.data, (credentialId) =>
         deps.allow(credentialId, "stopCredential")
       )
     );
@@ -463,9 +497,9 @@ async function settingsChange<T>(
   if (!member) return signedOut();
   if (!deps.allow(member.id, "settingsChange")) return rateLimited();
   const body = await bodyOf(request, schema);
-  if (!body) return badRequest();
+  if (!body.ok) return body.refusal;
   try {
-    return answer(await run(member.id, body));
+    return answer(await run(member.id, body.data));
   } catch (error) {
     return failure(route, error);
   }

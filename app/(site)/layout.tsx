@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import "./site.css";
 import "./bench.css";
 import { SiteProviders } from "@/app/components/site/site-providers";
@@ -33,6 +34,9 @@ export default async function SiteLayout({
   // Known before the first paint, so a signed-in member never sees the
   // signed-out page flash.
   const me = await loadMe();
+  // The page's nonce (proxy.ts, the strict Content-Security-Policy): the
+  // theme's script before the first paint runs only with it.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     // The theme's script sets data-theme and color-scheme on <html> before
     // React starts (site-providers.tsx): React is told not to mind.
@@ -42,7 +46,9 @@ export default async function SiteLayout({
       suppressHydrationWarning
     >
       <body>
-        <SiteProviders initial={me}>{children}</SiteProviders>
+        <SiteProviders initial={me} nonce={nonce}>
+          {children}
+        </SiteProviders>
       </body>
     </html>
   );

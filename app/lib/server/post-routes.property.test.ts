@@ -985,6 +985,7 @@ describe("POST /api/claim-fees/prepare and /relay", () => {
     sameOrigin: () => true,
     sessionUser: async () => ({ id: MEMBER, xUserId: "x_owner" }),
     isNetworkMember: async () => true,
+    allow: () => true,
     dependencies: async () => world.deps,
   });
   /** Bench's payer's signatures and the RPC's sends and simulations. */
@@ -1169,6 +1170,7 @@ describe("POST /api/close-sale/prepare and /relay", () => {
     }),
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
+    allow: () => true,
     dependencies: async () => relayDeps,
   });
   const read = () => ({
@@ -1229,6 +1231,7 @@ describe("POST /api/pull/relay", () => {
     sameOrigin: () => true,
     sessionUser: async () => ({ id: MEMBER, xUserId: "x_1" }),
     isNetworkMember: async () => true,
+    allow: () => true,
     dependencies: async () => world.deps,
   });
   const read = () => ({
@@ -1281,7 +1284,6 @@ describe("POST /api/pull-keys/relay", () => {
       chainTime: async () => 1_800_000_000n,
       // This server's clock agrees with the chain's (pull-key-relay.ts).
       serverTime: () => 1_800_000_000n,
-      allow: () => true,
       rpc: {
         simulate: async () => {
           counts.simulated += 1;
@@ -1302,6 +1304,7 @@ describe("POST /api/pull-keys/relay", () => {
       onboardedAt: new Date("2026-11-01T12:00:00Z"),
     }),
     isNetworkMember: async () => true,
+    allow: () => true,
     acceptedTerms: async () => true,
     // A production build: no dev members, so a body naming one is a bad request.
     devMembers: async () => null,
@@ -1519,6 +1522,7 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
   const deps = (): TrustedSaleHandlerDependencies => ({
     sameOrigin: () => true,
     sessionUser: async () => requester,
+    allow: () => true,
     dependencies: async () => saleDeps,
   });
 

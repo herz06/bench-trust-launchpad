@@ -21,6 +21,7 @@ export async function POST(request: Request) {
   return handleRelayRequest(request, {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
+    allow: allowTrustedSaleRelay,
     dependencies: () => createTrustedSaleDependencies(allowTrustedSaleRelay),
   });
 }

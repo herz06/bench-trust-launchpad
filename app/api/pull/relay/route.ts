@@ -1,6 +1,9 @@
 import { isNetworkMember } from "@/app/lib/server/network";
 import { handlePullRelay } from "@/app/lib/server/pull-handler";
-import { createPullRelayDependencies } from "@/app/lib/server/pull-runtime";
+import {
+  allowPullRelay,
+  createPullRelayDependencies,
+} from "@/app/lib/server/pull-runtime";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
 import { getSessionUser } from "@/app/lib/server/session";
 
@@ -22,6 +25,7 @@ export async function POST(request: Request) {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
     isNetworkMember: (member) => isNetworkMember(member),
+    allow: allowPullRelay,
     dependencies: createPullRelayDependencies,
   });
 }

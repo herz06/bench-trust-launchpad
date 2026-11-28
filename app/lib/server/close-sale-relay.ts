@@ -193,10 +193,10 @@ export type CloseSaleDependencies = {
   /**
    * One relayed close per member at a time (close-sale-runtime.ts): `begin`
    * answers false while an earlier one of theirs hasn't ended, and `end`
-   * releases it. Asked before the rate limit: the owner's browser asks about
-   * its close again while an earlier request is still sending it, and those
-   * questions mustn't use the limit up. Two closes relayed at once could both
-   * pass the same simulation, and one would land refused at Bench's fee.
+   * releases it. Two closes relayed at once could both pass the same
+   * simulation, and one would land refused at Bench's fee. The route's rate
+   * limit comes before it and counts every request, the ones answered "close
+   * pending" included (the second review's H-14; close-sale-runtime.ts).
    */
   inFlight?: {
     begin(memberId: string): boolean;

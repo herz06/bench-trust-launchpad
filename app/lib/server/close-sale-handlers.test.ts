@@ -164,6 +164,7 @@ function handlerDeps(
       termsAsked.push(memberId);
       return accepted;
     },
+    allow: () => true,
     dependencies,
     ...overrides,
   };
@@ -445,6 +446,146 @@ describe("POST /api/close-sale/prepare", () => {
     expect(text).not.toContain("api-key");
     expect(errors.join("\n")).not.toContain("api-key");
     expect(errors.at(-1)).toBe("[close-sale] prepare failed");
+  });
+});
+
+describe("the session before the body (the second review's H-14)", () => {
+  /** A request whose body notes whether it was read. */
+  function watched(body: unknown) {
+    let read = false;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const request = new Request(`${ORIGIN}/api/close-sale/x`, {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            read = true;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      duplex: "half",
+    } as RequestInit);
+    return { request, read: () => read };
+  }
+
+  test("the session, the limit, the network and the sign-up, in that order, all before the body", async () => {
+    const asked: string[] = [];
+    const deps = handlerDeps(() => closeDeps(), {
+      sessionUser: async () => {
+        asked.push("session");
+        return member;
+      },
+      allow: (memberId) => {
+        asked.push(`limit ${memberId}`);
+        return true;
+      },
+      isNetworkMember: async () => {
+        asked.push("network");
+        return true;
+      },
+      acceptedTerms: async () => {
+        asked.push("terms");
+        return true;
+      },
+    });
+    const response = await handleCloseSalePrepare(post({}), deps);
+    expect(response.status).toBe(200);
+    expect(asked).toEqual(["session", `limit ${OWNER_ID}`, "network", "terms"]);
+  });
+
+  test("signed out, over the limit, outside the network or not set up: the body is never read", async () => {
+    for (const [change, status] of [
+      [() => (member = null), 401],
+      [() => (inNetwork = false), 403],
+      [() => (accepted = false), 403],
+    ] as const) {
+      member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
+      inNetwork = true;
+      accepted = true;
+      change();
+      for (const handler of [handleCloseSalePrepare, handleCloseSaleRelay]) {
+        const { request, read } = watched({});
+        expect(
+          (
+            await handler(
+              request,
+              handlerDeps(() => closeDeps())
+            )
+          ).status
+        ).toBe(status);
+        expect(read()).toBe(false);
+      }
+    }
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
+    inNetwork = true;
+    accepted = true;
+    let networkAsked = 0;
+    for (const handler of [handleCloseSalePrepare, handleCloseSaleRelay]) {
+      const { request, read } = watched({});
+      const response = await handler(
+        request,
+        handlerDeps(() => closeDeps(), {
+          allow: () => false,
+          isNetworkMember: async () => {
+            networkAsked += 1;
+            return true;
+          },
+        })
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        429,
+        "rate_limited",
+      ]);
+      expect(read()).toBe(false);
+    }
+    expect(networkAsked).toBe(0);
+    expect(errors).toEqual([
+      "[close-sale] prepare refused: rate_limited",
+      "[close-sale] relay refused: rate_limited",
+    ]);
+    expect(chain.reads).toEqual([]);
+  });
+
+  test("the relay's \"close pending\" answers count against the member (H-14), and the relay's own limit isn't asked again", async () => {
+    const deps = await closeDeps({
+      allow: () => false,
+      inFlight: { begin: () => false, end: () => {} },
+    });
+    const transaction = await signedClose({ ...deps, inFlight: undefined });
+    const counted: string[] = [];
+    const response = await handleCloseSaleRelay(
+      post({ transaction, lastValidBlockHeight: "1000" }),
+      handlerDeps(async () => deps, {
+        allow: (memberId) => {
+          counted.push(memberId);
+          return true;
+        },
+      })
+    );
+    expect([response.status, await errorOf(response)]).toEqual([
+      409,
+      "close_pending",
+    ]);
+    expect(counted).toEqual([OWNER_ID]);
+    expect(sends).toHaveLength(0);
+  });
+
+  test("a body over 16 KiB: 413 too_large, and nothing of the chain read", async () => {
+    for (const handler of [handleCloseSalePrepare, handleCloseSaleRelay]) {
+      const response = await handler(
+        post({ transaction: "A".repeat(17_000), lastValidBlockHeight: "1" }),
+        handlerDeps(() => closeDeps())
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        413,
+        "too_large",
+      ]);
+    }
+    expect(chain.reads).toEqual([]);
   });
 });
 

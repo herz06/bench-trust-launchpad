@@ -2,6 +2,7 @@ import "server-only";
 import { isAddress, type Address } from "@solana/kit";
 import { NO_LIMIT } from "../trusted-sale/seal";
 import type { OwnTrustLevel } from "./trust-levels";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * POST /api/me/trusted-sale/level with `{ mint, seal }`, the seal as 64 hex
@@ -99,7 +100,9 @@ export async function handleOwnTrustLevel(
         "rate_limited",
         "Too many requests. Try again in a minute."
       );
-    const asked: unknown = await request.json().catch(() => null);
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const asked: unknown = requestBody.value;
     const { mint, seal, ...rest } =
       typeof asked === "object" && asked !== null && !Array.isArray(asked)
         ? (asked as Record<string, unknown>)

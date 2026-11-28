@@ -15,6 +15,7 @@ export async function POST(request: Request) {
   return handlePrepareRequest(request, {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
+    allow: allowTrustedSaleApproval,
     dependencies: () =>
       createTrustedSaleDependencies(allowTrustedSaleApproval, {
         keepAlive: after,

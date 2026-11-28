@@ -939,6 +939,7 @@ async function closeThroughRelay(
     }),
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
+    allow: () => true,
     dependencies: () => createCloseSaleDependencies(() => true),
   };
   // The browser's requests, as the routes take them. A request's own time

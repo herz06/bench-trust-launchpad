@@ -11,6 +11,7 @@ import type {
   InviteSentPayload,
 } from "../connections/types";
 import { InviteError, type Invitee, type InviteMember } from "./invites";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * The Connections page's four routes (the route files pass the real
@@ -240,9 +241,9 @@ export function handleInvite(
   deps: ConnectionsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "invite", async (member) => {
-    const parsed = inviteSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = inviteSchema.safeParse(requestBody.value);
     const handleText = parsed.success
       ? deps.normalizeHandle(parsed.data.handle)
       : null;
@@ -296,9 +297,9 @@ export function handleAccept(
   deps: ConnectionsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "accept", async (member) => {
-    const parsed = acceptSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = acceptSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(400, "bad_request", "Name the invite to accept");
     const { otherMemberId } = await deps.acceptInvite(

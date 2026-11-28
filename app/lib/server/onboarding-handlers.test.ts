@@ -276,6 +276,22 @@ describe("who may ask the sign-up routes", () => {
   });
 });
 
+describe("bodies (the second review's H-14)", () => {
+  test("every POST refuses a body over 16 KiB with 413, after the member and their limit, and does nothing", async () => {
+    const padding = "x".repeat(17_000);
+    for (const [step, route] of [
+      ["terms", (d) => terms(d, { version: TERMS_VERSION, padding })],
+      ["profile", (d) => profile(d, { ...PROFILE, padding })],
+      ["confirm", (d) => confirm(d, { code: "482913", padding })],
+    ] as Array<[Step, Route]>) {
+      asked = [];
+      const answer: unknown[] = await refused(await route(deps()));
+      expect([step, ...answer]).toEqual([step, 413, "too_large"]);
+      expect(asked).toEqual([`allow ${step} ${ME}`]);
+    }
+  });
+});
+
 describe("GET /api/onboarding", () => {
   test("where the member stands: its own fields, and nothing else a dependency hands over", async () => {
     const response = await state(

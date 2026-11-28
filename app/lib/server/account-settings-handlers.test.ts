@@ -351,6 +351,23 @@ describe("who may ask the settings routes", () => {
   });
 });
 
+describe("bodies (the second review's H-14)", () => {
+  test("every POST refuses a body over 16 KiB with 413, after the member and their limit, and does nothing", async () => {
+    for (const [step, route] of Object.entries(WITH_BODY)) {
+      asked = [];
+      const response = await route(deps(), {
+        padding: "x".repeat(17_000),
+      });
+      expect([step, ...(await refused(response))]).toEqual([
+        step,
+        413,
+        "too_large",
+      ]);
+      expect(asked).toEqual([`allow ${step} ${ME}`]);
+    }
+  });
+});
+
 describe("GET /api/settings", () => {
   test("the member's settings: their own fields, and nothing else a dependency hands over", async () => {
     const response = await state(

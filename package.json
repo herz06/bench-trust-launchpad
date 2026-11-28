@@ -12,7 +12,7 @@
     "close-and-launch:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/close-and-launch-devnet.ts",
     "codama:js": "codama run js",
     "codama:bench": "node scripts/codama.mjs codama.bench.json",
-    "dev": "next dev -p 3002",
+    "dev": "next dev -H 127.0.0.1 -p 3002",
     "dev:connect": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/dev-connect.ts",
     "dev:members": "node --conditions=react-server --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/dev-members.ts",
     "format": "prettier --write .",

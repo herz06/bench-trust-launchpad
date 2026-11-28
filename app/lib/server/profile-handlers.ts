@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * POST /api/profile/publish (the route file passes the real dependencies;
@@ -18,7 +19,9 @@ import { z } from "zod";
  *   on the Connections page (connections-runtime.ts), and is a founder or
  *   has been invited (`not_in_network`). Only network members have a token
  *   whose owner a profile names.
- * - **A limit per member**, asked once those checks have passed.
+ * - **A limit per member**, asked once the sign-up's check has passed and
+ *   before the network's database read; the body last, with a cap
+ *   (read-body.ts; the second review's H-14).
  * - **Once is final.** The time is set only where it is still empty, so a
  *   second publish changes nothing, and the answer is the same either way:
  *   `{ publishedAt }`, Unix seconds, when the profile was published, now or
@@ -110,21 +113,21 @@ export async function handlePublishProfile(
     if (!member || !member.id) return signedOut();
     if (!member.setUp)
       return errorResponse(403, "not_set_up", "Finish signing up first");
-    if (!(await deps.isNetworkMember({ xUserId: member.xUserId })))
-      return errorResponse(
-        403,
-        "not_in_network",
-        "Only network members have a token: you need an invitation first"
-      );
     if (!deps.allow(member.id))
       return errorResponse(
         429,
         "rate_limited",
         "Too many requests. Try again later."
       );
-    if (
-      !publishSchema.safeParse(await request.json().catch(() => null)).success
-    )
+    if (!(await deps.isNetworkMember({ xUserId: member.xUserId })))
+      return errorResponse(
+        403,
+        "not_in_network",
+        "Only network members have a token: you need an invitation first"
+      );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    if (!publishSchema.safeParse(requestBody.value).success)
       return errorResponse(400, "bad_request", "Send an empty object");
     const at = await deps.publish(member.id);
     // A session for a member the database doesn't have is nobody's.

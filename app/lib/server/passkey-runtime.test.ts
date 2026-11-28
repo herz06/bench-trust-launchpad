@@ -62,10 +62,14 @@ describe("a browser's key", () => {
   });
 });
 
-describe("which header names the browser", () => {
+describe("which header names the browser (the passkey review's finding 3)", () => {
+  const CLOUDFLARE = { header: "cf-connecting-ip" } as const;
+  const proxies = (n: number) =>
+    ({ header: "x-forwarded-for", proxies: n }) as const;
+
   test("behind Cloudflare, cf-connecting-ip, never x-forwarded-for", () => {
     const behind = (headers: Record<string, string>) =>
-      clientOf(request(headers), true);
+      clientOf(request(headers), CLOUDFLARE, true);
     expect(
       behind({
         "cf-connecting-ip": "203.0.113.7",
@@ -78,42 +82,82 @@ describe("which header names the browser", () => {
     );
   });
 
-  test("without Cloudflare, the first address of x-forwarded-for; cf-connecting-ip, which anyone can send, is never read", () => {
-    const direct = (headers: Record<string, string>) =>
-      clientOf(request(headers), false);
+  test("behind proxies that add to x-forwarded-for, the entry the outermost one added: what a client writes first never chooses the key", () => {
+    const one = (forwarded: string) =>
+      clientOf(request({ "x-forwarded-for": forwarded }), proxies(1), true);
+    // A new first entry with every request: the key stays the proxy's.
+    for (const forged of ["6.6.6.6", "all", "2001:db8:dead::1", "x".repeat(80)])
+      expect(one(`${forged}, 203.0.113.7`)).toBe("ip4:203.0.113.7");
+    expect(one("203.0.113.7")).toBe("ip4:203.0.113.7");
+    // A victim's address written first spends nothing of the victim's.
+    expect(one("198.51.100.1, 203.0.113.7")).not.toBe("ip4:198.51.100.1");
+    // Two proxies: the second from the right.
+    const two = (forwarded: string) =>
+      clientOf(request({ "x-forwarded-for": forwarded }), proxies(2), true);
+    expect(two("6.6.6.6, 198.51.100.1, 10.0.0.1")).toBe("ip4:198.51.100.1");
+    expect(two("198.51.100.1, 10.0.0.1")).toBe("ip4:198.51.100.1");
+    // Fewer entries than proxies, or none: no address, the shared "unknown".
+    expect(two("10.0.0.1")).toBe("unknown");
+    expect(clientOf(request({}), proxies(1), true)).toBe("unknown");
+    expect(one("203.0.113.7, ")).toBe("unknown");
+    // cf-connecting-ip, which anyone can send, isn't read there.
     expect(
-      direct({
-        "cf-connecting-ip": "203.0.113.7",
-        "x-forwarded-for": "198.51.100.1, 10.0.0.1",
-      })
-    ).toBe("ip4:198.51.100.1");
-    expect(direct({ "cf-connecting-ip": "203.0.113.7" })).toBe("unknown");
-    expect(direct({ "x-forwarded-for": "all" })).toBe("other:all");
-    expect(direct({})).toBe("unknown");
+      clientOf(request({ "cf-connecting-ip": "203.0.113.7" }), proxies(1), true)
+    ).toBe("unknown");
   });
 
-  test("the setting is on only as BEHIND_CLOUDFLARE=1", () => {
-    for (const [value, on] of [
-      ["1", true],
-      [" 1 ", true],
-      ["0", false],
-      ["true", false],
-      ["", false],
-      [undefined, false],
+  test("in production without a setting: refused, never guessed", () => {
+    expect(() =>
+      clientOf(request({ "x-forwarded-for": "203.0.113.7" }), null, true)
+    ).toThrow("CLIENT_ADDRESS_HEADER is required in production");
+    // Development and tests: the right-most entry, which Next sets to the
+    // socket's address where no proxy did.
+    expect(
+      clientOf(
+        request({ "x-forwarded-for": "6.6.6.6, 127.0.0.1" }),
+        null,
+        false
+      )
+    ).toBe("ip4:127.0.0.1");
+  });
+
+  test("the setting: cf-connecting-ip, or x-forwarded-for:<1 to 9>; anything else is refused, and BEHIND_CLOUDFLARE is read no more", () => {
+    for (const [value, source] of [
+      ["cf-connecting-ip", { header: "cf-connecting-ip" }],
+      [" CF-Connecting-IP ", { header: "cf-connecting-ip" }],
+      ["x-forwarded-for:1", { header: "x-forwarded-for", proxies: 1 }],
+      ["x-forwarded-for:3", { header: "x-forwarded-for", proxies: 3 }],
+      [undefined, null],
+      ["", null],
     ] as const)
       expect(
-        parseServerEnv({ ...process.env, BEHIND_CLOUDFLARE: value })
-          .BEHIND_CLOUDFLARE
-      ).toBe(on);
+        parseServerEnv({ ...process.env, CLIENT_ADDRESS_HEADER: value })
+          .CLIENT_ADDRESS
+      ).toEqual(source);
+    for (const value of [
+      "1",
+      "x-forwarded-for",
+      "x-forwarded-for:0",
+      "x-forwarded-for:10",
+      "x-real-ip",
+      "true",
+    ])
+      expect(() =>
+        parseServerEnv({ ...process.env, CLIENT_ADDRESS_HEADER: value })
+      ).toThrow(
+        "CLIENT_ADDRESS_HEADER: must be cf-connecting-ip, or x-forwarded-for:<n> where n (1 to 9) proxies in front of Bench each add to that header"
+      );
+    const old = parseServerEnv({ ...process.env, BEHIND_CLOUDFLARE: "1" });
+    expect(old.CLIENT_ADDRESS).toBeNull();
+    expect("BEHIND_CLOUDFLARE" in old).toBe(false);
   });
 
-  test("this server's setting decides it: off unless BEHIND_CLOUDFLARE=1", () => {
-    // The tests' settings don't set it.
+  test("this server's setting decides it: the tests' settings name none, so the right-most entry", () => {
     expect(
       clientOf(
         request({
           "cf-connecting-ip": "203.0.113.7",
-          "x-forwarded-for": "198.51.100.1",
+          "x-forwarded-for": "6.6.6.6, 198.51.100.1",
         })
       )
     ).toBe("ip4:198.51.100.1");

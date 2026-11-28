@@ -34,12 +34,14 @@ import { memberWallet } from "./wallets";
 export const allowCloseSalePrepare = createRateLimiter(10, 10 * 60_000);
 
 /**
- * Relayed closes, whose fee Bench pays, and the launches they ask for: 30 per
- * member per 10 minutes. The owner's browser asks about its close again when
- * an answer is lost, and those count; the ones refused while another relay
- * of theirs is still running don't (closeSaleInFlight comes first).
+ * Relayed closes, whose fee Bench pays, and the launches they ask for: 60 per
+ * member per 10 minutes, counted by the route before anything is read (the
+ * second review's H-14). The owner's browser asks about its close again every
+ * 5 seconds while an answer is lost or the close is still being sent, and
+ * those count too, the ones answered "close pending" included: 60 is a
+ * press's 5 minutes of them, so an honest close never ends as rate-limited.
  */
-export const allowCloseSaleRelay = createRateLimiter(30, 10 * 60_000);
+export const allowCloseSaleRelay = createRateLimiter(60, 10 * 60_000);
 
 /**
  * One relayed close per member at a time (close-sale-relay.ts). In memory,

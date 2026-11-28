@@ -270,6 +270,38 @@ describe("who may ask the connections routes", () => {
   });
 });
 
+describe("bodies (the second review's H-14)", () => {
+  test("an invite or an accept with a body over 16 KiB: 413, after the member and their limit, and nothing done", async () => {
+    const padding = "x".repeat(17_000);
+    for (const [what, response] of [
+      [
+        "invite",
+        () =>
+          handleInvite(
+            post("/api/connections/invites", { handle: "mira", padding }),
+            deps()
+          ),
+      ],
+      [
+        "accept",
+        () =>
+          handleAccept(
+            post("/api/connections/accept", { requestId: INVITE, padding }),
+            deps()
+          ),
+      ],
+    ] as const) {
+      asked = [];
+      const answer = await response();
+      expect([what, answer.status]).toEqual([what, 413]);
+      expect(
+        ((await answer.json()) as { error: { code: string } }).error.code
+      ).toBe("too_large");
+      expect(asked).toEqual([`allow ${what}`]);
+    }
+  });
+});
+
 describe("GET /api/connections", () => {
   test("the member's own lists, as many rows as the query asks for", async () => {
     const response = await handleConnectionsOverview(

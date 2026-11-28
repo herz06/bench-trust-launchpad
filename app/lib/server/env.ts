@@ -1,6 +1,10 @@
 import "server-only";
 import { z } from "zod";
 import { rpcUrlProblem } from "../chain/rpc-url";
+import {
+  CLIENT_ADDRESS_RULE,
+  parseClientAddressSource,
+} from "./client-address";
 
 /**
  * The server's settings, validated on first use (as in phase 1's env.ts), so
@@ -77,11 +81,41 @@ function publicRpcProblem(
   return null;
 }
 
+/** Each process's share of Turnkey's plan rate by default (turnkey-throttle.ts): the server's, and a job's run on its own. */
+export const DEFAULT_SERVER_REQUESTS_PER_SECOND = 2;
+export const DEFAULT_JOB_REQUESTS_PER_SECOND = 1;
+
+/** Requests a second: above 0, at most 99, whole or with a fraction (0.5). */
+const requestsPerSecond = optionalString.pipe(
+  z
+    .string()
+    .regex(
+      /^(?:[0-9]{1,2}(?:\.[0-9]+)?|\.[0-9]+)$/,
+      "requests a second: a number above 0, at most 99"
+    )
+    .transform(Number)
+    .refine(
+      (rate) => rate > 0,
+      "requests a second: a number above 0, at most 99"
+    )
+    .optional()
+);
+
 const runtimeEnvSchema = z
   .object({
-    NODE_ENV: z
-      .enum(["development", "test", "production"])
-      .default("development"),
+    /**
+     * Said, never assumed (the second review's H-34): Next sets it for the
+     * server (`next dev`, `next build`, `next start`), `bun test` for the
+     * tests, and everything else that reads these settings, the jobs and
+     * scripts, must be told. A job on a production host that isn't told
+     * refuses to start, rather than take dev mocks or the fake Turnkey as
+     * development would: production says NODE_ENV=production, a dev
+     * machine NODE_ENV=development (in .env.local).
+     */
+    NODE_ENV: z.enum(
+      ["development", "test", "production"],
+      "must be production on a production host or development on a dev machine (in .env.local): nothing assumes one"
+    ),
     DATABASE_URL: z.string().min(1),
     /** Local development only: dev wallets and the dev routes and pages. Refused in production. */
     BENCH_DEV_MOCKS: optionalString.transform((value) => value === "1"),
@@ -139,6 +173,14 @@ const runtimeEnvSchema = z
     TURNKEY_X_OAUTH2_CREDENTIAL_ID: optionalString,
     TURNKEY_X_CLIENT_ID: optionalString,
     /**
+     * Each process's share of Turnkey's plan rate (turnkey-throttle.ts; the
+     * passkey review's finding 5), in requests a second: the server's
+     * (default 2) and a job's run on its own (default 1). Everything that
+     * runs at once must add up to the plan's rate, 3 on Pro.
+     */
+    TURNKEY_SERVER_REQUESTS_PER_SECOND: requestsPerSecond,
+    TURNKEY_JOB_REQUESTS_PER_SECOND: requestsPerSecond,
+    /**
      * Local development only: a fake Turnkey organization and a fake X login
      * stand in for the real ones (app/lib/server/fake-turnkey.dev.ts). Needs
      * dev mocks; refused in production.
@@ -186,12 +228,14 @@ const runtimeEnvSchema = z
      */
     TWITTERAPI_IO_KEY: optionalString,
     /**
-     * "1" when every request reaches this server through Cloudflare, so that
-     * `cf-connecting-ip` names the browser: the passkey routes' limits per
-     * browser then go by it (passkey-runtime.ts: clientOf). Otherwise anyone
-     * can send that header, and it is never read.
+     * Where a browser's address comes from, for the limits per browser
+     * (client-address.ts; the passkey review's finding 3):
+     * `cf-connecting-ip` where every request comes through Cloudflare, or
+     * `x-forwarded-for:<n>` for n proxies in front of Bench that each add
+     * to that header. Required in production: the server doesn't start
+     * without it (instrumentation.ts). It replaces BEHIND_CLOUDFLARE.
      */
-    BEHIND_CLOUDFLARE: optionalString.transform((value) => value === "1"),
+    CLIENT_ADDRESS_HEADER: optionalString,
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -221,6 +265,14 @@ const runtimeEnvSchema = z
         code: "custom",
         path: ["PERMANENT_STORAGE_FAKE"],
         message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
+      });
+    }
+    const clientAddress = parseClientAddressSource(env.CLIENT_ADDRESS_HEADER);
+    if (clientAddress === "invalid") {
+      context.addIssue({
+        code: "custom",
+        path: ["CLIENT_ADDRESS_HEADER"],
+        message: CLIENT_ADDRESS_RULE,
       });
     }
     if (!devMocks && !env.WALLET_ENCRYPTION_KEY) {
@@ -335,6 +387,11 @@ const runtimeEnvSchema = z
     return {
       ...turnkey,
       TURNKEY_FAKE: fake,
+      TURNKEY_SERVER_REQUESTS_PER_SECOND:
+        env.TURNKEY_SERVER_REQUESTS_PER_SECOND ??
+        DEFAULT_SERVER_REQUESTS_PER_SECOND,
+      TURNKEY_JOB_REQUESTS_PER_SECOND:
+        env.TURNKEY_JOB_REQUESTS_PER_SECOND ?? DEFAULT_JOB_REQUESTS_PER_SECOND,
       /** Sign-in with X works only with every Turnkey setting in place, or the fake org. */
       SIGN_IN_CONFIGURED: fake || Object.values(turnkey).every(Boolean),
       TURNKEY_API_URL: fake
@@ -351,7 +408,8 @@ const runtimeEnvSchema = z
         ? `${appUrl}/dev/fake-x`
         : "https://x.com/i/oauth2/authorize",
       FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
-      BEHIND_CLOUDFLARE: env.BEHIND_CLOUDFLARE,
+      /** Null where it isn't set: production then doesn't start (client-address.ts). */
+      CLIENT_ADDRESS: clientAddress === "invalid" ? null : clientAddress,
       NODE_ENV: env.NODE_ENV,
       DATABASE_URL: env.DATABASE_URL,
       DEV_MOCKS: devMocks,

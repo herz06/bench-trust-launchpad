@@ -332,6 +332,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         sameOrigin: () => true,
         sessionUser: async () => ({ id: ownerId, xUserId: "x" }),
         isNetworkMember: async () => true,
+        allow: () => true,
         dependencies: async () => ({
           accounts: createAccountReader(RPC!),
           memberWallet: async (id) => world.walletOf(id),
@@ -675,6 +676,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         sameOrigin: () => true,
         sessionUser: async () => ({ id: memberId, xUserId: "x" }),
         isNetworkMember: async () => true,
+        allow: () => true,
         dependencies: async () => ({
           accounts: createAccountReader(RPC!),
           memberWallet: async (id) => world.walletOf(id),

@@ -17,6 +17,7 @@ export async function POST(request: Request) {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
     isNetworkMember: (member) => isNetworkMember(member),
+    allow: allowClaimFeesPrepare,
     dependencies: () => createClaimFeesDependencies(allowClaimFeesPrepare),
   });
 }

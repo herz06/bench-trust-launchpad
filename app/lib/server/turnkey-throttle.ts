@@ -1,20 +1,33 @@
 import "server-only";
+import { serverEnv } from "./env";
 
 /**
- * One throttle for every Turnkey call this server makes with the parent
+ * One throttle for every Turnkey call this process makes with the parent
  * organization's key (the second review's H-02): sign-ins and jobs alike go
  * through it, sign-ins first. Turnkey's limit is per plan and shared by the
  * parent organization and every sub-organization (docs.turnkey.com/reference/
  * rate-limits; on the test organization one session's burst got another
  * session and the parent key refused too, 2026-11-27, K3): 1 request per
- * second on the free and pay-as-you-go plans, 3 on Pro, Bench's plan.
+ * second on the free and pay-as-you-go plans, 3 on Pro, Bench's plan (an
+ * assumption still to check, K3).
  *
- * - **All calls together** start at least 1/requestsPerSecond apart (3 a
- *   second: the Pro plan's rate).
- * - **Sign-ins first.** A sign-in's call goes at the next free moment, before
- *   any job's call that waits. A job's calls go at most jobRequestsPerSecond
- *   (1 a second), only while no sign-in waits, so the go-live job and the
- *   token opener never hold a sign-in up.
+ * - **Each process takes its share** of the plan's rate (the passkey
+ *   review's finding 5): the server TURNKEY_SERVER_REQUESTS_PER_SECOND
+ *   (default 2), a job run on its own, such as `npm run open-tokens`, the
+ *   drift sweep or `npm run bar-member`, TURNKEY_JOB_REQUESTS_PER_SECOND
+ *   (default 1). Each process has a throttle of its own and knows nothing of
+ *   the others', so the shares of everything that runs at once must add up
+ *   to the plan's rate: the defaults to 3 for the server and one job. Two
+ *   jobs at once, or a second server process, take their share again, and
+ *   Turnkey refuses what is over (below).
+ * - **All this process's calls together** start at least
+ *   1/requestsPerSecond apart (its share).
+ * - **Sign-ins first, within this process.** A sign-in's call goes at the
+ *   next free moment, before any job's call that waits. A job's calls go at
+ *   most jobRequestsPerSecond (1 a second), only while no sign-in waits, so
+ *   the server's own jobs (the token opener, the go-live checks) never hold
+ *   a sign-in up. A job in another process can: only its share keeps it
+ *   from it.
  * - **A sign-in doesn't wait for long.** One that would wait more than
  *   maxSignInWaitMs for its turn is refused at once (`TurnkeyBusyError`):
  *   X's token lasts 5 minutes, and a member is better told to try again
@@ -27,15 +40,19 @@ import "server-only";
  *   monthly signing quota is logged too, and never retried: waiting won't
  *   help, and on Turnkey a used-up quota stops signing for the whole
  *   organization (the test organization, 2026-11-27).
+ * - **Its own times run on a monotonic clock** (`performance.now()`; the
+ *   passkey review's finding 6): a wall clock set back, by NTP after a
+ *   suspend or a moved VM, can't make every sign-in wait out the step and be
+ *   refused as busy.
  *
- * Per server process, like every limit here.
+ * Per process, like every limit here.
  */
 
 /** Whose call it is: a member signing in, or a job (the token opener, the go-live checks, scripts). */
 export type TurnkeyLane = "sign-in" | "job";
 
 export type TurnkeyThrottleOptions = {
-  /** Every call together. Default 3, the Pro plan's rate. */
+  /** Every call of this process together: its share of the plan's rate. Default 3, the Pro plan's whole rate. */
   requestsPerSecond?: number;
   /** Jobs' calls, at most. Default 1. */
   jobRequestsPerSecond?: number;
@@ -52,6 +69,7 @@ export type TurnkeyThrottleOptions = {
   /** Where refusals are logged. Default console.warn. */
   log?: (line: string) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** Milliseconds on a clock that never runs back. Default performance.now(). */
   now?: () => number;
 };
 
@@ -124,7 +142,7 @@ export function createTurnkeyThrottle({
   jobRetries = 3,
   log = (line) => console.warn(line),
   sleep = realSleep,
-  now = Date.now,
+  now = () => performance.now(),
 }: TurnkeyThrottleOptions = {}): TurnkeyThrottle {
   for (const rate of [requestsPerSecond, jobRequestsPerSecond])
     if (!Number.isFinite(rate) || rate <= 0)
@@ -233,5 +251,42 @@ export function createTurnkeyThrottle({
   };
 }
 
-/** This server's one throttle: every Turnkey call of the process shares it (turnkey-server.ts). */
-export const serverTurnkeyThrottle: TurnkeyThrottle = createTurnkeyThrottle();
+/**
+ * This process's share of the plan's rate: the server's where Next runs it
+ * (NEXT_RUNTIME, which Next sets), a job's anywhere else.
+ */
+export function processShare(
+  settings: {
+    TURNKEY_SERVER_REQUESTS_PER_SECOND: number;
+    TURNKEY_JOB_REQUESTS_PER_SECOND: number;
+  },
+  inServer: boolean
+): { requestsPerSecond: number; jobRequestsPerSecond: number } {
+  const requestsPerSecond = inServer
+    ? settings.TURNKEY_SERVER_REQUESTS_PER_SECOND
+    : settings.TURNKEY_JOB_REQUESTS_PER_SECOND;
+  // A job's calls never take more than the process has, nor more than 1 a second.
+  return {
+    requestsPerSecond,
+    jobRequestsPerSecond: Math.min(1, requestsPerSecond),
+  };
+}
+
+/**
+ * The process's one throttle, made at its first call with the process's
+ * share, and kept on `globalThis`: one per process however the server
+ * loads its routes (each route's modules can load apart, as db.ts says of
+ * its pool).
+ */
+const THROTTLE_KEY = Symbol.for("bench.turnkeyThrottle");
+function processThrottle(): TurnkeyThrottle {
+  const scope = globalThis as { [THROTTLE_KEY]?: TurnkeyThrottle };
+  return (scope[THROTTLE_KEY] ??= createTurnkeyThrottle(
+    processShare(serverEnv, process.env.NEXT_RUNTIME === "nodejs")
+  ));
+}
+
+/** This process's one throttle: every Turnkey call of the process shares it (turnkey-server.ts). */
+export const serverTurnkeyThrottle: TurnkeyThrottle = {
+  wrap: (client, lane) => processThrottle().wrap(client, lane),
+};

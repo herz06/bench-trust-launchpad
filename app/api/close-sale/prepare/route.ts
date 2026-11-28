@@ -20,6 +20,7 @@ export async function POST(request: Request) {
     sessionUser: getSessionUser,
     isNetworkMember: (member) => isNetworkMember(member),
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
+    allow: allowCloseSalePrepare,
     dependencies: () => createCloseSaleDependencies(allowCloseSalePrepare),
   });
 }

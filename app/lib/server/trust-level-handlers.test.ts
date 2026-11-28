@@ -123,6 +123,34 @@ async function answer(response: Response) {
   };
 }
 
+describe("bodies (the second review's H-14)", () => {
+  test("a body over 16 KiB: 413, after the session and the limit, and nothing of the member's read", async () => {
+    asked = [];
+    let counted = 0;
+    const response = await handleOwnTrustLevel(
+      post({ mint: MINT, seal: "ab".repeat(32), padding: "x".repeat(17_000) }),
+      deps({
+        allow: () => {
+          counted += 1;
+          return true;
+        },
+      })
+    );
+    expect(await answer(response)).toEqual({
+      status: 413,
+      cache: "private, no-store",
+      body: {
+        error: {
+          code: "too_large",
+          message: "That request is too large for Bench to take",
+        },
+      },
+    });
+    expect(counted).toBe(1);
+    expect(asked).toEqual([]);
+  });
+});
+
 describe("POST /api/me/trusted-sale/level", () => {
   test("the member's own level: the lamports it is fixed at, and what they typed; private, never cached", async () => {
     const seal = await stored();

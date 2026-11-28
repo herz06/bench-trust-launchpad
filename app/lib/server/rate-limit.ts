@@ -1,30 +1,132 @@
 import "server-only";
 
 /**
- * A small fixed-window limiter, per server instance (phase 1's pattern). The
+ * At most this many keys per limiter (the second review's H-03): about 300
+ * bytes each, so some 15 MB for one that is full. Members' keys never come
+ * near it; only a flood of new browser addresses does, and an outsider with
+ * that many addresses passes every limit per address anyway.
+ */
+export const RATE_LIMIT_MAX_KEYS = 50_000;
+
+/** How often, at most, the keys whose window has ended are let go. */
+export const RATE_LIMIT_SWEEP_MS = 60_000;
+
+export type RateLimiterOptions = {
+  /** Default RATE_LIMIT_MAX_KEYS. */
+  maxKeys?: number;
+  /** Default the window, at most RATE_LIMIT_SWEEP_MS. */
+  sweepEveryMs?: number;
+  /** The sweep's timer, for tests. Default the runtime's. */
+  setInterval?: (run: () => void, ms: number) => { unref?(): unknown };
+  clearInterval?: (timer: { unref?(): unknown }) => void;
+};
+
+/** A limiter: whether `key` may go once more now (asking counts). */
+export type RateLimiter = ((key: string) => boolean) & {
+  /** How many keys it holds now. */
+  size(): number;
+  /** Lets go of every key whose window has ended (its timer does this on its own). */
+  sweep(): void;
+};
+
+/**
+ * A small fixed-window limiter, per server process (phase 1's pattern). The
  * pull-key relay uses it per member, since Bench pays every relayed
  * transaction's fee and rent.
+ *
+ * Each request costs the same however many keys it holds (the second
+ * review's H-03, where a full walk of the map stalled the process):
+ * - **The map is in the order its windows end:** a key whose window has
+ *   ended is taken out and put back at the end. So the oldest key is always
+ *   the first one, and one iterator kept over the map finds it without
+ *   walking past the keys already taken out (`oldest`).
+ * - **At most `maxKeys`:** a new key past them takes the place of the
+ *   oldest, whose count starts again if it comes back. Only a flood of new
+ *   keys does that, which no limit per key stops anyway.
+ * - **Ended windows are let go on a timer,** from the front, never on a
+ *   request: a minute apart at most, only while the map holds keys, and the
+ *   timer is `unref`'d, so it keeps no job or test process alive.
  */
 export function createRateLimiter(
   limit: number,
   windowMs: number,
-  now: () => number = Date.now
-) {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
-  return function allow(key: string): boolean {
+  now: () => number = Date.now,
+  options: RateLimiterOptions = {}
+): RateLimiter {
+  const maxKeys = options.maxKeys ?? RATE_LIMIT_MAX_KEYS;
+  const sweepEveryMs =
+    options.sweepEveryMs ?? Math.min(windowMs, RATE_LIMIT_SWEEP_MS);
+  const startTimer = options.setInterval ?? setInterval;
+  const stopTimer =
+    options.clearInterval ??
+    ((timer) => clearInterval(timer as ReturnType<typeof setInterval>));
+  if (!Number.isInteger(maxKeys) || maxKeys < 1)
+    throw new Error("maxKeys must be a whole number from 1");
+  type Bucket = { count: number; resetAt: number };
+  const buckets = new Map<string, Bucket>();
+  let timer: { unref?(): unknown } | undefined;
+
+  // A new iterator would walk every key taken out from the front since the
+  // map last compacted itself: this one is kept, and moves past each key
+  // only once. Every key it has passed is out, except `head`, the one it
+  // gave last; a key put back at the end is met again there.
+  let order = buckets.keys();
+  let head: { key: string; bucket: Bucket } | undefined;
+  /** The oldest key and its bucket, or undefined for an empty map. */
+  function oldest(): { key: string; bucket: Bucket } | undefined {
+    for (;;) {
+      if (head !== undefined && buckets.get(head.key) === head.bucket)
+        return head;
+      let next = order.next();
+      if (next.done) {
+        // Done once it has passed every key: it never sees a key again.
+        order = buckets.keys();
+        next = order.next();
+        if (next.done) {
+          head = undefined;
+          return undefined;
+        }
+      }
+      head = { key: next.value, bucket: buckets.get(next.value)! };
+    }
+  }
+
+  function sweep(): void {
+    const time = now();
+    // In the order the windows end: the first one still running ends it.
+    for (
+      let first = oldest();
+      first !== undefined && first.bucket.resetAt <= time;
+      first = oldest()
+    )
+      buckets.delete(first.key);
+    if (buckets.size === 0 && timer !== undefined) {
+      stopTimer(timer);
+      timer = undefined;
+    }
+  }
+
+  const allow = (key: string): boolean => {
     const time = now();
     const bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= time) {
-      if (buckets.size > 10_000) {
-        for (const [k, b] of buckets) if (b.resetAt <= time) buckets.delete(k);
+      if (bucket) buckets.delete(key);
+      else if (buckets.size >= maxKeys) {
+        const first = oldest();
+        if (first !== undefined) buckets.delete(first.key);
       }
       buckets.set(key, { count: 1, resetAt: time + windowMs });
+      if (timer === undefined) {
+        timer = startTimer(sweep, sweepEveryMs);
+        timer.unref?.();
+      }
       return true;
     }
     if (bucket.count >= limit) return false;
     bucket.count += 1;
     return true;
   };
+  return Object.assign(allow, { size: () => buckets.size, sweep });
 }
 
 /**

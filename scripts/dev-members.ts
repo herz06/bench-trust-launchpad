@@ -1,14 +1,17 @@
 /**
  * Seeds dev members (`dev_<handle>`, onboarded) with dev wallets into a local
  * database, for the pull-key dev page. Idempotent: members that exist stay as
- * they are. Only for local databases: never one with real members.
+ * they are. Only for a database on this machine, never one with real
+ * members: any other is refused before anything is loaded or connected
+ * (lib/loopback-database.ts; the second review's H-34). Dev wallets are
+ * derived from the dev key, which anyone can read in the repository.
  *
  *   npm run dev:members                                    (local WSL Postgres)
  *   npm run dev:members -- postgres://postgres:postgres@localhost:5433/bench
  *
  * Prints counts only, never a wallet.
  */
-export {}; // a module, for top-level await
+import { notLoopbackDatabase } from "./lib/loopback-database";
 
 const DEFAULT_URL = "postgres://postgres:postgres@localhost:5433/bench";
 
@@ -23,6 +26,11 @@ const MEMBERS: Array<[handle: string, name: string]> = [
 ];
 
 const url = process.argv[2] ?? process.env.DATABASE_URL ?? DEFAULT_URL;
+const refused = notLoopbackDatabase(url);
+if (refused) {
+  console.error(`[dev-members] refused: ${refused}`);
+  process.exit(1);
+}
 // The server modules read their settings lazily, on first use.
 Object.assign(process.env, {
   DATABASE_URL: url,

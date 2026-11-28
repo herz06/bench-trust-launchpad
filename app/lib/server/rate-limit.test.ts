@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import "./test-env";
+import fc from "fast-check";
+import { propertyOptions } from "../property-testing";
 import {
   allowPullKeyApproval,
   allowPullKeyRelay,
@@ -8,8 +10,62 @@ import {
   createInFlight,
   createRateLimiter,
   pullKeyRelayInFlight,
+  RATE_LIMIT_MAX_KEYS,
   trustedSaleRelayInFlight,
+  type RateLimiterOptions,
 } from "./rate-limit";
+
+/** A sweep timer the test runs by hand: how often one was started, unref'd and stopped. */
+function handTimer() {
+  const timers: { run: () => void; ms: number; unrefs: number }[] = [];
+  let stopped = 0;
+  const options: RateLimiterOptions = {
+    setInterval(run, ms) {
+      const timer = {
+        run,
+        ms,
+        unrefs: 0,
+        unref() {
+          timer.unrefs += 1;
+        },
+      };
+      timers.push(timer);
+      return timer;
+    },
+    clearInterval() {
+      stopped += 1;
+    },
+  };
+  return { options, timers, stopped: () => stopped };
+}
+
+/**
+ * The limiter's meaning, written the slow way: the keys in the order their
+ * windows end, each lookup a walk. `createRateLimiter` must answer the same
+ * and hold the same keys after every step.
+ */
+function referenceLimiter(limit: number, windowMs: number, maxKeys: number) {
+  const keys: { key: string; count: number; resetAt: number }[] = [];
+  return {
+    allow(key: string, time: number): boolean {
+      const at = keys.findIndex((entry) => entry.key === key);
+      const bucket = at === -1 ? undefined : keys[at];
+      if (!bucket || bucket.resetAt <= time) {
+        if (bucket) keys.splice(at, 1);
+        else if (keys.length >= maxKeys) keys.shift();
+        keys.push({ key, count: 1, resetAt: time + windowMs });
+        return true;
+      }
+      if (bucket.count >= limit) return false;
+      bucket.count += 1;
+      return true;
+    },
+    sweep(time: number) {
+      while (keys.length > 0 && keys[0].resetAt <= time) keys.shift();
+    },
+    size: () => keys.length,
+  };
+}
 
 describe("rate limit", () => {
   test("trusted-sale approvals and relayed transactions: 20 per member each, counted apart", () => {
@@ -46,6 +102,147 @@ describe("rate limit", () => {
     expect(allow("b")).toBe(true);
     now += 60_000;
     expect(allow("a")).toBe(true);
+  });
+});
+
+describe("a limiter's keys (the second review's H-03)", () => {
+  test(`holds at most ${RATE_LIMIT_MAX_KEYS.toLocaleString("en")} keys: a new one past them takes the oldest's place`, () => {
+    let now = 0;
+    const { options } = handTimer();
+    const allow = createRateLimiter(1, 60_000, () => now, {
+      ...options,
+      maxKeys: 3,
+    });
+    for (const key of ["a", "b", "c"]) {
+      expect(allow(key)).toBe(true);
+      now += 1;
+    }
+    expect([allow("a"), allow("b"), allow("c")]).toEqual([false, false, false]);
+    // A fourth key: "a", the oldest, makes room, and its count starts again.
+    expect(allow("d")).toBe(true);
+    expect(allow.size()).toBe(3);
+    expect(allow("b")).toBe(false);
+    expect(allow("c")).toBe(false);
+    expect(allow("a")).toBe(true); // in "b"'s place now
+    expect(allow("b")).toBe(true);
+    // The default, for the server's own limiters.
+    const plain = createRateLimiter(1, 60_000, () => now, options);
+    for (let n = 0; n < RATE_LIMIT_MAX_KEYS + 10; n++) plain(`key-${n}`);
+    expect(plain.size()).toBe(RATE_LIMIT_MAX_KEYS);
+  });
+
+  test("a key whose window ended goes to the end: the oldest is the one whose window ends first", () => {
+    let now = 0;
+    const { options } = handTimer();
+    const allow = createRateLimiter(1, 100, () => now, {
+      ...options,
+      maxKeys: 3,
+    });
+    allow("a"); // ends at 100
+    now = 10;
+    allow("b"); // 110
+    now = 20;
+    allow("c"); // 120
+    now = 100;
+    expect(allow("a")).toBe(true); // ended: again, now ending at 200
+    expect(allow("d")).toBe(true); // "b" makes room, not "a"
+    expect(allow("a")).toBe(false);
+    expect(allow("c")).toBe(false);
+    expect(allow("b")).toBe(true); // "b" started again, in "c"'s place
+    expect(allow("c")).toBe(true);
+  });
+
+  test("a request never sweeps: ended keys stay until the timer lets them go", () => {
+    let now = 0;
+    const { options, timers } = handTimer();
+    const allow = createRateLimiter(20, 600_000, () => now, options);
+    // More than the old sweep's 10,000, which a new key then walked whole.
+    for (let n = 0; n < 10_005; n++) allow(`step:ip6:2001:db8:${n}::/64`);
+    now = 600_000;
+    expect(allow("step:ip6:2001:db8:ffff::/64")).toBe(true);
+    expect(allow.size()).toBe(10_006);
+    // The timer's sweep, from the front: every ended window, and nothing else.
+    expect(timers).toHaveLength(1);
+    timers[0].run();
+    expect(allow.size()).toBe(1);
+  });
+
+  test("the sweep runs on an unref'd timer, a minute apart at most, only while keys are held", () => {
+    let now = 0;
+    const { options, timers, stopped } = handTimer();
+    const allow = createRateLimiter(5, 10 * 60_000, () => now, options);
+    // No key, no timer.
+    expect(timers).toHaveLength(0);
+    allow("a");
+    allow("b");
+    expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBe(60_000);
+    // Unref'd: it keeps no job or test process alive.
+    expect(timers[0].unrefs).toBe(1);
+    now = 5 * 60_000;
+    allow("c");
+    timers[0].run();
+    expect(allow.size()).toBe(3); // nothing has ended yet
+    now = 10 * 60_000;
+    timers[0].run();
+    expect(allow.size()).toBe(1); // "a" and "b" have
+    expect(stopped()).toBe(0);
+    now = 15 * 60_000;
+    timers[0].run();
+    expect(allow.size()).toBe(0);
+    // Empty: the timer stops, and the next key starts another.
+    expect(stopped()).toBe(1);
+    allow("d");
+    expect(timers).toHaveLength(2);
+    expect(timers[1].unrefs).toBe(1);
+    // A window shorter than a minute is swept as often as it ends.
+    const short = handTimer();
+    createRateLimiter(5, 1_000, () => now, short.options)("x");
+    expect(short.timers[0].ms).toBe(1_000);
+  });
+
+  test("refuses a cap that isn't a whole number from 1", () => {
+    for (const maxKeys of [0, -1, 1.5, Number.NaN])
+      expect(() => createRateLimiter(1, 1_000, Date.now, { maxKeys })).toThrow(
+        "maxKeys"
+      );
+  });
+
+  test("answers and holds what the slow reference does, step for step", () => {
+    const key = fc.constantFrom("a", "b", "c", "d", "e", "f");
+    const step = fc.oneof(
+      fc.record({ kind: fc.constant("ask" as const), key }),
+      fc.record({
+        kind: fc.constant("wait" as const),
+        ms: fc.integer({ min: 0, max: 150 }),
+      }),
+      fc.record({ kind: fc.constant("sweep" as const) })
+    );
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 3 }),
+        fc.integer({ min: 1, max: 4 }),
+        fc.array(step, { minLength: 20, maxLength: 200 }),
+        (limit, maxKeys, steps) => {
+          let now = 0;
+          const { options } = handTimer();
+          const allow = createRateLimiter(limit, 100, () => now, {
+            ...options,
+            maxKeys,
+          });
+          const reference = referenceLimiter(limit, 100, maxKeys);
+          for (const one of steps) {
+            if (one.kind === "wait") now += one.ms;
+            else if (one.kind === "sweep") {
+              allow.sweep();
+              reference.sweep(now);
+            } else expect(allow(one.key)).toBe(reference.allow(one.key, now));
+            expect(allow.size()).toBe(reference.size());
+          }
+        }
+      ),
+      propertyOptions(300)
+    );
   });
 });
 

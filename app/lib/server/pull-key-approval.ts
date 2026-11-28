@@ -20,6 +20,7 @@ import {
   type PasskeyState,
 } from "./passkey-rules";
 import { publicKeyOf, type StoredPasskey } from "./passkey-store";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 import { RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 
@@ -45,8 +46,11 @@ import { createAccountReader } from "./token-chain";
  * route is (relay-handler.ts):
  * - same-origin requests only;
  * - the member is the signed-in one (Bench's session), never one the
- *   request names, and must be a network member;
- * - its own rate limit per member (rate-limit.ts: allowPullKeyApproval);
+ *   request names;
+ * - its own rate limit per member (rate-limit.ts: allowPullKeyApproval),
+ *   then the network: the member must be a network member. All three come
+ *   before the body, which is read with a cap (read-body.ts; the second
+ *   review's H-14);
  * - a first key only for a member who finished signing up and accepted the
  *   terms as they stand now, as the relay asks before relaying one. A
  *   replacement asks neither, as in the relay: it protects a pull;
@@ -195,27 +199,28 @@ export async function handleKeyApprovalRequest(
       "forbidden",
       "Ask for Bench's approval from Bench's own page"
     );
-  const parsed = requestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
-  if (!parsed.success)
-    return errorResponse(
-      "bad_request",
-      'Expected { step: "first_key" | "replacement", key }'
-    );
 
   try {
+    // The member, their limit and the network before the body.
     const user = await deps.sessionUser();
     if (!user) return errorResponse("signed_out", "Sign in first");
+    if (!deps.allow(user.id))
+      return refused(
+        "rate_limited",
+        "Too many requests for Bench's approval; try again in a few minutes"
+      );
     if (!(await deps.isNetworkMember(user)))
       return errorResponse(
         "not_in_network",
         "Pull keys are for network members: you need an invitation first"
       );
-    if (!deps.allow(user.id))
-      return refused(
-        "rate_limited",
-        "Too many requests for Bench's approval; try again in a few minutes"
+    const body = await readJsonBody(request);
+    if (body.tooLarge) return bodyTooLarge();
+    const parsed = requestSchema.safeParse(body.value);
+    if (!parsed.success)
+      return errorResponse(
+        "bad_request",
+        'Expected { step: "first_key" | "replacement", key }'
       );
     const step = STEPS[parsed.data.step];
     // Both steps of the sign-up for a first key: the terms are read only

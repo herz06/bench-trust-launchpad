@@ -170,7 +170,7 @@ describe("POST /api/profile/publish: who may", () => {
     });
   });
 
-  test("a member outside the network: 403 not_in_network, asked for this member's X account", async () => {
+  test("a member outside the network: 403 not_in_network, asked for this member's X account once the limit has counted them", async () => {
     const { deps, asked } = dependencies({
       isNetworkMember: async (member) => {
         asked.push(`network ${member.xUserId}`);
@@ -183,11 +183,11 @@ describe("POST /api/profile/publish: who may", () => {
       status: 403,
       code: "not_in_network",
       cache: "private, no-store",
-      asked: ["origin", "member", "network x_lena"],
+      asked: ["origin", "member", `allow ${LENA.id}`, "network x_lena"],
     });
   });
 
-  test("past the member's limit: 429, and nothing is published", async () => {
+  test("past the member's limit: 429, nothing published, and the network not even asked (the second review's H-14)", async () => {
     const { deps, asked } = dependencies({
       allow: (memberId) => {
         asked.push(`allow ${memberId}`);
@@ -200,7 +200,25 @@ describe("POST /api/profile/publish: who may", () => {
       status: 429,
       code: "rate_limited",
       cache: "private, no-store",
-      asked: ["origin", "member", "network x_lena", `allow ${LENA.id}`],
+      asked: ["origin", "member", `allow ${LENA.id}`],
+    });
+  });
+
+  test("a body over 16 KiB: 413, and nothing is published", async () => {
+    const { deps, asked } = dependencies();
+    expect(
+      await outcome(
+        await handlePublishProfile(
+          post(JSON.stringify({ padding: "x".repeat(17_000) })),
+          deps
+        ),
+        asked
+      )
+    ).toEqual({
+      status: 413,
+      code: "too_large",
+      cache: "private, no-store",
+      asked: ["origin", "member", `allow ${LENA.id}`, "network x_lena"],
     });
   });
 
@@ -224,7 +242,7 @@ describe("POST /api/profile/publish: who may", () => {
         status: 400,
         code: "bad_request",
         cache: "private, no-store",
-        asked: ["origin", "member", "network x_lena", `allow ${LENA.id}`],
+        asked: ["origin", "member", `allow ${LENA.id}`, "network x_lena"],
       });
     }
   });
@@ -240,8 +258,8 @@ describe("POST /api/profile/publish: publishing", () => {
     expect(asked).toEqual([
       "origin",
       "member",
-      "network x_lena",
       `allow ${LENA.id}`,
+      "network x_lena",
       `publish ${LENA.id}`,
     ]);
     expect(errors).toEqual([]);
