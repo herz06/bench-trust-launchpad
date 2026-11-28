@@ -52,7 +52,7 @@ import {
   resetFakeTurnkey,
 } from "./fake-turnkey.dev";
 import { mailTime, type Mail } from "./mailer";
-import { openPasskeyKey } from "./passkey-crypto";
+import { openPasskeyKey, stopChallengeExpiry } from "./passkey-crypto";
 import {
   addPasskey,
   checkEmailApproval,
@@ -78,11 +78,7 @@ import {
 } from "./passkey-flows";
 import { TEST_APP_ORIGIN } from "./test-env";
 import { emailCodeHash } from "./onboarding";
-import {
-  LIVE_STEPS_PER_MEMBER,
-  newRecoveryCode,
-  recoveryCodeHash,
-} from "./pending-sign-in";
+import { newRecoveryCode, recoveryCodeHash } from "./pending-sign-in";
 import { pkcePair, testSessionKey, type TestSessionKey } from "./test-turnkey";
 import { memberWalletDetails } from "./wallets";
 import { beginXSignIn } from "./x-sign-in";
@@ -1058,15 +1054,19 @@ run(
         await requestRecoveryCode(deps(), step.token);
         const plain = createHash("sha256").update(CODE).digest("hex");
         const [row] = await database
-          .select({ codeHash: pendingSignIns.codeHash })
+          .select({
+            id: pendingSignIns.id,
+            userId: pendingSignIns.userId,
+            codeHash: pendingSignIns.codeHash,
+          })
           .from(pendingSignIns)
           .where(eq(pendingSignIns.userId, member.userId));
-        expect(row.codeHash).toBe(recoveryCodeHash(CODE));
+        expect(row.codeHash).toBe(recoveryCodeHash(row, CODE));
         expect(row.codeHash).toStartWith("k1.");
         expect(row.codeHash).not.toContain(CODE);
         expect(row.codeHash).not.toContain(plain);
         // Not the hash an email code of the same digits would have.
-        expect(row.codeHash).not.toBe(emailCodeHash(CODE));
+        expect(row.codeHash).not.toBe(emailCodeHash(member.userId, CODE));
         // A step whose hash is the code's plain SHA-256 isn't the code's.
         await database
           .update(pendingSignIns)
@@ -1087,6 +1087,62 @@ run(
           )
         ).toContain("eight digits");
         expect(mails).toHaveLength(sent);
+      });
+
+      test("a code's hash is bound to its step and its member: one code, another hash on every step; a hash copied onto another step, or a step moved to another member, takes no code (the passkey review's finding 8)", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        const other = await memberWithPasskey("mallory");
+        const stepId = (token: string) =>
+          createHash("sha256").update(token).digest("hex");
+        const codeHashOf = async (token: string) =>
+          (
+            await database
+              .select({ codeHash: pendingSignIns.codeHash })
+              .from(pendingSignIns)
+              .where(eq(pendingSignIns.id, stepId(token)))
+          )[0].codeHash;
+        // Two of the member's steps, mailed the same code: two hashes.
+        const first = await passkeyStep("lena");
+        await requestRecoveryCode(deps(), first.token);
+        const second = await passkeyStep("lena");
+        await requestRecoveryCode(deps(), second.token);
+        expect(await codeHashOf(first.token)).not.toBe(
+          await codeHashOf(second.token)
+        );
+        // A third step, mailed another code: the first step's hash, whose code is known, copied
+        // onto it doesn't take that code.
+        const third = await passkeyStep("lena");
+        await requestRecoveryCode(
+          { ...deps(), newCode: () => "27182818" },
+          third.token
+        );
+        await database
+          .update(pendingSignIns)
+          .set({ codeHash: await codeHashOf(first.token) })
+          .where(eq(pendingSignIns.id, stepId(third.token)));
+        expect(
+          await refusal(confirmRecoveryCode(deps(), third.token, CODE))
+        ).toBe("code_wrong");
+        // The second step moved to another member (the database refuses the update, so taken out
+        // and written again with their id): its own code is no code of theirs.
+        const [moved] = await database
+          .select()
+          .from(pendingSignIns)
+          .where(eq(pendingSignIns.id, stepId(second.token)));
+        await database
+          .delete(pendingSignIns)
+          .where(eq(pendingSignIns.id, moved.id));
+        await database
+          .insert(pendingSignIns)
+          .values({ ...moved, userId: other.userId });
+        expect(
+          await refusal(confirmRecoveryCode(deps(), second.token, CODE))
+        ).toBe("code_wrong");
+        // The first step, as it was mailed, takes its code.
+        expect(
+          (await confirmRecoveryCode(deps(), first.token, CODE)).step
+        ).toBe("recovery_passkey");
       });
 
       test("new codes are eight digits, from the whole range, leading zeros kept", () => {
@@ -1256,33 +1312,34 @@ run(
         );
       });
 
-      test("sign-ins in other browsers never end a step whose code was sent, and what is kept of the others is bounded (T7)", async () => {
+      test("sign-ins in other browsers never end a step whose code was sent (T7)", async () => {
         const member = await memberWithPasskey("lena");
         await confirmEmail(member.userId, "lena@example.com");
         const own = await passkeyStep("lena");
         await requestRecoveryCode(deps(), own.token);
         // Whoever else holds the X account signs in again and again, in other browsers.
-        for (let i = 0; i < LIVE_STEPS_PER_MEMBER + 3; i++)
+        for (let i = 0; i < 13; i++) {
+          later(1_000);
           await passkeyStep("lena");
+        }
         // The code's step stays: the right code moves it on...
         const confirmed = await confirmRecoveryCode(deps(), own.token, CODE);
         if (confirmed.step !== "recovery_passkey")
           throw new Error("recovery_passkey expected");
         // ...and a confirmed one stays through as many more.
-        for (let i = 0; i < LIVE_STEPS_PER_MEMBER + 3; i++)
+        for (let i = 0; i < 13; i++) {
+          later(1_000);
           await passkeyStep("lena");
+        }
         expect((await currentSignInStep(deps(), own.token)).step).toBe(
           "recovery_passkey"
         );
-        // The steps without a code: the newest ten, no more.
+        // No step was ended to make room: each browser's stays until its 10 minutes are over.
         const live = await database
           .select()
           .from(pendingSignIns)
           .where(eq(pendingSignIns.userId, member.userId));
-        expect(live.filter((row) => row.codeSentAt === null)).toHaveLength(
-          LIVE_STEPS_PER_MEMBER
-        );
-        expect(live).toHaveLength(LIVE_STEPS_PER_MEMBER + 1);
+        expect(live).toHaveLength(1 + 26);
         const done = await finishRecovery(deps(), own.token, {
           attestation: await attestationFor(
             await createSoftwareCredential(ORIGIN),
@@ -1290,6 +1347,36 @@ run(
           ),
         });
         expect(done.step).toBe("recovery_requested");
+      });
+
+      test("whoever else holds the X account can't end the member's sign-in step with sign-ins of their own, from fresh cookie jars (the passkey review's finding 4)", async () => {
+        const { credential, userId } = await memberWithPasskey("lena");
+        // The member signs in with X: their passkey's step, without a code, waits.
+        const own = await passkeyStep("lena");
+        // The other holder of the X account: X sign-ins, a second apart, each in a browser with no
+        // step cookie, so each is newer than the member's step.
+        for (let i = 0; i < 12; i++) {
+          later(1_000);
+          await passkeyStep("lena");
+        }
+        // The member's step is there, and their passkey's answer signs them in.
+        expect((await currentSignInStep(deps(), own.token)).step).toBe(
+          "passkey"
+        );
+        const signedIn = await finishWithPasskey(deps(), own.token, {
+          assertion: await assertionFor(credential, own.step.options),
+          publicKey: own.key.publicKey,
+        });
+        expect(signedIn.userId).toBe(userId);
+        // Steps end with their 10 minutes: the next X sign-in takes the expired ones away.
+        later(10 * 60_000 + 1_000);
+        await passkeyStep("lena");
+        expect(
+          await database
+            .select({ id: pendingSignIns.id })
+            .from(pendingSignIns)
+            .where(eq(pendingSignIns.userId, userId))
+        ).toHaveLength(1);
       });
 
       test("a new sign-in replaces only the step its own browser held", async () => {
@@ -2400,6 +2487,121 @@ run(
           "step_expired"
         );
         expect(await states(userId)).toEqual(["active", "cancelled"]);
+      });
+
+      /** The other three base64url spellings of a 32-byte challenge: its last character's 2 spare bits set. */
+      const otherSpellings = (challenge: string) => {
+        const alphabet =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const last = alphabet.indexOf(challenge.at(-1)!);
+        expect(last % 4).toBe(0);
+        return [1, 2, 3].map(
+          (spare) => challenge.slice(0, -1) + alphabet[last + spare]
+        );
+      };
+      /** An answer whose signed client data names the challenge spelled as `spelling`. */
+      async function answerSpelled(
+        credential: SoftwareCredential,
+        spelling: string
+      ): Promise<AssertionJSON> {
+        const { authenticatorData } = await credential.assert(
+          fromBase64url(spelling)
+        );
+        const clientDataJSON = new TextEncoder().encode(
+          JSON.stringify({
+            type: "webauthn.get",
+            challenge: spelling,
+            origin: ORIGIN,
+            crossOrigin: false,
+          })
+        );
+        return toAssertionJSON({
+          credentialId: credential.credentialId,
+          authenticatorData,
+          clientDataJSON,
+          signatureDer: await credential.signRaw(
+            authenticatorData,
+            clientDataJSON
+          ),
+        });
+      }
+
+      test("a used challenge stops nothing in its other three spellings (the passkey review's finding 7)", async () => {
+        const { credential, userId } = await requested();
+        const options = (await stopPageOptions(deps())).options;
+        const spellings = otherSpellings(options.challenge);
+        // All four spellings are the same 32 bytes.
+        for (const spelling of spellings)
+          expect(fromBase64url(spelling)).toEqual(
+            fromBase64url(options.challenge)
+          );
+        expect(
+          (
+            await stopFromPage(deps(), {
+              assertion: await assertionFor(credential, options),
+            })
+          ).stopped
+        ).not.toBeNull();
+        // A new replacement waits; none of the other spellings stops it.
+        await requestReplacement("lena");
+        mails = [];
+        for (const spelling of spellings) {
+          const refused = await refusal(
+            stopFromPage(deps(), {
+              assertion: await answerSpelled(credential, spelling),
+            })
+          );
+          // Refused before anything is written (webauthn-verify.ts takes only the canonical
+          // spelling), or by the record of the challenge's one spelling.
+          expect(["wrong_passkey", "step_expired"]).toContain(refused);
+        }
+        await settled();
+        expect(await states(userId)).toEqual([
+          "active",
+          "cancelled",
+          "pending",
+        ]);
+        expect(subjects()).not.toContain(SUBJECT.stopped);
+        expect(
+          (await database.select().from(webauthnChallenges)).map(
+            (row) => row.challenge
+          )
+        ).toEqual([options.challenge]);
+      });
+
+      test("a used challenge is kept until a minute past its end: a server whose clock runs behind still refuses it (the passkey review's finding 7)", async () => {
+        const { credential, userId } = await requested();
+        const options = (await stopPageOptions(deps())).options;
+        const endsAt = stopChallengeExpiry(
+          fromBase64url(options.challenge)
+        )!.getTime();
+        const assertion = await assertionFor(credential, options);
+        expect(
+          (await stopFromPage(deps(), { assertion })).stopped
+        ).not.toBeNull();
+        await requestReplacement("lena");
+        // On this server the challenge has run out, and the expired challenges are dropped.
+        setClock(new Date(endsAt + 30_000));
+        await settingsOptions(deps(), userId, { purpose: "stop" });
+        // On a server whose clock runs a minute behind, the same answer is still live: its
+        // record refuses it.
+        setClock(new Date(endsAt - 30_000));
+        expect(await refusal(stopFromPage(deps(), { assertion }))).toBe(
+          "step_expired"
+        );
+        expect(await states(userId)).toEqual([
+          "active",
+          "cancelled",
+          "pending",
+        ]);
+        // Once no server can take it for live, its record goes too.
+        setClock(new Date(endsAt + 60_000 + 1_000));
+        await settingsOptions(deps(), userId, { purpose: "stop" });
+        expect(
+          (await database.select().from(webauthnChallenges))
+            .filter((row) => row.purpose === "stop_page")
+            .map((row) => row.challenge)
+        ).toEqual([]);
       });
 
       test("one Bench didn't make, one for Settings, or one that ran out stops nothing", async () => {

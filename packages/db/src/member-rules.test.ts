@@ -10,7 +10,9 @@
  * - the app: when a waiting replacement takes effect, when a recovery code's counts are cleared,
  *   and a step's confirmed code. The app stamps those rows with its own clock (and its tests run a
  *   fake one), so a trigger reading the database's clock would refuse the app's own writes. The
- *   tests below pin that the database lets the app's role do them.
+ *   tests below pin that the database lets the app's role do them. And a session row's MAC over
+ *   its id, member and expiry (`sessions.mac`): the database keeps it, the app makes and checks it
+ *   with a key the database never holds (app/lib/server/session.test.ts).
  *
  * Run on Linux (database tests hang under Bun on Windows), with a superuser URL; the test creates
  * and drops its own database:
@@ -66,12 +68,13 @@ describe("migration 0018", () => {
     for (const entry of journal.entries.slice(0, 18)) expect(entry.when).toBeLessThan(own.when);
   });
 
-  test("adds the column, the list of unkeyed sessions, the member trigger and the schema's revoke, and touches nothing else", () => {
+  test("adds the two columns, the list of unkeyed sessions, the member trigger and the schema's revoke, and touches nothing else", () => {
     const statements = readFileSync(`${MIGRATIONS}/0018_member_rules.sql`, "utf8")
       .split("--> statement-breakpoint")
       .map((statement) => statement.replace(/^--.*$/gm, "").trim());
     expect(statements.map((statement) => statement.split("\n")[0].split(" AS ")[0])).toEqual([
       'CREATE TABLE "unkeyed_sessions" (',
+      'ALTER TABLE "sessions" ADD COLUMN "mac" text;',
       'ALTER TABLE "users" ADD COLUMN "barred_at" timestamp with time zone;',
       'ALTER TABLE "unkeyed_sessions" ADD CONSTRAINT "unkeyed_sessions_id_sessions_id_fk" FOREIGN KEY ("id") REFERENCES "public"."sessions"("id") ON DELETE cascade ON UPDATE no action;',
       'INSERT INTO "unkeyed_sessions" ("id") SELECT "id" FROM "sessions";',
@@ -83,7 +86,7 @@ describe("migration 0018", () => {
     ]);
   });
 
-  test("its snapshot is 0017's plus the column and the table", () => {
+  test("its snapshot is 0017's plus the two columns and the table", () => {
     const before = snapshot("0017");
     const after = snapshot("0018");
     expect(after.prevId).toBe(before.id);
@@ -91,6 +94,12 @@ describe("migration 0018", () => {
     expect(after.tables["public.users"].columns.barred_at).toEqual({
       name: "barred_at",
       type: "timestamp with time zone",
+      primaryKey: false,
+      notNull: false,
+    });
+    expect(after.tables["public.sessions"].columns.mac).toEqual({
+      name: "mac",
+      type: "text",
       primaryKey: false,
       notNull: false,
     });
@@ -106,8 +115,9 @@ describe("migration 0018", () => {
         onUpdate: "no action",
       },
     });
-    // Without the two, nothing but the ids differs.
+    // Without the three, nothing but the ids differs.
     delete after.tables["public.users"].columns.barred_at;
+    delete after.tables["public.sessions"].columns.mac;
     delete after.tables["public.unkeyed_sessions"];
     for (const each of [before, after]) {
       delete each.id;
@@ -299,6 +309,25 @@ run("a member's rules, the unkeyed sessions and schema public", () => {
         where grantee = 'bench_app' and table_name = 'unkeyed_sessions'`;
       expect(grants[0].rights).toBe("SELECT");
       await owner`delete from sessions where id = ${"c".repeat(64)}`;
+    });
+
+    test("a session's MAC is a text the app writes, empty on the sessions from before and on rows written without one", async () => {
+      const columns = await owner`
+        select column_name, data_type, is_nullable, column_default
+        from information_schema.columns
+        where table_schema = 'public' and table_name = 'sessions' and column_name = 'mac'`;
+      expect(columns.map((column) => ({ ...column }))).toEqual([
+        { column_name: "mac", data_type: "text", is_nullable: "YES", column_default: null },
+      ]);
+      // The sessions from before have none: the app gives each one when it stores it again keyed.
+      const listed = await owner`select s.mac from sessions s join unkeyed_sessions u on u.id = s.id`;
+      expect(listed.map((row) => row.mac)).toEqual([null, null]);
+      // Phase 1's insert, without the column, still works (permanence.test.ts), as does the app's with it.
+      await app`insert into sessions (id, user_id, expires_at) values (${"d".repeat(64)}, ${member}, now() + interval '1 day')`;
+      await app`insert into sessions (id, user_id, expires_at, mac) values (${"k1.e"}, ${member}, now() + interval '1 day', ${"k1.mac"})`;
+      const [written] = await owner`select mac from sessions where id = ${"k1.e"}`;
+      expect(written.mac).toBe("k1.mac");
+      await owner`delete from sessions where id in (${"d".repeat(64)}, ${"k1.e"})`;
     });
 
     test("a listed session goes from the list with its session, also when the app's role ends it", async () => {

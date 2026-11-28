@@ -40,11 +40,12 @@ export const users = pgTable(
     /** Address a confirmation code was sent to, while onboarding is in progress. */
     pendingEmail: text("pending_email"),
     /**
-     * The current confirmation code's keyed hash (HMAC-SHA256 under a key derived from
-     * WALLET_ENCRYPTION_KEY, bound to the member; app/lib/server/passkey-crypto.ts), so a read of the
-     * database doesn't give the code. A code mailed before keyed hashes (phase 1's, and phase 2's
-     * until 2026-11-28) is its plain SHA-256, and is still compared so for its 10 minutes. The code
-     * itself is never stored.
+     * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id and the code under
+     * a key derived from WALLET_ENCRYPTION_KEY (app/lib/server/onboarding.ts: emailCodeHash), so a
+     * read of the database doesn't give the code, and one code gives another hash on every member's
+     * row. A code mailed before keyed hashes (by phase 1, or by phase 2 before migration 0018) is
+     * its plain SHA-256, and is still compared so for its 10 minutes. The code itself is never
+     * stored.
      */
     emailCodeHash: text("email_code_hash"),
     emailCodeExpiresAt: timestamp("email_code_expires_at", { withTimezone: true }),
@@ -109,10 +110,10 @@ export const sessions = pgTable(
   {
     /**
      * The cookie value's keyed hash (HMAC-SHA256 under a key derived from WALLET_ENCRYPTION_KEY,
-     * app/lib/server/session.ts), so a row written into the database without that key opens no
-     * session. Rows from before keyed ids hold the token's plain SHA-256: those are listed in
-     * `unkeyed_sessions`, and each is stored again keyed on its first use. The raw token is never
-     * stored.
+     * app/lib/server/session.ts), so nobody without that key makes an id for a token of their own;
+     * `mac` binds the id to its member and expiry. Rows from before keyed ids hold the token's
+     * plain SHA-256: those are listed in `unkeyed_sessions`, and each is stored again keyed, with
+     * its MAC, on its first use. The raw token is never stored.
      */
     id: text().primaryKey(),
     userId: uuid("user_id")
@@ -120,6 +121,14 @@ export const sessions = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: createdAt(),
+    /**
+     * Phase 2 (migration 0018): a MAC over the row's id, member and expiry, under a key derived from
+     * WALLET_ENCRYPTION_KEY (app/lib/server/session.ts), so a real keyed id copied onto another
+     * member's row, or given a later expiry, opens no session. A row without one, or whose MAC
+     * doesn't match, opens nothing. Null on the rows from before keyed ids, which get one when
+     * they are stored again keyed, and on what phase 1 still writes until phase 2 replaces it.
+     */
+    mac: text(),
   },
   (table) => [index("sessions_user_id_index").on(table.userId)],
 );
@@ -508,7 +517,11 @@ export const pendingSignIns = pgTable(
     challenge: text().notNull(),
     /** Wrong passkeys on this step. */
     attempts: integer().default(0).notNull(),
-    /** SHA-256 of the lost-passkey code; the code itself is never stored. */
+    /**
+     * The lost-passkey code's keyed hash: HMAC-SHA256 of the member's id, this step's id and the
+     * code under a key derived from WALLET_ENCRYPTION_KEY (app/lib/server/pending-sign-in.ts:
+     * recoveryCodeHash). The code itself is never stored.
+     */
     codeHash: text("code_hash"),
     codeExpiresAt: timestamp("code_expires_at", { withTimezone: true }),
     codeSentAt: timestamp("code_sent_at", { withTimezone: true }),
@@ -571,8 +584,9 @@ export const webauthnChallenges = pgTable(
 );
 
 /**
- * Phase 2: lost-passkey codes sent, and wrong codes entered, per member: limits that hold across
- * sign-ins and server restarts (3 codes a day, 10 wrong codes a week).
+ * Phase 2: lost-passkey codes sent per member: a limit that holds across sign-ins and server
+ * restarts (3 codes a day). Wrong codes count in their own step (`pending_sign_ins`); the app
+ * writes no 'wrong' rows any more.
  */
 export const recoveryCodeEvents = pgTable(
   "recovery_code_events",

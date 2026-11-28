@@ -47,6 +47,7 @@ import {
 import { sealDevWallet } from "./dev-wallets.dev";
 import { checkWalletWithTurnkey, WalletMismatchError } from "./turnkey-wallet";
 import { openWallet, walletLookupHash } from "./wallet-crypto";
+import { profileDifferences } from "./session-profile";
 import { createBrowserSession } from "./turnkey-session";
 import { completeXLogin, sessionKeyNonce } from "./x-oauth";
 import { pkcePair, testSessionKey, type TestSessionKey } from "./test-turnkey";
@@ -277,6 +278,18 @@ describe("the fake X login", () => {
 });
 
 describe("oauthLogin: Turnkey's nonce rule and session tokens", () => {
+  test("the parent organization lists Bench's profile under the fake's id, as a sign-in checks before its first login", async () => {
+    const { sessionProfiles } = await turnkey.api.getSessionProfiles({
+      organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+    });
+    expect(
+      profileDifferences(sessionProfiles, FAKE_SESSION_PROFILE_ID)
+    ).toEqual([]);
+    await expect(
+      turnkey.api.getSessionProfiles({ organizationId: "another" })
+    ).rejects.toThrow("Unknown organization");
+  });
+
   test("the nonce is SHA-256 of the key's hex text (Turnkey's example pair)", () => {
     expect(
       sessionKeyNonce(

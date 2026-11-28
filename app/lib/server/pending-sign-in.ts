@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { pendingSignIns } from "@bench-network/db";
-import { and, asc, eq, gt, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { base64url } from "../pull-keys/encoding";
 import { RECOVERY_CODE_DIGITS, SIGN_IN_STEP_MS } from "../passkeys/wire";
 import type { Database } from "./db";
@@ -28,10 +28,13 @@ import {
  *   minute.
  * - **One per browser:** a new X sign-in replaces the step the browser's
  *   cookie named, and no other. Another browser's sign-ins (whoever else
- *   holds the X account) never end this one's step (the second review's
- *   H-19). A member keeps at most ten live steps without a code, to bound
- *   what is stored: beyond those the oldest go, but never a step whose
- *   code was sent, so a lost passkey's request in flight stays.
+ *   holds the X account) never end this one's step, with a code or without
+ *   (the second review's H-19; the passkey review's finding 4): no step is
+ *   ended to make room. What is stored is bounded all the same: every step
+ *   needs an X sign-in that X and Turnkey accepted, and those are capped
+ *   (passkey-runtime.ts: 60 a minute in all, per server process), and each
+ *   step lasts 10 minutes at most, after which the next X sign-in deletes
+ *   it.
  * - **Taken once:** a sign-in deletes its row in the transaction that
  *   checks the passkey, before Turnkey is asked for the session.
  * - **A lost-passkey request drops X's token for good** (the database
@@ -81,24 +84,34 @@ export function newRecoveryCode(): string {
 
 /**
  * What a step keeps of its code: the code's keyed hash, under the codes'
- * subkey (passkey-crypto.ts: keyedHash), never the code. A read of the
- * database doesn't give it.
+ * subkey (passkey-crypto.ts: keyedHash), never the code, so a read of the
+ * database doesn't give it; and bound to the step and its member (the
+ * passkey review's finding 8), so one code gives another hash on every
+ * step, and a hash copied onto another step, or a step moved to another
+ * member, takes no code.
  */
-export function recoveryCodeHash(code: string): string {
-  return keyedHash("bench-code-hash-v1", `recovery:${code}`);
+export function recoveryCodeHash(
+  step: Pick<PendingStep, "id" | "userId">,
+  code: string
+): string {
+  return keyedHash(
+    "bench-code-hash-v1",
+    `recovery:${step.userId.toLowerCase()}:${step.id}:${code}`
+  );
 }
 
 /**
  * Whether `code` is the step's, in the same time whether or not it is. Only
- * a keyed hash counts: a code mailed before keyed hashes had six digits,
- * and is asked for again.
+ * a keyed hash made for this step counts: a code mailed before keyed hashes
+ * had six digits, and is asked for again.
  */
-export function recoveryCodeMatches(stored: string, code: string): boolean {
-  return sameText(stored, recoveryCodeHash(code));
+export function recoveryCodeMatches(
+  stored: string,
+  step: Pick<PendingStep, "id" | "userId">,
+  code: string
+): boolean {
+  return sameText(stored, recoveryCodeHash(step, code));
 }
-
-/** At most this many live steps per member without a code; a step whose code was sent is never ended for room. */
-export const LIVE_STEPS_PER_MEMBER = 10;
 
 export type PendingStep = typeof pendingSignIns.$inferSelect;
 
@@ -148,26 +161,7 @@ export async function createPendingSignIn(
       expiresAt,
       createdAt: now,
     });
-    // Beyond the member's newest steps without a code, the oldest go, never
-    // the new one. A step whose code was sent stays (they are few: 3 codes
-    // a day).
-    const others = await tx
-      .select({ id: pendingSignIns.id })
-      .from(pendingSignIns)
-      .where(
-        and(
-          eq(pendingSignIns.userId, input.userId),
-          ne(pendingSignIns.id, id),
-          isNull(pendingSignIns.codeSentAt),
-          isNull(pendingSignIns.codeConfirmedAt)
-        )
-      )
-      .orderBy(asc(pendingSignIns.createdAt), asc(pendingSignIns.id));
-    for (const old of others.slice(
-      0,
-      Math.max(0, others.length - (LIVE_STEPS_PER_MEMBER - 1))
-    ))
-      await tx.delete(pendingSignIns).where(eq(pendingSignIns.id, old.id));
+    // No other step goes: not even another browser's of the same member.
   });
   return { token, expiresAt };
 }

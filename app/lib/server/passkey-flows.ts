@@ -5,7 +5,7 @@ import {
   users,
   webauthnChallenges,
 } from "@bench-network/db";
-import { and, count, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { base64url, bytesToHex, fromBase64url } from "../pull-keys/encoding";
 import {
   addApprovalChallenge,
@@ -494,14 +494,32 @@ async function takeChallenge(
   return taken.length === 1;
 }
 
-/** Deletes the challenges that ran out: one statement of its own, before a new one is made. */
+/**
+ * Deletes the challenges that ran out: one statement of its own, before a
+ * new one is made. A used stop page's challenge is kept a while longer, for
+ * as far as another server's clock may run behind this one's
+ * (`STOP_CHALLENGE_SKEW_MS`): such a server still takes the challenge for
+ * live, and only its record says it was used (the passkey review's finding
+ * 7).
+ */
 async function dropExpiredChallenges(
   database: Database,
   now: Date
 ): Promise<void> {
   await database
     .delete(webauthnChallenges)
-    .where(lt(webauthnChallenges.expiresAt, now));
+    .where(
+      or(
+        and(
+          ne(webauthnChallenges.purpose, "stop_page"),
+          lt(webauthnChallenges.expiresAt, now)
+        ),
+        lt(
+          webauthnChallenges.expiresAt,
+          new Date(now.getTime() - STOP_CHALLENGE_SKEW_MS)
+        )
+      )
+    );
 }
 
 /** What an email change's approval is bound to: the new address, without its case. */
@@ -864,7 +882,7 @@ export async function requestRecoveryCode(
       if (!recoveryCodeSchema.safeParse(code).success)
         throw new Error("passkey flows: a lost passkey's code is eight digits");
       await toRecovery(tx, pending.id, {
-        hash: recoveryCodeHash(code),
+        hash: recoveryCodeHash(pending, code),
         expiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
         sentAt: now,
       });
@@ -939,7 +957,7 @@ export async function confirmRecoveryCode(
       pending.codeAttempts >= EMAIL_CODE_MAX_ATTEMPTS
     )
       return fail(refuse.codeExpired());
-    if (!recoveryCodeMatches(pending.codeHash, code)) {
+    if (!recoveryCodeMatches(pending.codeHash, pending, code)) {
       await countWrongCode(tx, pending.id);
       return fail(refuse.codeWrong());
     }
@@ -1104,7 +1122,9 @@ function liveStopChallenge(challenge: string | null, now: Date): Date | null {
  * holds, then the answer's passkey and signature, so that an answer that
  * doesn't verify takes no member's lock and writes nothing. Once one
  * verified, its challenge is recorded as used (`webauthn_challenges`), so a
- * second answer over it is refused, and stays recorded whatever follows.
+ * second answer over it is refused, and stays recorded whatever follows:
+ * under the one spelling of its bytes, and until a minute past its expiry,
+ * so that a server whose clock runs behind still finds it.
  *
  * `allowVerified` is the route's limit per passkey (passkey-handlers.ts),
  * asked once an answer verified: nobody but the passkey's holder can make
@@ -1141,11 +1161,13 @@ export async function stopFromPage(
         stopped: StoredPasskey | null;
         email: string | null;
       };
-      // Used once: recorded now that an answer over it verified.
+      // Used once: recorded now that an answer over it verified, under the
+      // one spelling of its 32 bytes, so that no other spelling of them (the
+      // last of 43 characters carries 2 spare bits) counts as a new one.
       const recorded = await tx
         .insert(webauthnChallenges)
         .values({
-          challenge,
+          challenge: base64url(fromBase64url(challenge)),
           userId: null,
           purpose: "stop_page",
           expiresAt,

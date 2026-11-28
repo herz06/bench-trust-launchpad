@@ -25,6 +25,8 @@ export type TurnkeyApi = Pick<
   | "createWalletAccounts"
   /** Only scripts/bar-member.ts: a barred member's sessions, where Turnkey lets the parent key. */
   | "deleteApiKeys"
+  /** Only turnkey-session.ts: Bench's session profile, read before a process's first login. */
+  | "getSessionProfiles"
 >;
 
 /** The X account behind a sign-in, as X's API describes it. */

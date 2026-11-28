@@ -384,6 +384,20 @@ run(
       return member;
     }
 
+    /** A code's hash on a row as nothing here writes it, made for no member in particular. */
+    const someCodeHash = (code: string) => emailCodeHash(NOBODY, code);
+    /** A member's row given a code's columns as nothing here writes them, its hash made for this member. */
+    async function withCode(
+      member: Member,
+      columns: (member: Member) => Partial<typeof users.$inferInsert>
+    ): Promise<Member> {
+      await ownerDb
+        .update(users)
+        .set(columns(member))
+        .where(eq(users.id, member.id));
+      return member;
+    }
+
     /** A member's row, whole: what a step left of it. */
     async function rowOf(member: { id: string }): Promise<Row> {
       const [row] = await ownerDb
@@ -661,7 +675,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "Lena@New.Example",
-          emailCodeHash: emailCodeHash("048291"),
+          emailCodeHash: emailCodeHash(member.id, "048291"),
           emailCodeExpiresAt: at(5 * MINUTE + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: at(5 * MINUTE),
           emailCodeAttempts: 0,
@@ -828,7 +842,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "other.hasty@example.com",
-          emailCodeHash: emailCodeHash("222222"),
+          emailCodeHash: emailCodeHash(member.id, "222222"),
           emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
           emailCodeExpiresAt: at(EMAIL_CODE_RESEND_MS + EMAIL_CODE_TTL_MS),
           updatedAt: at(EMAIL_CODE_RESEND_MS),
@@ -871,7 +885,7 @@ run(
         });
         await ask(justSignedUp, "new.held@example.com", T0, "222222");
         expect((await rowOf(justSignedUp)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(justSignedUp.id, "222222")
         );
 
         // Rows as nothing here writes them: a code sent a moment ago that has
@@ -882,7 +896,7 @@ run(
             "held_expired",
             {
               pendingEmail: "next@example.com",
-              emailCodeHash: emailCodeHash("111111"),
+              emailCodeHash: someCodeHash("111111"),
               emailCodeExpiresAt: T0,
               emailCodeSentAt: T0,
             },
@@ -891,7 +905,7 @@ run(
             "held_unsent",
             {
               pendingEmail: "next@example.com",
-              emailCodeHash: emailCodeHash("111111"),
+              emailCodeHash: someCodeHash("111111"),
               emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
               emailCodeSentAt: null,
             },
@@ -905,7 +919,7 @@ run(
           });
           await ask(member, "newest@example.com", T0, "222222");
           expect((await rowOf(member)).emailCodeHash).toBe(
-            emailCodeHash("222222")
+            emailCodeHash(member.id, "222222")
           );
         }
       });
@@ -955,7 +969,7 @@ run(
             }),
           ]);
           expect((await rowOf(member)).emailCodeHash).toBe(
-            emailCodeHash("222222")
+            emailCodeHash(member.id, "222222")
           );
         }
       });
@@ -972,7 +986,7 @@ run(
         };
         const code = {
           pendingEmail: "newer@example.com",
-          emailCodeHash: emailCodeHash("777777"),
+          emailCodeHash: someCodeHash("777777"),
           emailCodeAttempts: 2,
         };
         const newer: Array<[string, Partial<Row>]> = [
@@ -1047,7 +1061,7 @@ run(
         });
         await ask(member, "new.cancelled_meanwhile@example.com", T0, "222222");
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       });
 
@@ -1095,7 +1109,7 @@ run(
         expect(await rowOf(taken)).toMatchObject({
           email: "asks_taken@example.com",
           pendingEmail: "occupied@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(taken.id, "111111"),
         });
       });
 
@@ -1123,7 +1137,7 @@ run(
           expect(outbox).toEqual([confirmationCodeMail({ to: email, code })]);
           expect(await rowOf(member)).toMatchObject({
             pendingEmail: email,
-            emailCodeHash: emailCodeHash(code),
+            emailCodeHash: emailCodeHash(member.id, code),
           });
         }
       });
@@ -1293,7 +1307,7 @@ run(
           email: "whole@example.com",
           onboardedAt: T0,
           pendingEmail: "partial@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: someCodeHash("111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         };
@@ -1314,8 +1328,11 @@ run(
           ]);
           expect(await rowOf(member)).toEqual(before);
         }
-        // With all of them it is a code.
-        const member = await addMember("all_parts", whole);
+        // With all of them it is a code: its hash made for this member.
+        const member = await withCode(
+          await addMember("all_parts", whole),
+          (member) => ({ emailCodeHash: emailCodeHash(member.id, "111111") })
+        );
         expect(await confirm(member, "111111")).toEqual({
           previousEmail: "whole@example.com",
         });
@@ -1419,15 +1436,25 @@ run(
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         });
-        const hash = emailCodeHash("111111");
-        for (const [handle, text] of [
-          ["hash_text", "not-a-hash"],
-          ["hash_short", hash.slice(0, -2)],
-          ["hash_capitals", hash.toUpperCase()],
+        // Of the same code, for another member: the one whose row it was copied from.
+        const elsewhere = await changing("hash_elsewhere", "111111");
+        expect((await rowOf(elsewhere)).emailCodeHash).toBe(
+          emailCodeHash(elsewhere.id, "111111")
+        );
+        const hashes: [string, (member: Member) => string][] = [
+          ["hash_text", () => "not-a-hash"],
+          ["hash_short", (m) => emailCodeHash(m.id, "111111").slice(0, -2)],
+          ["hash_capitals", (m) => emailCodeHash(m.id, "111111").toUpperCase()],
           // The code itself, as a writer that forgot to hash it would leave it.
-          ["hash_plain", "111111"],
-        ]) {
-          const member = await addMember(handle, stored(handle, text));
+          ["hash_plain", () => "111111"],
+          // The code's hash made for another member (the passkey review's finding 8).
+          ["hash_other_member", () => emailCodeHash(elsewhere.id, "111111")],
+        ];
+        for (const [handle, text] of hashes) {
+          const member = await withCode(
+            await addMember(handle, stored(handle, "")),
+            (member) => ({ emailCodeHash: text(member) })
+          );
           expect(await refusal(confirm(member, "111111"))).toEqual([
             "wrong_code",
             400,
@@ -1724,7 +1751,7 @@ run(
           expect(row).toMatchObject({
             email: "renewing@example.com",
             pendingEmail: "renewed@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
             emailCodeAttempts: 1,
           });
           expect(outbox.map((mail) => mail.to)).toEqual([
@@ -1737,7 +1764,7 @@ run(
           expect(row).toMatchObject({
             email: "new.renewing@example.com",
             pendingEmail: "renewed@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
             emailCodeAttempts: 0,
           });
         }
@@ -1880,7 +1907,7 @@ run(
         ]);
         expect(await rowOf(member)).toMatchObject({
           pendingEmail: "other.impatient@example.com",
-          emailCodeHash: emailCodeHash("222222"),
+          emailCodeHash: emailCodeHash(member.id, "222222"),
           emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
         });
       });
@@ -1913,7 +1940,7 @@ run(
           appDb
         );
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       });
 
@@ -1931,7 +1958,7 @@ run(
         // hash, and a hash without an address.
         for (const [handle, half] of [
           ["half_address", { pendingEmail: "half@example.com" }],
-          ["half_hash", { emailCodeHash: emailCodeHash("111111") }],
+          ["half_hash", { emailCodeHash: someCodeHash("111111") }],
         ] as const) {
           const halved = await addMember(handle, {
             name: "Half",
@@ -2018,7 +2045,7 @@ run(
         expect(before).toMatchObject({
           onboardedAt: null,
           pendingEmail: "apart_signing_up@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(member.id, "111111"),
         });
         outbox.length = 0;
         statements.length = 0;
@@ -2141,7 +2168,7 @@ run(
           email: "apart_overlapping@example.com",
           onboardedAt: T0,
           pendingEmail: "new.apart_overlapping@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(member.id, "111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         });
       });
@@ -2175,7 +2202,7 @@ run(
           expect(ended).toEqual(["ok", "ok"]);
           expect(row).toMatchObject({
             pendingEmail: "new.apart_waiting@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
           });
         } else {
           expect(ended).toEqual(["ok", "not_set_up"]);
@@ -2488,7 +2515,7 @@ run(
             "new.unlucky@example.com",
             "unlucky@example.com",
             "The Unlucky One",
-            emailCodeHash("111111"),
+            emailCodeHash(member.id, "111111"),
             member.id,
             "pending_email",
           ]) {
@@ -2509,7 +2536,7 @@ run(
           );
           for (const secret of [
             "unlucky_clear@example.com",
-            emailCodeHash("222222"),
+            emailCodeHash(other.id, "222222"),
             other.id,
             "pending_email",
           ])
@@ -2671,7 +2698,7 @@ run(
           name: "Parts",
           onboardedAt: T0,
           pendingEmail: "parts@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: someCodeHash("111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         };
@@ -2726,7 +2753,7 @@ run(
         const sent = JSON.stringify(settings);
         for (const secret of [
           member.id,
-          emailCodeHash("111111"),
+          emailCodeHash(member.id, "111111"),
           "sealed-wallet",
           "lookup-hash",
           "x_private",
@@ -3041,7 +3068,9 @@ run(
           // of the server's own. The old address has heard nothing.
           expect(mailsTo(newAddress)).toHaveLength(1);
           const code = codeMailedTo(newAddress);
-          expect((await rowOf(member)).emailCodeHash).toBe(emailCodeHash(code));
+          expect((await rowOf(member)).emailCodeHash).toBe(
+            emailCodeHash(member.id, code)
+          );
           expect(mailsTo(oldAddress)).toEqual([]);
 
           // At once again: not yet, and no second mail.

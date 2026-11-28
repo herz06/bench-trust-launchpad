@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { serverEnv } from "./env";
 import {
+  profileDifferences,
   SESSION_PROFILE_NAME,
   SESSION_PROFILE_SCOPE,
   SESSION_PROFILE_SECONDS,
@@ -15,6 +16,13 @@ import type { TurnkeyServer } from "./turnkey-server";
  * organization's API key, asks Turnkey to register it on the member's
  * sub-organization (`oauthLogin`), then checks the token Turnkey returns, as
  * bench-network does, before anything relies on it.
+ *
+ * Before a process's first login, Bench's server reads the profile behind
+ * TURNKEY_SESSION_PROFILE_ID and checks that it is Bench's (its name, scope
+ * and 30 days; the passkey review's finding 9): a login under a weaker
+ * profile would already have ended the member's other sessions and
+ * registered the browser's key before the token's check could refuse it.
+ * Until that check passes, no sign-in asks Turnkey for a session.
  */
 
 /** One signing device per member: a new sign-in ends the others. */
@@ -113,12 +121,115 @@ export async function verifyBrowserSession(
   return claims;
 }
 
+// ---------------------------------------------------------------- the profile, before any login
+
+/**
+ * How long a failed check of the profile holds: meanwhile every sign-in is
+ * refused without asking Turnkey, then the next one asks again.
+ */
+export const PROFILE_RECHECK_MS = 30_000;
+
+/** Thrown when Bench's session profile isn't known to be Bench's: no session is asked for. */
+export class SessionProfileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionProfileError";
+  }
+}
+
+/**
+ * Resolves once the profile `sessionProfileId` of the parent organization
+ * `organizationId` is known to be Bench's; throws a SessionProfileError
+ * otherwise. `now` is the sign-in's clock, in milliseconds.
+ */
+export type ProfileCheck = (
+  turnkey: Pick<TurnkeyServer, "api">,
+  profile: { organizationId: string; sessionProfileId: string },
+  now: number
+) => Promise<void>;
+
+/** Reads the parent organization's profiles and compares the one Bench names with Bench's. */
+async function readProfile(
+  turnkey: Pick<TurnkeyServer, "api">,
+  organizationId: string,
+  sessionProfileId: string
+): Promise<void> {
+  let differences: string[];
+  try {
+    const { sessionProfiles } = await turnkey.api.getSessionProfiles({
+      organizationId,
+    });
+    differences = profileDifferences(sessionProfiles ?? [], sessionProfileId);
+  } catch (error) {
+    // Turnkey's words could name the organization: the kind of failure only.
+    console.error(
+      "[turnkey] sign-ins refused: the session profile couldn't be read:",
+      error instanceof Error ? error.name : "unknown error"
+    );
+    throw new SessionProfileError("Bench's session profile couldn't be read");
+  }
+  if (differences.length > 0) {
+    console.error(
+      `[turnkey] sign-ins refused: TURNKEY_SESSION_PROFILE_ID isn't Bench's profile: ${differences.join("; ")}`
+    );
+    throw new SessionProfileError("The session profile isn't Bench's");
+  }
+}
+
+/**
+ * A check of the profile for one process: a pass is kept for the process's
+ * life (Turnkey can't change a profile), a failure for `recheckMs`, and
+ * sign-ins that come while it is being read wait for that one read.
+ */
+export function createProfileCheck(
+  recheckMs = PROFILE_RECHECK_MS
+): ProfileCheck {
+  const passed = new Set<string>();
+  const failed = new Map<string, { at: number; error: SessionProfileError }>();
+  const reading = new Map<string, Promise<void>>();
+  return async (turnkey, { organizationId, sessionProfileId }, now) => {
+    const key = JSON.stringify([organizationId, sessionProfileId]);
+    if (passed.has(key)) return;
+    const last = failed.get(key);
+    // A clock that went back asks again rather than wait.
+    if (last && now >= last.at && now - last.at < recheckMs) throw last.error;
+    let read = reading.get(key);
+    if (!read) {
+      read = readProfile(turnkey, organizationId, sessionProfileId)
+        .then(
+          () => {
+            passed.add(key);
+            failed.delete(key);
+          },
+          (error: unknown) => {
+            const refused =
+              error instanceof SessionProfileError
+                ? error
+                : new SessionProfileError(
+                    "Bench's session profile couldn't be read"
+                  );
+            failed.set(key, { at: now, error: refused });
+            throw refused;
+          }
+        )
+        .finally(() => reading.delete(key));
+      reading.set(key, read);
+    }
+    return read;
+  };
+}
+
+/** This server process's check: the one every sign-in goes through. */
+export const sessionProfileCheck = createProfileCheck();
+
 /**
  * Registers the browser's key as a signing session on the member's
  * sub-organization until `expiresAt`, and returns Turnkey's checked token,
  * with when it ends: the token's expiry, at most 30 days from now, which the
  * Bench session gets too. Without Bench's profile it asks Turnkey for
- * nothing: a session without it could export the wallet's key.
+ * nothing: a session without it could export the wallet's key. Nor before
+ * the profile is checked to be Bench's (`profile.check`, in the parent
+ * organization `profile.organizationId`).
  */
 export async function createBrowserSession(
   turnkey: TurnkeyServer,
@@ -129,7 +240,11 @@ export async function createBrowserSession(
     expiresAt: Date;
   },
   now = Date.now(),
-  sessionProfileId: string = serverEnv.TURNKEY_SESSION_PROFILE_ID
+  sessionProfileId: string = serverEnv.TURNKEY_SESSION_PROFILE_ID,
+  profile: { organizationId: string; check: ProfileCheck } = {
+    organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+    check: sessionProfileCheck,
+  }
 ): Promise<{ sessionJwt: string; expiresAt: Date }> {
   const expirationSeconds = Math.min(
     Math.floor((args.expiresAt.getTime() - now) / 1000),
@@ -139,6 +254,11 @@ export async function createBrowserSession(
     throw new Error("The session would already have expired");
   if (!sessionProfileId)
     throw new SessionTokenError("Bench's session profile isn't set");
+  await profile.check(
+    turnkey,
+    { organizationId: profile.organizationId, sessionProfileId },
+    now
+  );
   const result = await turnkey.api.oauthLogin({
     organizationId: args.organizationId,
     oidcToken: args.oidcToken,

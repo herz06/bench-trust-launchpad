@@ -214,26 +214,36 @@ export function newEmailCode(): string {
 /**
  * What is stored of an email code: its keyed hash, under a subkey of its own
  * (passkey-crypto.ts: keyedHash; the second review's H-31), so a read of the
- * database doesn't give the code. The code itself never is.
+ * database doesn't give the code; and bound to the member it was mailed for
+ * (the passkey review's finding 8), so one code gives another hash on every
+ * member's row, and the codes someone mailed to accounts of their own tell
+ * nothing of anyone else's. The code itself is never stored.
  */
-export function emailCodeHash(code: string): string {
-  return keyedHash("bench-code-hash-v1", `email:${code}`);
+export function emailCodeHash(memberId: string, code: string): string {
+  return keyedHash(
+    "bench-code-hash-v1",
+    `email:${memberId.toLowerCase()}:${code}`
+  );
 }
 
 /** How a code was stored before keyed hashes (phase 1's, and phase 2's until migration 0018): its SHA-256, in hex. */
 const PLAIN_HASH = /^[0-9a-f]{64}$/;
 
 /**
- * Whether `code` is the one whose hash is stored, in the same time whether
- * or not it is. A keyed hash is compared as such. A plain SHA-256, as codes
- * were stored before keyed hashes, still counts for the code it was mailed
- * with, so that a code phase 1 mailed a moment before phase 2 took over
- * works for the rest of its 10 minutes. A stored text of any other form is
- * nobody's code.
+ * Whether `code` is the one whose hash is stored on `memberId`'s row, in the
+ * same time whether or not it is. A keyed hash is compared as such, for
+ * this member only. A plain SHA-256, as codes were stored before keyed
+ * hashes, still counts for the code it was mailed with, so that a code
+ * phase 1 mailed a moment before phase 2 took over works for the rest of
+ * its 10 minutes. A stored text of any other form is nobody's code.
  */
-export function emailCodeMatches(stored: string, code: string): boolean {
+export function emailCodeMatches(
+  stored: string,
+  memberId: string,
+  code: string
+): boolean {
   if (stored.startsWith(KEYED_HASH_PREFIX))
-    return sameText(stored, emailCodeHash(code));
+    return sameText(stored, emailCodeHash(memberId, code));
   if (!PLAIN_HASH.test(stored)) return false;
   return timingSafeEqual(
     Buffer.from(stored, "hex"),
@@ -449,6 +459,13 @@ export async function onboardingState(
 /**
  * The member's row, locked until the transaction ends: whatever else is
  * signing this member up waits here, and then reads what this step left.
+ *
+ * Not FOR UPDATE, as Settings' email change doesn't (account-settings.ts):
+ * that would also hold up the key checks of rows that name the member. The
+ * email step takes the member's passkeys lock after this one
+ * (passkey-flows.ts: checkEmailApproval), and a passkey added in Settings
+ * at the same moment holds that lock while its row's key check waits here:
+ * the two would wait on each other, and Postgres would end one of them.
  */
 async function lockedMember(tx: Transaction, memberId: string) {
   const [member] = await tx
@@ -462,7 +479,7 @@ async function lockedMember(tx: Transaction, memberId: string) {
     })
     .from(users)
     .where(eq(users.id, memberId))
-    .for("update")
+    .for("no key update")
     .limit(1);
   return member;
 }
@@ -541,7 +558,7 @@ export async function startSignUp(
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
     throw new Error("onboarding: a code is six digits");
-  const hash = emailCodeHash(code);
+  const hash = emailCodeHash(memberId, code);
 
   const refused = await inDatabase(() =>
     database.transaction(async (tx): Promise<OnboardingError | null> => {
@@ -686,7 +703,7 @@ export async function confirmSignUp(
       if (waiting.expiresAt <= now.getTime()) return "codeExpired";
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return "tooManyAttempts";
-      if (!emailCodeMatches(member.emailCodeHash, digits)) {
+      if (!emailCodeMatches(member.emailCodeHash, memberId, digits)) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })

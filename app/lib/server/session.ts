@@ -5,7 +5,7 @@ import { and, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
-import { keyedHash } from "./passkey-crypto";
+import { keyedHash, sameText } from "./passkey-crypto";
 
 /**
  * Bench sessions (phase 1's session.ts): a random token in an HttpOnly cookie,
@@ -15,13 +15,22 @@ import { keyedHash } from "./passkey-crypto";
  *
  * - **Keyed ids** (the second review's H-31): a session's id is its token's
  *   HMAC under a key derived from WALLET_ENCRYPTION_KEY (passkey-crypto.ts),
- *   no longer its plain SHA-256. So a row written into the database without
- *   that key, by whoever got the app's database password, opens no session
- *   for anyone.
+ *   no longer its plain SHA-256, so nobody without that key makes an id for
+ *   a token of their own.
+ * - **A row is bound to its member and its expiry** (the passkey review's
+ *   finding 1): it carries a MAC over its id, member and expiry under a
+ *   subkey of its own, checked, in constant time, on every lookup. The app's
+ *   role may delete rows and insert them under any id it has read, so the
+ *   id alone would let whoever got the app's database password put their
+ *   own session's id onto another member's row, or give it a later expiry.
+ *   With the MAC, a row written into the database without the key, a real
+ *   id copied onto another member or another expiry included, opens no
+ *   session for anyone; nor does a row without a MAC.
  * - **Sessions from before** keep working: those stored by the plain hash
  *   when migration 0018 ran are listed in `unkeyed_sessions`, and each is
- *   stored again under its keyed id at its first use. The app can't add to
- *   that list, so no row written later is found by the plain hash.
+ *   stored again under its keyed id, with its MAC, at its first use. The app
+ *   can't add to that list, so no row written later is found by the plain
+ *   hash.
  * - **A barred member** (scripts/bar-member.ts) has no session that counts,
  *   not even one made in the moment of the bar.
  *
@@ -67,6 +76,23 @@ export function unkeyedSessionIdOf(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/**
+ * What binds a session's row to its member and its expiry: a MAC over the
+ * three under the session rows' own subkey. The member's id in its
+ * lowercase form, as Postgres hands a uuid back; the expiry to the
+ * millisecond, as a Date carries it. Exported for tests.
+ */
+export function sessionMacOf(
+  id: string,
+  userId: string,
+  expiresAt: Date
+): string {
+  return keyedHash(
+    "bench-session-row-v1",
+    JSON.stringify([id, userId.toLowerCase(), expiresAt.getTime()])
+  );
+}
+
 /** A cookie's value that could be a token: anything else names no session. */
 const tokenShaped = (token: string | undefined): token is string =>
   typeof token === "string" && token.length > 0 && token.length <= 200;
@@ -80,9 +106,13 @@ export async function insertSession(
   database: Database = db
 ): Promise<string> {
   const token = randomBytes(32).toString("base64url");
-  await database
-    .insert(sessions)
-    .values({ id: sessionIdOf(token), userId, expiresAt });
+  const id = sessionIdOf(token);
+  await database.insert(sessions).values({
+    id,
+    userId,
+    expiresAt,
+    mac: sessionMacOf(id, userId, expiresAt),
+  });
   // Opportunistic cleanup of this user's expired sessions.
   await database
     .delete(sessions)
@@ -92,14 +122,23 @@ export async function insertSession(
   return token;
 }
 
-/** The member of a live session with this id, unless they are barred. */
+/**
+ * The member of a live session with this id, unless they are barred, and
+ * only if the row's MAC is the one Bench made for this id, this member and
+ * this expiry.
+ */
 async function memberOfSession(
   database: Database,
   id: string,
   now: Date
 ): Promise<SessionUser | null> {
   const [row] = await database
-    .select({ user: users })
+    .select({
+      user: users,
+      userId: sessions.userId,
+      expiresAt: sessions.expiresAt,
+      mac: sessions.mac,
+    })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(
@@ -110,15 +149,19 @@ async function memberOfSession(
       )
     )
     .limit(1);
-  return row?.user ?? null;
+  if (!row?.mac) return null;
+  if (!sameText(row.mac, sessionMacOf(id, row.userId, row.expiresAt)))
+    return null;
+  return row.user;
 }
 
 /**
  * A session from before keyed ids, at its first use: if migration 0018
  * listed it, it is stored again under its keyed id, with its member, its
- * expiry and when it was made, in one transaction. Taken first, so two
- * requests at once move it once (the second waits for the first, then
- * finds nothing to take), and a sign-out in between leaves nothing behind.
+ * expiry and when it was made, and the MAC over them, in one transaction.
+ * Taken first, so two requests at once move it once (the second waits for
+ * the first, then finds nothing to take), and a sign-out in between leaves
+ * nothing behind.
  */
 async function rekeyUnkeyedSession(
   database: Database,
@@ -148,9 +191,14 @@ async function rekeyUnkeyedSession(
         createdAt: sessions.createdAt,
       });
     if (!taken) return;
+    const id = sessionIdOf(token);
     await tx
       .insert(sessions)
-      .values({ id: sessionIdOf(token), ...taken })
+      .values({
+        id,
+        ...taken,
+        mac: sessionMacOf(id, taken.userId, taken.expiresAt),
+      })
       .onConflictDoNothing();
   });
 }

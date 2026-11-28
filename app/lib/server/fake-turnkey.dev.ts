@@ -37,6 +37,7 @@ import {
 import {
   SESSION_PROFILE_NAME,
   SESSION_PROFILE_SCOPE,
+  SESSION_PROFILE_SECONDS,
   sessionScopeRefuses,
 } from "./session-profile";
 import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
@@ -55,7 +56,8 @@ import {
  * - Bench's server calls it in-process, as `TurnkeyServer` (turnkey-server.ts):
  *   the X login (`oauth2Authenticate`, with the X bearer token HPKE-encrypted
  *   to the server's key as Turnkey does), sub-organization and wallet lookups,
- *   and `oauthLogin`, which enforces Turnkey's nonce rule and returns a session
+ *   the session profiles (Bench's own, under the fake's id), and
+ *   `oauthLogin`, which enforces Turnkey's nonce rule and returns a session
  *   token signed with the fake's own notarizer key.
  * - The browser calls it over HTTP, at /api/dev/turnkey/... (the routes
  *   `@turnkey/core` uses to list wallets and sign), with stamps checked against
@@ -726,6 +728,25 @@ const fakeApi = {
         : {}),
     });
     return { session } as unknown as Output<"oauthLogin">;
+  },
+
+  /** The parent organization's session profiles: Bench's own, under the fake's id. */
+  async getSessionProfiles(input: Input<"getSessionProfiles">) {
+    assertFake();
+    if (input?.organizationId !== FAKE_TURNKEY_ORGANIZATION_ID)
+      throw new FakeTurnkeyError(5, "Unknown organization");
+    return {
+      sessionProfiles: [
+        {
+          sessionProfileId: FAKE_SESSION_PROFILE_ID,
+          sessionProfileName: FAKE_SESSION_PROFILE_NAME,
+          scope: FAKE_SESSION_PROFILE_SCOPE,
+          expirationSeconds: String(SESSION_PROFILE_SECONDS),
+          createdAt: timestamp(),
+          updatedAt: timestamp(),
+        },
+      ],
+    } as unknown as Output<"getSessionProfiles">;
   },
 };
 

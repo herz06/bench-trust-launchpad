@@ -29,6 +29,7 @@ import {
   findSessionUser,
   insertSession,
   sessionIdOf,
+  sessionMacOf,
   unkeyedSessionIdOf,
 } from "./session";
 
@@ -149,6 +150,77 @@ run("Bench sessions against Postgres", () => {
     ).rejects.toThrow("permission denied");
   });
 
+  /** A row of the `sessions` table as the app's role reads it: what a copy of it can take. */
+  type Row = {
+    id: string;
+    user_id: string;
+    expires_at: Date;
+    mac: string | null;
+  };
+  const rowsOf = async (userId: string): Promise<Row[]> =>
+    // Drizzle's client hands timestamps over as text.
+    (
+      await clients[0]<
+        (Omit<Row, "expires_at"> & { expires_at: string })[]
+      >`select id, user_id, expires_at, mac from sessions where user_id = ${userId}`
+    ).map((row) => ({ ...row, expires_at: new Date(row.expires_at) }));
+  /** As whoever has the app's database password: a row taken out, and one put in its place. */
+  async function replaceRow(id: string, row: Omit<Row, "id">) {
+    await clients[0]`delete from sessions where id = ${id}`;
+    await clients[0]`
+      insert into sessions (id, user_id, expires_at, mac)
+      values (${id}, ${row.user_id}, ${row.expires_at.toISOString()}, ${row.mac})`;
+  }
+
+  test("a real keyed id copied onto another member's row opens no session: the row's MAC binds it to its member (the passkey review's finding 1)", async () => {
+    // The writer signs up as an ordinary member and gets a session of their own.
+    const [{ id: mallory }] =
+      await owner`insert into users (x_user_id, x_handle) values ('x-mallory', 'mallory') returning id`;
+    const own = await insertSession(mallory, new Date(Date.now() + DAY), appDb);
+    const lenas = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    expect((await findSessionUser(own, appDb))?.id).toBe(mallory);
+    // As the app's role they read their own row's id, delete it, and insert it again as Lena's:
+    // with their own MAC, with Lena's own session's MAC, and with none.
+    const [mine] = await rowsOf(mallory);
+    const [hers] = await rowsOf(member);
+    for (const mac of [mine.mac, hers.mac, null]) {
+      await replaceRow(mine.id, {
+        user_id: member,
+        expires_at: new Date(Date.now() + 30 * DAY),
+        mac,
+      });
+      expect(await findSessionUser(own, appDb)).toBeNull();
+    }
+    // Lena's own session is hers alone, and the writer's row put back as it was is the writer's.
+    expect((await findSessionUser(lenas, appDb))?.id).toBe(member);
+    await replaceRow(mine.id, mine);
+    expect((await findSessionUser(own, appDb))?.id).toBe(mallory);
+  });
+
+  test("an expiry extended the same way opens no session either: the MAC binds the row to its expiry", async () => {
+    const token = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    const [row] = await rowsOf(member);
+    expect(row.mac).toBe(sessionMacOf(row.id, member, row.expires_at));
+    for (const expiresAt of [
+      new Date(Date.now() + 10 * 365 * DAY),
+      new Date(row.expires_at.getTime() + 1),
+      new Date(row.expires_at.getTime() - 1),
+    ]) {
+      await replaceRow(row.id, { ...row, expires_at: expiresAt });
+      expect(await findSessionUser(token, appDb)).toBeNull();
+    }
+    await replaceRow(row.id, row);
+    expect((await findSessionUser(token, appDb))?.id).toBe(member);
+  });
+
   test("a session from before keyed ids works, and is stored again under its keyed id, with its member, expiry and start", async () => {
     const before = await sessionFromBefore();
     expect((await findSessionUser(before.token, appDb))?.id).toBe(member);
@@ -161,9 +233,18 @@ run("Bench sessions against Postgres", () => {
     expect(row.userId).toBe(member);
     expect(row.expiresAt.getTime()).toBe(before.expiresAt.getTime());
     expect(row.createdAt.getTime()).toBe(before.createdAt.getTime());
+    // It got its MAC in the move: bound to its member and expiry from then on.
+    expect(row.mac).toBe(
+      sessionMacOf(sessionIdOf(before.token), member, before.expiresAt)
+    );
     // From then on it is a keyed session like any other.
     expect((await findSessionUser(before.token, appDb))?.id).toBe(member);
     expect(await ids()).toEqual([sessionIdOf(before.token)]);
+    const [{ id: mallory }] =
+      await owner`insert into users (x_user_id, x_handle) values ('x-mallory', 'mallory') returning id`;
+    const [moved] = await rowsOf(member);
+    await replaceRow(moved.id, { ...moved, user_id: mallory });
+    expect(await findSessionUser(before.token, appDb)).toBeNull();
   });
 
   test("first uses at once move it once, and each of them finds the member", async () => {
@@ -208,7 +289,9 @@ run("Bench sessions against Postgres", () => {
     expect(await ids()).toEqual([]);
   });
 
-  test("a barred member's sessions count for nothing, keyed or from before, until the bar is lifted", async () => {
+  // The lookup's own part of a bar: barred_at set and cleared here by hand. A lift through
+  // member-bar.ts also deletes what was written in the moment of the bar (member-bar.test.ts).
+  test("a barred member's sessions count for nothing, keyed or from before, while barred_at is set", async () => {
     const keyed = await insertSession(
       member,
       new Date(Date.now() + DAY),

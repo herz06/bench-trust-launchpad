@@ -10,7 +10,8 @@
  * the parent organization's key where Turnkey lets that key do so; the
  * output says whether it did, and if not, how many are left and when the
  * last one ends. `--dry-run` reads and counts, and changes nothing, at
- * Bench or at Turnkey. Lifting lets the member sign in again.
+ * Bench or at Turnkey. Lifting lets the member sign in again, afresh: a
+ * Bench session or sign-in step written in the moment of the bar is deleted.
  *
  * Runs under node with the server's settings from the environment or
  * .env.local: DATABASE_URL (a role that may update members and delete their
@@ -67,7 +68,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const lifted = await liftBar(db, memberId);
       console.log(
         lifted.wasBarred
-          ? `[bar] ${lifted.memberId}: the bar is lifted; the member can sign in again`
+          ? `[bar] ${lifted.memberId}: the bar is lifted; the member can sign in again (Bench sessions ended: ${lifted.benchSessionsEnded}; sign-in steps ended: ${lifted.signInStepsEnded})`
           : `[bar] ${lifted.memberId}: wasn't barred; nothing changed`
       );
       return 0;

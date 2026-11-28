@@ -244,18 +244,53 @@ run("barring a member", () => {
     expect(await liftBar(appDb, lena)).toEqual({
       memberId: lena,
       wasBarred: true,
+      benchSessionsEnded: 0,
+      signInStepsEnded: 0,
     });
     expect(await barredAt(lena)).toBeNull();
-    expect(await liftBar(appDb, lena)).toEqual({
-      memberId: lena,
-      wasBarred: false,
-    });
     const session = await insertSession(
       lena,
       new Date(Date.now() + DAY),
       appDb
     );
+    // A member who isn't barred keeps everything: a lift then changes nothing.
+    expect(await liftBar(appDb, lena)).toEqual({
+      memberId: lena,
+      wasBarred: false,
+      benchSessionsEnded: 0,
+      signInStepsEnded: 0,
+    });
     expect((await findSessionUser(session, appDb))?.id).toBe(lena);
+  });
+
+  test("a session or a step written in the moment of the bar doesn't come back when the bar is lifted", async () => {
+    await barMember(deps(null), lena);
+    // Written after the bar's deletions: a sign-in that had passed its checks just before it.
+    const inTheMoment = await insertSession(
+      lena,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    await openStep(lena, "step-in-the-moment");
+    const others = await insertSession(mira, new Date(Date.now() + DAY), appDb);
+    // The bar holds it off...
+    expect(await findSessionUser(inTheMoment, appDb)).toBeNull();
+    // ...and the lift deletes it: it doesn't count again.
+    expect(await liftBar(appDb, lena)).toEqual({
+      memberId: lena,
+      wasBarred: true,
+      benchSessionsEnded: 1,
+      signInStepsEnded: 1,
+    });
+    expect(await findSessionUser(inTheMoment, appDb)).toBeNull();
+    expect(
+      (await owner`select id from pending_sign_ins where user_id = ${lena}`)
+        .length
+    ).toBe(0);
+    // Nobody else's, and a new sign-in's session counts.
+    expect((await findSessionUser(others, appDb))?.id).toBe(mira);
+    const fresh = await insertSession(lena, new Date(Date.now() + DAY), appDb);
+    expect((await findSessionUser(fresh, appDb))?.id).toBe(lena);
   });
 
   test("without a Turnkey to ask, or a wallet, Turnkey isn't asked, and the report says so", async () => {

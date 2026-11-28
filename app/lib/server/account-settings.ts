@@ -379,7 +379,7 @@ export async function startEmailChange(
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
     throw new Error("account settings: a code is six digits");
-  const hash = emailCodeHash(code);
+  const hash = emailCodeHash(memberId, code);
 
   const refused = await inDatabase(() =>
     database.transaction(async (tx): Promise<SettingsError | null> => {
@@ -527,7 +527,7 @@ export async function confirmEmailChange(
       if (waiting.expiresAt <= now.getTime()) return { ended: "codeExpired" };
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return { ended: "tooManyAttempts" };
-      if (!emailCodeMatches(member.emailCodeHash, digits)) {
+      if (!emailCodeMatches(member.emailCodeHash, memberId, digits)) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })

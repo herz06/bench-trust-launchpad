@@ -4,19 +4,24 @@
  * expiry): only Bench's signing-only kind, for 30 days at most (the second
  * review's H-12 and H-09).
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import "./test-env";
 import {
   createBrowserSession,
+  createProfileCheck,
   EXPIRY_SKEW_MS,
+  PROFILE_RECHECK_MS,
+  SessionProfileError,
   SessionTokenError,
   verifyBrowserSession,
+  type ProfileCheck,
 } from "./turnkey-session";
-import { FAKE_SESSION_PROFILE_ID } from "./env";
+import { FAKE_SESSION_PROFILE_ID, serverEnv } from "./env";
 import {
   SESSION_PROFILE_NAME,
   SESSION_PROFILE_SCOPE,
   SESSION_PROFILE_SECONDS,
+  type ListedSessionProfile,
 } from "./session-profile";
 import type { TurnkeyServer } from "./turnkey-server";
 
@@ -61,12 +66,25 @@ async function refused(
   );
 }
 
-/** A Turnkey that answers every login with a token of these claims, and notes what it was asked. */
+/** Bench's profile as Turnkey's `getSessionProfiles` lists it, under the test settings' id. */
+const benchsProfile: ListedSessionProfile = {
+  sessionProfileId: FAKE_SESSION_PROFILE_ID,
+  sessionProfileName: SESSION_PROFILE_NAME,
+  scope: SESSION_PROFILE_SCOPE,
+  expirationSeconds: String(SESSION_PROFILE_SECONDS),
+};
+
+/**
+ * A Turnkey that answers every login with a token of these claims, and
+ * notes the logins it was asked for. Its parent organization lists Bench's
+ * profile.
+ */
 function turnkeyAnswering(claims: Record<string, unknown>) {
   const calls: unknown[] = [];
   const turnkey = {
     ...trusting,
     api: {
+      getSessionProfiles: async () => ({ sessionProfiles: [benchsProfile] }),
       oauthLogin: async (input: unknown) => {
         calls.push(input);
         return { session: token(claims) };
@@ -222,5 +240,187 @@ describe("the browser's Turnkey session", () => {
         refused: true,
       });
     }
+  });
+});
+
+describe("Bench's profile, checked before any login (the passkey review's finding 9)", () => {
+  const PARENT = "parent-organization";
+
+  /**
+   * A Turnkey whose parent organization lists profiles as `listing` says
+   * (or fails to), and that notes what it was asked, in order.
+   */
+  function organization(
+    listing: () => Promise<{ sessionProfiles: ListedSessionProfile[] }>
+  ) {
+    const asked: string[] = [];
+    const turnkey = {
+      ...trusting,
+      api: {
+        getSessionProfiles: async (input: { organizationId: string }) => {
+          asked.push(`profiles of ${input.organizationId}`);
+          return listing();
+        },
+        oauthLogin: async () => {
+          asked.push("login");
+          return { session: token(goodClaims) };
+        },
+      },
+    } as unknown as TurnkeyServer;
+    return { turnkey, asked };
+  }
+  const listing =
+    (...profiles: ListedSessionProfile[]) =>
+    async () => ({
+      sessionProfiles: profiles,
+    });
+
+  /** A sign-in's session at `at`, through `check`. */
+  const signIn = (turnkey: TurnkeyServer, check: ProfileCheck, at = now) =>
+    createBrowserSession(
+      turnkey,
+      { ...login, expiresAt: new Date(at + 3600 * 1000) },
+      at,
+      FAKE_SESSION_PROFILE_ID,
+      { organizationId: PARENT, check }
+    );
+  /** What a call ended in: "session", the refusal of the profile, or anything else's text. */
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => "session",
+      (error: unknown) =>
+        error instanceof SessionProfileError ? "refused" : String(error)
+    );
+  /** What the check logs while `run` runs, in place of the console. */
+  async function logged(run: () => Promise<void>): Promise<string[]> {
+    const lines: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation(
+      (...line: unknown[]) => {
+        lines.push(line.join(" "));
+      }
+    );
+    try {
+      await run();
+    } finally {
+      spy.mockRestore();
+    }
+    return lines;
+  }
+
+  test("the profile is read in the parent organization before the first login; a pass is kept, and later sign-ins don't ask again", async () => {
+    const { turnkey, asked } = organization(listing(benchsProfile));
+    const check = createProfileCheck();
+    expect(await outcome(signIn(turnkey, check))).toBe("session");
+    expect(await outcome(signIn(turnkey, check, now + 60_000))).toBe("session");
+    expect(asked).toEqual([`profiles of ${PARENT}`, "login", "login"]);
+  });
+
+  test("a profile that isn't Bench's refuses every sign-in, and no login is sent", async () => {
+    for (const profiles of [
+      // A weaker scope, an older name, other days or none: under Bench's id.
+      [{ ...benchsProfile, scope: "activity.kind == 'SIGN_TRANSACTION'" }],
+      [{ ...benchsProfile, sessionProfileName: "bench-signing" }],
+      [{ ...benchsProfile, expirationSeconds: "31536000" }],
+      [{ ...benchsProfile, expirationSeconds: undefined }],
+      // Bench's profile under another id, or none at all.
+      [{ ...benchsProfile, sessionProfileId: "another-profile" }],
+      [],
+    ]) {
+      const { turnkey, asked } = organization(listing(...profiles));
+      const check = createProfileCheck();
+      const lines = await logged(async () => {
+        expect(await outcome(signIn(turnkey, check))).toBe("refused");
+        expect(await outcome(signIn(turnkey, check, now + 1_000))).toBe(
+          "refused"
+        );
+      });
+      expect(asked).toEqual([`profiles of ${PARENT}`]);
+      // Said once, with what differs.
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toStartWith(
+        "[turnkey] sign-ins refused: TURNKEY_SESSION_PROFILE_ID isn't Bench's profile: "
+      );
+    }
+  });
+
+  test("a profile that can't be read refuses too, and Turnkey isn't asked again for 30 seconds; then it is", async () => {
+    let answers = false;
+    const { turnkey, asked } = organization(async () => {
+      if (!answers)
+        throw new Error(`organization ${PARENT} is busy, request 7f3a`);
+      return { sessionProfiles: [benchsProfile] };
+    });
+    const check = createProfileCheck();
+    const lines = await logged(async () => {
+      expect(await outcome(signIn(turnkey, check))).toBe("refused");
+      answers = true;
+      expect(
+        await outcome(signIn(turnkey, check, now + PROFILE_RECHECK_MS - 1))
+      ).toBe("refused");
+    });
+    expect(asked).toEqual([`profiles of ${PARENT}`]);
+    // The kind of failure only: Turnkey's words could name the organization.
+    expect(lines).toEqual([
+      "[turnkey] sign-ins refused: the session profile couldn't be read: Error",
+    ]);
+    expect(
+      await outcome(signIn(turnkey, check, now + PROFILE_RECHECK_MS))
+    ).toBe("session");
+    expect(asked).toEqual([
+      `profiles of ${PARENT}`,
+      `profiles of ${PARENT}`,
+      "login",
+    ]);
+  });
+
+  test("sign-ins that come while it is read wait for that one read", async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const { turnkey, asked } = organization(async () => {
+      await answered;
+      return { sessionProfiles: [benchsProfile] };
+    });
+    const check = createProfileCheck();
+    const both = Promise.all([
+      outcome(signIn(turnkey, check)),
+      outcome(signIn(turnkey, check)),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(asked).toEqual([`profiles of ${PARENT}`]);
+    answer();
+    expect(await both).toEqual(["session", "session"]);
+    expect(asked).toEqual([`profiles of ${PARENT}`, "login", "login"]);
+  });
+
+  test("a clock that went back since a failed read asks again, rather than wait", async () => {
+    const { turnkey, asked } = organization(async () => {
+      throw new Error("unavailable");
+    });
+    const check = createProfileCheck();
+    await logged(async () => {
+      expect(await outcome(signIn(turnkey, check))).toBe("refused");
+      expect(await outcome(signIn(turnkey, check, now - 5_000))).toBe(
+        "refused"
+      );
+    });
+    expect(asked).toEqual([`profiles of ${PARENT}`, `profiles of ${PARENT}`]);
+  });
+
+  test("by default a sign-in goes through this server's check, in the parent organization the settings name", async () => {
+    // An id the parent organization doesn't list: refused, with no login.
+    const { turnkey, asked } = organization(listing(benchsProfile));
+    const lines = await logged(async () => {
+      expect(
+        await outcome(
+          createBrowserSession(turnkey, login, now, "an-unlisted-profile")
+        )
+      ).toBe("refused");
+    });
+    expect(asked).toEqual([`profiles of ${serverEnv.TURNKEY_ORGANIZATION_ID}`]);
+    expect(lines).toEqual([
+      "[turnkey] sign-ins refused: TURNKEY_SESSION_PROFILE_ID isn't Bench's profile: no profile with that id in the organization",
+    ]);
   });
 });

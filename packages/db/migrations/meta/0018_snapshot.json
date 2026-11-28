@@ -932,6 +932,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "mac": {
+          "name": "mac",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {

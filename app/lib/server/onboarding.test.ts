@@ -49,7 +49,7 @@ import { onboardingDependencies } from "./onboarding-runtime";
 import { findSessionUser, insertSession } from "./session";
 import type { OnboardingHandlerDependencies } from "./onboarding-handlers";
 import { serverEnv } from "./env";
-import { settingsOptions } from "./passkey-flows";
+import { checkEmailApproval, settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { insertPasskey } from "./passkey-store";
 import { base64url, fromBase64url } from "../pull-keys/encoding";
@@ -115,15 +115,19 @@ describe("a code, and a refusal, without a database", () => {
   test("a typed code is held against the stored hash in constant time", () => {
     // Not something a test can time: the comparisons are node's own.
     expect(moduleCode()).toContain(
-      "return sameText(stored, emailCodeHash(code));"
+      "return sameText(stored, emailCodeHash(memberId, code));"
     );
     expect(moduleCode()).toContain("return timingSafeEqual(");
   });
 
-  test("what is stored of a code is its keyed hash: an HMAC under the codes' own subkey, never its SHA-256", () => {
+  /** Two members' ids: a code's hash is made for one of them. */
+  const LENA = "6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f";
+  const MIRA = "0e9d8c7b-6a59-4483-9271-605f4e3d2c1b";
+
+  test("what is stored of a code is its keyed hash: an HMAC under the codes' own subkey, of the member and the code, never its SHA-256", () => {
     // Made here from the key as the server derives it (passkey-crypto.ts),
     // so a changed label or form shows: codes in flight would stop working.
-    const keyed = (code: string) =>
+    const keyed = (memberId: string, code: string) =>
       `k1.${createHmac(
         "sha256",
         Buffer.from(
@@ -136,36 +140,57 @@ describe("a code, and a refusal, without a database", () => {
           )
         )
       )
-        .update(`email:${code}`)
+        .update(`email:${memberId}:${code}`)
         .digest("base64url")}`;
     for (const code of ["123456", "000000"]) {
-      expect(emailCodeHash(code)).toBe(keyed(code));
-      expect(emailCodeHash(code)).not.toContain(
+      expect(emailCodeHash(LENA, code)).toBe(keyed(LENA, code));
+      expect(emailCodeHash(LENA, code)).not.toContain(
         createHash("sha256").update(code).digest("hex")
       );
     }
-    expect(emailCodeHash("123456")).not.toBe(emailCodeHash("123457"));
+    expect(emailCodeHash(LENA, "123456")).not.toBe(
+      emailCodeHash(LENA, "123457")
+    );
+    // A member's id in capitals is the same member.
+    expect(emailCodeHash(LENA.toUpperCase(), "123456")).toBe(
+      emailCodeHash(LENA, "123456")
+    );
+  });
+
+  test("a code's hash is bound to the member it was mailed for: one code gives another hash on every member's row (the passkey review's finding 8)", () => {
+    // Codes mailed to accounts of one's own tell nothing of anyone else's.
+    expect(emailCodeHash(LENA, "123456")).not.toBe(
+      emailCodeHash(MIRA, "123456")
+    );
+    expect(
+      emailCodeMatches(emailCodeHash(LENA, "123456"), LENA, "123456")
+    ).toBe(true);
+    // A hash made for another member is no code of this one's, even the same digits.
+    expect(
+      emailCodeMatches(emailCodeHash(MIRA, "123456"), LENA, "123456")
+    ).toBe(false);
   });
 
   test("a code mailed before keyed hashes still counts by its SHA-256, for the code it was mailed with only", () => {
     const plain = (code: string) =>
       createHash("sha256").update(code).digest("hex");
-    expect(emailCodeMatches(emailCodeHash("123456"), "123456")).toBe(true);
-    expect(emailCodeMatches(plain("123456"), "123456")).toBe(true);
-    expect(emailCodeMatches(emailCodeHash("123456"), "654321")).toBe(false);
-    expect(emailCodeMatches(plain("123456"), "654321")).toBe(false);
+    const keyed = emailCodeHash(LENA, "123456");
+    expect(emailCodeMatches(keyed, LENA, "123456")).toBe(true);
+    expect(emailCodeMatches(plain("123456"), LENA, "123456")).toBe(true);
+    expect(emailCodeMatches(keyed, LENA, "654321")).toBe(false);
+    expect(emailCodeMatches(plain("123456"), LENA, "654321")).toBe(false);
     for (const stored of [
       "",
       "123456",
       "k1.",
-      emailCodeHash("123456").slice(0, -1),
-      `${emailCodeHash("123456")}A`,
-      emailCodeHash("123456").toUpperCase(),
+      keyed.slice(0, -1),
+      `${keyed}A`,
+      keyed.toUpperCase(),
       plain("123456").toUpperCase(),
       plain("123456").slice(0, 62),
       `${plain("123456")}00`,
     ])
-      expect(emailCodeMatches(stored, "123456")).toBe(false);
+      expect(emailCodeMatches(stored, LENA, "123456")).toBe(false);
   });
 
   test("a code lasts as long as its mail says, one goes out a minute, and five wrong guesses end it", () => {
@@ -248,6 +273,19 @@ run("signing up: the terms, a handle and a confirmed email", () => {
   ): Promise<Member> {
     const member = await addMember(handle, more);
     await acceptTerms(member.id, TERMS_VERSION, appDb);
+    return member;
+  }
+  /** A code's hash on a row as nothing here writes it, made for no member in particular. */
+  const someCodeHash = (code: string) => emailCodeHash(NOBODY, code);
+  /** A member's row given a code's columns as nothing here writes them, its hash made for this member. */
+  async function withCode(
+    member: Member,
+    columns: (member: Member) => Partial<typeof users.$inferInsert>
+  ): Promise<Member> {
+    await ownerDb
+      .update(users)
+      .set(columns(member))
+      .where(eq(users.id, member.id));
     return member;
   }
   /**
@@ -516,7 +554,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         benchHandle: "lena.k",
         name: "Lena K.",
         pendingEmail: "Lena@Example.com",
-        emailCodeHash: emailCodeHash("048291"),
+        emailCodeHash: emailCodeHash(member.id, "048291"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
         emailCodeAttempts: 0,
@@ -719,7 +757,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         benchHandle: "again",
         name: "Another Name",
         pendingEmail: "another@example.com",
-        emailCodeHash: emailCodeHash("111111"),
+        emailCodeHash: emailCodeHash(member.id, "111111"),
       });
       expect(outbox.map((mail) => mail.to)).toEqual(["another@example.com"]);
       // And another handle in place of the saved one, which is then free again.
@@ -785,7 +823,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(await rowOf(member)).toMatchObject({
         benchHandle: "hasty_other",
         pendingEmail: "other@example.com",
-        emailCodeHash: emailCodeHash("222222"),
+        emailCodeHash: emailCodeHash(member.id, "222222"),
         emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
         emailCodeExpiresAt: at(EMAIL_CODE_RESEND_MS + EMAIL_CODE_TTL_MS),
       });
@@ -823,7 +861,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           "held_expired",
           {
             pendingEmail: "held@example.com",
-            emailCodeHash: emailCodeHash("111111"),
+            emailCodeHash: someCodeHash("111111"),
             emailCodeExpiresAt: T0,
             emailCodeSentAt: T0,
           },
@@ -832,7 +870,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           "held_unsent",
           {
             pendingEmail: "held@example.com",
-            emailCodeHash: emailCodeHash("111111"),
+            emailCodeHash: someCodeHash("111111"),
             emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
             emailCodeSentAt: null,
           },
@@ -851,7 +889,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         const member = await ready(handle, columns);
         await startSignUp(member.id, typed(handle), deps(T0, "222222"), appDb);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       }
     });
@@ -901,7 +939,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           confirmationCodeMail({ to: `${handle}@example.com`, code: "222222" }),
         ]);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       }
     });
@@ -912,7 +950,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       // stored (as a second request's would be, once a minute has passed).
       const newer = {
         pendingEmail: "newer@example.com",
-        emailCodeHash: emailCodeHash("777777"),
+        emailCodeHash: emailCodeHash(member.id, "777777"),
         emailCodeExpiresAt: at(2 * MINUTE + EMAIL_CODE_TTL_MS),
         emailCodeSentAt: at(2 * MINUTE),
         emailCodeAttempts: 2,
@@ -999,8 +1037,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         confirmationCodeMail({ to: "free@example.com", code: "111111" }),
         confirmationCodeMail({ to: "occupied@example.com", code: "111111" }),
       ]);
-      // The same columns written, each with the member's own values.
+      // The same columns written, each with the member's own values: the
+      // same code's hash among them, made for each member.
       const [freeRow, takenRow] = [await rowOf(free), await rowOf(taken)];
+      expect(takenRow.emailCodeHash).toBe(emailCodeHash(taken.id, "111111"));
+      expect(takenRow.emailCodeHash).not.toBe(freeRow.emailCodeHash);
       const takenAsFree: typeof freeRow = {
         ...takenRow,
         id: freeRow.id,
@@ -1014,6 +1055,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         createdAt: freeRow.createdAt,
         benchHandle: "asks_free",
         pendingEmail: "free@example.com",
+        emailCodeHash: emailCodeHash(free.id, "111111"),
       };
       expect(takenAsFree).toEqual(freeRow);
     });
@@ -1139,7 +1181,9 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         expect(outbox).toEqual([
           confirmationCodeMail({ to: `${member.handle}@example.com`, code }),
         ]);
-        expect((await rowOf(member)).emailCodeHash).toBe(emailCodeHash(code));
+        expect((await rowOf(member)).emailCodeHash).toBe(
+          emailCodeHash(member.id, code)
+        );
       }
     });
 
@@ -1231,18 +1275,21 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       const fresh = await ready("codeless");
       expect(await refusal(confirm(fresh, "111111"))).toEqual(["no_code", 409]);
       // Rows as nothing here writes them: each lacks one part of a code.
-      const whole = {
+      const whole = (member: Member) => ({
         pendingEmail: "partial@example.com",
-        emailCodeHash: emailCodeHash("111111"),
+        emailCodeHash: emailCodeHash(member.id, "111111"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
-      };
+      });
       for (const [handle, missing] of [
         ["no_address", { pendingEmail: null }],
         ["no_hash", { emailCodeHash: null }],
         ["no_expiry", { emailCodeExpiresAt: null }],
       ] as const) {
-        const member = await ready(handle, { ...whole, ...missing });
+        const member = await withCode(await ready(handle), (member) => ({
+          ...whole(member),
+          ...missing,
+        }));
         const before = await rowOf(member);
         expect(await refusal(confirm(member, "111111"))).toEqual([
           "no_code",
@@ -1251,7 +1298,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         expect(await rowOf(member)).toEqual(before);
       }
       // With all of them it is a code.
-      const member = await ready("all_parts", whole);
+      const member = await withCode(await ready("all_parts"), whole);
       await confirm(member, "111111");
       expect((await rowOf(member)).email).toBe("partial@example.com");
     });
@@ -1351,20 +1398,29 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
       });
-      const hash = emailCodeHash("111111");
       const plain = createHash("sha256").update("111111").digest("hex");
-      for (const [handle, text] of [
-        ["hash_text", "not-a-hash"],
-        ["hash_empty", ""],
-        ["hash_short", hash.slice(0, -2)],
-        ["hash_long", `${hash}00`],
-        ["hash_capitals", hash.toUpperCase()],
+      // Of the same code, for another member: the one whose row it was copied from.
+      const elsewhere = await started("hash_elsewhere", T0, "111111");
+      const hashes: [string, (member: Member) => string][] = [
+        ["hash_text", () => "not-a-hash"],
+        ["hash_empty", () => ""],
+        ["hash_short", (m) => emailCodeHash(m.id, "111111").slice(0, -2)],
+        ["hash_long", (m) => `${emailCodeHash(m.id, "111111")}00`],
+        ["hash_capitals", (m) => emailCodeHash(m.id, "111111").toUpperCase()],
         // The code itself, as a writer that forgot to hash it would leave it.
-        ["hash_plain", "111111"],
+        ["hash_plain", () => "111111"],
         // Another code's hash.
-        ["hash_other", emailCodeHash("222222")],
-      ]) {
-        const member = await ready(handle, stored(text));
+        ["hash_other", (m) => emailCodeHash(m.id, "222222")],
+        // The code's hash made for another member (the passkey review's finding 8).
+        ["hash_other_member", () => emailCodeHash(elsewhere.id, "111111")],
+      ];
+      expect((await rowOf(elsewhere)).emailCodeHash).toBe(
+        emailCodeHash(elsewhere.id, "111111")
+      );
+      for (const [handle, text] of hashes) {
+        const member = await withCode(await ready(handle), (member) =>
+          stored(text(member))
+        );
         expect(await refusal(confirm(member, "111111"))).toEqual([
           "wrong_code",
           400,
@@ -1395,7 +1451,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         onboardedAt: T0,
         email: "old@example.com",
         pendingEmail: "newer@example.com",
-        emailCodeHash: emailCodeHash("111111"),
+        emailCodeHash: createHash("sha256").update("111111").digest("hex"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
       });
       expect(await refusal(confirm(old, "111111"))).toEqual([
@@ -1619,7 +1675,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           email: null,
           onboardedAt: null,
           pendingEmail: "renewed@example.com",
-          emailCodeHash: emailCodeHash("222222"),
+          emailCodeHash: emailCodeHash(member.id, "222222"),
           emailCodeAttempts: 1,
         });
         expect(outbox.map((mail) => mail.to)).toEqual(["renewed@example.com"]);
@@ -1787,7 +1843,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         0,
         T0.toISOString(),
         member.id,
-        emailCodeHash("111111"),
+        emailCodeHash(member.id, "111111"),
       ]);
 
       await finished("taken_back_holder", "taken.back@example.com");
@@ -1942,7 +1998,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         for (const secret of [
           "unlucky@example.com",
           "The unlucky",
-          emailCodeHash("111111"),
+          emailCodeHash(member.id, "111111"),
           member.id,
           "pending_email",
         ])
@@ -1962,7 +2018,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         );
         for (const secret of [
           "unlucky_clear@example.com",
-          emailCodeHash("222222"),
+          emailCodeHash(other.id, "222222"),
           other.id,
           "pending_email",
         ])
@@ -2162,7 +2218,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
     test("a code is waiting only while every part of it is there, and never for a member who has finished", async () => {
       const whole = {
         pendingEmail: "parts@example.com",
-        emailCodeHash: emailCodeHash("111111"),
+        emailCodeHash: someCodeHash("111111"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
       };
@@ -2213,7 +2269,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       const sent = JSON.stringify(state);
       for (const secret of [
         member.id,
-        emailCodeHash("111111"),
+        emailCodeHash(member.id, "111111"),
         "sealed-wallet",
         "lookup-hash",
         "x_private",
@@ -2434,7 +2490,9 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         expect(mailsTo(address)).toHaveLength(1);
         const code = codeMailedTo(address);
         codes.push(code);
-        expect((await rowOf(member)).emailCodeHash).toBe(emailCodeHash(code));
+        expect((await rowOf(member)).emailCodeHash).toBe(
+          emailCodeHash(member.id, code)
+        );
 
         // At once again: not yet, and no second mail.
         const [tooSoon, wait] = await answer(
@@ -2818,6 +2876,71 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       });
       expect(mailsTo("carried.over@routes.example")).toEqual([]);
     });
+
+    test("a Settings step that takes the member's passkeys lock while the sign-up's email step holds their row doesn't make the two wait on each other", async () => {
+      // The sign-up locks the member's row, then takes their passkeys lock for the approval
+      // (passkey-flows.ts: checkEmailApproval). A Settings step at that moment takes the passkeys
+      // lock first, then writes a row that names the member, whose key check takes a share of the
+      // member's row. With the row locked FOR UPDATE that share waits for the sign-up, which waits
+      // for the passkeys lock: Postgres ends one of them (40P01). FOR NO KEY UPDATE lets it by.
+      const member = await ready("both_at_once");
+      const routes = await routesFor(member);
+      const { credential } = passkeyOf.get(routes)!;
+      const form = typed("both_at_once");
+      const { approval } = await approvalFor(member.id, credential, form.email);
+      const flows = await passkeyFlowDependencies();
+      // The Settings step's own connection, to see whether it waits for a lock.
+      const [{ pid }] = (await secondDb.execute(
+        sql`select pg_backend_pid() as pid`
+      )) as unknown as { pid: number }[];
+      let settingsStep: Promise<unknown> = Promise.resolve();
+      let settingsDone = false;
+      const signUp = startSignUp(
+        member.id,
+        form,
+        {
+          ...deps(new Date()),
+          approve: async (tx, address) => {
+            // The row is locked now: the Settings step comes in...
+            settingsStep = settingsOptions(
+              { ...flows, database: secondDb },
+              member.id,
+              { purpose: "add" }
+            ).finally(() => {
+              settingsDone = true;
+            });
+            // ...and gets its passkeys lock and its write in, or waits for a lock.
+            for (let tries = 0; !settingsDone; tries++) {
+              if (tries === 400)
+                throw new Error("the Settings step neither ended nor waited");
+              const [row] = await owner`
+                select wait_event_type as waits from pg_stat_activity where pid = ${pid}`;
+              if (row?.waits === "Lock") break;
+              await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            await checkEmailApproval(
+              { ...flows, database: appDb },
+              tx,
+              member.id,
+              approval,
+              address
+            );
+          },
+        },
+        appDb
+      );
+      const [signedUp] = await Promise.allSettled([signUp]);
+      const [settings] = await Promise.allSettled([settingsStep]);
+      expect([signedUp.status, settings.status]).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const row = await rowOf(member);
+      expect([row.benchHandle, row.pendingEmail]).toEqual([
+        "both_at_once",
+        form.email,
+      ]);
+    }, 30_000);
 
     test("the server's codes are not one and the same", () => {
       // Four codes of a million: all alike once in a million million million runs.

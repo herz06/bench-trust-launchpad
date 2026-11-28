@@ -24,7 +24,8 @@ import { memberWalletDetails } from "./wallets";
  *   the last one ends (at most 30 days on). Until then such a session can
  *   still sign at Turnkey, the wallet's own transactions, without Bench.
  *
- * Lifting the bar lets the member sign in again; nothing else comes back.
+ * Lifting the bar lets the member sign in again; nothing else comes back: a
+ * session or sign-in step written in the moment of the bar is deleted then.
  * What is written is `users.barred_at` and the deletions; what is said
  * names the member by internal id and counts, never a wallet, a
  * sub-organization, a key or an X account.
@@ -249,11 +250,25 @@ export async function barMember(
   };
 }
 
-/** Lifts a member's bar: they can sign in again. Whether they were barred. */
+export type LiftResult = {
+  memberId: string;
+  wasBarred: boolean;
+  /** What was written in the moment of the bar, after its deletions: ended now. */
+  benchSessionsEnded: number;
+  signInStepsEnded: number;
+};
+
+/**
+ * Lifts a member's bar: they can sign in again, afresh. A session or a
+ * sign-in step written in the moment of the bar, after its deletions, was
+ * held off by the bar alone: it is deleted with the bar, in the same
+ * transaction, so it doesn't count again. A member who wasn't barred keeps
+ * everything.
+ */
 export async function liftBar(
   database: Database,
   memberId: string
-): Promise<{ memberId: string; wasBarred: boolean }> {
+): Promise<LiftResult> {
   if (!MEMBER_ID.test(memberId)) throw new NoSuchMemberError();
   return database.transaction(async (tx) => {
     const [member] = await tx
@@ -263,12 +278,31 @@ export async function liftBar(
       .for("update")
       .limit(1);
     if (!member) throw new NoSuchMemberError();
-    if (member.barredAt !== null)
-      await tx
-        .update(users)
-        .set({ barredAt: null })
-        .where(eq(users.id, memberId));
-    return { memberId, wasBarred: member.barredAt !== null };
+    if (member.barredAt === null)
+      return {
+        memberId,
+        wasBarred: false,
+        benchSessionsEnded: 0,
+        signInStepsEnded: 0,
+      };
+    await tx
+      .update(users)
+      .set({ barredAt: null })
+      .where(eq(users.id, memberId));
+    const ended = await tx
+      .delete(sessions)
+      .where(eq(sessions.userId, memberId))
+      .returning({ id: sessions.id });
+    const steps = await tx
+      .delete(pendingSignIns)
+      .where(eq(pendingSignIns.userId, memberId))
+      .returning({ id: pendingSignIns.id });
+    return {
+      memberId,
+      wasBarred: true,
+      benchSessionsEnded: ended.length,
+      signInStepsEnded: steps.length,
+    };
   });
 }
 
