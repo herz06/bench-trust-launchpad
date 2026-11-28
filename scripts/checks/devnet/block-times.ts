@@ -5,11 +5,20 @@
  * and how long after the first one. Reads only.
  *
  *   node … scripts/checks/devnet/block-times.ts <signature> [<signature> …]
+ *   node … scripts/checks/devnet/block-times.ts --address <address>
+ *       the same for the last 100 transactions that name <address> (a
+ *       token's mint: its launch and payouts), oldest first. The settle job
+ *       prints no signature, so this is how its run is timed.
  *
  * The RPC comes from SOLANA_RPC_URL (devnet's, in .env.local) and is never
  * printed.
  */
-import { createSolanaRpc, signature as toSignature } from "@solana/kit";
+import {
+  address,
+  createSolanaRpc,
+  signature as toSignature,
+  type Signature,
+} from "@solana/kit";
 
 const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 
@@ -21,10 +30,10 @@ if (!url) {
 const rpc = createSolanaRpc(url);
 
 async function main() {
-  const signatures = process.argv.slice(2).map((text) => toSignature(text));
-  if (signatures.length === 0) {
+  const args = process.argv.slice(2);
+  if (args.length === 0 || (args[0] === "--address" && args.length !== 2)) {
     console.error(
-      "usage: node … scripts/checks/devnet/block-times.ts <signature> [<signature> …]"
+      "usage: node … scripts/checks/devnet/block-times.ts <signature> [<signature> …] | --address <address>"
     );
     process.exit(2);
   }
@@ -32,6 +41,19 @@ async function main() {
     console.error("Not devnet: stopping.");
     process.exit(2);
   }
+  const signatures: Signature[] =
+    args[0] === "--address"
+      ? (
+          await rpc
+            .getSignaturesForAddress(address(args[1]), {
+              commitment: "confirmed",
+              limit: 100,
+            })
+            .send()
+        )
+          .map((each) => each.signature)
+          .reverse()
+      : args.map((text) => toSignature(text));
   let first: { slot: bigint; time: bigint } | undefined;
   for (const each of signatures) {
     const found = await rpc
