@@ -1,4 +1,4 @@
-import { MAX_PASSKEYS } from "@/app/lib/passkeys/wire";
+import { MAX_PASSKEYS, PASSKEY_HOLD_MS } from "@/app/lib/passkeys/wire";
 
 /**
  * Which of a member's sign-in passkeys count right now
@@ -13,6 +13,13 @@ import { MAX_PASSKEYS } from "@/app/lib/passkeys/wire";
  * nothing, not even to approve or to stop: only the active passkeys do.
  * One whose warning mail never went out (`announcedAt` null) counts for
  * nothing at all: it neither waits nor takes effect.
+ *
+ * A passkey added in Settings is held for its first 7 days (`heldUntil`;
+ * the second review's H-05, decided 2026-11-27): it signs in at once, but
+ * approves nothing, so one tap that adds a passkey (malware in the browser,
+ * say) gets no pull key, no removal, no stop and no email change with it
+ * for a week, while the "passkey added" mail tells the member. The member's
+ * first passkey and a replacement are never held.
  */
 
 export type PasskeyState =
@@ -25,6 +32,8 @@ export type PasskeyRow = {
   activatesAt: Date | null;
   /** When the mail that warns of a replacement went out; null before, and for other passkeys. */
   announcedAt: Date | null;
+  /** When it was made: a passkey added in Settings approves nothing for its first 7 days. */
+  createdAt: Date;
 };
 
 export type EffectivePasskeys<Row extends PasskeyRow> = {
@@ -77,6 +86,83 @@ export function canAdd(rows: readonly PasskeyRow[], now: Date): boolean {
 /** The last usable passkey can't be removed. */
 export function canRemove(rows: readonly PasskeyRow[], now: Date): boolean {
   return effectivePasskeys(rows, now).usable.length >= 2;
+}
+
+/**
+ * The member's first passkey: the oldest of their rows that isn't a
+ * replacement, ended ones too (rows are never deleted). It was made with X
+ * alone, at sign-up or a phase-1 member's first sign-in, so no passkey
+ * approved it. A passkey added later is always made later than every row
+ * before it (`addedAt`), whatever a server's clock says, so it is never
+ * taken for the first.
+ */
+function firstRow(rows: readonly PasskeyRow[]): PasskeyRow | null {
+  let first: PasskeyRow | null = null;
+  for (const row of rows)
+    if (
+      row.activatesAt === null &&
+      (!first ||
+        row.createdAt < first.createdAt ||
+        (row.createdAt.getTime() === first.createdAt.getTime() &&
+          row.id < first.id))
+    )
+      first = row;
+  return first;
+}
+
+/**
+ * When a passkey added now is made: now, or a millisecond after the
+ * member's latest row where a server's clock is behind that row's, so that
+ * an added passkey is never older than the first (`heldUntil`).
+ */
+export function addedAt(rows: readonly PasskeyRow[], now: Date): Date {
+  return new Date(
+    Math.max(now.getTime(), ...rows.map((row) => row.createdAt.getTime() + 1))
+  );
+}
+
+/**
+ * Until when `row` approves nothing; null if it approves now. A passkey is
+ * held while it is under 7 days old, unless it is the member's first row or
+ * a replacement (one with `activatesAt`, which waited its own 7 days). A
+ * held passkey still signs in, and counts as one of the member's passkeys
+ * everywhere else.
+ */
+export function heldUntil(
+  row: PasskeyRow,
+  rows: readonly PasskeyRow[],
+  now: Date
+): Date | null {
+  if (row.activatesAt !== null) return null;
+  if (row.id === firstRow(rows)?.id) return null;
+  const until = new Date(row.createdAt.getTime() + PASSKEY_HOLD_MS);
+  return until > now ? until : null;
+}
+
+/** The usable passkeys that approve now: every one past its hold. */
+export function approvingPasskeys<Row extends PasskeyRow>(
+  rows: readonly Row[],
+  now: Date
+): Row[] {
+  return effectivePasskeys(rows, now).usable.filter(
+    (row) => heldUntil(row, rows, now) === null
+  );
+}
+
+/**
+ * Whether the usable passkey `passkeyId` can be removed: never the last,
+ * and never the last that approves while the others are held. Otherwise
+ * nothing could approve anything, a removal included, until a hold ends.
+ */
+export function canRemovePasskey(
+  rows: readonly PasskeyRow[],
+  passkeyId: string,
+  now: Date
+): boolean {
+  const { usable } = effectivePasskeys(rows, now);
+  if (usable.length < 2 || !usable.some((row) => row.id === passkeyId))
+    return false;
+  return approvingPasskeys(rows, now).some((row) => row.id !== passkeyId);
 }
 
 /** The usable passkey an answer names, by credential id, or null. */

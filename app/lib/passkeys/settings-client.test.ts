@@ -12,6 +12,7 @@ import {
   fetchPasskeyList,
   PasskeySettingsError,
   removeSignInPasskey,
+  stopOptionsAhead,
   stopWaitingReplacement,
   type PasskeyNote,
   type PasskeySettingsDeps,
@@ -43,6 +44,7 @@ const LIST: PasskeyList = {
       createdAt: "2026-11-19T10:00:00.000Z",
       lastUsedAt: "2026-11-25T08:30:00.000Z",
       activatesAt: null,
+      approvesFrom: null,
     },
     {
       id: "5c2b9e0a-1d3f-4b6a-8c7e-9f0a1b2c3d4e",
@@ -52,6 +54,7 @@ const LIST: PasskeyList = {
       createdAt: "2026-11-24T12:00:00.000Z",
       lastUsedAt: null,
       activatesAt: "2026-12-01T12:00:00.000Z",
+      approvesFrom: null,
     },
   ],
   replacement: {
@@ -440,6 +443,19 @@ describe("removing, stopping, and approving an email change", () => {
         { approval: expect.objectContaining({ credentialId: idOf(1) }) },
       ],
     ]);
+  });
+
+  test("a stop's challenge asked for ahead: the press then asks Bench for nothing before the prompt", async () => {
+    const w = world();
+    const ahead = await stopOptionsAhead(w.deps);
+    expect(ahead).toEqual(ASSERTION);
+    await stopWaitingReplacement(w.deps, ahead);
+    expect(w.server.calls.map((call) => call.path)).toEqual([
+      "/api/passkeys/options",
+      "/api/passkeys/stop",
+    ]);
+    const [approved] = w.d.state.approved;
+    expect(approved.challenge).toEqual(fromBase64url(ASSERTION.challenge));
   });
 
   test("an email change's approval is asked for that address, and only the approval comes back", async () => {

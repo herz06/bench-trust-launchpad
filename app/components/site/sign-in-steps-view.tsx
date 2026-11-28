@@ -11,6 +11,11 @@ import {
 import { emailCodeOf } from "@/app/lib/onboarding/rules";
 import { passkeysAvailable } from "@/app/lib/passkeys/browser";
 import {
+  stopOptionsAhead,
+  stopWaitingReplacement,
+} from "@/app/lib/passkeys/settings-client";
+import { passkeySettingsMessage } from "@/app/lib/passkeys/settings-panel";
+import {
   refusalOf,
   refusalOutcome,
   SIGN_IN_START,
@@ -23,7 +28,8 @@ import {
   type SignInParagraph,
   type SignInView,
 } from "@/app/lib/passkeys/sign-in-steps";
-import { STOP_PAGE_PATH, type SignedIn } from "@/app/lib/passkeys/wire";
+import { freshStopOptions } from "@/app/lib/passkeys/stop-page";
+import type { AssertionOptionsJSON, SignedIn } from "@/app/lib/passkeys/wire";
 import {
   abandonSignIn,
   completeSignIn,
@@ -92,6 +98,16 @@ export function SignInStepsView() {
   const host = useSyncExternalStore(subscribe, browserHost, serverHost);
   const opened = useRef(false);
   const inFlight = useRef(false);
+  /** A stop's challenge asked for while a waiting replacement is shown: the press opens its prompt at once. */
+  const stopAhead = useRef<{
+    options: AssertionOptionsJSON;
+    at: number;
+  } | null>(null);
+  const offerStop =
+    page.screen.at === "signed_in" &&
+    page.screen.replacement !== null &&
+    !page.screen.stopped &&
+    !page.screen.stopping;
 
   useEffect(() => {
     if (opened.current) return;
@@ -131,6 +147,24 @@ export function SignInStepsView() {
           window.history.replaceState(null, "", window.location.pathname);
       });
   }, []);
+
+  // Settings' stop is asked for its challenge ahead, as the stop page asks
+  // for its own: Safari opens a passkey prompt only while the press counts
+  // as the member's tap. Each one works once, so a new one after each try.
+  useEffect(() => {
+    if (!offerStop || stopAhead.current) return;
+    let active = true;
+    stopOptionsAhead()
+      .then((options) => {
+        if (active) stopAhead.current = { options, at: Date.now() };
+      })
+      .catch(() => {
+        // The press asks again.
+      });
+    return () => {
+      active = false;
+    };
+  }, [offerStop]);
 
   // The clock for "a new code", while the code's step is shown.
   const onCode =
@@ -247,8 +281,30 @@ export function SignInStepsView() {
         return;
       }
       case "stop":
-        // A link: the page goes there by itself.
-        forgetSignIn();
+        // Signed in by now: Settings' stop, here, with one of the member's
+        // passkeys. Its prompt opens straight from the press.
+        if (inFlight.current) return;
+        inFlight.current = true;
+        dispatch({ kind: "stopping" });
+        {
+          const prepared = freshStopOptions(stopAhead.current, Date.now());
+          stopAhead.current = null;
+          void stopWaitingReplacement({}, prepared)
+            .then(() => {
+              // A reload shows nothing more to stop.
+              forgetSignIn();
+              dispatch({ kind: "stopped" });
+            })
+            .catch((cause: unknown) =>
+              dispatch({
+                kind: "stop_refused",
+                message: passkeySettingsMessage(cause, "stop"),
+              })
+            )
+            .finally(() => {
+              inFlight.current = false;
+            });
+        }
         return;
       case "continue":
         forgetSignIn();
@@ -289,7 +345,7 @@ export function SignInStepsView() {
 /**
  * The card for `view`, as signInView says it: the text, a waiting
  * replacement's notice, the code's field, the buttons. Presses go to
- * `onPress`; the stop page's is a link, which `onPress` hears on its way.
+ * `onPress`.
  */
 export function SignInCard({
   view,
@@ -309,35 +365,25 @@ export function SignInCard({
     if (view.primary && !view.primary.disabled) onPress(view.primary.action);
   }
 
-  const buttonOf = (button: SignInButton, primary: boolean) =>
-    button.action === "stop" ? (
-      <a
-        key={button.action}
-        href={STOP_PAGE_PATH}
-        className={primary ? STEP_PRIMARY : STEP_SECONDARY}
-        onClick={() => onPress("stop")}
-      >
-        {button.label}
-      </a>
-    ) : (
-      <button
-        key={button.action}
-        type={primary && view.codeField ? "submit" : "button"}
-        className={
-          primary
-            ? STEP_PRIMARY
-            : button.action === "lost"
-              ? STEP_ACCENT
-              : STEP_SECONDARY
-        }
-        disabled={button.disabled}
-        onClick={
-          primary && view.codeField ? undefined : () => onPress(button.action)
-        }
-      >
-        {button.label}
-      </button>
-    );
+  const buttonOf = (button: SignInButton, primary: boolean) => (
+    <button
+      key={button.action}
+      type={primary && view.codeField ? "submit" : "button"}
+      className={
+        primary
+          ? STEP_PRIMARY
+          : button.action === "lost"
+            ? STEP_ACCENT
+            : STEP_SECONDARY
+      }
+      disabled={button.disabled}
+      onClick={
+        primary && view.codeField ? undefined : () => onPress(button.action)
+      }
+    >
+      {button.label}
+    </button>
+  );
 
   return (
     <StepCard title={view.title}>

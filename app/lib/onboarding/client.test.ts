@@ -59,6 +59,14 @@ const post = (path: string, body: unknown): Call => ({
   },
 });
 
+/** A passkey's answer over the address's challenge (passkeys/settings-client.ts: approveEmailChange). */
+const APPROVAL = {
+  credentialId: "Y3JlZA",
+  authenticatorData: "YXV0aA",
+  clientDataJSON: "Y2xpZW50",
+  signature: "c2ln",
+};
+
 describe("where a member stands with signing up", () => {
   test("one GET, never from a copy", async () => {
     const server = bench(() => json(STATE));
@@ -101,7 +109,7 @@ describe("the three steps", () => {
     ]);
   });
 
-  test("the handle, the name and the address go out as three fields and nothing else", async () => {
+  test("the handle, the name, the address and the passkey's approval of it go out, and nothing else", async () => {
     const server = bench(() => json(STATE));
     const input = {
       benchHandle: "lena",
@@ -110,12 +118,13 @@ describe("the three steps", () => {
       // Whatever else an object passed here holds stays in the browser.
       code: "123456",
     };
-    expect(await saveSignUp(input, server)).toEqual(STATE);
+    expect(await saveSignUp(input, APPROVAL, server)).toEqual(STATE);
     expect(server.calls).toEqual([
       post("/api/onboarding/profile", {
         benchHandle: "lena",
         name: "Lena B",
         email: "lena@example.com",
+        approval: APPROVAL,
       }),
     ]);
   });
@@ -167,6 +176,7 @@ describe("a refusal", () => {
     const refused = await failure(
       saveSignUp(
         { benchHandle: "lena", name: "Lena B", email: "lena@example.com" },
+        APPROVAL,
         bench(() =>
           json(
             {
@@ -189,6 +199,7 @@ describe("a refusal", () => {
     const odd = await failure(
       saveSignUp(
         { benchHandle: "lena", name: "Lena B", email: "lena@example.com" },
+        APPROVAL,
         bench(() =>
           json(
             { error: { code: "code_just_sent", retryAfterSeconds: "soon" } },

@@ -9,6 +9,7 @@ import { and, count, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { base64url, bytesToHex, fromBase64url } from "../pull-keys/encoding";
 import {
   addApprovalChallenge,
+  PASSKEY_HOLD_MS,
   PASSKEY_TIMEOUT_MS,
   REPLACEMENT_DELAY_MS,
   type AssertionJSON,
@@ -35,7 +36,6 @@ import {
   passkeyRequestedMail,
   passkeyStoppedMail,
   recoveryCodeMail,
-  recoveryPausedMail,
   type Mail,
 } from "./mailer";
 import {
@@ -46,10 +46,15 @@ import {
   sameHash,
   type Transaction,
 } from "./onboarding";
+import { makeStopChallenge, stopChallengeExpiry } from "./passkey-crypto";
 import {
+  addedAt,
+  approvingPasskeys,
   canAdd,
   canRemove,
+  canRemovePasskey,
   firstPasskeyAllowed,
+  heldUntil,
   usableByCredential,
 } from "./passkey-rules";
 import {
@@ -101,10 +106,15 @@ import { openSignInSession, type XSignInStart } from "./x-sign-in";
  *   others. X and the code never open a session. A mail goes out each time
  *   one is asked for; if it can't, the new passkey is taken back.
  * - **The stop page**, signed out: any usable passkey of the member stops a
- *   waiting replacement.
+ *   waiting replacement. Its challenge is kept nowhere until an answer over
+ *   it verified (passkey-crypto.ts: makeStopChallenge), so handing one out
+ *   writes nothing and needs no limit shared by everyone.
  * - **Settings:** add (a usable passkey approves exactly the new one),
- *   remove (never the last), stop. A passkey-approved change while a
- *   replacement waits stops it too.
+ *   remove (never the last, nor the last that approves), stop. A
+ *   passkey-approved change while a replacement waits stops it too.
+ * - **Approving** is for a usable passkey past its hold: one added in
+ *   Settings signs in at once, but approves nothing for its first 7 days
+ *   (passkey-rules.ts: heldUntil), on the stop page neither.
  *
  * Every check runs on one answer of which passkeys count (passkey-rules.ts),
  * read under the member's lock (passkey-store.ts). A refusal changes nothing
@@ -210,6 +220,27 @@ const refuse = {
       409,
       "That's your only passkey, so it can't be removed."
     ),
+  /** The last passkey past its hold, while the others are in theirs: nothing could approve anything after it. */
+  lastApprover: () =>
+    new PasskeyFlowError(
+      "last_approver",
+      409,
+      "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then."
+    ),
+  /** A passkey added in Settings, in its first 7 days: it signs in, but approves nothing yet. */
+  passkeyHeld: () =>
+    new PasskeyFlowError(
+      "passkey_held",
+      403,
+      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
+    ),
+  /** One passkey's answers on the stop page, beyond their limit. */
+  rateLimited: () =>
+    new PasskeyFlowError(
+      "rate_limited",
+      429,
+      "Too many requests. Wait a little and try again."
+    ),
   notFound: () =>
     new PasskeyFlowError("not_found", 404, "That passkey isn't one of yours."),
   /** A member who never had a passkey: theirs is made at sign-in, right after X, never here. */
@@ -239,11 +270,17 @@ export type PasskeyFlowDependencies = {
 
 /** Wrong passkeys a step takes. */
 export const MAX_PASSKEY_TRIES = 5;
-/** Lost-passkey codes per member a day, and wrong codes a week. */
+/**
+ * Lost-passkey codes per member a day. Wrong codes count in their own step
+ * only (five a code, as the sign-up's), so someone else's wrong codes never
+ * refuse the member's right one (the second review's H-19): these codes
+ * are what bounds guessing, at 15 tries a day.
+ */
 export const RECOVERY_CODES_PER_DAY = 3;
-export const RECOVERY_WRONG_CODES_PER_WEEK = 10;
 /** How long a challenge outside sign-in lasts (Settings, the stop page, an email change). */
 export const CHALLENGE_MS = 5 * 60_000;
+/** How far ahead of this server's clock a stop challenge may say it runs out: another process's clock. */
+const STOP_CHALLENGE_SKEW_MS = 60_000;
 
 const DAY = 24 * 60 * 60_000;
 const WEEK = 7 * DAY;
@@ -413,12 +450,14 @@ export function notifyStopped(
   notify(deps, email, (to) => passkeyStoppedMail({ to, requestedAt }));
 }
 
-/** What a challenge was made for: its purpose, whose it is, and what it names. */
+/**
+ * What a challenge was made for: its purpose, whose it is, and what it
+ * names. The stop page's are made and checked without a row (`stopFromPage`).
+ */
 type ChallengeMatch =
   | { purpose: "add" | "stop"; userId: string }
   | { purpose: "remove"; userId: string; passkeyId: string }
-  | { purpose: "email"; userId: string; target: string }
-  | { purpose: "stop_page"; userId: null };
+  | { purpose: "email"; userId: string; target: string };
 
 /**
  * Takes a one-time challenge outside sign-in; false if it isn't there, ran
@@ -439,9 +478,7 @@ async function takeChallenge(
       and(
         eq(webauthnChallenges.challenge, challenge),
         eq(webauthnChallenges.purpose, match.purpose),
-        match.userId === null
-          ? isNull(webauthnChallenges.userId)
-          : eq(webauthnChallenges.userId, match.userId),
+        eq(webauthnChallenges.userId, match.userId),
         match.purpose === "remove"
           ? eq(webauthnChallenges.passkeyId, match.passkeyId)
           : isNull(webauthnChallenges.passkeyId),
@@ -479,11 +516,16 @@ export type StartedStep = {
   step: SignInStep;
 };
 
-/** After X: the step the member's passkeys call for, and its cookie. */
+/**
+ * After X: the step the member's passkeys call for, and its cookie.
+ * `replaces` is the token of the step this browser's cookie named until
+ * now, if any: the new step takes its place (pending-sign-in.ts).
+ */
 export async function startSignInStep(
   deps: PasskeyFlowDependencies,
   start: XSignInStart,
-  sessionPublicKey: string
+  sessionPublicKey: string,
+  replaces?: string
 ): Promise<StartedStep> {
   const now = deps.now();
   const challenge = newChallenge();
@@ -501,6 +543,7 @@ export async function startSignInStep(
       step: first ? "create" : "passkey",
       challenge,
       tokenExpiresAt: start.tokenExpiresAt,
+      replaces,
     },
     now
   );
@@ -720,11 +763,10 @@ export async function finishWithFirstPasskey(
 
 // ---------------------------------------------------------------- a lost passkey
 
-/** A member's events of `kind` since `since`: how many, and the oldest one's time. */
-async function recoveryEventsWindow(
+/** A member's codes sent since `since`: how many, and the oldest one's time. */
+async function codesSentSince(
   tx: Transaction,
   userId: string,
-  kind: "sent" | "wrong",
   since: Date
 ): Promise<{ total: number; oldest: Date | null }> {
   const [row] = await tx
@@ -738,7 +780,7 @@ async function recoveryEventsWindow(
     .where(
       and(
         eq(recoveryCodeEvents.userId, userId),
-        eq(recoveryCodeEvents.kind, kind),
+        eq(recoveryCodeEvents.kind, "sent"),
         gt(recoveryCodeEvents.at, since)
       )
     );
@@ -746,34 +788,18 @@ async function recoveryEventsWindow(
 }
 
 /**
- * Whether the member's lost-passkey codes are paused, and until when: 10
- * wrong codes in a week, or 3 codes sent in a day. Each pause lasts until
- * the oldest event it counts leaves its window. Read under the member's lock.
+ * Whether the member's lost-passkey codes are paused, and until when: 3
+ * codes sent in a day, until the oldest of them is a day old. Read under
+ * the member's lock. Wrong codes pause nothing: each counts in its step.
  */
 async function recoveryPause(
   tx: Transaction,
   userId: string,
   now: Date
 ): Promise<Date | null> {
-  const ends: Date[] = [];
-  const wrong = await recoveryEventsWindow(
-    tx,
-    userId,
-    "wrong",
-    new Date(now.getTime() - WEEK)
-  );
-  if (wrong.total >= RECOVERY_WRONG_CODES_PER_WEEK)
-    ends.push(new Date((wrong.oldest ?? now).getTime() + WEEK));
-  const sent = await recoveryEventsWindow(
-    tx,
-    userId,
-    "sent",
-    new Date(now.getTime() - DAY)
-  );
-  if (sent.total >= RECOVERY_CODES_PER_DAY)
-    ends.push(new Date((sent.oldest ?? now).getTime() + DAY));
-  if (ends.length === 0) return null;
-  return new Date(Math.max(...ends.map((end) => end.getTime())));
+  const sent = await codesSentSince(tx, userId, new Date(now.getTime() - DAY));
+  if (sent.total < RECOVERY_CODES_PER_DAY) return null;
+  return new Date((sent.oldest ?? now).getTime() + DAY);
 }
 
 /** The seconds from `now` until `until`, at least one. */
@@ -871,14 +897,19 @@ export async function requestRecoveryCode(
   };
 }
 
-/** The code from the mail: right, the request moves on to the new passkey. */
+/**
+ * The code from the mail: right, the request moves on to the new passkey.
+ * A wrong code counts against its own step alone, five to a code: wrong
+ * codes typed into other steps (whoever else holds the X account) never
+ * refuse this step's right one.
+ */
 export async function confirmRecoveryCode(
   deps: PasskeyFlowDependencies,
   token: string | undefined,
   code: string
 ): Promise<SignInStep> {
   const now = deps.now();
-  const result = await deps.database.transaction(async (tx) => {
+  const outcome = await deps.database.transaction(async (tx) => {
     const pending = await lockedPendingSignIn(tx, token, now);
     type Confirmed = {
       challenge: string;
@@ -887,81 +918,36 @@ export async function confirmRecoveryCode(
       expiresAt: Date;
     };
     if (!pending || pending.step !== "recovery")
-      return { outcome: fail(refuse.stepExpired()), paused: null };
+      return fail(refuse.stepExpired());
     const member = await memberOf(tx, pending.userId);
     if (pending.codeConfirmedAt)
-      return {
-        outcome: ok<Confirmed>({
-          challenge: pending.challenge,
-          handle: member.xHandle,
-          rows: await lockedPasskeys(tx, pending.userId, now),
-          expiresAt: pending.expiresAt,
-        }),
-        paused: null,
-      };
+      return ok<Confirmed>({
+        challenge: pending.challenge,
+        handle: member.xHandle,
+        rows: await lockedPasskeys(tx, pending.userId, now),
+        expiresAt: pending.expiresAt,
+      });
     if (
       !pending.codeHash ||
       !pending.codeExpiresAt ||
       pending.codeExpiresAt <= now ||
       pending.codeAttempts >= EMAIL_CODE_MAX_ATTEMPTS
     )
-      return { outcome: fail(refuse.codeExpired()), paused: null };
-    // Counted under the member's lock: steps at once can't go over the limit.
-    await lockMember(tx, pending.userId);
-    const wrong = await recoveryEventsWindow(
-      tx,
-      pending.userId,
-      "wrong",
-      new Date(now.getTime() - WEEK)
-    );
-    if (wrong.total >= RECOVERY_WRONG_CODES_PER_WEEK)
-      return {
-        outcome: fail(
-          refuse.codeLimit(
-            secondsUntil(new Date((wrong.oldest ?? now).getTime() + WEEK), now)
-          )
-        ),
-        paused: null,
-      };
+      return fail(refuse.codeExpired());
     if (!sameHash(pending.codeHash, emailCodeHash(code))) {
       await countWrongCode(tx, pending.id);
-      await tx
-        .insert(recoveryCodeEvents)
-        .values({ userId: pending.userId, kind: "wrong", at: now });
-      // The tenth wrong code in a week pauses the requests, and the member is
-      // told until when: the moment asking works again, the later of the
-      // week's pause and the day's (recoveryPause), as asking would answer.
-      const pausedUntil =
-        wrong.total + 1 >= RECOVERY_WRONG_CODES_PER_WEEK && member.email
-          ? ((await recoveryPause(tx, pending.userId, now)) ??
-            new Date((wrong.oldest ?? now).getTime() + WEEK))
-          : null;
-      return {
-        outcome: fail(refuse.codeWrong()),
-        paused:
-          pausedUntil && member.email
-            ? { to: member.email, until: pausedUntil }
-            : null,
-      };
+      return fail(refuse.codeWrong());
     }
     const challenge = newChallenge();
     await confirmCode(tx, pending.id, challenge, now);
-    return {
-      outcome: ok<Confirmed>({
-        challenge,
-        handle: member.xHandle,
-        rows: await lockedPasskeys(tx, pending.userId, now),
-        expiresAt: pending.expiresAt,
-      }),
-      paused: null,
-    };
+    return ok<Confirmed>({
+      challenge,
+      handle: member.xHandle,
+      rows: await lockedPasskeys(tx, pending.userId, now),
+      expiresAt: pending.expiresAt,
+    });
   });
-  const paused = result.paused;
-  if (paused)
-    notify(deps, paused.to, (to) =>
-      recoveryPausedMail({ to, until: paused.until })
-    );
-  const confirmed = unwrap(result.outcome);
+  const confirmed = unwrap(outcome);
   return {
     step: "recovery_passkey",
     handle: confirmed.handle,
@@ -1076,59 +1062,99 @@ export async function finishRecovery(
 
 // ---------------------------------------------------------------- the stop page (signed out)
 
+/**
+ * The stop page's challenge, made and kept nowhere (passkey-crypto.ts:
+ * makeStopChallenge): asking for one writes nothing, so it needs no limit
+ * shared by everyone, which a flood could fill (the second review's H-01).
+ */
 export async function stopPageOptions(
   deps: PasskeyFlowDependencies
 ): Promise<StopOptions> {
   const now = deps.now();
-  const challenge = newChallenge();
-  await dropExpiredChallenges(deps.database, now);
-  await deps.database.insert(webauthnChallenges).values({
-    challenge,
-    userId: null,
-    purpose: "stop_page",
-    expiresAt: new Date(now.getTime() + CHALLENGE_MS),
-    createdAt: now,
-  });
+  const challenge = base64url(
+    makeStopChallenge(new Date(now.getTime() + CHALLENGE_MS))
+  );
   // No list of passkeys: the device offers its Bench passkeys, and the one used says whose.
   return { options: assertionOptions(deps, challenge, []) };
 }
 
-/** Any usable passkey of the member stops their waiting replacement. */
+/** When a stop challenge Bench made runs out, if it still holds at `now`; null otherwise. */
+function liveStopChallenge(challenge: string | null, now: Date): Date | null {
+  if (!challenge) return null;
+  const expiresAt = stopChallengeExpiry(fromBase64url(challenge));
+  if (!expiresAt || expiresAt <= now) return null;
+  // Made for 5 minutes, by a server whose clock is no further ahead than this.
+  if (
+    expiresAt.getTime() >
+    now.getTime() + CHALLENGE_MS + STOP_CHALLENGE_SKEW_MS
+  )
+    return null;
+  return expiresAt;
+}
+
+/**
+ * Any usable passkey of the member stops their waiting replacement, one
+ * past its hold (passkey-rules.ts: heldUntil). What can be checked without
+ * the database is checked first: the challenge is one Bench made and still
+ * holds, then the answer's passkey and signature, so that an answer that
+ * doesn't verify takes no member's lock and writes nothing. Once one
+ * verified, its challenge is recorded as used (`webauthn_challenges`), so a
+ * second answer over it is refused, and stays recorded whatever follows.
+ *
+ * `allowVerified` is the route's limit per passkey (passkey-handlers.ts),
+ * asked once an answer verified: nobody but the passkey's holder can make
+ * one count, though the passkeys' ids aren't secret (X's sign-in step lists
+ * a member's).
+ */
 export async function stopFromPage(
   deps: PasskeyFlowDependencies,
-  input: { assertion: AssertionJSON }
+  input: { assertion: AssertionJSON },
+  allowVerified: (credentialId: string) => boolean = () => true
 ): Promise<StopResult> {
   const now = deps.now();
   const challenge = challengeOf(input.assertion.clientDataJSON);
+  const expiresAt = liveStopChallenge(challenge, now);
+  if (!challenge || !expiresAt) throw refuse.challengeExpired();
+  const named = await passkeyByCredential(
+    deps.database,
+    input.assertion.credentialId
+  );
+  if (
+    !(await checkedAssertion(
+      deps,
+      input.assertion,
+      fromBase64url(challenge),
+      named
+    ))
+  )
+    throw refuse.wrongPasskey();
+  if (!allowVerified(named!.credentialId)) throw refuse.rateLimited();
+  await dropExpiredChallenges(deps.database, now);
   const result = unwrap(
     await deps.database.transaction(async (tx) => {
       type Stopped = {
         stopped: StoredPasskey | null;
         email: string | null;
       };
-      if (
-        !(await takeChallenge(
-          tx,
+      // Used once: recorded now that an answer over it verified.
+      const recorded = await tx
+        .insert(webauthnChallenges)
+        .values({
           challenge,
-          { purpose: "stop_page", userId: null },
-          now
-        ))
-      )
-        return fail(refuse.challengeExpired());
-      const named = await passkeyByCredential(tx, input.assertion.credentialId);
-      if (!named) return fail(refuse.wrongPasskey());
-      const rows = await lockedPasskeys(tx, named.userId, now);
-      const row = usableByCredential(rows, named.credentialId, now);
-      if (
-        !(await checkedAssertion(
-          deps,
-          input.assertion,
-          fromBase64url(challenge!),
-          row
-        ))
-      )
-        return fail(refuse.wrongPasskey());
-      await markUsed(tx, row!.id, now);
+          userId: null,
+          purpose: "stop_page",
+          expiresAt,
+          createdAt: now,
+        })
+        .onConflictDoNothing({ target: webauthnChallenges.challenge })
+        .returning({ challenge: webauthnChallenges.challenge });
+      if (recorded.length === 0) return fail(refuse.challengeExpired());
+      const rows = await lockedPasskeys(tx, named!.userId, now);
+      // The passkey's state now, under the member's lock: its key never changes.
+      const row = usableByCredential(rows, named!.credentialId, now);
+      if (!row) return fail(refuse.wrongPasskey());
+      if (heldUntil(row, rows, now)) return fail(refuse.passkeyHeld());
+      await markUsed(tx, row.id, now);
       // The member's request, announced or not: one stopped while its mail
       // is still on its way never starts to wait.
       const waiting = pendingRow(rows);
@@ -1136,7 +1162,7 @@ export async function stopFromPage(
       await endPasskey(tx, waiting.id, "cancelled", now);
       return ok<Stopped>({
         stopped: waiting,
-        email: (await memberOf(tx, named.userId)).email,
+        email: (await memberOf(tx, named!.userId)).email,
       });
     })
   );
@@ -1146,23 +1172,32 @@ export async function stopFromPage(
 
 // ---------------------------------------------------------------- Settings (signed in)
 
-function summaryOf(row: StoredPasskey): PasskeySummary {
+function summaryOf(
+  row: StoredPasskey,
+  rows: readonly StoredPasskey[],
+  now: Date
+): PasskeySummary {
+  const pending = row.state === "pending";
   return {
     id: row.id,
     credentialId: row.credentialId,
     publicKey: bytesToHex(publicKeyOf(row)),
-    state: row.state === "pending" ? "pending" : "active",
+    state: pending ? "pending" : "active",
     createdAt: row.createdAt.toISOString(),
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
-    activatesAt:
-      row.state === "pending" ? (row.activatesAt?.toISOString() ?? null) : null,
+    activatesAt: pending ? (row.activatesAt?.toISOString() ?? null) : null,
+    approvesFrom: pending
+      ? null
+      : (heldUntil(row, rows, now)?.toISOString() ?? null),
   };
 }
 
 function listOf(rows: readonly StoredPasskey[], now: Date): PasskeyList {
   const { usable, waiting } = effective(rows, now);
   return {
-    passkeys: [...usable, ...(waiting ? [waiting] : [])].map(summaryOf),
+    passkeys: [...usable, ...(waiting ? [waiting] : [])].map((row) =>
+      summaryOf(row, rows, now)
+    ),
     replacement: replacementOf(waiting),
     // A member who never had a passkey makes their first at sign-in, never here.
     canAdd: !firstPasskeyAllowed(rows) && canAdd(rows, now),
@@ -1197,11 +1232,16 @@ export async function settingsOptions(
       // anything without one: that passkey is made at sign-in, after X.
       if (firstPasskeyAllowed(rows)) return fail(refuse.noPasskey());
       const { usable } = effective(rows, now);
-      if (
-        request.purpose === "remove" &&
-        !usable.some((row) => row.id === request.passkeyId)
-      )
-        return fail(refuse.notFound());
+      if (request.purpose === "remove") {
+        if (!usable.some((row) => row.id === request.passkeyId))
+          return fail(refuse.notFound());
+        // Said before the prompt; the removal asks again.
+        if (!canRemove(rows, now)) return fail(refuse.lastPasskey());
+        if (!canRemovePasskey(rows, request.passkeyId, now))
+          return fail(refuse.lastApprover());
+      }
+      // The prompt offers only the passkeys that approve now, none in its hold.
+      const approving = approvingPasskeys(rows, now);
       await tx.insert(webauthnChallenges).values({
         challenge,
         userId,
@@ -1218,29 +1258,37 @@ export async function settingsOptions(
           creation: creationOptions(deps, challenge, handle, rows),
           approval: {
             rpId: deps.rpId,
-            allowCredentials: descriptors(usable),
+            allowCredentials: descriptors(approving),
             timeoutMs: PASSKEY_TIMEOUT_MS,
           },
         });
       }
       return ok<PasskeyOptions>({
         purpose: request.purpose,
-        options: assertionOptions(deps, challenge, usable),
+        options: assertionOptions(deps, challenge, approving),
       });
     })
   );
 }
 
-/** An approval by a usable passkey, over `challenge`, from locked rows: its row, or null. */
+/**
+ * An approval by a usable passkey past its hold, over `challenge`, from
+ * locked rows: its row, or the refusal. A passkey in its first 7 days is
+ * refused once its answer verified (`passkey_held`), and only then: whoever
+ * can't sign with it learns nothing of it here.
+ */
 async function approver(
   deps: PasskeyFlowDependencies,
   rows: readonly StoredPasskey[],
   approval: AssertionJSON,
   challenge: Uint8Array,
   now: Date
-): Promise<StoredPasskey | null> {
+): Promise<Outcome<StoredPasskey>> {
   const row = usableByCredential(rows, approval.credentialId, now);
-  return (await checkedAssertion(deps, approval, challenge, row)) ? row : null;
+  if (!(await checkedAssertion(deps, approval, challenge, row)))
+    return fail(refuse.wrongPasskey());
+  if (heldUntil(row!, rows, now)) return fail(refuse.passkeyHeld());
+  return ok(row!);
 }
 
 /** Adds a passkey, approved by a usable one. A member who never had one makes it at sign-in. */
@@ -1257,6 +1305,8 @@ export async function addPasskey(
         rows: StoredPasskey[];
         email: string | null;
         stopped: StoredPasskey | null;
+        /** When the new passkey's hold ends. */
+        approvesFrom: Date;
       };
       if (
         !(await takeChallenge(
@@ -1289,16 +1339,18 @@ export async function addPasskey(
         }),
         now
       );
-      if (!by) return fail(refuse.wrongPasskey());
+      if (!by.ok) return by;
       if (!canAdd(rows, now)) return fail(refuse.limitReached());
-      await markUsed(tx, by.id, now);
+      await markUsed(tx, by.value.id, now);
+      let inserted: StoredPasskey;
       try {
-        await insertPasskey(tx, {
+        inserted = await insertPasskey(tx, {
           userId,
           credentialId: input.attestation.credentialId,
           publicKey: verified.publicKey,
           transports: input.attestation.transports,
-          createdAt: now,
+          // Later than every row before it: its 7 days' hold counts from here.
+          createdAt: addedAt(rows, now),
           activatesAt: null,
         });
       } catch (error) {
@@ -1312,11 +1364,17 @@ export async function addPasskey(
         rows: await lockedPasskeys(tx, userId, now),
         email: (await memberOf(tx, userId)).email,
         stopped: waiting,
+        approvesFrom: new Date(inserted.createdAt.getTime() + PASSKEY_HOLD_MS),
       });
     })
   );
   notify(deps, added.email, (to) =>
-    passkeyAddedMail({ to, appUrl: deps.appUrl, first: false })
+    passkeyAddedMail({
+      to,
+      appUrl: deps.appUrl,
+      first: false,
+      approvesFrom: added.approvesFrom,
+    })
   );
   notifyStopped(deps, added.email, added.stopped);
   return listOf(added.rows, now);
@@ -1357,6 +1415,8 @@ export async function removePasskey(
       const target = usable.find((row) => row.id === input.passkeyId);
       if (!target) return fail(refuse.notFound());
       if (!canRemove(rows, now)) return fail(refuse.lastPasskey());
+      if (!canRemovePasskey(rows, target.id, now))
+        return fail(refuse.lastApprover());
       const by = await approver(
         deps,
         rows,
@@ -1364,9 +1424,9 @@ export async function removePasskey(
         fromBase64url(challenge!),
         now
       );
-      if (!by) return fail(refuse.wrongPasskey());
+      if (!by.ok) return by;
       await endPasskey(tx, target.id, "removed", now);
-      if (by.id !== target.id) await markUsed(tx, by.id, now);
+      if (by.value.id !== target.id) await markUsed(tx, by.value.id, now);
       if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
       await endOtherSessions(tx, userId, input.keepSessionId);
       return ok<Removed>({
@@ -1410,8 +1470,8 @@ export async function stopFromSettings(
         fromBase64url(challenge!),
         now
       );
-      if (!by) return fail(refuse.wrongPasskey());
-      await markUsed(tx, by.id, now);
+      if (!by.ok) return by;
+      await markUsed(tx, by.value.id, now);
       const waiting = pendingRow(rows);
       if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
       return ok<Stopped>({
@@ -1426,12 +1486,17 @@ export async function stopFromSettings(
 }
 
 /**
- * An email change's approval (account-settings.ts): a usable passkey's
- * answer over the challenge made for exactly this new address. A member who
- * never had a passkey can't change it: their passkey is made at sign-in
- * first. A passkey-approved change stops a replacement that waits: the
- * stopped one is answered, for its mail once the change is written
- * (`notifyStopped`), along with the address that mail goes to.
+ * An email change's approval (account-settings.ts), and the sign-up's
+ * (onboarding.ts): a usable passkey's answer, past its hold, over the
+ * challenge made for exactly this new address. A member who never had a
+ * passkey can't set it: their passkey is made at sign-in first. A
+ * passkey-approved change stops a replacement that waits: the stopped one
+ * is answered, for its mail once the change is written (`notifyStopped`),
+ * along with the address that mail goes to.
+ *
+ * Its refusals are thrown, inside the caller's transaction, after the
+ * challenge was taken: the caller commits that transaction all the same
+ * (nothing else was written), so a refused answer's challenge stays used.
  */
 export async function checkEmailApproval(
   deps: PasskeyFlowDependencies,
@@ -1461,8 +1526,8 @@ export async function checkEmailApproval(
     fromBase64url(challenge!),
     now
   );
-  if (!by) throw refuse.wrongPasskey();
-  await markUsed(tx, by.id, now);
+  if (!by.ok) throw by.error;
+  await markUsed(tx, by.value.id, now);
   const waiting = pendingRow(rows);
   if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
   return {

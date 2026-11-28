@@ -29,6 +29,11 @@ import {
 } from "@/app/lib/onboarding/setup";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import { SIGN_IN_PAGE_PATH, STOP_PAGE } from "@/app/lib/passkeys/page-paths";
+import {
+  approveEmailChange,
+  PasskeySettingsError,
+} from "@/app/lib/passkeys/settings-client";
+import { passkeySettingsMessage } from "@/app/lib/passkeys/settings-panel";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { Modal } from "./bench-ui";
@@ -36,7 +41,11 @@ import { LogoImage } from "./shared";
 
 /** What a failed request is told as: Bench's own sentence, or a general one. */
 const sentenceOf = (cause: unknown, fallback: string) =>
-  cause instanceof OnboardingRequestError ? cause.message : fallback;
+  cause instanceof OnboardingRequestError
+    ? cause.message
+    : cause instanceof PasskeySettingsError
+      ? passkeySettingsMessage(cause, "email")
+      : fallback;
 
 /**
  * The terms, in front of every page until the member has accepted them as
@@ -161,10 +170,11 @@ const codeOf = (cause: unknown) =>
 /**
  * The step after the terms (docs/README__Bench.md, Signing Up): a Bench
  * handle, a name and an email address, which is confirmed with a six-digit
- * code sent to it. The passkey was made at sign-in, before this. It can't
- * be closed: whoever
- * doesn't finish signs out, and finds it again at the next sign-in, with
- * what was saved so far.
+ * code sent to it. The passkey was made at sign-in, before this, and
+ * approves the address before its code is sent, a new code too, as a change
+ * of address in Settings is (the email is the way back to a lost passkey).
+ * It can't be closed: whoever doesn't finish signs out, and finds it again
+ * at the next sign-in, with what was saved so far.
  *
  * The code's step shows what Bench holds, never what stands in the form
  * (app/lib/onboarding/setup.ts): the code confirms the handle Bench saved,
@@ -182,6 +192,8 @@ function AccountSetupGate({ me }: { me: MePayload }) {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [pending, setPending] = useState(false);
+  /** While a form is sent: the passkey's prompt is open, or the request is on its way. */
+  const [phase, setPhase] = useState<"passkey" | "saving">("saving");
 
   // A code that is still waited for (the page was loaded again meanwhile):
   // the dialog goes on where it was.
@@ -220,7 +232,11 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     setError("");
     setNote("");
     try {
-      const state = await saveSignUp(fields);
+      // The member's passkey approves exactly this address first.
+      setPhase("passkey");
+      const approval = await approveEmailChange(fields.email);
+      setPhase("saving");
+      const state = await saveSignUp(fields, approval);
       dispatch({ kind: "saved", state });
       setCode("");
       if (waitingCodeOf(state) === null)
@@ -335,7 +351,8 @@ function AccountSetupGate({ me }: { me: MePayload }) {
       {step === "profile" || !waiting ? (
         <p>
           Signed in with X and your passkey. Choose your Bench handle and add an
-          email address: we send a code to confirm it.
+          email address: your passkey approves it, then we send a code to
+          confirm it.
         </p>
       ) : (
         <p>
@@ -466,7 +483,13 @@ function AccountSetupGate({ me }: { me: MePayload }) {
             Sign out
           </button>
           <button className="btn primary" type="submit" disabled={pending}>
-            {pending ? "Saving…" : step === "profile" ? "Continue" : "Confirm"}
+            {pending
+              ? phase === "passkey" && step === "profile"
+                ? "Confirm with your passkey…"
+                : "Saving…"
+              : step === "profile"
+                ? "Continue"
+                : "Confirm"}
           </button>
         </div>
       </form>

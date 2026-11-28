@@ -14,7 +14,11 @@ import {
 import { approvalInstruction, signKeyApproval } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 import type { Database } from "./db";
-import { effectivePasskeys, type PasskeyState } from "./passkey-rules";
+import {
+  approvingPasskeys,
+  effectivePasskeys,
+  type PasskeyState,
+} from "./passkey-rules";
 import { publicKeyOf, type StoredPasskey } from "./passkey-store";
 import { RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
@@ -28,11 +32,13 @@ import { createAccountReader } from "./token-chain";
  * signature by Bench's approval key over the 126-byte key approval
  * (app/lib/pull-keys/encoding.ts: keyApprovalMessage), directly before the
  * new key's proof. Bench signs one only for one of the member's usable
- * sign-in passkeys, which a copied signing session can't add: a new
- * sign-in passkey needs a current one's approval, or X, a code to the
- * member's email and 7 days (passkey-flows.ts). So the wallet's signature
- * alone, such as one a copied Turnkey session makes, gives nobody a pull
- * key, and starts no replacement with a key of its own.
+ * sign-in passkeys past its hold: a new sign-in passkey needs a current
+ * one's approval and then waits 7 days before Bench approves it here
+ * (passkey-rules.ts: heldUntil; the second review's H-05), or X, a code to
+ * the member's email and 7 days (passkey-flows.ts). So the wallet's
+ * signature alone, such as one a copied Turnkey session makes, gives nobody
+ * a pull key, and starts no replacement with a key of its own; nor does
+ * one tap that adds a passkey, for a week in which the member is mailed.
  *
  * POST /api/pull-keys/approval (app/api/pull-keys/approval/route.ts passes
  * the real dependencies; tests pass their own), guarded as the relay's
@@ -50,14 +56,24 @@ import { createAccountReader } from "./token-chain";
  *   ends the member's sessions, which passkey-store.ts's lockedPasskeys
  *   does. A replacement that still waits, or whose mail never went out,
  *   counts for nothing; one whose date has passed is the only one that
- *   counts, as at a sign-in.
+ *   counts, as at a sign-in. One added in Settings less than 7 days ago is
+ *   refused (`passkey_held`);
+ * - a replacement's approval is mailed to the member before it is signed
+ *   (passkey-notice.ts: approving; the second review's H-06): every
+ *   replacement needs one, so every one is told of, through Bench's relay
+ *   or not. A member with a confirmed address gets no approval unless that
+ *   mail went out; one without gets it unmailed;
+ * - the approval's expiry counts from the chain's clock, or from the
+ *   server's where the RPC says the chain is ahead of it (H-35): an RPC
+ *   that answers a clock hours ahead gets no approval that lives longer.
  *
  * Body: `{ step: "first_key" | "replacement", key }`, the key compressed
  * (0x02 or 0x03, then x) as 66 lower-case hex digits. Answers
  * `{ instructionData, expiresAt, signer }`: the Ed25519 instruction's data
  * (base64), which the browser puts first in the transaction; its expiry, in
- * Unix seconds on the chain's clock, KEY_APPROVAL_LIFETIME (240 s) ahead of
- * it, of the 300 the program allows; and the approval key's address. Errors
+ * Unix seconds, KEY_APPROVAL_LIFETIME (240 s) ahead of the earlier of the
+ * chain's clock and the server's, of the 300 the program allows; and the
+ * approval key's address. Errors
  * answer `{ error: { code, message } }`. Every answer is the member's own:
  * `private, no-store`. Logs carry codes only, never a member, a wallet or a
  * key.
@@ -76,7 +92,13 @@ export type KeyApprovalErrorCode =
   | "unknown_member"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
-  /** The approval key, the chain's clock or Bench's database can't be reached: nothing was signed. */
+  /** One of them, but added less than 7 days ago: Bench approves it from then. */
+  | "passkey_held"
+  /**
+   * The approval key, the chain's clock or Bench's database can't be
+   * reached, or a replacement's mail to the member didn't go out: nothing
+   * was signed.
+   */
   | "unavailable";
 
 export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
@@ -88,6 +110,7 @@ export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
   not_set_up: 403,
   unknown_member: 404,
   not_sign_in_passkey: 409,
+  passkey_held: 409,
   unavailable: 503,
 };
 
@@ -120,9 +143,22 @@ export type KeyApprovalHandlerDependencies = {
   passkeyRows(memberId: string): Promise<readonly StoredPasskey[]>;
   /** Bench's approval key (approval-signer.ts: approvalSigner), the one deposits use. */
   approvalKey(): Promise<MessageSigner>;
-  /** The chain's clock now, in Unix seconds (`chainClock`): the approval's expiry counts from it. */
+  /**
+   * The chain's clock now, in Unix seconds (`chainClock`): the approval's
+   * expiry counts from it, or from the server's clock where that is earlier.
+   */
   chainTime(): Promise<bigint>;
-  /** The server's clock, which says which sign-in passkeys count (passkey-rules.ts). Default: now. */
+  /**
+   * Mails the member that a replacement of their pull keys is being
+   * approved (passkey-notice.ts: approving), before it is signed: "sent",
+   * "no_address" for a member without a confirmed one, "failed" otherwise.
+   * Asked for a replacement only.
+   */
+  mailReplacement(memberId: string): Promise<"sent" | "no_address" | "failed">;
+  /**
+   * The server's clock, which says which sign-in passkeys count
+   * (passkey-rules.ts), and bounds the approval's expiry. Default: now.
+   */
   now?: () => Date;
   programAddress?: Address;
 };
@@ -192,16 +228,22 @@ export async function handleKeyApprovalRequest(
     const wallet = await deps.memberWallet(user.id);
     if (!wallet) return refused("unknown_member", "No member with a wallet");
 
-    // One of the member's usable sign-in passkeys, by its key.
+    // One of the member's usable sign-in passkeys, by its key, past its hold.
     const key = hexToBytes(parsed.data.key);
-    const { usable } = effectivePasskeys(
-      await deps.passkeyRows(user.id),
-      deps.now?.() ?? new Date()
+    const now = deps.now?.() ?? new Date();
+    const rows = await deps.passkeyRows(user.id);
+    const named = effectivePasskeys(rows, now).usable.find((row) =>
+      sameKey(publicKeyOf(row), key)
     );
-    if (!usable.some((row) => sameKey(publicKeyOf(row), key)))
+    if (!named)
       return refused(
         "not_sign_in_passkey",
         "Bench approves only one of your sign-in passkeys for pulls"
+      );
+    if (!approvingPasskeys(rows, now).includes(named))
+      return refused(
+        "passkey_held",
+        "That passkey was added less than 7 days ago: Bench approves it for pulls once those days are over"
       );
 
     let approvalKey: MessageSigner;
@@ -222,13 +264,30 @@ export async function handleKeyApprovalRequest(
         "The network's clock can't be read right now; try again in a minute"
       );
     }
+    // From the earlier of the two clocks: an RPC can't make it live longer.
+    const serverNow = BigInt(Math.floor(now.getTime() / 1000));
+    const from = chainNow < serverNow ? chainNow : serverNow;
+    // A replacement is told of first: it signs nothing unmailed that could be mailed.
+    if (step === KeyApprovalStep.Replacement) {
+      let mailed: "sent" | "no_address" | "failed";
+      try {
+        mailed = await deps.mailReplacement(user.id);
+      } catch {
+        mailed = "failed";
+      }
+      if (mailed === "failed")
+        return refused(
+          "unavailable",
+          "The mail that tells you of a replacement couldn't be sent, so Bench approved nothing. Try again in a while."
+        );
+    }
     const approval = await signKeyApproval(
       {
         programId: deps.programAddress ?? BENCH_PROGRAM_ADDRESS,
         owner: wallet,
         key,
         step,
-        expiresAt: chainNow + BigInt(KEY_APPROVAL_LIFETIME),
+        expiresAt: from + BigInt(KEY_APPROVAL_LIFETIME),
       },
       approvalKey
     );

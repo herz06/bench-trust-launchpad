@@ -10,6 +10,7 @@ import {
   emailOf,
 } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
+import { assertionSchema, type AssertionJSON } from "../passkeys/wire";
 import type {
   OnboardingErrorCode,
   OnboardingErrorPayload,
@@ -23,8 +24,10 @@ import { OnboardingError } from "./onboarding";
  *
  *   GET  /api/onboarding           where the member stands
  *   POST /api/onboarding/terms     { version }: accept Bench's terms
- *   POST /api/onboarding/profile   { benchHandle, name, email }: save the
- *                                  handle and the name, and mail a code
+ *   POST /api/onboarding/profile   { benchHandle, name, email, approval }:
+ *                                  save the handle and the name, and mail
+ *                                  a code; the address approved by a
+ *                                  passkey of the member's, as in Settings
  *   POST /api/onboarding/confirm   { code }: confirm the address
  *
  * - **Every one is the signed-in member's own.** Who that is comes from
@@ -64,9 +67,14 @@ export type OnboardingHandlerDependencies = {
   /** Where the member stands (onboarding.ts: onboardingState); null if there is no such member. */
   state(memberId: string): Promise<OnboardingState | null>;
   acceptTerms(memberId: string, version: string): Promise<void>;
+  /**
+   * `approval`: a passkey's answer over the challenge Bench made for this
+   * address (POST /api/passkeys/options, purpose "email"), or null.
+   */
   startSignUp(
     memberId: string,
-    input: { benchHandle: string; name: string; email: string }
+    input: { benchHandle: string; name: string; email: string },
+    approval: AssertionJSON | null
   ): Promise<void>;
   confirmSignUp(memberId: string, code: string): Promise<void>;
 };
@@ -92,10 +100,12 @@ const signedOut = () => errorResponse(401, "signed_out", "Sign in first");
 
 const termsSchema = z.strictObject({ version: z.string().min(1).max(64) });
 // No lengths here: a field that is too long is that field's own refusal.
+// Without an approval the sign-up refuses it (`passkey_needed`), with words.
 const profileSchema = z.strictObject({
   benchHandle: z.string(),
   name: z.string(),
   email: z.string(),
+  approval: assertionSchema.nullable().optional(),
 });
 const confirmSchema = z.strictObject({ code: z.string().min(1).max(64) });
 
@@ -232,7 +242,11 @@ export function handleSignUpProfile(
       return errorResponse(400, "invalid_name", DISPLAY_NAME_RULE);
     const email = emailOf(parsed.data.email);
     if (email === null) return errorResponse(400, "invalid_email", EMAIL_RULE);
-    await deps.startSignUp(memberId, { benchHandle, name, email });
+    await deps.startSignUp(
+      memberId,
+      { benchHandle, name, email },
+      parsed.data.approval ?? null
+    );
     return stateResponse(deps, memberId);
   });
 }

@@ -19,15 +19,25 @@ import { createRelayRpc } from "./relay-rpc";
  * A replacement needs no registered passkey, which is its point: it is for
  * someone who lost every passkey. It needs the wallet and, since
  * 2026-11-26, Bench's approval of the new passkey, which Bench gives only
- * for one of the member's sign-in passkeys, so whoever starts one first
- * holds a sign-in passkey of the member's: their own, or one that replaced
- * theirs after its own 7 days. It takes effect only after 7 days, and any
- * passkey still held can stop it: the mail is what lets the member know in
- * time.
+ * for one of the member's sign-in passkeys. That says which rows are on the
+ * account, not who holds the passkey: whoever has the member's X login and
+ * one of their sign-in passkeys (a synced one in a passkey manager taken
+ * over, an unlocked second device) can be approved too (the second
+ * review's H-06). It takes effect only after 7 days, and any passkey still
+ * held can stop it: the mail is what lets the member know in time. So it
+ * goes out twice:
  *
- * - It goes out once the replacement has landed, to the member's confirmed
- *   address, never to one a change of address waits for. A member without
- *   one, or who hasn't finished signing up, gets none.
+ * - **When Bench approves it** (`approving`, from POST
+ *   /api/pull-keys/approval), before the approval is signed: every
+ *   replacement needs that approval, so this one goes out whether the
+ *   replacement is then sent through Bench's relay or not. For a member
+ *   with a confirmed address, nothing is signed unless it went out.
+ * - **Once it has landed through Bench's relay** (`landed`, `unconfirmed`),
+ *   as before.
+ *
+ * - It goes to the member's confirmed address, never to one a change of
+ *   address waits for. A member without one, or who hasn't finished
+ *   signing up, gets none.
  * - Where the relay saw it land, the mail goes out after the answer
  *   (`landed`).
  * - Where the relay handed it to the RPC and didn't see it land in its time
@@ -47,6 +57,13 @@ export type PasskeyReplacementNotice = {
   landed(memberId: string): void;
   /** A replacement the relay handed on without seeing it land: followed once the answer is out, and the member mailed if it lands. */
   unconfirmed(memberId: string, change: SentPullKeyChange): void;
+  /**
+   * A replacement Bench is about to approve: the member is mailed now, and
+   * told whether it went out. "no_address" for a member without a
+   * confirmed one; "failed" when it didn't go out, or the address couldn't
+   * be read. Never throws.
+   */
+  approving(memberId: string): Promise<"sent" | "no_address" | "failed">;
 };
 
 /** What a watch that ends without a mail logs, by how it ended. */
@@ -81,7 +98,30 @@ export function createPasskeyReplacementNotice(parts: {
     }
   }
 
+  /** `mailMember`, now, answering how it went. */
+  async function mailMemberNow(
+    memberId: string
+  ): Promise<"sent" | "no_address" | "failed"> {
+    let to: string | null;
+    try {
+      to = await parts.emailOf(memberId);
+    } catch {
+      console.error("[pull-keys] replacement notice: failed");
+      return "failed";
+    }
+    if (!to) return "no_address";
+    try {
+      // `send` never throws and logs its own failures, without the address.
+      if (await (await parts.mailer()).send(parts.mail(to))) return "sent";
+    } catch {
+      // A mailer that threw anyway sent nothing.
+    }
+    console.error("[pull-keys] replacement notice: not sent");
+    return "failed";
+  }
+
   return {
+    approving: mailMemberNow,
     landed: (memberId) => parts.after(() => mailMember(memberId)),
     unconfirmed: (memberId, change) =>
       parts.after(async () => {

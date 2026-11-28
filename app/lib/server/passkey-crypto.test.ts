@@ -1,11 +1,15 @@
 import "./test-env";
 import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { openWallet, sealWallet } from "./wallet-crypto";
 import {
+  makeStopChallenge,
   openPasskeyKey,
   openSignInToken,
   sealPasskeyKey,
   sealSignInToken,
+  STOP_CHALLENGE_BYTES,
+  stopChallengeExpiry,
 } from "./passkey-crypto";
 
 const KEY = Uint8Array.from([0x02, ...new Uint8Array(32).fill(7)]);
@@ -47,6 +51,34 @@ describe("a passkey's key", () => {
     ).toThrow();
   });
 
+  test("doesn't open with its tag cut short: only the whole 16 bytes are checked", () => {
+    const sealed = sealPasskeyKey(MEMBER, "credential-1", KEY);
+    const [version, iv, tag, body] = sealed.split(".");
+    const whole = Buffer.from(tag, "base64url");
+    expect(whole.length).toBe(16);
+    // The tag's own first bytes: GCM would check only those, were they taken.
+    for (const length of [4, 8, 12, 15]) {
+      const cut = whole.subarray(0, length).toString("base64url");
+      expect(() =>
+        openPasskeyKey(
+          MEMBER,
+          "credential-1",
+          [version, iv, cut, body].join(".")
+        )
+      ).toThrow("Invalid sealed value");
+    }
+    // Nor with a byte too many.
+    const longer = Buffer.concat([whole, Buffer.of(0)]).toString("base64url");
+    expect(() =>
+      openPasskeyKey(
+        MEMBER,
+        "credential-1",
+        [version, iv, longer, body].join(".")
+      )
+    ).toThrow("Invalid sealed value");
+    expect(openPasskeyKey(MEMBER, "credential-1", sealed)).toEqual(KEY);
+  });
+
   test("is only ever a 33-byte key", () => {
     expect(() => sealPasskeyKey(MEMBER, "c", new Uint8Array(65))).toThrow();
   });
@@ -60,6 +92,60 @@ describe("X's token in a sign-in step", () => {
     );
     expect(() => openSignInToken("step-2", MEMBER, sealed)).toThrow();
     expect(() => openSignInToken("step-1", OTHER, sealed)).toThrow();
+  });
+
+  test("doesn't open with its tag cut short", () => {
+    const sealed = sealSignInToken("step-1", MEMBER, "header.claims.signature");
+    const [version, iv, tag, body] = sealed.split(".");
+    const cut = Buffer.from(tag, "base64url")
+      .subarray(0, 4)
+      .toString("base64url");
+    expect(() =>
+      openSignInToken("step-1", MEMBER, [version, iv, cut, body].join("."))
+    ).toThrow("Invalid sealed value");
+  });
+});
+
+describe("the stop page's challenge", () => {
+  const EXPIRES = new Date("2026-12-01T12:05:00Z");
+
+  test("is 32 bytes, says when it runs out, and is new each time", () => {
+    const one = makeStopChallenge(EXPIRES);
+    const two = makeStopChallenge(EXPIRES);
+    expect(one.length).toBe(STOP_CHALLENGE_BYTES);
+    expect(one.length).toBe(32);
+    expect(stopChallengeExpiry(one)).toEqual(EXPIRES);
+    expect(stopChallengeExpiry(two)).toEqual(EXPIRES);
+    expect(Buffer.from(one).equals(Buffer.from(two))).toBe(false);
+    // To the second, rounded down.
+    expect(
+      stopChallengeExpiry(
+        makeStopChallenge(new Date("2026-12-01T12:05:00.999Z"))
+      )
+    ).toEqual(EXPIRES);
+  });
+
+  test("is Bench's only: any bit changed, or bytes Bench didn't make, are no challenge", () => {
+    const made = makeStopChallenge(EXPIRES);
+    for (let byte = 0; byte < made.length; byte++)
+      for (const bit of [0x01, 0x80]) {
+        const changed = Uint8Array.from(made);
+        changed[byte] ^= bit;
+        expect(stopChallengeExpiry(changed)).toBeNull();
+      }
+    expect(stopChallengeExpiry(new Uint8Array(32))).toBeNull();
+    expect(stopChallengeExpiry(Uint8Array.from(randomBytes(32)))).toBeNull();
+    // Another length, even the same bytes cut or one more.
+    expect(stopChallengeExpiry(made.subarray(0, 31))).toBeNull();
+    expect(stopChallengeExpiry(Uint8Array.from([...made, 0]))).toBeNull();
+    expect(stopChallengeExpiry(new Uint8Array(0))).toBeNull();
+  });
+
+  test("a later expiry can't be written into one: the MAC covers it", () => {
+    const made = Buffer.from(makeStopChallenge(EXPIRES));
+    const moved = Buffer.from(made);
+    moved.writeUInt32BE(made.readUInt32BE(0) + 3600, 0);
+    expect(stopChallengeExpiry(Uint8Array.from(moved))).toBeNull();
   });
 });
 

@@ -102,6 +102,13 @@ export class SettingsError extends Error {
   }
 }
 
+/** A passkey's refusal of an email change, as this module answers it. */
+function passkeyRefusal(error: PasskeyFlowError): SettingsError {
+  if (error.code === "wrong_passkey") return refusal.wrongPasskey();
+  if (error.code === "passkey_held") return refusal.passkeyHeld();
+  return refusal.passkeyNeeded();
+}
+
 /** Every refusal of this module, each made in one place. */
 const refusal = {
   /** The session names a member the database doesn't have. */
@@ -117,6 +124,12 @@ const refusal = {
       "wrong_passkey",
       401,
       "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+    ),
+  passkeyHeld: () =>
+    new SettingsError(
+      "passkey_held",
+      403,
+      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
     ),
   notSetUp: () =>
     new SettingsError("not_set_up", 403, "Finish signing up first"),
@@ -326,6 +339,11 @@ export async function changeDisplayName(
  * the code is taken back and the refusal is `mail_unavailable`: another
  * code can be asked for at once.
  *
+ * A passkey's refusal (`wrong_passkey`, `passkey_held`, `passkey_needed`)
+ * comes after the approval's challenge was taken, and that stays taken:
+ * the change's transaction is committed with nothing else in it, so the
+ * same answer can't be tried again (the second review's H-30).
+ *
  * Whether the address is another member's is not looked at (see above).
  */
 export async function startEmailChange(
@@ -342,6 +360,12 @@ export async function startEmailChange(
      * redirect it. Throws a PasskeyFlowError when it doesn't.
      */
     approve(tx: Transaction, address: string): Promise<void>;
+    /**
+     * The change is written: called once its transaction is committed,
+     * before the code's mail is sent, whatever then becomes of it. A
+     * replacement the approval stopped is mailed from here (H-30).
+     */
+    written?(): void;
   },
   database: Database = db
 ): Promise<void> {
@@ -357,8 +381,8 @@ export async function startEmailChange(
     throw new Error("account settings: a code is six digits");
   const hash = emailCodeHash(code);
 
-  await inDatabase(() =>
-    database.transaction(async (tx) => {
+  const refused = await inDatabase(() =>
+    database.transaction(async (tx): Promise<SettingsError | null> => {
       const member = await lockedMember(tx, memberId);
       if (!member) throw refusal.signedOut();
       if (!member.onboardedAt) throw refusal.notSetUp();
@@ -389,10 +413,8 @@ export async function startEmailChange(
       try {
         await deps.approve(tx, address);
       } catch (error) {
-        if (error instanceof PasskeyFlowError)
-          throw error.code === "wrong_passkey"
-            ? refusal.wrongPasskey()
-            : refusal.passkeyNeeded();
+        // Returned, not thrown: the challenge it took stays taken.
+        if (error instanceof PasskeyFlowError) return passkeyRefusal(error);
         throw error;
       }
 
@@ -407,8 +429,15 @@ export async function startEmailChange(
           updatedAt: now,
         })
         .where(setUpMember(memberId));
+      return null;
     })
   );
+  if (refused) throw refused;
+  try {
+    deps.written?.();
+  } catch {
+    // A notice never fails the change: it is written.
+  }
 
   // After the transaction: a slow mail must not hold a database connection,
   // or the member's row.

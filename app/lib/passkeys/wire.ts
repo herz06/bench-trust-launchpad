@@ -20,6 +20,13 @@ export const MAX_PASSKEYS = 4;
 /** A new passkey made after losing every passkey works this long after the request. */
 export const REPLACEMENT_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * A passkey added in Settings signs in at once, but approves nothing for
+ * this long after it was added: no pull key, no change of the passkeys or
+ * the email, no stop (the second review's H-05, decided 2026-11-27).
+ */
+export const PASSKEY_HOLD_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** How long the step between X and the passkey lasts at most. */
 export const SIGN_IN_STEP_MS = 10 * 60 * 1000;
 
@@ -199,6 +206,12 @@ export type PasskeySummary = {
   lastUsedAt: string | null;
   /** Only for the pending one. */
   activatesAt: string | null;
+  /**
+   * A passkey added in Settings, in its first 7 days: when it starts to
+   * approve (it signs in already). null for one that approves now, and for
+   * the pending one.
+   */
+  approvesFrom: string | null;
 };
 
 export type PasskeyList = {
@@ -277,6 +290,10 @@ export const PASSKEY_ERROR_CODES = [
   "mail_unavailable",
   "limit_reached",
   "last_passkey",
+  /** The last passkey that approves, while the member's others are in their first 7 days. */
+  "last_approver",
+  /** A passkey added in Settings, in its first 7 days: it signs in, but approves nothing yet. */
+  "passkey_held",
   "not_found",
   /** Settings, for a member who never had a passkey: it is made at sign-in, after X. */
   "no_passkey",

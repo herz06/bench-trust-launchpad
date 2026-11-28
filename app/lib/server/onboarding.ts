@@ -23,7 +23,11 @@ import { MEMBER_ID } from "./member-sql";
  * (docs/README__Bench.md, "1. Signing Up"; docs/connections-and-approvals.md,
  * sections 2 and 3.7): a member accepts Bench's terms, chooses a Bench
  * handle and a display name, and confirms an email address with a six-digit
- * code sent to it. No passkey is asked for (section 7.3).
+ * code sent to it. The member made their first passkey at sign-in, right
+ * after X; the address is approved with it, as a change of address in
+ * Settings is (`startSignUp`: the second review's H-08): the email is the
+ * way back to a lost passkey, so a copy of the Bench session alone mustn't
+ * set it.
  *
  * - **Phase 1's statements, kept.** The handle and the name, a new code, a
  *   wrong guess and the confirmation are written with the four statements
@@ -171,7 +175,35 @@ const refusal = {
       409,
       "That email address is already used on Bench. Use another one."
     ),
+  passkeyNeeded: () =>
+    new OnboardingError(
+      "passkey_needed",
+      403,
+      "Approve the address with your passkey, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
+    ),
+  wrongPasskey: () =>
+    new OnboardingError(
+      "wrong_passkey",
+      401,
+      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+    ),
+  passkeyHeld: () =>
+    new OnboardingError(
+      "passkey_held",
+      403,
+      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
+    ),
 };
+
+/**
+ * A passkey's refusal of the address, by its code (passkey-flows.ts:
+ * checkEmailApproval), as the sign-up answers it.
+ */
+export function passkeyApprovalRefusal(code: string): OnboardingError {
+  if (code === "wrong_passkey") return refusal.wrongPasskey();
+  if (code === "passkey_held") return refusal.passkeyHeld();
+  return refusal.passkeyNeeded();
+}
 
 /** A new code: six digits, each as likely as any other, leading zeros kept. */
 export function newEmailCode(): string {
@@ -445,6 +477,12 @@ export const withoutCode = (now: Date) => ({
  * code is taken back and the refusal is `mail_unavailable`: the handle and
  * the name stay saved, and another code can be asked for at once.
  *
+ * The address is approved by one of the member's passkeys, as a change of
+ * address in Settings is (`deps.approve`). Its refusals (`passkey_needed`,
+ * `wrong_passkey`, `passkey_held`) come after the approval's challenge was
+ * taken, and that stays taken: nothing else is written, and the
+ * transaction is committed, so the same answer can't be tried again.
+ *
  * Whether the address is another member's is not looked at (see above).
  */
 export async function startSignUp(
@@ -454,6 +492,20 @@ export async function startSignUp(
     now(): Date;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
+    /**
+     * The member's passkey approves exactly this address, in the sign-up's
+     * own transaction (passkey-flows.ts: checkEmailApproval, by way of
+     * onboarding-runtime.ts). Throws an OnboardingError when it doesn't
+     * (`passkeyApprovalRefusal`).
+     */
+    approve(tx: Transaction, address: string): Promise<void>;
+    /**
+     * The handle, the name and the code are written: called once the
+     * transaction is committed, before the code's mail is sent, whatever
+     * then becomes of it. A replacement the approval stopped is mailed from
+     * here.
+     */
+    written?(): void;
   },
   database: Database = db
 ): Promise<void> {
@@ -476,8 +528,8 @@ export async function startSignUp(
     throw new Error("onboarding: a code is six digits");
   const hash = emailCodeHash(code);
 
-  await inDatabase(() =>
-    database.transaction(async (tx) => {
+  const refused = await inDatabase(() =>
+    database.transaction(async (tx): Promise<OnboardingError | null> => {
       const member = await lockedMember(tx, memberId);
       if (!member) throw refusal.signedOut();
       if (!(await accepted(tx, memberId, TERMS_VERSION)))
@@ -503,15 +555,28 @@ export async function startSignUp(
         if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
       }
 
+      // Every check that needs no passkey comes before: a refusal from here
+      // on keeps the approval's challenge taken.
       try {
-        await tx
-          .update(users)
-          .set({ benchHandle, name, updatedAt: now })
-          .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+        await deps.approve(tx, email);
+      } catch (error) {
+        if (error instanceof OnboardingError) return error;
+        throw error;
+      }
+
+      try {
+        // In a transaction of its own inside this one (a savepoint): a
+        // handle taken meanwhile leaves the approval's challenge taken.
+        await tx.transaction((attempt) =>
+          attempt
+            .update(users)
+            .set({ benchHandle, name, updatedAt: now })
+            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)))
+        );
       } catch (error) {
         // Someone took the handle between the look above and here.
         if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
-          throw refusal.handleTaken();
+          return refusal.handleTaken();
         throw error;
       }
       await tx
@@ -525,8 +590,15 @@ export async function startSignUp(
           updatedAt: now,
         })
         .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+      return null;
     })
   );
+  if (refused) throw refused;
+  try {
+    deps.written?.();
+  } catch {
+    // A notice never fails the sign-up: its step is written.
+  }
 
   // After the transaction: a slow mail must not hold a database connection,
   // or the member's row.

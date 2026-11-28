@@ -60,7 +60,9 @@ export type SettingsErrorCode =
   /** An email change needs a usable passkey's approval, for this address (it ran out, or none was sent). */
   | "passkey_needed"
   /** The approval wasn't by one of the member's usable passkeys. */
-  | "wrong_passkey";
+  | "wrong_passkey"
+  /** The approval was by a passkey added less than 7 days ago: it approves nothing yet. */
+  | "passkey_held";
 
 export type SettingsErrorPayload = {
   error: {

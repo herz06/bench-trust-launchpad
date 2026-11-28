@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { pendingSignIns } from "@bench-network/db";
-import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, ne, sql } from "drizzle-orm";
 import { base64url } from "../pull-keys/encoding";
 import { SIGN_IN_STEP_MS } from "../passkeys/wire";
 import type { Database } from "./db";
@@ -20,7 +20,13 @@ import { openSignInToken, sealSignInToken } from "./passkey-crypto";
  *   each X sign-in makes its own row, so no step can be swapped for
  *   another's.
  * - **At most 10 minutes,** and never past X's token's own expiry less a
- *   minute. A member keeps at most three live steps; older ones go.
+ *   minute.
+ * - **One per browser:** a new X sign-in replaces the step the browser's
+ *   cookie named, and no other. Another browser's sign-ins (whoever else
+ *   holds the X account) never end this one's step (the second review's
+ *   H-19). A member keeps at most ten live steps without a code, to bound
+ *   what is stored: beyond those the oldest go, but never a step whose
+ *   code was sent, so a lost passkey's request in flight stays.
  * - **Taken once:** a sign-in deletes its row in the transaction that
  *   checks the passkey, before Turnkey is asked for the session.
  * - **A lost-passkey request drops X's token for good** (the database
@@ -61,8 +67,8 @@ export function newChallenge(): string {
   return base64url(randomBytes(32));
 }
 
-/** At most this many live steps per member. */
-const LIVE_STEPS_PER_MEMBER = 3;
+/** At most this many live steps per member without a code; a step whose code was sent is never ended for room. */
+export const LIVE_STEPS_PER_MEMBER = 10;
 
 export type PendingStep = typeof pendingSignIns.$inferSelect;
 
@@ -75,6 +81,8 @@ export type NewPendingStep = {
   challenge: string;
   /** When X's token expires, if it says. */
   tokenExpiresAt: Date | null;
+  /** The cookie's token of the step this browser held until now, if any: the new step replaces it. */
+  replaces?: string;
 };
 
 /** Writes a new step and returns its cookie token and when it runs out. */
@@ -94,8 +102,12 @@ export async function createPendingSignIn(
   if (expiresAt <= now)
     throw new Error("X's token runs out before a step could be taken");
   await database.transaction(async (tx) => {
-    // Old steps go: the expired ones of anyone, and this member's beyond the last few.
+    // Old steps go: the expired ones of anyone, and the one this browser held.
     await tx.delete(pendingSignIns).where(lt(pendingSignIns.expiresAt, now));
+    if (input.replaces && input.replaces.length <= 100)
+      await tx
+        .delete(pendingSignIns)
+        .where(eq(pendingSignIns.id, idOf(input.replaces)));
     await tx.insert(pendingSignIns).values({
       id,
       userId: input.userId,
@@ -106,14 +118,24 @@ export async function createPendingSignIn(
       expiresAt,
       createdAt: now,
     });
-    const live = await tx
+    // Beyond the member's newest steps without a code, the oldest go, never
+    // the new one. A step whose code was sent stays (they are few: 3 codes
+    // a day).
+    const others = await tx
       .select({ id: pendingSignIns.id })
       .from(pendingSignIns)
-      .where(eq(pendingSignIns.userId, input.userId))
-      .orderBy(asc(pendingSignIns.createdAt));
-    for (const old of live.slice(
+      .where(
+        and(
+          eq(pendingSignIns.userId, input.userId),
+          ne(pendingSignIns.id, id),
+          isNull(pendingSignIns.codeSentAt),
+          isNull(pendingSignIns.codeConfirmedAt)
+        )
+      )
+      .orderBy(asc(pendingSignIns.createdAt), asc(pendingSignIns.id));
+    for (const old of others.slice(
       0,
-      Math.max(0, live.length - LIVE_STEPS_PER_MEMBER)
+      Math.max(0, others.length - (LIVE_STEPS_PER_MEMBER - 1))
     ))
       await tx.delete(pendingSignIns).where(eq(pendingSignIns.id, old.id));
   });

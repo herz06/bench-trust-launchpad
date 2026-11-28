@@ -45,6 +45,17 @@ import {
 } from "./onboarding-handlers";
 import { onboardingDependencies } from "./onboarding-runtime";
 import { findSessionUser, insertSession } from "./session";
+import type { OnboardingHandlerDependencies } from "./onboarding-handlers";
+import { serverEnv } from "./env";
+import { settingsOptions } from "./passkey-flows";
+import { passkeyFlowDependencies } from "./passkey-runtime";
+import { insertPasskey } from "./passkey-store";
+import { base64url, fromBase64url } from "../pull-keys/encoding";
+import {
+  createSoftwareCredential,
+  type SoftwareCredential,
+} from "../pull-keys/software-passkey.dev";
+import { toAssertionJSON } from "../passkeys/wire";
 import { TokenFilesNotConfiguredError } from "./token-opening-runtime";
 import { TEST_APP_ORIGIN } from "./test-env";
 
@@ -197,7 +208,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
     await acceptTerms(member.id, TERMS_VERSION, appDb);
     return member;
   }
-  /** What signing up needs from outside: a clock, the next code, and a mailer. */
+  /**
+   * What signing up needs from outside: a clock, the next code, and a
+   * mailer. The passkey's approval of the address is the routes' (below,
+   * and passkey-flows.test.ts): approved here.
+   */
   const deps = (
     now: Date,
     code = "482913",
@@ -205,7 +220,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       outbox.push(mail);
       return true;
     }
-  ) => ({ now: () => now, newCode: () => code, send });
+  ) => ({ now: () => now, newCode: () => code, send, approve: async () => {} });
   /** What a member types, in the form the rules keep it. */
   const typed = (handle: string, email = `${handle}@example.com`) => ({
     benchHandle: handle,
@@ -2177,16 +2192,76 @@ run("signing up: the terms, a handle and a confirmed email", () => {
      * in this database names; only the cookie that carries the session's
      * token is taken as read.
      */
-    async function routesFor(member: Member) {
+    async function routesFor(member: Member, withPasskey = true) {
       const token = await insertSession(
         member.id,
         new Date(Date.now() + 60 * MINUTE),
         appDb
       );
-      return onboardingDependencies({
+      const routes = onboardingDependencies({
         database: appDb,
         sessionUser: () => findSessionUser(token, appDb),
       });
+      // The member's passkey, as if made at sign-in: the sign-up's address asks for it.
+      if (withPasskey) {
+        const credential = await createSoftwareCredential(
+          serverEnv.PASSKEY_ORIGIN
+        );
+        await appDb.transaction((tx) =>
+          insertPasskey(tx, {
+            userId: member.id,
+            credentialId: base64url(credential.credentialId),
+            publicKey: credential.publicKey,
+            transports: ["internal"],
+            activatesAt: null,
+            createdAt: new Date(),
+          })
+        );
+        passkeyOf.set(routes, { memberId: member.id, credential });
+      }
+      return routes;
+    }
+    /** Each member's passkey, by the routes made for them. */
+    const passkeyOf = new Map<
+      OnboardingHandlerDependencies,
+      { memberId: string; credential: SoftwareCredential }
+    >();
+    /** A passkey's answer over the challenge Bench makes for `email`, for `memberId`. */
+    async function approvalFor(
+      memberId: string,
+      credential: SoftwareCredential,
+      email: string
+    ) {
+      const options = await settingsOptions(
+        { ...(await passkeyFlowDependencies()), database: appDb },
+        memberId,
+        { purpose: "email", email }
+      );
+      if (options.purpose !== "email")
+        throw new Error("email options expected");
+      return {
+        challenge: options.options.challenge,
+        approval: toAssertionJSON({
+          credentialId: credential.credentialId,
+          ...(await credential.assert(
+            fromBase64url(options.options.challenge)
+          )),
+        }),
+      };
+    }
+    /** The sign-up's form, approved by the member's passkey for exactly its address. */
+    async function profilePost(
+      routes: OnboardingHandlerDependencies,
+      body: { benchHandle: string; name: string; email: string }
+    ) {
+      const owner = passkeyOf.get(routes);
+      if (!owner) throw new Error("these routes have no passkey");
+      const { approval } = await approvalFor(
+        owner.memberId,
+        owner.credential,
+        body.email
+      );
+      return post("profile", { ...body, approval });
     }
     const get = () => new Request(`${TEST_APP_ORIGIN}/api/onboarding`);
     const post = (path: string, body: unknown) =>
@@ -2264,7 +2339,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
 
         // A handle before the terms: refused, and nothing is mailed.
         const early = await answer(
-          await handleSignUpProfile(post("profile", typedProfile), deps)
+          await handleSignUpProfile(await profilePost(deps, typedProfile), deps)
         );
         expect([early[0], early[1].error.code]).toEqual([
           403,
@@ -2287,7 +2362,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
 
         const before = nowSeconds();
         const [status, waitingFor] = await answer(
-          await handleSignUpProfile(post("profile", typedProfile), deps)
+          await handleSignUpProfile(await profilePost(deps, typedProfile), deps)
         );
         const after = nowSeconds();
         expect(status).toBe(200);
@@ -2316,7 +2391,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
 
         // At once again: not yet, and no second mail.
         const [tooSoon, wait] = await answer(
-          await handleSignUpProfile(post("profile", typedProfile), deps)
+          await handleSignUpProfile(await profilePost(deps, typedProfile), deps)
         );
         expect([tooSoon, wait.error.code]).toEqual([429, "code_just_sent"]);
         expect(wait.error.retryAfterSeconds).toBeGreaterThanOrEqual(45);
@@ -2427,7 +2502,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         email: address,
       };
       const lines = await logged(async () => {
-        await handleSignUpProfile(post("profile", typedProfile), deps);
+        await handleSignUpProfile(await profilePost(deps, typedProfile), deps);
         const first = codeMailedTo(address);
         codes.push(first);
         // As if it had been sent eleven minutes ago.
@@ -2454,7 +2529,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
 
         // A new one goes out at once, and is the one that counts.
         const [again, waitingFor] = await answer(
-          await handleSignUpProfile(post("profile", typedProfile), deps)
+          await handleSignUpProfile(await profilePost(deps, typedProfile), deps)
         );
         expect([again, waitingFor.pendingEmail]).toEqual([200, address]);
         expect(mailsTo(address)).toHaveLength(2);
@@ -2475,7 +2550,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       const lines = await logged(async () => {
         const [status, waitingFor] = await answer(
           await handleSignUpProfile(
-            post("profile", {
+            await profilePost(deps, {
               benchHandle: "routed_second",
               name: "Routed Second",
               email: "Held@Routes.Example",
@@ -2517,8 +2592,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
 
     test("the sixth mail to one address within the hour is held back, whoever asks: answered as a mail that couldn't be sent, and no code waits", async () => {
       const address = "Aimed.At@routes.example";
-      const form = (asker: number) =>
-        post("profile", {
+      const form = (asker: number, deps: OnboardingHandlerDependencies) =>
+        profilePost(deps, {
           benchHandle: `aimer_${asker}`,
           name: "An Aimer",
           // The same mailbox, however it is capitalized.
@@ -2529,13 +2604,13 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         for (let asker = 0; asker < 5; asker++) {
           const deps = await routesFor(await ready(`aimer_${asker}`));
           const [status] = await answer(
-            await handleSignUpProfile(form(asker), deps)
+            await handleSignUpProfile(await form(asker, deps), deps)
           );
           expect(status).toBe(200);
         }
         const deps = await routesFor(await ready("aimer_5"));
         const [status, body] = await answer(
-          await handleSignUpProfile(form(5), deps)
+          await handleSignUpProfile(await form(5, deps), deps)
         );
         expect([status, body.error.code]).toEqual([503, "mail_unavailable"]);
         // The handle and the name are kept; no code waits for an address.
@@ -2560,6 +2635,141 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         "[onboarding] code mail held back: address_limit",
         "[onboarding] profile refused: mail_unavailable",
       ]);
+    });
+
+    test("a copy of the session alone can't set the address a lost passkey's code goes to: without the member's passkey nothing is written or mailed (T8)", async () => {
+      const member = await ready("copied");
+      const deps = await routesFor(member);
+      const owner = passkeyOf.get(deps)!;
+      const address = "taker@copied.example";
+      const form = { benchHandle: "copied", name: "Copied", email: address };
+      const refusedWith = async (body: unknown) => {
+        const [status, refused] = await answer(
+          await handleSignUpProfile(post("profile", body), deps)
+        );
+        return [status, refused.error.code];
+      };
+      const lines = await logged(async () => {
+        // The copied cookie posts the form as it stands: no approval, or none.
+        expect(await refusedWith(form)).toEqual([403, "passkey_needed"]);
+        expect(await refusedWith({ ...form, approval: null })).toEqual([
+          403,
+          "passkey_needed",
+        ]);
+        // Another passkey's answer over the member's challenge for it.
+        const takers = await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN);
+        const { approval: byTaker } = await approvalFor(
+          member.id,
+          takers,
+          address
+        );
+        expect(await refusedWith({ ...form, approval: byTaker })).toEqual([
+          401,
+          "wrong_passkey",
+        ]);
+        // The member's own answer, but for another address.
+        const { approval: forAnother } = await approvalFor(
+          member.id,
+          owner.credential,
+          "copied@member.example"
+        );
+        expect(await refusedWith({ ...form, approval: forAnother })).toEqual([
+          403,
+          "passkey_needed",
+        ]);
+      });
+      expect(mailsTo(address)).toEqual([]);
+      const row = await rowOf(member);
+      expect([row.email, row.pendingEmail, row.benchHandle]).toEqual([
+        null,
+        null,
+        null,
+      ]);
+      expect(lines).toEqual([
+        "[onboarding] profile refused: passkey_needed",
+        "[onboarding] profile refused: passkey_needed",
+        "[onboarding] profile refused: wrong_passkey",
+        "[onboarding] profile refused: passkey_needed",
+      ]);
+    });
+
+    test("a refused answer's challenge stays used: the same challenge can't be answered again (H-30)", async () => {
+      const member = await ready("reused");
+      const deps = await routesFor(member);
+      const owner = passkeyOf.get(deps)!;
+      const form = {
+        benchHandle: "reused",
+        name: "Reused",
+        email: "reused@routes.example",
+      };
+      const { challenge, approval } = await approvalFor(
+        member.id,
+        owner.credential,
+        form.email
+      );
+      const forger = await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN);
+      const forged = toAssertionJSON({
+        credentialId: owner.credential.credentialId,
+        ...(await forger.assert(fromBase64url(challenge))),
+      });
+      await logged(async () => {
+        const [first, refused] = await answer(
+          await handleSignUpProfile(
+            post("profile", { ...form, approval: forged }),
+            deps
+          )
+        );
+        expect([first, refused.error.code]).toEqual([401, "wrong_passkey"]);
+        // The member's own answer over that challenge: it was spent.
+        const [second, again] = await answer(
+          await handleSignUpProfile(
+            post("profile", { ...form, approval }),
+            deps
+          )
+        );
+        expect([second, again.error.code]).toEqual([403, "passkey_needed"]);
+      });
+      expect(mailsTo(form.email)).toEqual([]);
+      // A new challenge, answered by the member: the code goes out.
+      const [status] = await answer(
+        await handleSignUpProfile(await profilePost(deps, form), deps)
+      );
+      expect(status).toBe(200);
+      expect(mailsTo(form.email)).toHaveLength(1);
+    });
+
+    test("a member carried over from phase 1 without a passkey makes one first: the address can't be approved until then", async () => {
+      const member = await ready("carried_over");
+      const deps = await routesFor(member, false);
+      // No challenge for an approval: their passkey is made at sign-in, after X.
+      let options: unknown;
+      try {
+        options = await settingsOptions(
+          { ...(await passkeyFlowDependencies()), database: appDb },
+          member.id,
+          { purpose: "email", email: "carried.over@routes.example" }
+        );
+      } catch (error) {
+        options = (error as { code?: string }).code;
+      }
+      expect(options).toBe("no_passkey");
+      await logged(async () => {
+        const [status, body] = await answer(
+          await handleSignUpProfile(
+            post("profile", {
+              benchHandle: "carried_over",
+              name: "Phase One",
+              email: "carried.over@routes.example",
+            }),
+            deps
+          )
+        );
+        expect([status, body.error.code]).toEqual([403, "passkey_needed"]);
+        expect(body.error.message).toContain(
+          "sign out and sign in with X again first"
+        );
+      });
+      expect(mailsTo("carried.over@routes.example")).toEqual([]);
     });
 
     test("the server's codes are not one and the same", () => {

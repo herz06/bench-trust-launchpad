@@ -29,7 +29,9 @@ import {
  *   has landed: after the answer where the relay saw it land, and otherwise,
  *   where it was handed to the RPC and may still land (`send_failed` after
  *   the send, `not_confirmed`), once a watch after the answer has seen it
- *   land (passkey-notice.ts).
+ *   land (passkey-notice.ts). It was mailed already when Bench approved it
+ *   (pull-key-approval.ts), which every replacement needs, sent through
+ *   this relay or not.
  * - Every answer is the member's own: `private, no-store`.
  * Same-origin requests only. Logs carry error codes only, never a member with
  * a wallet.

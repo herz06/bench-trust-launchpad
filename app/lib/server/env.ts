@@ -181,6 +181,13 @@ const runtimeEnvSchema = z
      * made up.
      */
     TWITTERAPI_IO_KEY: optionalString,
+    /**
+     * "1" when every request reaches this server through Cloudflare, so that
+     * `cf-connecting-ip` names the browser: the passkey routes' limits per
+     * browser then go by it (passkey-runtime.ts: clientOf). Otherwise anyone
+     * can send that header, and it is never read.
+     */
+    BEHIND_CLOUDFLARE: optionalString.transform((value) => value === "1"),
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -338,6 +345,7 @@ const runtimeEnvSchema = z
         ? `${appUrl}/dev/fake-x`
         : "https://x.com/i/oauth2/authorize",
       FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
+      BEHIND_CLOUDFLARE: env.BEHIND_CLOUDFLARE,
       NODE_ENV: env.NODE_ENV,
       DATABASE_URL: env.DATABASE_URL,
       DEV_MOCKS: devMocks,

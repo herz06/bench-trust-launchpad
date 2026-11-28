@@ -1,9 +1,11 @@
+import { after } from "next/server";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import { approvalSigner } from "@/app/lib/server/approval-signer";
 import { db } from "@/app/lib/server/db";
 import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
 import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
+import { passkeyReplacementNotice } from "@/app/lib/server/passkey-notice";
 import {
   chainClock,
   handleKeyApprovalRequest,
@@ -19,6 +21,7 @@ import { memberWallet } from "@/app/lib/server/wallets";
  * their first pull key or a replacement of their pull keys
  * (pull-key-approval.ts). Their passkey rows are read plainly, never through
  * passkey-store.ts's lockedPasskeys: asking for an approval writes nothing.
+ * A replacement's approval is mailed to the member first (passkey-notice.ts).
  */
 export async function POST(request: Request) {
   return handleKeyApprovalRequest(request, {
@@ -31,5 +34,7 @@ export async function POST(request: Request) {
     passkeyRows: (memberId) => passkeyRowsOf(db, memberId),
     approvalKey: approvalSigner,
     chainTime: chainClock(serverEnv.SOLANA_RPC_URL),
+    mailReplacement: (memberId) =>
+      passkeyReplacementNotice((task) => after(task)).approving(memberId),
   });
 }

@@ -60,7 +60,7 @@ const CHANGE: SentPullKeyChange = {
 };
 /** Every line the notice may log: fixed words. */
 const LINES =
-  /^\[pull-keys\] (replacement notice: (no address|failed)|replacement watch: (failed on chain|expired|gave up))$/;
+  /^\[pull-keys\] (replacement notice: (no address|failed|not sent)|replacement watch: (failed on chain|expired|gave up))$/;
 
 let errors: string[];
 let spy: ReturnType<typeof spyOn>;
@@ -181,6 +181,56 @@ describe("a replacement the relay saw land", () => {
     w.tell.landed(MEMBER);
     await w.runLater();
     expect(w.mails).toHaveLength(2);
+  });
+});
+
+describe("a replacement Bench is about to approve (H-06)", () => {
+  test("is mailed at once, not after the answer, and the caller is told it went out", async () => {
+    const w = notice();
+    expect(await w.tell.approving(MEMBER)).toBe("sent");
+    expect(w.later).toEqual([]);
+    expect(w.asked).toEqual([MEMBER]);
+    expect(w.mails).toEqual([mailFor(ADDRESS)]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a member without a confirmed address: none to send, and no mail", async () => {
+    const w = notice({ emailOf: async () => null });
+    expect(await w.tell.approving(MEMBER)).toBe("no_address");
+    expect(w.mails).toEqual([]);
+  });
+
+  test("a mail that isn't taken, a mailer that throws or can't be made, or an address that can't be read: failed, with a fixed line", async () => {
+    const refused = notice({
+      mailer: async () => ({ send: async () => false }),
+    });
+    expect(await refused.tell.approving(MEMBER)).toBe("failed");
+    const throwing = notice({
+      mailer: async () => ({
+        send: async () => {
+          throw new Error(`can't reach ${ADDRESS}`);
+        },
+      }),
+    });
+    expect(await throwing.tell.approving(MEMBER)).toBe("failed");
+    const unmade = notice({
+      mailer: async () => {
+        throw new Error("no mailer");
+      },
+    });
+    expect(await unmade.tell.approving(MEMBER)).toBe("failed");
+    const unread = notice({
+      emailOf: async () => {
+        throw new Error(`the database's words about ${MEMBER}`);
+      },
+    });
+    expect(await unread.tell.approving(MEMBER)).toBe("failed");
+    expect(errors).toEqual([
+      "[pull-keys] replacement notice: not sent",
+      "[pull-keys] replacement notice: not sent",
+      "[pull-keys] replacement notice: not sent",
+      "[pull-keys] replacement notice: failed",
+    ]);
   });
 });
 
@@ -500,6 +550,34 @@ run("this server's notice, against Postgres", () => {
       `${TEST_APP_ORIGIN}/settings`
     );
     expect(mailsTo("pending@notice.example")).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a replacement Bench is about to approve: the replacement mail, now, to the confirmed address; none for one who hasn't finished signing up", async () => {
+    const a = afterTheAnswer();
+    const before = mailsTo("settled@notice.example").length;
+    expect(
+      await passkeyReplacementNotice(a.after, { database }).approving(
+        ids.settled
+      )
+    ).toBe("sent");
+    const mails = mailsTo("settled@notice.example");
+    expect(mails).toHaveLength(before + 1);
+    expect(mails[0]).toEqual(
+      passkeyReplacementMail({
+        to: "settled@notice.example",
+        appUrl: TEST_APP_ORIGIN,
+      })
+    );
+    expect(mailsTo("pending@notice.example")).toEqual([]);
+    expect(
+      await passkeyReplacementNotice(a.after, { database }).approving(
+        ids.newcomer
+      )
+    ).toBe("no_address");
+    expect(mailsTo("newcomer@notice.example")).toEqual([]);
+    await a.run();
+    expect(mailsTo("settled@notice.example")).toHaveLength(before + 1);
     expect(errors).toEqual([]);
   });
 

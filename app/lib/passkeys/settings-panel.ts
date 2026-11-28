@@ -17,6 +17,12 @@ export type SignInRow = SignInPasskey & {
   lastUsedAt: string | null;
   /** It approves pulls (a pull key); null where that isn't known, or the member has no token. */
   pullKey: boolean | null;
+  /**
+   * Added in Settings less than 7 days ago: when it starts to approve. It
+   * signs in already, but approves nothing until then (wire.ts:
+   * PasskeySummary). null for one that approves.
+   */
+  approvesFrom: string | null;
 };
 
 /** A new passkey asked for at sign-in after losing every passkey: it waits, and then replaces the others. */
@@ -63,6 +69,7 @@ export function signInPart(
       addedAt: passkey.createdAt,
       lastUsedAt: passkey.lastUsedAt,
       pullKey: pulls ? pulls.includes(passkey.publicKey.toLowerCase()) : null,
+      approvesFrom: passkey.approvesFrom,
     })),
     waiting:
       pending && activatesAt
@@ -100,6 +107,33 @@ export function rowDates(row: SignInRow, f: Formats): string {
   return row.lastUsedAt
     ? `Added ${f.day(row.addedAt)} · last used ${f.day(row.lastUsedAt)}`
     : `Added ${f.day(row.addedAt)}`;
+}
+
+/** A row's line while it is held: from when it approves. null for one that approves. */
+export function rowHold(row: SignInRow, f: Formats): string | null {
+  return row.approvesFrom ? `Approves from ${f.day(row.approvesFrom)}` : null;
+}
+
+/**
+ * Whether `row` can be removed: never the last passkey, and never the last
+ * that approves while the others are held. Bench decides again.
+ */
+export function canRemoveRow(part: SignInPart, row: SignInRow): boolean {
+  if (!part.canRemove) return false;
+  return (
+    row.approvesFrom !== null ||
+    part.rows.some(
+      (other) => other.id !== row.id && other.approvesFrom === null
+    )
+  );
+}
+
+/** What a Remove button says when it can't be pressed; null when it can. */
+export function removeBlocked(part: SignInPart, row: SignInRow): string | null {
+  if (!part.canRemove) return "Your only passkey can't be removed";
+  if (!canRemoveRow(part, row))
+    return "Your other passkeys approve only 7 days after they were added: this one can't be removed until then";
+  return null;
 }
 
 /** A row's marks: on this device, and whether it approves pulls; null for none. */
@@ -231,6 +265,10 @@ function refusalText(error: PasskeySettingsError): string {
       return "You have 4 passkeys, the most there can be. Remove one first.";
     case "last_passkey":
       return "Your only passkey can't be removed.";
+    case "last_approver":
+      return "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then.";
+    case "passkey_held":
+      return "That passkey was added less than 7 days ago and approves nothing yet: use one of your other passkeys.";
     case "not_found":
       return "That passkey isn't in your list any more.";
     case "no_passkey":

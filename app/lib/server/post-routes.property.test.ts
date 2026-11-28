@@ -1375,6 +1375,7 @@ describe("POST /api/pull-keys/approval", () => {
       ],
       approvalKey: async () => countingSigner(approvalKey, counts),
       chainTime: async () => 1_800_000_000n,
+      mailReplacement: async () => "sent",
       now: () => new Date("2026-12-01T12:00:00Z"),
     };
   });

@@ -54,22 +54,36 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  *   member must be able to stop a hostile replacement whatever else waits.
  * - **Each route has its limit,** per browser address for the steps and the
  *   stop page, per member in Settings, and in all for X sign-ins (Turnkey's
- *   requests are few). A refused request has counted.
+ *   requests are few), counted only for a request whose body is one. A
+ *   refused request has counted. The stop page has no limit shared by
+ *   everyone (the second review's H-01): its challenge is made without a row
+ *   (passkey-flows.ts: stopPageOptions), and a stop counts per passkey once
+ *   its answer verified, which only the passkey's holder can make happen.
  * - Every answer is `private, no-store`. Errors answer
  *   `{ error: { code, message } }`; logs carry a route's name and a
  *   refusal's code, never a member, an address, a key or a code.
  */
 
 export type PasskeyRoute =
-  "signInX" | "step" | "recovery" | "stopPage" | "settings" | "settingsChange";
+  | "signInX"
+  | "step"
+  | "recovery"
+  | "stopPage"
+  /** The stop page's stops per passkey, counted once an answer verified. */
+  | "stopCredential"
+  | "settings"
+  | "settingsChange";
 
 export type PasskeyRouteDependencies = {
   sameOrigin(request: Request): boolean;
   /** Whether sign-in with X is set up on this server. */
   configured: boolean;
-  /** Whether this browser (by address) or member may ask this once more now. Asking counts. */
+  /**
+   * Whether this browser (by address), member or passkey may ask this once
+   * more now; "all" is everyone's X sign-ins together. Asking counts.
+   */
   allow(key: string, route: PasskeyRoute): boolean;
-  /** The browser's address, as the proxy in front of Bench gives it. */
+  /** The browser's address as a limit's key (passkey-runtime.ts: clientOf); never "all". */
   clientOf(request: Request): string;
   stepToken(): Promise<string | undefined>;
   setStepToken(token: string, expires: Date): Promise<void>;
@@ -85,7 +99,12 @@ export type PasskeyRouteDependencies = {
     codeVerifier: string;
     publicKey: string;
   }): Promise<XSignInStart>;
-  startStep(start: XSignInStart, publicKey: string): Promise<StartedStep>;
+  /** `replaces`: the token of the step this browser's cookie named until now. */
+  startStep(
+    start: XSignInStart,
+    publicKey: string,
+    replaces: string | undefined
+  ): Promise<StartedStep>;
   currentStep(token: string | undefined): Promise<SignInStep>;
   signIn(
     token: string | undefined,
@@ -102,7 +121,11 @@ export type PasskeyRouteDependencies = {
     input: z.infer<typeof recoveryPasskeyRequestSchema>
   ): Promise<ReplacementRequested>;
   stopOptions(): Promise<StopOptions>;
-  stopFromPage(input: z.infer<typeof stopRequestSchema>): Promise<StopResult>;
+  /** `allowVerified`: the limit per passkey, asked once an answer verified. */
+  stopFromPage(
+    input: z.infer<typeof stopRequestSchema>,
+    allowVerified: (credentialId: string) => boolean
+  ): Promise<StopResult>;
   list(userId: string): Promise<PasskeyList>;
   options(
     userId: string,
@@ -219,16 +242,18 @@ export async function handleSignInX(
       "Sign-in with X isn't configured on this server",
       503
     );
-  if (
-    !deps.allow(deps.clientOf(request), "signInX") ||
-    !deps.allow("all", "signInX")
-  )
-    return rateLimited();
+  if (!deps.allow(deps.clientOf(request), "signInX")) return rateLimited();
   const body = await bodyOf(request, signInXSchema);
   if (!body) return badRequest();
+  // Everyone's X sign-ins, for Turnkey's sake: only those whose body is one count.
+  if (!deps.allow("all", "signInX")) return rateLimited();
   try {
     const start = await deps.beginXSignIn(body);
-    const started = await deps.startStep(start, body.publicKey);
+    const started = await deps.startStep(
+      start,
+      body.publicKey,
+      await deps.stepToken()
+    );
     await deps.setStepToken(started.token, started.expiresAt);
     return answer(started.step);
   } catch (error) {
@@ -359,13 +384,9 @@ export async function handleStopOptions(
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
   if (!deps.sameOrigin(request)) return forbidden();
-  // Signed out, and each answer writes a challenge: a cap in all too, since
-  // a client's address is only as good as the proxy that gives it.
-  if (
-    !deps.allow(deps.clientOf(request), "stopPage") ||
-    !deps.allow("all", "stopPage")
-  )
-    return rateLimited();
+  // Per browser only: a challenge is made without a row, so nothing a flood
+  // writes, and no count of everyone's that it could fill.
+  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
   if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
   try {
     return answer(await deps.stopOptions());
@@ -380,17 +401,17 @@ export async function handleStop(
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
   if (!deps.sameOrigin(request)) return forbidden();
-  // Signed out, and each answer writes a challenge: a cap in all too, since
-  // a client's address is only as good as the proxy that gives it.
-  if (
-    !deps.allow(deps.clientOf(request), "stopPage") ||
-    !deps.allow("all", "stopPage")
-  )
-    return rateLimited();
+  // Per browser, and per passkey once an answer verified: never a count of
+  // everyone's, which a flood could fill while a member's stop waits.
+  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
   const body = await bodyOf(request, stopRequestSchema);
   if (!body) return badRequest();
   try {
-    return answer(await deps.stopFromPage(body));
+    return answer(
+      await deps.stopFromPage(body, (credentialId) =>
+        deps.allow(credentialId, "stopCredential")
+      )
+    );
   } catch (error) {
     return failure("stop", error);
   }

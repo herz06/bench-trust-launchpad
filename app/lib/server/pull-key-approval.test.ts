@@ -107,6 +107,8 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     termsRead: [] as string[],
     walletsRead: [] as string[],
     allowed: [] as string[],
+    /** Mails of a replacement's approval, and what was signed before each. */
+    mailed: [] as { memberId: string; signedBefore: number }[],
   };
   const rows: StoredPasskey[] = [row(SIGN_IN, "active"), row(SECOND, "active")];
   const approvalKey: MessageSigner = {
@@ -138,6 +140,10 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     },
     approvalKey: async () => approvalKey,
     chainTime: async () => CHAIN_NOW,
+    mailReplacement: async (memberId) => {
+      noted.mailed.push({ memberId, signedBefore: noted.signed.length });
+      return "sent";
+    },
     now: () => NOW,
     ...overrides,
   };
@@ -239,16 +245,129 @@ describe("POST /api/pull-keys/approval", () => {
       // Signed once, over exactly that message.
       expect(noted.signed).toEqual([instruction.message]);
       expect(noted.rowsRead).toEqual([MEMBER]);
+      // A replacement is mailed to the member first; a first key isn't.
+      expect(noted.mailed).toEqual(
+        step === "replacement" ? [{ memberId: MEMBER, signedBefore: 0 }] : []
+      );
       expect(errors).toEqual([]);
     }
   });
 
-  test("the expiry counts from the chain's clock, never the server's: 240 seconds ahead of it, within the program's 300", async () => {
-    const { deps } = world({ chainTime: async () => 1_900_000_000n });
+  test("the expiry counts from the chain's clock where it is behind the server's: 240 seconds ahead of it, within the program's 300", async () => {
+    const { deps } = world({ chainTime: async () => CHAIN_NOW });
     const { terms } = await approvalOf(
       await handleKeyApprovalRequest(post(body("first_key", SIGN_IN)), deps)
     );
-    expect(terms?.expiresAt).toBe(1_900_000_240n);
+    expect(terms?.expiresAt).toBe(CHAIN_NOW + 240n);
+  });
+
+  test("an RPC whose clock runs ahead gets no approval that lives longer: it counts from the server's clock then (H-35)", async () => {
+    const serverNow = BigInt(NOW.getTime() / 1000);
+    for (const chainTime of [1_900_000_000n, serverNow + 1n, serverNow]) {
+      const { deps } = world({ chainTime: async () => chainTime });
+      const { terms } = await approvalOf(
+        await handleKeyApprovalRequest(post(body("replacement", SIGN_IN)), deps)
+      );
+      expect(terms?.expiresAt).toBe(serverNow + 240n);
+    }
+  });
+
+  test("a passkey added in Settings less than 7 days ago: 409 passkey_held, nothing mailed or signed; after them, approved (H-05)", async () => {
+    for (const step of ["first_key", "replacement"] as const) {
+      const { deps, noted, rows } = world();
+      const added = keyOf(0x51);
+      rows.push(
+        row(added, "active", { createdAt: new Date(NOW.getTime() - 6 * DAY) })
+      );
+      const response = await handleKeyApprovalRequest(
+        post(body(step, added)),
+        deps
+      );
+      expect([response.status, (await errorOf(response))?.code]).toEqual([
+        409,
+        "passkey_held",
+      ]);
+      expect([noted.signed, noted.mailed]).toEqual([[], []]);
+      // The member's older passkeys are approved as ever.
+      expect(
+        (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps)).status
+      ).toBe(200);
+      // Seven days after it was added, it is too.
+      const later = world({ now: () => new Date(NOW.getTime() + DAY) });
+      later.rows.push(
+        row(added, "active", { createdAt: new Date(NOW.getTime() - 6 * DAY) })
+      );
+      expect(
+        (await handleKeyApprovalRequest(post(body(step, added)), later.deps))
+          .status
+      ).toBe(200);
+    }
+  });
+
+  test("the member's first passkey is never held, however new", async () => {
+    const { deps, rows } = world();
+    rows.splice(0, rows.length, row(SIGN_IN, "active", { createdAt: NOW }));
+    expect(
+      (await handleKeyApprovalRequest(post(body("first_key", SIGN_IN)), deps))
+        .status
+    ).toBe(200);
+  });
+
+  test("a replacement whose mail to the member doesn't go out: 503 unavailable, and nothing signed (H-06)", async () => {
+    for (const mailReplacement of [
+      async () => "failed" as const,
+      async (): Promise<"sent"> => {
+        throw new Error("the mailer's own words");
+      },
+    ]) {
+      const { deps, noted } = world({ mailReplacement });
+      const response = await handleKeyApprovalRequest(
+        post(body("replacement", SIGN_IN)),
+        deps
+      );
+      expect([response.status, (await errorOf(response))?.code]).toEqual([
+        503,
+        "unavailable",
+      ]);
+      expect(noted.signed).toEqual([]);
+      expect(JSON.stringify(errors)).not.toContain("own words");
+    }
+    // A member without a confirmed address has none to be told at: approved.
+    const { deps, noted } = world({
+      mailReplacement: async () => "no_address",
+    });
+    expect(
+      (await handleKeyApprovalRequest(post(body("replacement", SIGN_IN)), deps))
+        .status
+    ).toBe(200);
+    expect(noted.signed).toHaveLength(1);
+  });
+
+  test("a replacement is mailed only once everything else held up: no mail for a refused key, an unreadable clock or no approval key", async () => {
+    for (const [overrides, sent] of [
+      [{}, body("replacement", keyOf(7))],
+      [
+        {
+          chainTime: async () => {
+            throw new Error("rpc down");
+          },
+        },
+        body("replacement", SIGN_IN),
+      ],
+      [
+        {
+          approvalKey: async () => {
+            throw new Error("no key");
+          },
+        },
+        body("replacement", SIGN_IN),
+      ],
+    ] as const) {
+      const { deps, noted } = world(overrides);
+      const response = await handleKeyApprovalRequest(post(sent), deps);
+      expect(response.status).not.toBe(200);
+      expect(noted.mailed).toEqual([]);
+    }
   });
 
   test("signed out: 401, before anything of a member is read or signed", async () => {
@@ -267,6 +386,7 @@ describe("POST /api/pull-keys/approval", () => {
       termsRead: [],
       walletsRead: [],
       allowed: [],
+      mailed: [],
     });
   });
 
@@ -608,6 +728,16 @@ describe("every answer", () => {
       ],
       ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
       [
+        "passkey_held",
+        {
+          passkeyRows: async () => [
+            row(SIGN_IN, "active"),
+            row(keyOf(0x61), "active", { createdAt: NOW }),
+          ],
+        },
+        body("first_key", keyOf(0x61)),
+      ],
+      [
         "unavailable",
         {
           approvalKey: async () => {
@@ -684,6 +814,7 @@ describe("the rows the route reads", () => {
       "passkeyRows: (memberId) => passkeyRowsOf(db, memberId),",
       "approvalKey: approvalSigner,",
       "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
+      "mailReplacement: (memberId) => passkeyReplacementNotice((task) => after(task)).approving(memberId),",
     ])
       expect(source).toContain(wiring);
     expect(source).not.toContain("lockedPasskeys(");

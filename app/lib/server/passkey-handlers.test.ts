@@ -307,12 +307,13 @@ describe("sign-in", () => {
 });
 
 describe("the stop page", () => {
-  test("has a cap in all: over it, neither of its routes does anything, whichever browser asks", async () => {
+  test("has no count of everyone's: each route counts the browser alone, so a flood from others leaves a member's stop open", async () => {
     const asked: string[] = [];
-    const { deps, calls } = fakes({
+    const { deps } = fakes({
       allow: (key, route) => {
         asked.push(`${route} ${key}`);
-        return !(key === "all" && route === "stopPage");
+        // Everyone's count is full, as a flood would leave it.
+        return key !== "all";
       },
     });
     const options = await handleStopOptions(
@@ -323,20 +324,71 @@ describe("the stop page", () => {
       post("/api/passkey-stop", { assertion: ASSERTION }),
       deps
     );
-    expect([options.status, stop.status]).toEqual([429, 429]);
-    expect(calls).toEqual([]);
-    // Each counted the browser too, and asked the cap in all.
+    expect([options.status, stop.status]).toEqual([200, 200]);
+    expect(asked).toEqual(["stopPage 203.0.113.7", "stopPage 203.0.113.7"]);
+  });
+
+  test("a stop hands the flow its limit per passkey, which counts on the stop route's own", async () => {
+    const asked: string[] = [];
+    let limit: ((credentialId: string) => boolean) | null = null;
+    const { deps } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return true;
+      },
+      stopFromPage: async (_input, allowVerified) => {
+        limit = allowVerified;
+        return { stopped: null };
+      },
+    });
+    await handleStop(post("/api/passkey-stop", { assertion: ASSERTION }), deps);
+    expect(limit).not.toBeNull();
+    // The flow asks it only once an answer verified (passkey-flows.ts).
+    expect(asked).toEqual(["stopPage 203.0.113.7"]);
+    limit!("credential-1");
     expect(asked).toEqual([
       "stopPage 203.0.113.7",
-      "stopPage all",
-      "stopPage 203.0.113.7",
-      "stopPage all",
+      "stopCredential credential-1",
     ]);
-    // The cap is the stop page's own: a sign-in goes on.
-    expect(
-      (await handleSignInPasskey(post("/api/auth/passkey", POSTS[1][2]), deps))
-        .status
-    ).toBe(200);
+  });
+});
+
+describe("X sign-in's count of everyone's", () => {
+  test("counts only a request whose body is one, after the browser's own", async () => {
+    const asked: string[] = [];
+    const { deps } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return true;
+      },
+    });
+    const junk = await handleSignInX(post("/api/auth/x", { junk: true }), deps);
+    expect(junk.status).toBe(400);
+    expect(asked).toEqual(["signInX 203.0.113.7"]);
+    const good = await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps);
+    expect(good.status).toBe(200);
+    expect(asked).toEqual([
+      "signInX 203.0.113.7",
+      "signInX 203.0.113.7",
+      "signInX all",
+    ]);
+  });
+
+  test("full, it refuses before X is asked", async () => {
+    const { deps, calls } = fakes({ allow: (key) => key !== "all" });
+    const response = await handleSignInX(
+      post("/api/auth/x", POSTS[0][2]),
+      deps
+    );
+    expect(response.status).toBe(429);
+    expect(calls).toEqual([]);
+  });
+
+  test("the new step replaces the one this browser's cookie named", async () => {
+    const { deps, calls } = fakes();
+    await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps);
+    const started = calls.find((c) => c.startsWith("startStep"));
+    expect(started).toEndWith(`"${KEY}","step-token"]`);
   });
 });
 

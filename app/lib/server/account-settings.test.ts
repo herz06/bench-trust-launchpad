@@ -21,7 +21,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { sessions, users } from "@bench-network/db";
+import { passkeys, sessions, users } from "@bench-network/db";
 import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -73,7 +73,8 @@ import type { SettingsHandlerDependencies } from "./account-settings-handlers";
 import { serverEnv } from "./env";
 import { settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
-import { insertPasskey } from "./passkey-store";
+import { announcePasskey, insertPasskey } from "./passkey-store";
+import { allowCodeMail } from "./code-mail-limit";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -88,6 +89,7 @@ const T0 = new Date("2026-11-12T12:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const SECOND = 1_000;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const unix = (date: Date) => date.getTime() / 1000;
 
 /** A member's id that no member has. */
@@ -2862,7 +2864,10 @@ run(
        * session in this database names; only the cookie that carries the
        * session's token is taken as read.
        */
-      async function routesFor(member: Member) {
+      async function routesFor(
+        member: Member,
+        after?: (task: () => Promise<unknown>) => void
+      ) {
         const token = await insertSession(
           member.id,
           new Date(Date.now() + 60 * MINUTE),
@@ -2872,6 +2877,7 @@ run(
           database: appDb,
           sessionUser: () => findSessionUser(token, appDb),
           sessionId: async () => sessionIdOf(token),
+          after,
         });
         // The member's passkey, as if made at sign-in: an email change asks for it.
         const credential = await createSoftwareCredential(
@@ -3411,6 +3417,27 @@ run(
             new Date(Date.now() + 60 * MINUTE),
             appDb
           );
+          // The newcomer's passkey, made at sign-in, approves the sign-up's address.
+          const credential = await createSoftwareCredential(
+            serverEnv.PASSKEY_ORIGIN
+          );
+          await appDb.transaction((tx) =>
+            insertPasskey(tx, {
+              userId: newcomer.id,
+              credentialId: base64url(credential.credentialId),
+              publicKey: credential.publicKey,
+              transports: ["internal"],
+              activatesAt: null,
+              createdAt: new Date(),
+            })
+          );
+          const options = await settingsOptions(
+            { ...(await passkeyFlowDependencies()), database: appDb },
+            newcomer.id,
+            { purpose: "email", email: address }
+          );
+          if (options.purpose !== "email")
+            throw new Error("email options expected");
           const signedUp = await handleSignUpProfile(
             new Request(`${TEST_APP_ORIGIN}/api/onboarding/profile`, {
               method: "POST",
@@ -3422,6 +3449,12 @@ run(
                 benchHandle: "aimer_new",
                 name: "An Aimer",
                 email: address,
+                approval: toAssertionJSON({
+                  credentialId: credential.credentialId,
+                  ...(await credential.assert(
+                    fromBase64url(options.options.challenge)
+                  )),
+                }),
               }),
             }),
             onboardingDependencies({
@@ -3463,6 +3496,97 @@ run(
           "[settings] code mail held back: address_limit",
           "[settings] email refused: mail_unavailable",
         ]);
+      });
+
+      test("a change approved while a new passkey waits stops it, and the stop is mailed even when the code's mail doesn't go out (H-30)", async () => {
+        const member = await finished("stopper");
+        // The notices this server leaves for after the answer, run when the test says.
+        const later: Array<() => Promise<unknown>> = [];
+        const routes = await routesFor(member, (task) => void later.push(task));
+        // A replacement of the member's passkeys waits, its mail gone out.
+        await appDb.transaction(async (tx) => {
+          const waiting = await insertPasskey(tx, {
+            userId: member.id,
+            credentialId: "waiting-replacement",
+            publicKey: (
+              await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN)
+            ).publicKey,
+            transports: ["internal"],
+            activatesAt: new Date(Date.now() + 8 * DAY),
+            createdAt: new Date(),
+          });
+          await announcePasskey(tx, waiting.id, new Date());
+        });
+        // Whoever does this on purpose first uses up the new address's hour.
+        const address = "Full.Hour@settings.example";
+        await logged(async () => {
+          for (let n = 0; n < 5; n++) allowCodeMail(address, "settings");
+          const [status, body] = await answer(
+            await handleStartEmailChange(
+              await emailPost(routes, { email: address }),
+              routes
+            )
+          );
+          expect([status, body.error.code]).toEqual([503, "mail_unavailable"]);
+        });
+        // The waiting passkey is stopped all the same...
+        expect(
+          (
+            await appDb
+              .select({ state: passkeys.state })
+              .from(passkeys)
+              .where(eq(passkeys.userId, member.id))
+          )
+            .map((row) => row.state)
+            .sort()
+        ).toEqual(["active", "cancelled"]);
+        // ...and the member is told, at the address they have.
+        for (const task of later.splice(0)) await task();
+        const told = devMailOutbox
+          .newest()
+          .filter((mail) => mail.to === "stopper@example.com");
+        expect(told.map((mail) => mail.subject)).toContain(
+          "The new passkey for your Bench account was stopped"
+        );
+      });
+
+      test("an approval that is refused spends its challenge: the member's own answer over it is refused too (H-30)", async () => {
+        const member = await finished("respender");
+        const routes = await routesFor(member);
+        const owner = passkeyOf.get(routes)!;
+        const address = "respender.new@settings.example";
+        const options = await settingsOptions(
+          { ...(await passkeyFlowDependencies()), database: appDb },
+          member.id,
+          { purpose: "email", email: address }
+        );
+        if (options.purpose !== "email")
+          throw new Error("email options expected");
+        const challenge = fromBase64url(options.options.challenge);
+        const forger = await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN);
+        const answerWith = async (credential: SoftwareCredential) =>
+          answer(
+            await handleStartEmailChange(
+              post("email", {
+                email: address,
+                approval: toAssertionJSON({
+                  credentialId: owner.credential.credentialId,
+                  ...(await credential.assert(challenge)),
+                }),
+              }),
+              routes
+            )
+          );
+        await logged(async () => {
+          const [first, refused] = await answerWith(forger);
+          expect([first, refused.error.code]).toEqual([401, "wrong_passkey"]);
+          const [second, again] = await answerWith(owner.credential);
+          expect([second, again.error.code]).toEqual([403, "passkey_needed"]);
+        });
+        expect((await rowOf(member)).pendingEmail).toBeNull();
+        expect(
+          devMailOutbox.newest().filter((mail) => mail.to === address)
+        ).toEqual([]);
       });
 
       test("the server's codes are not one and the same", () => {
