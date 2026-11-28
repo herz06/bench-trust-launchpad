@@ -110,8 +110,14 @@ const LIFETIME = {
   lastValidBlockHeight: 100n,
 };
 
-/** What the member's page read from the chain: their wallet, their token, its pool and the pool's accounts. */
-const ASKED = { wallet: WALLET, mint: MINT, pool: POOL, dlmm: ACCOUNTS };
+/** What the member's page read from the chain: their wallet, their token, its pool and the pool's accounts, and Bench's payer as the program's settings name it. */
+const ASKED = {
+  wallet: WALLET,
+  mint: MINT,
+  pool: POOL,
+  dlmm: ACCOUNTS,
+  benchPayer: BENCH_PAYER,
+};
 
 /** The claim Bench's prepare builds for the member, with empty signatures. */
 async function preparedClaim(
@@ -332,12 +338,76 @@ describe("what the member's browser signs", () => {
       );
   });
 
-  test("the member's wallet never pays: as the fee payer it is the claim's only signer, which is refused", async () => {
+  test("the member's wallet never pays: a claim it would pay isn't paid by Bench's payer as the chain names it, which is refused", async () => {
     await refusedAs(
       await preparedClaim({ benchPayer: WALLET }),
-      "bad_transaction",
-      "unexpected signers"
+      "wrong_transaction",
+      "isn't paid by Bench's payer"
     );
+  });
+
+  test("the fee payer is Bench's payer as the program's settings name it, never whoever Bench's answer names (the second review's H-37)", async () => {
+    // Bench's answer paid by someone else: refused, though the claim is
+    // otherwise the member's own.
+    await refusedAs(
+      await preparedClaim({ benchPayer: OTHER }),
+      "wrong_transaction",
+      "isn't paid by Bench's payer"
+    );
+    // Where the chain names OTHER, that same claim is the member's.
+    expect(
+      await checkPreparedClaim(await preparedClaim({ benchPayer: OTHER }), {
+        ...ASKED,
+        benchPayer: OTHER,
+      })
+    ).toBe(WALLET);
+    // Without the chain's payer nothing can be checked.
+    const { benchPayer: _, ...unread } = ASKED;
+    void _;
+    await expect(
+      checkPreparedClaim(await preparedClaim(), unread)
+    ).rejects.toMatchObject({ code: "settings_unread", status: 0 });
+  });
+
+  test("claimFees reads Bench's payer from the chain where the page passes none, and stops before Bench is asked where it can't", async () => {
+    const { benchPayer: _, ...unread } = ASKED;
+    void _;
+    for (const [chain, code] of [
+      [{ benchPayer: async () => null }, "settings_unread"],
+      [
+        {
+          benchPayer: async () => {
+            throw new Error("no RPC");
+          },
+        },
+        "settings_unread",
+      ],
+    ] as const) {
+      const { fetch, calls } = fakeFetch([]);
+      await expect(
+        claimFees(unread, { fetch, chain, ...fakeSigner() })
+      ).rejects.toMatchObject({ code, status: 0 });
+      expect(calls).toHaveLength(0);
+    }
+    // Read from the chain: OTHER, so Bench's claim paid by BENCH_PAYER is refused.
+    const { fetch, calls } = fakeFetch([
+      {
+        status: 200,
+        body: {
+          transaction: await preparedClaim(),
+          payout: { owner: "1", bench: "1" },
+        },
+      },
+    ]);
+    const signer = fakeSigner();
+    await expect(
+      claimFees(unread, {
+        fetch,
+        chain: { benchPayer: async () => OTHER },
+        ...signer,
+      })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+    expect(calls).toHaveLength(1);
   });
 
   test("a claim that isn't version 1 is refused", async () => {

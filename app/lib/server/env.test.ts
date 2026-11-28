@@ -49,6 +49,41 @@ describe("server settings", () => {
     ).toThrow(/PASSKEY_ORIGIN/);
   });
 
+  test("the server's RPC is https, or http on this machine only (the second review's H-13); the reason names no URL", () => {
+    for (const rpc of [
+      "http://rpc.example.com/?api-key=secret-key",
+      "http://203.0.113.7:8899",
+      "ws://rpc.example.com",
+      "ftp://rpc.example.com",
+    ]) {
+      let message = "";
+      try {
+        parseServerEnv({ ...production, SOLANA_RPC_URL: rpc });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain("SOLANA_RPC_URL: must be https");
+      expect(message).not.toContain("rpc.example.com");
+      expect(message).not.toContain("secret-key");
+      expect(message).not.toContain("203.0.113.7");
+      // In development too.
+      expect(() => parseServerEnv({ ...base, SOLANA_RPC_URL: rpc })).toThrow(
+        /SOLANA_RPC_URL/
+      );
+    }
+    for (const rpc of [
+      "https://mainnet.helius-rpc.com/?api-key=secret-key",
+      "http://localhost:8899",
+      "http://127.0.0.1:8997",
+      "http://[::1]:8899",
+    ])
+      expect(
+        parseServerEnv({ ...base, SOLANA_RPC_URL: rpc }).SOLANA_RPC_URL
+      ).toBe(rpc);
+    // Unset, localnet's own default is on this machine.
+    expect(parseServerEnv(base).SOLANA_RPC_URL).toBe("http://localhost:8899");
+  });
+
   test("dev mocks are refused in production", () => {
     expect(() =>
       parseServerEnv({ ...production, BENCH_DEV_MOCKS: "1" })
@@ -284,7 +319,7 @@ describe("server settings", () => {
     ).toBe("/keys/uploader-keypair.json");
   });
 
-  test("the approval key: a file on local and devnet only, refused in production", () => {
+  test("the approval key: a file in every environment, production too (the second review's H-26: the host holds it as a secret file; the start-up check needs it there)", () => {
     expect(parseServerEnv(base).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
     expect(
       parseServerEnv({
@@ -292,14 +327,14 @@ describe("server settings", () => {
         APPROVAL_SIGNER_KEYPAIR_PATH: " /keys/approval-keypair.json ",
       }).APPROVAL_SIGNER_KEYPAIR_PATH
     ).toBe("/keys/approval-keypair.json");
-    expect(() =>
+    expect(
       parseServerEnv({
         ...production,
-        APPROVAL_SIGNER_KEYPAIR_PATH: "/keys/approval-keypair.json",
-      })
-    ).toThrow(
-      /APPROVAL_SIGNER_KEYPAIR_PATH: a key file is refused in production/
-    );
+        APPROVAL_SIGNER_KEYPAIR_PATH: "/run/secrets/approval-keypair.json",
+      }).APPROVAL_SIGNER_KEYPAIR_PATH
+    ).toBe("/run/secrets/approval-keypair.json");
+    // Unset here; in production the start-up check refuses to run without
+    // it (server-keys.ts: checkServerKeysAtStart).
     expect(parseServerEnv(production).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
   });
 

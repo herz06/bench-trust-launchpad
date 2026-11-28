@@ -87,6 +87,7 @@ async function tradeDeps(
   overrides: Partial<TrustedSaleDependencies> = {}
 ): Promise<TrustedSaleDependencies> {
   const payer = await testPayer();
+  const approvalKeyOfTests = await testPayer();
   await deployPrograms(chain, { benchPayer: payer.address });
   return {
     accounts: chain.reader,
@@ -103,7 +104,7 @@ async function tradeDeps(
       id === BUYER_ID ? buyer.address : id === OWNER_ID ? OWNER : null,
     allow: () => true,
     benchPayer: payer,
-    approvalKey: await testPayer(),
+    approvalKey: async () => approvalKeyOfTests,
     trustLevels: levels,
     rpc: {
       async latestBlockhash() {

@@ -3,18 +3,8 @@ import {
   address,
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
-  getBase64Encoder,
-  getCompiledTransactionMessageDecoder,
-  getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
-  getTransactionDecoder,
-  getTransactionEncoder,
-  TRANSACTION_CONFIG_COMPUTE_UNIT_LIMIT_BIT_MASK,
-  TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK,
-  TRANSACTION_CONFIG_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_BIT_MASK,
-  TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK,
-  V1_TRANSACTION_SIZE_LIMIT,
   verifySignature,
   type Address,
   type Base64EncodedWireTransaction,
@@ -25,7 +15,6 @@ import {
   type Signature,
   type SignatureBytes,
   type Transaction,
-  type V1CompiledTransactionMessage,
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
@@ -49,6 +38,11 @@ import {
   readKeyApprovalMessage,
   sameKey,
 } from "../pull-keys/encoding";
+import {
+  decodeV1Message,
+  decodeWireTransaction as decodeWire,
+  MAX_TRANSACTION_SIZE,
+} from "../chain/v1-message";
 import {
   ED25519_PROGRAM_ADDRESS,
   isApprovalSignatureValid,
@@ -89,8 +83,8 @@ export const SYSTEM_PROGRAM_ADDRESS = address(
   "11111111111111111111111111111111"
 );
 
-/** The size limit of a version 1 transaction, in bytes. */
-export const MAX_TRANSACTION_SIZE = V1_TRANSACTION_SIZE_LIMIT;
+/** The size limit of a version 1 transaction, in bytes (../chain/v1-message.ts). */
+export { MAX_TRANSACTION_SIZE };
 /**
  * Caps on a relayed transaction's budget, which a version 1 transaction states in
  * its message config (never in ComputeBudget instructions, which are no-ops on
@@ -106,6 +100,17 @@ export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
  * nears it.
  */
 export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 2 * 1024 * 1024;
+
+/**
+ * How long a change's passkey approvals, and Bench's approval of a key,
+ * must still be current past the chain's clock for the relay to send the
+ * change (the second review's H-15): the program checks them against the
+ * clock of the block that takes the transaction, a few seconds after the
+ * simulation's, so one about to run out passes the simulation and then
+ * fails on-chain at Bench's fee. The browser makes each approval to last
+ * four minutes (pull-keys/encoding.ts: approvalExpiry), well past it.
+ */
+export const PASSKEY_EXPIRY_MARGIN = 30n;
 
 export type PullKeyAction =
   | "registerPullKey"
@@ -137,10 +142,15 @@ export type PullKeyAction =
  * replacement for Bench's approval of the key, before anything is signed or
  * sent: `missing_approval`, none directly before the key's proof;
  * `bad_approval`, one that isn't Bench's for this program, the member's
- * wallet, this key and this step, or that is valid for too long or whose
- * signature doesn't verify; `approval_expired`, one whose time ran out (a
- * new one can be asked for); and `approval_unavailable`, the approval key
- * or the chain's clock couldn't be read to check it.
+ * wallet, this key and this step, or that is valid for too long (by the
+ * chain's clock or by this server's) or whose signature doesn't verify;
+ * `approval_expired`, one whose time ran out or runs out within
+ * PASSKEY_EXPIRY_MARGIN (a new one can be asked for); and
+ * `approval_unavailable`, the approval key or the chain's clock couldn't be
+ * read to check it. `passkey_approval_expired` refuses any change whose
+ * passkey approval or new key's proof runs out within PASSKEY_EXPIRY_MARGIN
+ * of the chain's clock, before anything is signed or sent (the second
+ * review's H-15): approved again, it goes through.
  */
 export type RelayErrorCode =
   | "bad_request"
@@ -157,6 +167,7 @@ export type RelayErrorCode =
   | "bad_approval"
   | "approval_expired"
   | "approval_unavailable"
+  | "passkey_approval_expired"
   | "simulation_failed"
   | "simulation_unavailable"
   | "send_failed"
@@ -178,6 +189,7 @@ export const STATUS: Record<RelayErrorCode, number> = {
   bad_approval: 400,
   approval_expired: 400,
   approval_unavailable: 503,
+  passkey_approval_expired: 400,
   simulation_failed: 422,
   simulation_unavailable: 503,
   send_failed: 502,
@@ -254,6 +266,13 @@ type Shape = {
     key: (data: ReadonlyUint8Array) => ReadonlyUint8Array;
   } | null;
   data: () => Decoder<unknown>;
+  /**
+   * The expiries of the passkey approvals the instruction's data carries:
+   * a registered key's approval, a new key's proof, or both. Each must stay
+   * current at least PASSKEY_EXPIRY_MARGIN seconds past the chain's clock
+   * (the second review's H-15).
+   */
+  passkeyExpiries: (data: ReadonlyUint8Array) => readonly bigint[];
   /** The instruction's accounts, in order. */
   accounts: (expected: ExpectedAccounts) => readonly Address[];
 };
@@ -277,6 +296,9 @@ const SHAPES: readonly Shape[] = [
         getRegisterPullKeyInstructionDataDecoder().decode(data).key,
     },
     data: getRegisterPullKeyInstructionDataDecoder,
+    passkeyExpiries: (data) => [
+      getRegisterPullKeyInstructionDataDecoder().decode(data).proof.expiresAt,
+    ],
     accounts: (e) => [
       e.benchPayer,
       e.wallet,
@@ -293,6 +315,11 @@ const SHAPES: readonly Shape[] = [
     ownerSigns: true,
     benchApproval: null,
     data: getAddPullKeyInstructionDataDecoder,
+    passkeyExpiries: (data) => {
+      const { approval, proof } =
+        getAddPullKeyInstructionDataDecoder().decode(data);
+      return [approval.expiresAt, proof.expiresAt];
+    },
     accounts: keyChangeAccounts,
   },
   {
@@ -302,6 +329,9 @@ const SHAPES: readonly Shape[] = [
     ownerSigns: true,
     benchApproval: null,
     data: getRemovePullKeyInstructionDataDecoder,
+    passkeyExpiries: (data) => [
+      getRemovePullKeyInstructionDataDecoder().decode(data).approval.expiresAt,
+    ],
     accounts: keyChangeAccounts,
   },
   {
@@ -315,6 +345,10 @@ const SHAPES: readonly Shape[] = [
         getStartPullKeyRecoveryInstructionDataDecoder().decode(data).newKey,
     },
     data: getStartPullKeyRecoveryInstructionDataDecoder,
+    passkeyExpiries: (data) => [
+      getStartPullKeyRecoveryInstructionDataDecoder().decode(data).proof
+        .expiresAt,
+    ],
     accounts: keyChangeAccounts,
   },
   {
@@ -324,6 +358,10 @@ const SHAPES: readonly Shape[] = [
     ownerSigns: false,
     benchApproval: null,
     data: getCancelPullKeyRecoveryInstructionDataDecoder,
+    passkeyExpiries: (data) => [
+      getCancelPullKeyRecoveryInstructionDataDecoder().decode(data).approval
+        .expiresAt,
+    ],
     accounts: (e) => [e.global, e.pullKeys, INSTRUCTIONS_SYSVAR_ADDRESS],
   },
 ];
@@ -332,90 +370,13 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
 
 /**
- * Reads a base64 wire transaction, refusing anything that isn't one.
- *
- * Kit reads a version 1 transaction message first: the message is all but
- * the last 64 bytes per required signature (the second byte), so bytes added
- * anywhere end up inside the message. Each relay's own check of the message
- * finds them (the message read and written back, or built again and
- * compared). Written back here, the transaction must be the bytes that were
- * sent: that refuses a version 1 message behind a signatures-first count,
- * which kit reads the legacy way and writes back message first. A message
- * kit can read but not write back (no required signature, or an address
- * among the signers twice) is refused here too.
+ * Reads a base64 wire transaction, refusing anything that isn't one, as
+ * every relay does (../chain/v1-message.ts: decodeWireTransaction): a
+ * refusal here is `bad_transaction`.
  */
 export function decodeWireTransaction(base64: string): Transaction {
-  let bytes: ReadonlyUint8Array;
-  try {
-    bytes = getBase64Encoder().encode(base64);
-  } catch {
-    throw badTransaction("The transaction isn't base64");
-  }
-  if (bytes.length > MAX_TRANSACTION_SIZE)
-    throw badTransaction("The transaction is too large");
-  let transaction: Transaction;
-  let written: ReadonlyUint8Array;
-  try {
-    transaction = getTransactionDecoder().decode(bytes);
-    written = getTransactionEncoder().encode(transaction);
-  } catch {
-    throw badTransaction("The transaction can't be read");
-  }
-  if (!sameBytes(written, bytes))
-    throw badTransaction("The transaction has unexpected bytes");
-  return transaction;
+  return decodeWire(base64, badTransaction);
 }
-
-/**
- * The config mask bits a version 1 message may set: the priority fee (bits
- * 0 and 1), the compute unit limit (2), the loaded accounts data size limit
- * (3) and the heap size (4).
- */
-const KNOWN_CONFIG_BITS =
-  TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK |
-  TRANSACTION_CONFIG_COMPUTE_UNIT_LIMIT_BIT_MASK |
-  TRANSACTION_CONFIG_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_BIT_MASK |
-  TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK;
-
-/**
- * Why a version 1 message is none a relay should read further, or null.
- * Kit reads, and writes back unchanged, what it leaves to the cluster: mask
- * bits it gives no meaning to, header counts beyond the accounts, a
- * read-only fee payer, an account named twice, and instruction indices past
- * the accounts (which decompile to nothing). Every relay asks this before it
- * reads the message's instructions, so none of these reaches a check, a
- * signer or the RPC.
- */
-export function malformedV1Message(
-  compiled: V1CompiledTransactionMessage
-): string | null {
-  const { header, staticAccounts } = compiled;
-  if (compiled.configMask & ~KNOWN_CONFIG_BITS)
-    return "The transaction's config sets bits no setting has";
-  if (
-    header.numSignerAccounts < 1 ||
-    header.numReadonlySignerAccounts >= header.numSignerAccounts ||
-    header.numSignerAccounts + header.numReadonlyNonSignerAccounts >
-      staticAccounts.length
-  )
-    return "The transaction's header doesn't fit its accounts";
-  if (new Set(staticAccounts).size !== staticAccounts.length)
-    return "The transaction names an account twice";
-  const named = (index: number) => index < staticAccounts.length;
-  if (
-    compiled.instructionHeaders.some(
-      (instruction) => !named(instruction.programAccountIndex)
-    ) ||
-    compiled.instructionPayloads.some(
-      (payload) => !payload.instructionAccountIndices.every(named)
-    )
-  )
-    return "An instruction names an account the transaction doesn't have";
-  return null;
-}
-
-const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
-  a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 /** Refuses a budget that's missing, over the caps or asks for more heap. */
 function checkBudget(config: V1TransactionConfig | undefined) {
@@ -488,28 +449,12 @@ export function checkPullKeyTransaction(
   ownerSigns: boolean;
   blockhash: Blockhash;
   approval: CarriedKeyApproval | null;
+  /** The passkey approvals' own expiries (Shape.passkeyExpiries), which the relay holds to the chain's clock. */
+  passkeyExpiries: readonly bigint[];
 } {
-  let compiled;
-  try {
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-  } catch {
-    throw badTransaction("The transaction message can't be read");
-  }
-  if (
-    !sameBytes(
-      getCompiledTransactionMessageEncoder().encode(compiled),
-      transaction.messageBytes
-    )
-  ) {
-    throw badTransaction("The transaction message has unexpected bytes");
-  }
-  if (compiled.version !== 1) {
-    throw badTransaction("Only version 1 transactions are relayed");
-  }
-  const malformed = malformedV1Message(compiled);
-  if (malformed) throw badTransaction(malformed);
+  // A version 1 message a cluster reads as kit does, or nothing
+  // (../chain/v1-message.ts: decodeV1Message).
+  const compiled = decodeV1Message(transaction, badTransaction);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -645,6 +590,7 @@ export function checkPullKeyTransaction(
   return {
     action: shape.action,
     ownerSigns: shape.ownerSigns,
+    passkeyExpiries: shape.passkeyExpiries(data),
     // A recent blockhash: the first instruction is Bench's approval or a
     // passkey check, never the nonce advance a durable nonce would need.
     blockhash: compiled.lifetimeToken as Blockhash,
@@ -726,7 +672,11 @@ export type RelayRpc = {
     logs: readonly string[] | null;
   }>;
   send(transaction: Base64EncodedWireTransaction): Promise<void>;
-  confirm(signature: Signature): Promise<{ err: unknown }>;
+  /** `timeoutMs`: what is left of the caller's own time, where it has less than a confirmation's. */
+  confirm(
+    signature: Signature,
+    options?: { timeoutMs?: number }
+  ): Promise<{ err: unknown }>;
 };
 
 export type RelayDependencies = {
@@ -745,10 +695,19 @@ export type RelayDependencies = {
   /**
    * The chain's clock now, in Unix seconds (pull-key-approval.ts:
    * chainClock): the approval of a first key or a replacement must be
-   * current by it and last at most 300 seconds more, as the program
-   * holds it to its own clock. Asked only for those two.
+   * current by it and last at most 300 seconds more, as the program holds
+   * it to its own clock; and every change's passkey approvals must stay
+   * current PASSKEY_EXPIRY_MARGIN seconds past it (H-15).
    */
   chainTime(): Promise<bigint>;
+  /**
+   * This server's clock, in Unix seconds (default: its own, Date.now).
+   * Bench's approval must also last at most 300 seconds more by it: an RPC
+   * whose clock runs ahead can't make an approval valid for hours (the
+   * second review's H-35). It refuses no skew of its own, so an honest
+   * chain clock that runs behind still works.
+   */
+  serverTime?: () => bigint;
   /** Rate limit per member. */
   allow(memberId: string): boolean;
   /**
@@ -828,15 +787,12 @@ export async function relayPullKeyTransaction(
  */
 async function checkBenchApproval(
   approval: CarriedKeyApproval,
-  deps: Pick<RelayDependencies, "approvalSigner" | "chainTime">
+  now: bigint,
+  deps: Pick<RelayDependencies, "approvalSigner" | "serverTime">
 ): Promise<void> {
   let signer: Address;
-  let now: bigint;
   try {
-    [signer, now] = await Promise.all([
-      deps.approvalSigner(),
-      deps.chainTime(),
-    ]);
+    signer = await deps.approvalSigner();
   } catch {
     throw new RelayError(
       "approval_unavailable",
@@ -845,15 +801,39 @@ async function checkBenchApproval(
   }
   if (approval.signer !== signer)
     throw badApproval("The approval isn't signed with Bench's approval key");
-  if (approval.expiresAt < now)
+  // Current a margin past the chain's clock: it must still be when a block
+  // takes the change (H-15).
+  if (approval.expiresAt < now + PASSKEY_EXPIRY_MARGIN)
     throw new RelayError(
       "approval_expired",
       "Bench's approval of the passkey has expired; ask for a new one"
     );
   if (approval.expiresAt > now + BigInt(MAX_KEY_APPROVAL_LIFETIME))
     throw badApproval("The approval is valid for too long");
+  // And by this server's clock: a chain clock that runs ahead mustn't
+  // stretch it (H-35).
+  const serverNow = (deps.serverTime ?? serverClock)();
+  if (approval.expiresAt > serverNow + BigInt(MAX_KEY_APPROVAL_LIFETIME))
+    throw badApproval("The approval is valid for too long by Bench's clock");
   if (!(await isApprovalSignatureValid(approval)))
     throw badApproval("The approval's signature is invalid");
+}
+
+/** This server's clock in Unix seconds. */
+const serverClock = () => BigInt(Math.floor(Date.now() / 1000));
+
+/** The chain's clock, or `approval_unavailable`: nothing is sent without it. */
+async function chainNowOf(
+  deps: Pick<RelayDependencies, "chainTime">
+): Promise<bigint> {
+  try {
+    return await deps.chainTime();
+  } catch {
+    throw new RelayError(
+      "approval_unavailable",
+      "The chain's clock can't be read right now, so the passkey's approval can't be checked; nothing was sent"
+    );
+  }
 }
 
 /** The relay itself, for the member's own `wallet` (relayPullKeyTransaction). */
@@ -868,12 +848,26 @@ async function relayOwnChange(
     findGlobalPda({ programAddress }),
     findPullKeysPda({ owner: wallet }, { programAddress }),
   ]);
-  const { action, ownerSigns, blockhash, approval } = checkPullKeyTransaction(
-    transaction,
-    { benchPayer: deps.benchPayer.address, wallet, global, pullKeys },
-    programAddress
-  );
-  if (approval) await checkBenchApproval(approval, deps);
+  const { action, ownerSigns, blockhash, approval, passkeyExpiries } =
+    checkPullKeyTransaction(
+      transaction,
+      { benchPayer: deps.benchPayer.address, wallet, global, pullKeys },
+      programAddress
+    );
+  // Every approval it carries still current a margin past the chain's
+  // clock: one about to run out would pass the simulation and fail on-chain
+  // at Bench's fee (H-15).
+  const chainNow = await chainNowOf(deps);
+  if (
+    passkeyExpiries.some(
+      (expiresAt) => expiresAt < chainNow + PASSKEY_EXPIRY_MARGIN
+    )
+  )
+    throw new RelayError(
+      "passkey_approval_expired",
+      "The passkey's approval runs out too soon to land; approve the change again"
+    );
+  if (approval) await checkBenchApproval(approval, chainNow, deps);
 
   // A first passkey only after both steps of the sign-up.
   if (
@@ -992,7 +986,12 @@ export type RelayStatusRpc = {
    */
   signatureStatus(
     signature: Signature,
-    options?: { searchHistory?: boolean; timeoutMs?: number }
+    options?: {
+      searchHistory?: boolean;
+      timeoutMs?: number;
+      /** An answer from a node behind this slot is no answer: it throws (relay-rpc.ts: RelayBehindError). */
+      minContextSlot?: bigint;
+    }
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
   /** Whether a transaction with this blockhash can still land, at "confirmed". */
   blockhashValid(
@@ -1008,7 +1007,7 @@ export const FOLLOW_POLL_INTERVAL_MS = 5_000;
 /**
  * Once its blockhash has run out, the last look comes this much later: a
  * block may have taken it just before, and not every node of the RPC may
- * have that block yet (as pull-submitter.ts: EXPIRY_GRACE_MS).
+ * have that block yet.
  */
 export const FOLLOW_EXPIRY_GRACE_MS = 2_500;
 

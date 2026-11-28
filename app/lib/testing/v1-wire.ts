@@ -44,6 +44,14 @@ export type Header = {
 
 export type Config = {
   priorityFee?: bigint;
+  /**
+   * Written where the priority fee's value stands, in place of
+   * `priorityFee`'s u64: with a mask that sets only one of the fee's two
+   * bits, half a fee with any number of value bytes (`withLoneFeeBit`, the
+   * second review's T3). What no well-made message carries; `parseV1`
+   * never gives one.
+   */
+  rawPriorityFee?: Uint8Array;
   computeUnitLimit?: number;
   loadedAccountsDataSizeLimit?: number;
   heapSize?: number;
@@ -237,7 +245,9 @@ export function encodeV1Message(tx: Omit<V1, "signatures">): Uint8Array {
   out.push(...tx.lifetime);
   out.push(tx.instructions.length & 0xff, tx.accounts.length & 0xff);
   for (const account of tx.accounts) out.push(...account);
-  if (tx.config.priorityFee !== undefined) u64(tx.config.priorityFee);
+  if (tx.config.rawPriorityFee !== undefined)
+    out.push(...tx.config.rawPriorityFee);
+  else if (tx.config.priorityFee !== undefined) u64(tx.config.priorityFee);
   if (tx.config.computeUnitLimit !== undefined) u32(tx.config.computeUnitLimit);
   if (tx.config.loadedAccountsDataSizeLimit !== undefined)
     u32(tx.config.loadedAccountsDataSizeLimit);
@@ -262,6 +272,41 @@ export function encodeV1(tx: V1): Uint8Array {
     out.set(signature.subarray(0, 64), message.length + 64 * i)
   );
   return out;
+}
+
+/**
+ * The second review's T3: a mask with only one of the priority fee's two
+ * bits (bit 0, or bit 1), and 0, 4 or 8 bytes where the fee's value
+ * stands. Kit 8.6.0 refuses each one itself; the relays and the browser's
+ * checks must too, explicitly, whatever a later kit makes of it
+ * (app/lib/chain/v1-message.ts).
+ */
+export const LONE_FEE_BIT_VARIANTS: readonly {
+  bit: 1 | 2;
+  valueBytes: 0 | 4 | 8;
+}[] = ([1, 2] as const).flatMap((bit) =>
+  ([0, 4, 8] as const).map((valueBytes) => ({ bit, valueBytes }))
+);
+
+/**
+ * `tx` with half a priority fee (see LONE_FEE_BIT_VARIANTS): its mask's fee
+ * bits replaced by `bit` alone, and `valueBytes` bytes of a fee of
+ * 1,000,000 lamports (little-endian, cut to that length) where the fee's
+ * value stands. Its other config values stay as they are, after it.
+ */
+export function withLoneFeeBit(
+  tx: V1,
+  variant: { bit: 1 | 2; valueBytes: number }
+): V1 {
+  const fee = new Uint8Array(8);
+  new DataView(fee.buffer).setBigUint64(0, 1_000_000n, true);
+  const { priorityFee: _, ...rest } = tx.config;
+  void _;
+  return {
+    ...tx,
+    configMask: ((tx.configMask & ~PRIORITY_FEE_BITS) | variant.bit) >>> 0,
+    config: { ...rest, rawPriorityFee: fee.slice(0, variant.valueBytes) },
+  };
 }
 
 /** The mask the config's values call for: what a well-made message carries. */

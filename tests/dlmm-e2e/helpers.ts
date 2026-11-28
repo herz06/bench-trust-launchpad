@@ -140,6 +140,7 @@ import { createFakePermanentStorage } from "@/app/lib/server/permanent-storage-f
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
 import { createRpcPullSubmitter } from "@/app/lib/server/pull-submitter";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
+import { saleRoundThrough } from "@/app/lib/chain/sale-round";
 import {
   createAccountReader,
   TOKEN_METADATA_PROGRAM_ADDRESS,
@@ -584,7 +585,7 @@ export async function createDlmmWorld(name: string) {
         (members.get(id)?.wallet.walletAddress as Address | undefined) ?? null,
       allow: () => true,
       benchPayer: payer,
-      approvalKey,
+      approvalKey: async () => approvalKey,
       rpc: {
         ...createRelayRpc(rpcUrl),
         latestBlockhash: () => createSenderRpc(rpcUrl).latestBlockhash(),
@@ -611,15 +612,25 @@ export async function createDlmmWorld(name: string) {
 
   /**
    * The secret the member's wallet seals its levels with in `mint`'s sale,
-   * as their browser derives it (app/lib/trusted-sale/seal.ts).
+   * as their browser derives it (app/lib/trusted-sale/seal.ts): for the
+   * sale's round, read from the chain as the browser reads it (H-24).
    */
   async function secretOf(id: string, mint: Address): Promise<Uint8Array> {
     const wallet = walletOf(id);
+    const kind = {
+      version: 2,
+      round: await saleRoundThrough(createAccountReader(rpcUrl), mint),
+    } as const;
     const signed = await signAsMember(
       id,
-      getBase64Decoder().decode(secretTransaction(mint, wallet))
+      getBase64Decoder().decode(secretTransaction(mint, wallet, kind))
     );
-    return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+    return secretFromSigned(
+      mint,
+      wallet,
+      getBase64Encoder().encode(signed),
+      kind
+    );
   }
 
   /** A deposit from the browser: prepare, sign as the member, relay. The order has no limit unless `level` names one. */
@@ -741,14 +752,15 @@ export async function createDlmmWorld(name: string) {
     overrides: Partial<CloseSaleDependencies> = {}
   ) {
     clock = await chainNow();
-    const { transaction } = await prepareCloseSale(
+    const { transaction, lastValidBlockHeight } = await prepareCloseSale(
       { id: ownerId },
       closeDeps(overrides)
     );
     const result = await relayCloseSale(
       { id: ownerId },
       await signAsMember(ownerId, transaction),
-      closeDeps(overrides)
+      closeDeps(overrides),
+      lastValidBlockHeight
     );
     if (result.status !== "closed")
       throw new Error(`the close didn't land: ${JSON.stringify(result)}`);

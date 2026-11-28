@@ -21,14 +21,21 @@ import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
  * - the confirmation as a whole, 45 seconds. Past that it has failed for
  *   whoever waited, which says nothing about the transaction either: it may
  *   still land;
- * - a single look at a signature's status, or at whether a blockhash is
- *   still valid (what follows a pull-key change after the answer,
- *   pull-key-relay.ts: followSentChange; a close as the sender follows it,
- *   close-sale-runtime.ts), 10 seconds as a poll, or less where its caller
- *   has less time left;
+ * - a single look at a signature's status, at whether a blockhash is still
+ *   valid, or at the chain's block height (what follows a pull-key change
+ *   after the answer, pull-key-relay.ts: followSentChange; a close as the
+ *   sender follows it, close-sale-runtime.ts), 10 seconds as a poll, or
+ *   less where its caller has less time left;
  * - a recent blockhash for a transaction Bench prepares, 10 seconds.
  * A request whose time is up is aborted, and given up whether or not it
- * heeds the abort. Its error names no URL.
+ * heeds the abort. Its error names no URL. A caller with a deadline of its
+ * own (a route's `maxDuration`) passes what is left of it, and no request
+ * outlasts that either (the second review's H-33).
+ *
+ * A look can be held to a slot (`minContextSlot`): an answer from a node
+ * that hasn't reached it says nothing, and is no answer (`RelayBehindError`).
+ * A verdict that something can't land any more is then never a lagging
+ * node's (the second review's H-17).
  *
  * The simulation checks no signature: every relay simulates what the member
  * signed, before Bench's payer has signed it, and signs only what passed.
@@ -50,6 +57,22 @@ export const RELAY_READ_TIMEOUT_MS = 10_000;
 export const RELAY_CONFIRM_TIMEOUT_MS = 45_000;
 /** The pause between two polls. */
 export const RELAY_POLL_INTERVAL_MS = 500;
+/** The least a relay's confirmation is given where its request's budget is nearly spent: a few polls. */
+export const RELAY_MIN_CONFIRM_MS = 5_000;
+
+/**
+ * What is left of a relay request's budget for its confirmation (the second
+ * review's H-33): `budgetMs` less what the request took since `startedMs`,
+ * never less than RELAY_MIN_CONFIRM_MS. The confirmation takes no more than
+ * its own limit (RELAY_CONFIRM_TIMEOUT_MS) either way.
+ */
+export function confirmTimeLeft(
+  startedMs: number,
+  budgetMs: number,
+  nowMs: number
+): number {
+  return Math.max(RELAY_MIN_CONFIRM_MS, budgetMs - (nowMs - startedMs));
+}
 
 /** A request the node didn't answer in its time. Its text names no URL. */
 export class RelayTimeoutError extends Error {
@@ -59,12 +82,20 @@ export class RelayTimeoutError extends Error {
   }
 }
 
+/** An answer from a node behind the slot the look was held to: no answer. */
+export class RelayBehindError extends Error {
+  constructor() {
+    super("The node hasn't reached the slot the look was held to");
+    this.name = "RelayBehindError";
+  }
+}
+
 /**
  * `request`'s answer, or `RelayTimeoutError` once `timeoutMs` are over: the
  * request is aborted then (`AbortSignal.timeout`), and given up whether or
  * not it heeds that.
  */
-function inTime<T>(
+export function inTime<T>(
   timeoutMs: number,
   request: (abortSignal: AbortSignal) => Promise<T>
 ): Promise<T> {
@@ -126,6 +157,9 @@ export type RelayRpcOptions = {
  */
 export type RelaySimulateOptions = { replaceRecentBlockhash?: boolean };
 
+/** The chain's block height at "confirmed", and the slot it was read at (getEpochInfo). */
+export type ChainHeight = { blockHeight: bigint; slot: bigint };
+
 /** A recent blockhash, for a transaction Bench prepares. */
 export type RelayBlockhashRpc = {
   /** At "confirmed". */
@@ -145,6 +179,8 @@ export function createRelayRpc(
       transaction: Base64EncodedWireTransaction,
       options?: RelaySimulateOptions
     ): ReturnType<RelayRpc["simulate"]>;
+    /** The chain's block height at "confirmed", within a look's time (or the caller's, where shorter). */
+    chainHeight(options?: { timeoutMs?: number }): Promise<ChainHeight>;
   } {
   const rpc = createSolanaRpc(rpcUrl);
   const confirmTimeoutMs = options.confirmTimeoutMs ?? RELAY_CONFIRM_TIMEOUT_MS;
@@ -195,8 +231,11 @@ export function createRelayRpc(
           .send({ abortSignal })
       );
     },
-    async confirm(signature: Signature) {
-      const deadline = Date.now() + confirmTimeoutMs;
+    async confirm(signature: Signature, options?: { timeoutMs?: number }) {
+      // The caller's time where it has less: no confirmation outlasts its route.
+      const deadline =
+        Date.now() +
+        Math.max(1, Math.min(confirmTimeoutMs, options?.timeoutMs ?? Infinity));
       while (Date.now() < deadline) {
         // No poll outlasts the confirmation's own time.
         const pollMs = Math.max(
@@ -223,9 +262,10 @@ export function createRelayRpc(
     },
     async signatureStatus(
       signature,
-      { searchHistory = false, timeoutMs } = {}
+      { searchHistory = false, timeoutMs, minContextSlot } = {}
     ) {
       const {
+        context,
         value: [status],
       } = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>
         rpc
@@ -234,6 +274,9 @@ export function createRelayRpc(
           })
           .send({ abortSignal })
       );
+      // A node behind the slot asked for says nothing of what landed before it.
+      if (minContextSlot !== undefined && context.slot < minContextSlot)
+        throw new RelayBehindError();
       if (!status) return null;
       return {
         confirmed:
@@ -252,6 +295,12 @@ export function createRelayRpc(
         blockhash: value.blockhash,
         lastValidBlockHeight: value.lastValidBlockHeight,
       };
+    },
+    async chainHeight({ timeoutMs } = {}) {
+      const info = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>
+        rpc.getEpochInfo({ commitment: "confirmed" }).send({ abortSignal })
+      );
+      return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
     },
     async blockhashValid(blockhash, { timeoutMs } = {}) {
       const { value } = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>

@@ -3,8 +3,6 @@ import {
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
   isWritableRole,
-  getCompiledTransactionMessageDecoder,
-  getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   verifySignature,
@@ -33,17 +31,13 @@ import {
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
 import { DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT } from "../dlmm/pull";
+import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
 import { findPullAccounts } from "../pull/accounts";
 import { getTipInstruction, parseTipInstruction } from "../pull/jito";
 import type { MessageSigner } from "./bench-payer";
 import { readTokenState } from "./launch-chain";
 import { readTokenVenue } from "./token-venue";
-import {
-  decodeWireTransaction,
-  malformedV1Message,
-  RelayError,
-  SECP256R1_PROGRAM_ADDRESS,
-} from "./pull-key-relay";
+import { SECP256R1_PROGRAM_ADDRESS } from "./pull-key-relay";
 import type { PullSubmitter } from "./pull-submitter";
 import type { AccountReader } from "./token-chain";
 
@@ -208,7 +202,19 @@ export type PullRelayDependencies = {
    */
   tip: boolean;
   programAddress?: Address;
+  /** Milliseconds, for the request's budget (PULL_RELAY_BUDGET_MS); tests inject. */
+  nowMs?: () => number;
 };
+
+/**
+ * How long a relayed pull may take in all: its route allows 120 seconds
+ * (app/api/pull/relay/route.ts), and the rest is a margin. The submitter is
+ * handed what is left of it once the pull is checked and simulated, and
+ * every RPC call has its own limit (pull-runtime.ts; the second review's
+ * H-33). A pull's blockhash lasts about a minute after the browser read it,
+ * so a pull still followed at the end answers "unknown": it may still land.
+ */
+export const PULL_RELAY_BUDGET_MS = 110_000;
 
 const badTransaction = (message: string) =>
   new PullError("bad_transaction", message);
@@ -253,7 +259,11 @@ function checkBudget(
 /** What a member's pull must be, derived on the server. */
 export type ExpectedPull = {
   benchPayer: Address;
-  /** The token's owner as the chain names it: the fee payer, and the tip's source. */
+  /**
+   * The token's owner: the fee payer, and the tip's source. The relay
+   * passes the member's wallet from the database, whose token state must
+   * name it (relayPull, the second review's H-35).
+   */
   owner: Address;
   /** The member's wallet, from the database: the pull's owner, the other signer. */
   wallet: Address;
@@ -292,25 +302,9 @@ export async function checkPullTransaction(
   expected: ExpectedPull,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<{ blockhash: Blockhash; accounts: readonly Address[] }> {
-  let compiled;
-  try {
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-  } catch {
-    throw badTransaction("The transaction message can't be read");
-  }
-  if (
-    !sameBytes(
-      getCompiledTransactionMessageEncoder().encode(compiled),
-      transaction.messageBytes
-    )
-  )
-    throw badTransaction("The transaction message has unexpected bytes");
-  if (compiled.version !== 1)
-    throw badTransaction("Only version 1 transactions are relayed");
-  const malformed = malformedV1Message(compiled);
-  if (malformed) throw badTransaction(malformed);
+  // A version 1 message a cluster reads as kit does, or nothing
+  // (../chain/v1-message.ts: decodeV1Message).
+  const compiled = decodeV1Message(transaction, badTransaction);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -603,9 +597,20 @@ async function payerMovement(
  * refuses or couldn't hand over; nothing has happened then.
  */
 export async function relayPull(
-  request: { memberId: string; transaction: string },
+  request: {
+    memberId: string;
+    transaction: string;
+    /**
+     * The pull's blockhash's last valid block height, as the owner's browser
+     * read it with the blockhash: the submitter decides by it that the pull
+     * can't land any more (pull-submitter.ts; the second review's H-17). A
+     * wrong one hurts only the owner's own pull.
+     */
+    lastValidBlockHeight: bigint;
+  },
   deps: PullRelayDependencies
 ): Promise<PullResult> {
+  const started = (deps.nowMs ?? Date.now)();
   if (deps.allow && !deps.allow(request.memberId))
     throw new PullError(
       "rate_limited",
@@ -614,22 +619,21 @@ export async function relayPull(
   const wallet = await deps.memberWallet(request.memberId);
   if (!wallet) throw new PullError("no_wallet", "No wallet for this member");
 
-  let transaction: Transaction;
-  try {
-    transaction = decodeWireTransaction(request.transaction);
-  } catch (error) {
-    throw badTransaction(
-      error instanceof RelayError
-        ? error.message
-        : "The transaction can't be read"
-    );
-  }
+  const transaction = decodeWireTransaction(
+    request.transaction,
+    badTransaction
+  );
 
   // The member's token and its pool, as the chain has them.
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   let state, live;
   try {
     state = await readTokenState(deps.accounts, wallet, programAddress);
+    // The token state at the wallet's own address names the wallet as its
+    // owner, or it is no token of the wallet's: the fee payer and the tip's
+    // source are the member's wallet from the database, never what an RPC
+    // answered (the second review's H-35).
+    if (state && state.owner !== wallet) state = null;
     live =
       state && state.phase === SalePhase.Live
         ? await readTokenVenue(deps.accounts, state.mint, programAddress)
@@ -656,7 +660,7 @@ export async function relayPull(
     transaction,
     {
       benchPayer,
-      owner: state.owner,
+      owner: wallet,
       wallet,
       mint: state.mint,
       pool: record.pool,
@@ -733,11 +737,16 @@ export async function relayPull(
     },
   };
   const signature = getSignatureFromTransaction(signed);
-  const outcome = await deps.submitter.submit({
-    wire: getBase64EncodedWireTransaction(signed),
-    signature,
-    blockhash,
-  });
+  const outcome = await deps.submitter.submit(
+    {
+      wire: getBase64EncodedWireTransaction(signed),
+      signature,
+      blockhash,
+      lastValidBlockHeight: request.lastValidBlockHeight,
+    },
+    // Within the route's time, whatever the reads before took (H-33).
+    { deadline: started + PULL_RELAY_BUDGET_MS }
+  );
   switch (outcome.status) {
     case "landed":
       return { status: "landed", signature };

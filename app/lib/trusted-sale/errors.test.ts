@@ -452,6 +452,52 @@ describe("whether the pop-up offers to try again", () => {
     expect(may("wrong_transaction", "preparing")).toBe(false);
   });
 
+  test("Bench's approval key unavailable (the second review's H-26): deposits only, said so, and may be tried again", () => {
+    const failure = failed(
+      "deposit",
+      "preparing",
+      answered("approval_unavailable", 503)
+    );
+    expect(saleErrorMessage("deposit", failure)).toBe(
+      "Deposits aren't available right now. You can still take a deposit back. Nothing was deposited."
+    );
+    expect(saleMayBeRetried("deposit", failure)).toBe(true);
+    // At the relay: refused before anything was sent.
+    expect(
+      saleFailureOf(
+        failed("deposit", "confirming", answered("approval_unavailable", 503))
+      )
+    ).toEqual({ kind: "refused", code: "approval_unavailable" });
+  });
+
+  test("Bench's settings unread from the chain (the second review's H-38): said as such, before anything was signed, and may be tried again", () => {
+    const failure = failed(
+      "withdraw",
+      "preparing",
+      answered("settings_unread", 0)
+    );
+    expect(saleFailureOf(failure)).toEqual({
+      kind: "refused",
+      code: "settings_unread",
+    });
+    expect(saleErrorMessage("withdraw", failure)).toBe(
+      "Bench's settings can't be read from the chain right now, so this take-back can't be checked before you sign it. Nothing was taken back."
+    );
+    expect(saleMayBeRetried("withdraw", failure)).toBe(true);
+  });
+
+  test("the sale unread from the chain (the second review's H-24: an order's secret is made for the sale's round): said as such, before anything was signed, and may be tried again", () => {
+    const failure = failed("deposit", "preparing", answered("sale_unread", 0));
+    expect(saleFailureOf(failure)).toEqual({
+      kind: "refused",
+      code: "sale_unread",
+    });
+    expect(saleErrorMessage("deposit", failure)).toBe(
+      "This sale can't be read from the chain right now, so your order can't be sealed yet. Nothing was deposited."
+    );
+    expect(saleMayBeRetried("deposit", failure)).toBe(true);
+  });
+
   test("an approval used already may be tried again, with a new one; not while another action of the member's is on its way", () => {
     const may = (code: string) =>
       saleMayBeRetried(

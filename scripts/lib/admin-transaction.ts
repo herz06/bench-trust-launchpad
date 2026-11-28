@@ -4,7 +4,6 @@
  * is the global settings' admin, and send one instruction as a version 1
  * transaction.
  */
-import { readFileSync } from "node:fs";
 import {
   appendTransactionMessageInstruction,
   createKeyPairSignerFromBytes,
@@ -33,6 +32,7 @@ import {
   type Global,
 } from "../../app/generated/bench";
 import { dlmmSettingsReadiness } from "../../app/lib/dlmm/bench-settings";
+import { readKeypairFileBytes } from "./keypair-file";
 
 export type Rpc = ReturnType<typeof createSolanaRpc>;
 
@@ -40,9 +40,7 @@ export const ZERO_ADDRESS = "11111111111111111111111111111111" as Address;
 
 /** A Solana CLI keypair file. It is read, never printed. */
 export async function loadKeypair(path: string): Promise<KeyPairSigner> {
-  return await createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(path, "utf8")) as number[])
-  );
+  return await createKeyPairSignerFromBytes(readKeypairFileBytes(path));
 }
 
 /** The global settings; throws unless they exist and `admin` is their admin. */

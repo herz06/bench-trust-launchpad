@@ -27,6 +27,7 @@ import {
   readGlobalAsAdmin,
   sendAdminInstruction,
 } from "./lib/admin-transaction";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const USAGE =
   "usage: bun scripts/set-admin.ts <rpc-url> <admin-keypair.json> <new-admin-keypair.json>\n" +
@@ -38,6 +39,8 @@ if (!rpcUrl || !first || !second) {
   console.error(USAGE);
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 const confirmOnly = first === "--confirm";
 const nameOnly = second === "--name";
 if (nameOnly && (!third || !isAddress(third))) {

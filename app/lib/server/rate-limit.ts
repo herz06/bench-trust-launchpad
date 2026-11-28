@@ -77,5 +77,13 @@ export const allowTrustedSaleApproval = createRateLimiter(20, 10 * 60_000);
  */
 export const allowTrustedSaleRelay = createRateLimiter(20, 10 * 60_000);
 
+/**
+ * Relayed level changes (deposits of 0 SOL, which seal an order anew):
+ * 5 per member per 10 minutes, within the relay's 20 (the second review's
+ * H-15). Each costs Bench a deposit's fee and gains nobody SOL, and a
+ * level isn't changed in a hurry.
+ */
+export const allowTrustedSaleReseal = createRateLimiter(5, 10 * 60_000);
+
 /** One relayed deposit or take-back per member at a time (trusted-sale-relay.ts). */
 export const trustedSaleRelayInFlight = createInFlight();

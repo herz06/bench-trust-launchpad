@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../app/generated/bench";
 import { writeProgram } from "./lib/surfnet";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const [rpcUrl, programPath, authorityArg, programIdArg] = process.argv.slice(2);
 if (!rpcUrl || !programPath || !authorityArg) {
@@ -27,6 +28,8 @@ if (!rpcUrl || !programPath || !authorityArg) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 const authority = address(authorityArg);
 const programId = programIdArg ? address(programIdArg) : BENCH_PROGRAM_ADDRESS;
 const program = readFileSync(programPath);

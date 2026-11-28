@@ -112,8 +112,12 @@ async function closeDeps(
       async simulate() {
         return { err: null, logs: [] };
       },
-      async blockhashValid() {
-        return true;
+      async chainHeight() {
+        // Below the close's last valid block height (1,000): it can land.
+        return { blockHeight: 900n, slot: 5_000_900n };
+      },
+      async signatureStatus() {
+        return null;
       },
     },
     // Lands at once, or isn't seen to: the RPC stopped answering.
@@ -127,7 +131,7 @@ async function closeDeps(
     },
     launch: () => launch(),
     now: () => NOW,
-    timing: { launchWaitMs: 5_000, sleep: async () => {} },
+    timing: { launchWaitMs: 5_000 },
     ...overrides,
   };
 }
@@ -279,6 +283,18 @@ describe("POST /api/close-sale/prepare", () => {
       ].sort() as never
     );
     expect(errors).toEqual([]);
+  });
+
+  test("answers the close's last valid block height with it, which the browser hands back to the relay (the second review's H-17)", async () => {
+    const deps = await closeDeps();
+    const response = await handleCloseSalePrepare(
+      post({}),
+      handlerDeps(async () => deps)
+    );
+    expect(
+      ((await response.json()) as { lastValidBlockHeight: unknown })
+        .lastValidBlockHeight
+    ).toBe("1000");
   });
 
   test("refuses another origin, no session, and a member outside the network", async () => {
@@ -436,7 +452,10 @@ describe("POST /api/close-sale/relay", () => {
   test("relays the member's signed close: closed, with its signature and the launch's outcome", async () => {
     const deps = await closeDeps();
     const response = await handleCloseSaleRelay(
-      post({ transaction: await signedClose(deps) }),
+      post({
+        transaction: await signedClose(deps),
+        lastValidBlockHeight: "1000",
+      }),
       handlerDeps(async () => deps)
     );
     expect(response.status).toBe(200);
@@ -455,7 +474,7 @@ describe("POST /api/close-sale/relay", () => {
     const transaction = await signedClose(deps);
     lands = false;
     let response = await handleCloseSaleRelay(
-      post({ transaction }),
+      post({ transaction, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => deps)
     );
     expect(response.status).toBe(202);
@@ -467,7 +486,7 @@ describe("POST /api/close-sale/relay", () => {
 
     lands = true;
     response = await handleCloseSaleRelay(
-      post({ transaction }),
+      post({ transaction, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => deps)
     );
     expect(response.status).toBe(200);
@@ -485,7 +504,10 @@ describe("POST /api/close-sale/relay", () => {
     const deps = await closeDeps();
     launch = () => Promise.reject(new Error(`launch of ${MINT} failed`));
     const response = await handleCloseSaleRelay(
-      post({ transaction: await signedClose(deps) }),
+      post({
+        transaction: await signedClose(deps),
+        lastValidBlockHeight: "1000",
+      }),
       handlerDeps(async () => deps)
     );
     expect(response.status).toBe(200);
@@ -508,13 +530,19 @@ describe("POST /api/close-sale/relay", () => {
     expect(await errorOf(response)).toBe("forbidden");
 
     member = null;
-    response = await handleCloseSaleRelay(post({ transaction }), handler);
+    response = await handleCloseSaleRelay(
+      post({ transaction, lastValidBlockHeight: "1000" }),
+      handler
+    );
     expect(response.status).toBe(401);
     expect(await errorOf(response)).toBe("signed_out");
 
     member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
     inNetwork = false;
-    response = await handleCloseSaleRelay(post({ transaction }), handler);
+    response = await handleCloseSaleRelay(
+      post({ transaction, lastValidBlockHeight: "1000" }),
+      handler
+    );
     expect(response.status).toBe(403);
     expect(await errorOf(response)).toBe("not_in_network");
 
@@ -525,6 +553,12 @@ describe("POST /api/close-sale/relay", () => {
       { transaction: 7 },
       { transaction: "" },
       { transaction: "A".repeat(4097) },
+      // The close's last valid block height, from prepare: required, a
+      // whole number (the second review's H-17).
+      { transaction },
+      { transaction, lastValidBlockHeight: 1000 },
+      { transaction, lastValidBlockHeight: "-1" },
+      { transaction, lastValidBlockHeight: "1e3" },
     ]) {
       response = await handleCloseSaleRelay(post(body), handler);
       expect(response.status).toBe(400);
@@ -541,7 +575,7 @@ describe("POST /api/close-sale/relay", () => {
     );
     const { transaction } = (await prepared.json()) as { transaction: string };
     let response = await handleCloseSaleRelay(
-      post({ transaction }),
+      post({ transaction, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => deps)
     );
     expect(response.status).toBe(400);
@@ -556,7 +590,7 @@ describe("POST /api/close-sale/relay", () => {
       onboardedAt: SIGNED_UP,
     };
     response = await handleCloseSaleRelay(
-      post({ transaction: signed }),
+      post({ transaction: signed, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => ({
         ...deps,
         memberWallet: async () => other.address,
@@ -575,7 +609,7 @@ describe("POST /api/close-sale/relay", () => {
     const deps = await closeDeps();
     const transaction = await signedClose(deps);
     const response = await handleCloseSaleRelay(
-      post({ transaction }),
+      post({ transaction, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => ({
         ...deps,
         rpc: {
@@ -602,7 +636,7 @@ describe("POST /api/close-sale/relay", () => {
     const deps = await closeDeps();
     const transaction = await signedClose(deps);
     const response = await handleCloseSaleRelay(
-      post({ transaction }),
+      post({ transaction, lastValidBlockHeight: "1000" }),
       handlerDeps(async () => ({
         ...deps,
         accounts: {

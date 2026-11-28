@@ -4,8 +4,9 @@
  * ticket (ticket.ts), and only Bench and the member can tell the level from
  * it. Bench answers it to the member alone, for the seal their browser
  * names, and only if the seal is the one of their own wallet
- * (`GET /api/me/trusted-sale/level?mint=…&seal=…`). No one else's level is
- * ever shown, before the close or after it.
+ * (`POST /api/me/trusted-sale/level` with `{ mint, seal }`: in the body,
+ * never in a URL, which access logs keep; the second review's H-20). No one
+ * else's level is ever shown, before the close or after it.
  *
  * - A ticket from before levels existed has an all-zero seal: its order has
  *   no limit, and nothing is asked.
@@ -86,11 +87,12 @@ export async function fetchOwnLevel(
   seal: Uint8Array,
   deps: { fetch?: FetchLike; timeoutMs?: number } = {}
 ): Promise<OwnLevel | null> {
-  const query = new URLSearchParams({ mint, seal: toHex(seal) });
   const response = await (deps.fetch ?? ((input, init) => fetch(input, init)))(
-    `/api/me/trusted-sale/level?${query}`,
+    "/api/me/trusted-sale/level",
     {
-      method: "GET",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mint, seal: toHex(seal) }),
       cache: "no-store",
       signal: AbortSignal.timeout(deps.timeoutMs ?? OWN_LEVEL_TIMEOUT_MS),
     }

@@ -6,7 +6,9 @@
  * pull keys with their counter, a recent blockhash, the chain's clock, and
  * the owner's wallet: what it holds against what it must keep (it pays the
  * pull's fee and tip), and whether it is still a plain wallet, the only
- * kind the program pays a pull into (../chain/plain-wallet.ts).
+ * kind the program pays a pull into (../chain/plain-wallet.ts); and
+ * Bench's payer as the program's settings name it, the only key that may
+ * lend the pull's rent (../chain/global.ts; the second review's H-37).
  *
  *   loadPullInput(reader, config, owner) → { status: "ready", input } | …
  *
@@ -47,6 +49,7 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { RetiredTokenError, venueOf } from "../amm/venue";
+import { readGlobalBenchPayer } from "../chain/global";
 import { isPlainWallet } from "../chain/plain-wallet";
 import { decodeDlmmPool, type DlmmPool } from "../dlmm/accounts";
 import {
@@ -335,15 +338,23 @@ export async function loadPullInput(
   // counts its expiry from it. The owner's wallet, which pays the pull's fee
   // and tip and is paid the pull's SOL, with its program and data, and what
   // it must keep. The pool too.
-  const [pullKeys, lifetime, chainTime, wallet, walletMinimum, dlmmPool] =
-    await Promise.all([
-      readPullKeysState(reader, programId, owner),
-      reader.latestBlockhash(),
-      readChainTime(reader),
-      reader.account(owner),
-      reader.walletMinimum(),
-      reader.account(pool),
-    ]);
+  const [
+    pullKeys,
+    lifetime,
+    chainTime,
+    wallet,
+    walletMinimum,
+    dlmmPool,
+    benchPayer,
+  ] = await Promise.all([
+    readPullKeysState(reader, programId, owner),
+    reader.latestBlockhash(),
+    readChainTime(reader),
+    reader.account(owner),
+    reader.walletMinimum(),
+    reader.account(pool),
+    readGlobalBenchPayer(reader, programId),
+  ]);
   // A pool DLMM Pro opened can't be pulled, for good (app/lib/dlmm/pool.ts:
   // dlmmPoolOpened); one Meteora's operators paused, not until it is
   // switched on again (dlmmPoolPaused). Either is said whatever the
@@ -368,6 +379,7 @@ export async function loadPullInput(
       walletLamports: wallet?.lamports ?? 0n,
       walletPlain: isPlainWallet(wallet),
       walletMinimum,
+      benchPayer,
       dlmm,
     },
     pulls: record.pulls,

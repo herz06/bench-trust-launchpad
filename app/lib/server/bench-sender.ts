@@ -21,6 +21,13 @@ import {
   type Transaction,
 } from "@solana/kit";
 import type { MessageSigner } from "./bench-payer";
+import {
+  inTime,
+  RELAY_BLOCKHASH_TIMEOUT_MS,
+  RELAY_SEND_TIMEOUT_MS,
+  RELAY_SIMULATE_TIMEOUT_MS,
+  RELAY_STATUS_TIMEOUT_MS,
+} from "./relay-rpc";
 
 /**
  * Sends Bench-only transactions: transactions Bench builds and pays for
@@ -69,30 +76,61 @@ export type SenderRpc = {
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
 };
 
-/** SenderRpc for SOLANA_RPC_URL (may carry an API key: never put its errors in a log or an outcome). */
-export function createSenderRpc(rpcUrl: string): SenderRpc {
+/** Each call's own time limit; tests shorten them. */
+export type SenderRpcOptions = {
+  /** Default: RELAY_BLOCKHASH_TIMEOUT_MS (the blockhash and the block height). */
+  blockhashTimeoutMs?: number;
+  /** Default: RELAY_SIMULATE_TIMEOUT_MS. */
+  simulateTimeoutMs?: number;
+  /** Default: RELAY_SEND_TIMEOUT_MS. */
+  sendTimeoutMs?: number;
+  /** Default: RELAY_STATUS_TIMEOUT_MS. */
+  statusTimeoutMs?: number;
+};
+
+/**
+ * SenderRpc for SOLANA_RPC_URL (may carry an API key: never put its errors
+ * in a log or an outcome). Every call is given up at its own time limit
+ * (relay-rpc.ts: inTime), whether or not the request heeds the abort: a
+ * node that hangs can't hold a launch or a payout, nor the close's
+ * follow-up, past the sender's own `timeoutMs` (the second review's H-33).
+ */
+export function createSenderRpc(
+  rpcUrl: string,
+  options: SenderRpcOptions = {}
+): SenderRpc {
   const rpc = createSolanaRpc(rpcUrl);
+  const blockhashMs = options.blockhashTimeoutMs ?? RELAY_BLOCKHASH_TIMEOUT_MS;
+  const simulateMs = options.simulateTimeoutMs ?? RELAY_SIMULATE_TIMEOUT_MS;
+  const sendMs = options.sendTimeoutMs ?? RELAY_SEND_TIMEOUT_MS;
+  const statusMs = options.statusTimeoutMs ?? RELAY_STATUS_TIMEOUT_MS;
   return {
     async latestBlockhash() {
-      const { value } = await rpc
-        .getLatestBlockhash({ commitment: "confirmed" })
-        .send();
+      const { value } = await inTime(blockhashMs, (abortSignal) =>
+        rpc
+          .getLatestBlockhash({ commitment: "confirmed" })
+          .send({ abortSignal })
+      );
       return {
         blockhash: value.blockhash,
         lastValidBlockHeight: value.lastValidBlockHeight,
       };
     },
     async blockHeight() {
-      return await rpc.getBlockHeight({ commitment: "confirmed" }).send();
+      return await inTime(blockhashMs, (abortSignal) =>
+        rpc.getBlockHeight({ commitment: "confirmed" }).send({ abortSignal })
+      );
     },
     async simulate(transaction) {
-      const { value } = await rpc
-        .simulateTransaction(transaction, {
-          encoding: "base64",
-          sigVerify: true,
-          commitment: "confirmed",
-        })
-        .send();
+      const { value } = await inTime(simulateMs, (abortSignal) =>
+        rpc
+          .simulateTransaction(transaction, {
+            encoding: "base64",
+            sigVerify: true,
+            commitment: "confirmed",
+          })
+          .send({ abortSignal })
+      );
       return {
         err: value.err,
         logs: value.logs,
@@ -100,20 +138,24 @@ export function createSenderRpc(rpcUrl: string): SenderRpc {
       };
     },
     async send(transaction) {
-      await rpc
-        .sendTransaction(transaction, {
-          encoding: "base64",
-          // Simulated just before, with signature checks.
-          skipPreflight: true,
-          // The sender resends every resendIntervalMs itself.
-          maxRetries: 0n,
-        })
-        .send();
+      await inTime(sendMs, (abortSignal) =>
+        rpc
+          .sendTransaction(transaction, {
+            encoding: "base64",
+            // Simulated just before, with signature checks.
+            skipPreflight: true,
+            // The sender resends every resendIntervalMs itself.
+            maxRetries: 0n,
+          })
+          .send({ abortSignal })
+      );
     },
     async signatureStatus(signature) {
       const {
         value: [status],
-      } = await rpc.getSignatureStatuses([signature]).send();
+      } = await inTime(statusMs, (abortSignal) =>
+        rpc.getSignatureStatuses([signature]).send({ abortSignal })
+      );
       if (!status) return null;
       return {
         confirmed:

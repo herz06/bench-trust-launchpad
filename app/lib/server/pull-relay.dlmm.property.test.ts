@@ -448,7 +448,11 @@ const send = (name: Name, wire: Uint8Array, deps: PullRelayDependencies) =>
   outcomeOf(
     () =>
       relayPull(
-        { memberId: ID[name], transaction: getBase64Decoder().decode(wire) },
+        {
+          memberId: ID[name],
+          transaction: getBase64Decoder().decode(wire),
+          lastValidBlockHeight: 1_000n,
+        },
         deps
       ),
     (error): error is PullError => error instanceof PullError

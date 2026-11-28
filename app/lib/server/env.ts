@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { rpcUrlProblem } from "../chain/rpc-url";
 
 /**
  * The server's settings, validated on first use (as in phase 1's env.ts), so
@@ -89,7 +90,8 @@ const runtimeEnvSchema = z
     SOLANA_CLUSTER: z.enum(CLUSTERS).default("localnet"),
     /**
      * The server's RPC: simulates, sends and confirms relayed transactions. It
-     * may carry an API key, so it never goes into a response or a log.
+     * may carry an API key, so it never goes into a response or a log. https,
+     * or http on this machine only (../chain/rpc-url.ts).
      */
     SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
     /**
@@ -110,7 +112,10 @@ const runtimeEnvSchema = z
         .transform(Number)
         .optional()
     ),
-    /** Bench's payer for local and devnet: a Solana CLI keypair file, outside git. */
+    /**
+     * Bench's payer: a Solana CLI keypair file, outside git; in production a
+     * secret the host holds as a file (server-keys.ts; decided 2026-11-27).
+     */
     BENCH_PAYER_KEYPAIR_PATH: optionalString,
     /** The passkeys' relying party: Bench's top-level domain (localhost locally). */
     PASSKEY_RP_ID: optionalString,
@@ -152,10 +157,9 @@ const runtimeEnvSchema = z
      */
     PERMANENT_STORAGE_FAKE: optionalString.transform((value) => value === "1"),
     /**
-     * Local and devnet only: the trusted-sale approval key, a Solana CLI
-     * keypair file outside git, one per environment (approval-signer.ts).
-     * Refused in production, where the key lives in a key-management service
-     * (docs/connections-and-approvals.md, Approval flow, Keys).
+     * The trusted-sale approval key, a Solana CLI keypair file outside git,
+     * one per environment (approval-signer.ts): in production a secret the
+     * host holds as a file (server-keys.ts; decided 2026-11-27).
      */
     APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
     /**
@@ -219,19 +223,21 @@ const runtimeEnvSchema = z
         message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
       });
     }
-    if (env.APPROVAL_SIGNER_KEYPAIR_PATH && env.NODE_ENV === "production") {
-      context.addIssue({
-        code: "custom",
-        path: ["APPROVAL_SIGNER_KEYPAIR_PATH"],
-        message:
-          "a key file is refused in production: the approval key lives in a key-management service",
-      });
-    }
     if (!devMocks && !env.WALLET_ENCRYPTION_KEY) {
       context.addIssue({
         code: "custom",
         path: ["WALLET_ENCRYPTION_KEY"],
         message: "is required",
+      });
+    }
+    // The server's RPC over https, or on this machine (the second review's
+    // H-13): nobody on the way may answer for the chain Bench signs against.
+    const serverRpc = env.SOLANA_RPC_URL && rpcUrlProblem(env.SOLANA_RPC_URL);
+    if (serverRpc) {
+      context.addIssue({
+        code: "custom",
+        path: ["SOLANA_RPC_URL"],
+        message: serverRpc,
       });
     }
     const publicRpc =

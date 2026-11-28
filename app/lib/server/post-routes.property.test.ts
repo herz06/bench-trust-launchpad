@@ -1141,7 +1141,9 @@ describe("POST /api/close-sale/prepare and /relay", () => {
           counts.simulated += 1;
           return { err: null, logs: [] };
         },
-        blockhashValid: async () => true,
+        // Below the close's last valid block height: it can land.
+        chainHeight: async () => ({ blockHeight: 900n, slot: 5_000_900n }),
+        signatureStatus: async () => null,
       },
       sender: {
         submit: async () => {
@@ -1154,7 +1156,7 @@ describe("POST /api/close-sale/prepare and /relay", () => {
         return "launched";
       },
       now: () => 1_800_000_000n,
-      timing: { launchWaitMs: 5_000, sleep: async () => {} },
+      timing: { launchWaitMs: 5_000 },
     };
   });
 
@@ -1277,6 +1279,8 @@ describe("POST /api/pull-keys/relay", () => {
       benchPayer: countingSigner(payer, counts),
       approvalSigner: async () => (await keyOf(13)).address,
       chainTime: async () => 1_800_000_000n,
+      // This server's clock agrees with the chain's (pull-key-relay.ts).
+      serverTime: () => 1_800_000_000n,
       allow: () => true,
       rpc: {
         simulate: async () => {
@@ -1480,14 +1484,14 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
       memberWallet: async (id) => wallets[id] ?? null,
       allow: () => true,
       benchPayer: countingSigner(payer, counts),
-      approvalKey: {
+      approvalKey: async () => ({
         address: approvalKey.address,
-        sign: (message) => {
+        sign: (message: Uint8Array) => {
           counts.approved += 1;
           approvals.signed += 1;
           return signBytes(approvalKey.keys.privateKey, message);
         },
-      },
+      }),
       trustLevels: createMemoryTrustLevels(),
       now: () => 1_800_000_000n,
       rpc: {

@@ -259,6 +259,25 @@ function kindOfData(data: Uint8Array): Kind | null {
   return null;
 }
 
+/**
+ * The expiries of the passkey approvals in a change's data, in order, read
+ * as kindOfData reads them (expires_at is each approval's first 8 bytes).
+ */
+function approvalExpiries(data: Uint8Array, kind: Kind): bigint[] {
+  const shape = KINDS[kind];
+  const view = new DataView(data.buffer, data.byteOffset);
+  const expiries: bigint[] = [];
+  let at = 8 + (shape.key ? 33 : 0);
+  for (let i = 0; i < shape.approvals && at >= 0; i++) {
+    expiries.push(view.getBigInt64(at, true));
+    at = readApproval(data, at);
+  }
+  return expiries;
+}
+
+/** How long past the chain's clock every approval must last (the relay's PASSKEY_EXPIRY_MARGIN, the second review's H-15). */
+const EXPIRY_MARGIN = 30n;
+
 type Verdict = { allowed: boolean; why: string };
 const no = (why: string): Verdict => ({ allowed: false, why });
 
@@ -323,6 +342,9 @@ async function allowed(
   const kind = kindOfData(bench.data);
   if (!kind) return no("instruction data");
   const shape = KINDS[kind];
+  // Each passkey approval current a margin past the chain's clock.
+  if (approvalExpiries(bench.data, kind).some((e) => e < NOW + EXPIRY_MARGIN))
+    return no("a passkey approval that runs out too soon");
   if (checks !== shape.passkeys) return no("passkey checks");
   const step = shape.benchApproval;
   if (approvals.length !== (step === null ? 0 : 1))
@@ -343,7 +365,10 @@ async function allowed(
     if (!sameBytes(terms.key, bench.data.subarray(8, 41)))
       return no("approval for another passkey");
     if (terms.step !== step) return no("approval step");
-    if (terms.expiresAt < NOW || terms.expiresAt > NOW + KEY_APPROVAL_CAP)
+    if (
+      terms.expiresAt < NOW + EXPIRY_MARGIN ||
+      terms.expiresAt > NOW + KEY_APPROVAL_CAP
+    )
       return no("approval time");
   }
   if (kind === "register" && !setUp)
@@ -470,6 +495,8 @@ function bench(setUp = true) {
     benchPayer: payer,
     approvalSigner: async () => approvalKey.address,
     chainTime: async () => NOW,
+    // This server's clock agrees with the chain's.
+    serverTime: () => NOW,
     allow: () => true,
     isSetUp: async () => setUp,
     rpc: {
@@ -528,7 +555,19 @@ const clientData: fc.Arbitrary<ClientDataArgs> = fc.oneof(
   { weight: 1, arbitrary: raw(fc.integer({ min: 3_300, max: 3_700 })) }
 );
 const approval = fc.record({
-  expiresAt: fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }),
+  // Mostly what a browser makes (current well past the chain's clock), now
+  // and then any i64: the relay refuses one that runs out within its
+  // margin (the second review's H-15).
+  expiresAt: fc.oneof(
+    {
+      weight: 4,
+      arbitrary: fc.bigInt({ min: NOW + 30n, max: NOW + 100_000n }),
+    },
+    {
+      weight: 1,
+      arbitrary: fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }),
+    }
+  ),
   clientData,
 });
 const check = fc.record({
@@ -843,6 +882,7 @@ describe("the pull-key relay, against what it may sign", () => {
             verdict.allowed ||
               verdict.why === "too large" ||
               verdict.why === "a first passkey before the sign-up" ||
+              verdict.why === "a passkey approval that runs out too soon" ||
               approvalOff
           ).toBe(true);
         }),

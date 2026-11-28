@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   AccountRole,
   appendTransactionMessageInstructions,
@@ -61,6 +61,7 @@ import {
   MAX_COMPUTE_UNIT_LIMIT,
   MAX_LOADED_ACCOUNTS_DATA_SIZE,
   MAX_TRANSACTION_SIZE,
+  PASSKEY_EXPIRY_MARGIN,
   RelayError,
   SECP256R1_PROGRAM_ADDRESS,
   STATUS,
@@ -72,12 +73,15 @@ import {
   type RelayStatusRpc,
 } from "./pull-key-relay";
 import { createInFlight } from "./rate-limit";
-import { RELAY_STATUS_TIMEOUT_MS } from "./relay-rpc";
+import { createRelayRpc, RELAY_STATUS_TIMEOUT_MS } from "./relay-rpc";
+import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
 import {
   encodeSignaturesFirst,
   encodeV1,
+  LONE_FEE_BIT_VARIANTS,
   parseV1,
   resign,
+  withLoneFeeBit,
   type V1,
 } from "../testing/v1-wire";
 
@@ -288,6 +292,8 @@ function setup(overrides: Partial<RelayDependencies> = {}) {
     benchPayer: payer,
     approvalSigner: async () => approvalKey.address,
     chainTime: async () => CHAIN_NOW,
+    // This server's clock agrees with the chain's.
+    serverTime: () => CHAIN_NOW,
     allow: () => true,
     signAsMember: async (_memberId, _wallet, message) =>
       signBytes(memberKeys.privateKey, message),
@@ -738,6 +744,19 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
     }
   });
 
+  test("half a priority fee: one of the fee's two mask bits, with 0, 4 or 8 value bytes (the second review's T3), refused before anything is simulated or signed", async () => {
+    for (const variant of LONE_FEE_BIT_VARIANTS)
+      for (const change of [
+        wire([secp256r1(), await register()]),
+        wire([secp256r1(), await remove()]),
+      ]) {
+        const transaction = await rewritten(change, (tx) =>
+          withLoneFeeBit(tx, variant)
+        );
+        await refusedBeforeSigning(transaction, /half a priority fee/);
+      }
+  });
+
   test("an instruction index past the accounts, which kit decompiles to nothing", async () => {
     const past = (tx: V1) => tx.accounts.length;
     for (const edit of [
@@ -998,6 +1017,7 @@ describe("around the checks", () => {
       bad_approval: 400,
       approval_expired: 400,
       approval_unavailable: 503,
+      passkey_approval_expired: 400,
       simulation_failed: 422,
       simulation_unavailable: 503,
       send_failed: 502,
@@ -1023,6 +1043,8 @@ describe("around the checks", () => {
       ownerSigns: false,
       blockhash: LIFETIME.blockhash,
       approval: null,
+      // The passkey approval's own expiry, held to the chain's clock (H-15).
+      passkeyExpiries: [approval.expiresAt],
     });
   });
 });
@@ -1258,6 +1280,82 @@ describe("one change per member at a time", () => {
       );
       expect(taken.size).toBe(0);
     }
+  });
+});
+
+describe("T12: a node that never answers (the second review's H-33)", () => {
+  /** Each call's limit, shortened: the real ones are 10, 15 and 45 seconds. */
+  const LIMITS = {
+    blockhashTimeoutMs: 40,
+    simulateTimeoutMs: 40,
+    sendTimeoutMs: 40,
+    statusTimeoutMs: 20,
+    confirmTimeoutMs: 80,
+    pollIntervalMs: 5,
+  };
+  let node: ReturnType<typeof silentNode> | undefined;
+  afterEach(() => {
+    node?.restore();
+    node = undefined;
+  });
+
+  /** A removal relayed through the relays' own RPC on the silent node: what it ended as, how long it took, and whether the member's turn was given back. */
+  async function relayed(answered: Record<string, unknown>) {
+    const inFlight = createInFlight();
+    const { deps } = setup({
+      inFlight,
+      rpc: createRelayRpc(SECRET_RPC_URL, LIMITS),
+    });
+    const transaction = wire([secp256r1(), await remove()]);
+    node = silentNode(answered);
+    const started = Date.now();
+    const code = await relayPullKeyTransaction(
+      { memberId: MEMBER, transaction },
+      deps
+    ).then(
+      () => "relayed",
+      (error: unknown) => (error as RelayError).code
+    );
+    return {
+      code,
+      took: Date.now() - started,
+      asked: node.asked,
+      freed: inFlight.begin(MEMBER),
+    };
+  }
+
+  test("its simulation never answered: answered at the simulation's limit, nothing sent, and the member's turn is given back", async () => {
+    const outcome = await relayed({});
+    expect(outcome).toMatchObject({
+      code: "simulation_unavailable",
+      asked: ["simulateTransaction"],
+      freed: true,
+    });
+    expect(outcome.took).toBeLessThan(1_000);
+  });
+
+  test("simulated, then nothing more: the send is given up at its limit, answered in time, and the member's turn is given back", async () => {
+    const outcome = await relayed({ simulateTransaction: SIMULATION_PASSED });
+    expect(outcome).toMatchObject({
+      code: "send_failed",
+      asked: ["simulateTransaction", "sendTransaction"],
+      freed: true,
+    });
+    expect(outcome.took).toBeLessThan(1_000);
+  });
+
+  test("sent, then no status look answered: \"not confirmed\" at the confirmation's limit, and the member's turn is given back", async () => {
+    const outcome = await relayed({
+      simulateTransaction: SIMULATION_PASSED,
+      sendTransaction: "1".repeat(88),
+    });
+    expect(outcome).toMatchObject({ code: "not_confirmed", freed: true });
+    expect(outcome.asked.slice(0, 3)).toEqual([
+      "simulateTransaction",
+      "sendTransaction",
+      "getSignatureStatuses",
+    ]);
+    expect(outcome.took).toBeLessThan(1_000);
   });
 });
 
@@ -1590,8 +1688,12 @@ describe("Bench's approval of a first key or a replacement", () => {
       "bad_approval",
       /valid for too long/
     );
-    // The window's edges pass, held to the chain's clock, not the server's.
-    for (const expiresAt of [CHAIN_NOW, CHAIN_NOW + 300n]) {
+    // The window's edges pass: current PASSKEY_EXPIRY_MARGIN past the
+    // chain's clock (H-15), and at most 300 seconds ahead of it.
+    for (const expiresAt of [
+      CHAIN_NOW + PASSKEY_EXPIRY_MARGIN,
+      CHAIN_NOW + 300n,
+    ]) {
       const { deps, calls } = setup();
       await relayPullKeyTransaction(
         {
@@ -1627,7 +1729,7 @@ describe("Bench's approval of a first key or a replacement", () => {
     }
   });
 
-  test("adding, removing and cancelling never ask for the approval key or the chain's clock", async () => {
+  test("adding, removing and cancelling never ask for the approval key; the chain's clock holds their passkey approvals (H-15)", async () => {
     for (const instructions of [
       [secp256r1(1), secp256r1(2), await add()],
       [secp256r1(), await remove()],
@@ -1637,17 +1739,116 @@ describe("Bench's approval of a first key or a replacement", () => {
         approvalSigner: async () => {
           throw new Error("asked for the approval key");
         },
-        chainTime: async () => {
-          throw new Error("asked for the chain's clock");
-        },
       });
       await relayPullKeyTransaction(
         { memberId: MEMBER, transaction: wire(instructions) },
         deps
       );
       expect(calls.sent).toBe(1);
-      expect([noted.askedKey, noted.askedClock]).toEqual([0, 0]);
+      expect([noted.askedKey, noted.askedClock]).toEqual([0, 1]);
     }
+  });
+
+  test("H-35: Bench's approval also lasts at most 300 seconds by this server's clock; a chain clock that runs behind it still works", async () => {
+    // A hostile RPC answers the chain's clock two hours ahead, and the
+    // approval was made by it: valid for two hours by this server's clock.
+    const ahead = CHAIN_NOW + 7_200n;
+    await refusedUnsent(
+      [
+        await benchApproval({ expiresAt: ahead + 240n }),
+        secp256r1(),
+        // The new key's proof made by that clock too.
+        await getRegisterPullKeyInstructionAsync({
+          payer: createNoopSigner(payer.address),
+          owner: createNoopSigner(wallet),
+          key: passkey(2),
+          proof: { ...approval, expiresAt: ahead + 240n },
+        }),
+      ],
+      "bad_approval",
+      /valid for too long by Bench's clock/,
+      { chainTime: async () => ahead }
+    );
+    // An honest chain clock 30 seconds behind this server's: the approval
+    // made by the earlier of the two clocks goes through.
+    const { deps, calls } = setup({
+      chainTime: async () => CHAIN_NOW - 30n,
+      serverTime: () => CHAIN_NOW,
+    });
+    await relayPullKeyTransaction(
+      {
+        memberId: MEMBER,
+        transaction: wire([
+          await benchApproval({ expiresAt: CHAIN_NOW - 30n + 240n }),
+          secp256r1(),
+          await register(),
+        ]),
+      },
+      deps
+    );
+    expect(calls.sent).toBe(1);
+  });
+
+  test("H-15: a passkey approval or a new key's proof that runs out within the margin is refused before anything is signed or sent; Bench's approval too", async () => {
+    // The member's approvals expire 10 seconds after the chain's clock:
+    // they would pass the simulation and fail on-chain at Bench's fee.
+    const soon = { ...approval, expiresAt: CHAIN_NOW + 10n };
+    const owner = createNoopSigner(wallet);
+    const [pullKeys] = await findPullKeysPda({ owner: wallet });
+    for (const instructions of [
+      [
+        secp256r1(1),
+        secp256r1(2),
+        await getAddPullKeyInstructionAsync({
+          owner,
+          newKey: passkey(3),
+          approval: soon,
+          proof: approval,
+        }),
+      ],
+      [
+        secp256r1(1),
+        secp256r1(2),
+        await getAddPullKeyInstructionAsync({
+          owner,
+          newKey: passkey(3),
+          approval,
+          proof: soon,
+        }),
+      ],
+      [
+        secp256r1(),
+        await getRemovePullKeyInstructionAsync({
+          owner,
+          key: passkey(2),
+          approval: soon,
+        }),
+      ],
+      [
+        secp256r1(),
+        await getCancelPullKeyRecoveryInstructionAsync({
+          pullKeys,
+          approval: soon,
+        }),
+      ],
+    ])
+      await refusedUnsent(
+        instructions,
+        "passkey_approval_expired",
+        /runs out too soon/
+      );
+    await refusedUnsent(
+      [
+        await benchApproval({
+          expiresAt: CHAIN_NOW + PASSKEY_EXPIRY_MARGIN - 1n,
+        }),
+        secp256r1(),
+        await register(),
+      ],
+      "approval_expired",
+      /has expired/
+    );
+    expect(PASSKEY_EXPIRY_MARGIN).toBe(30n);
   });
 
   test("checked before the sign-up is asked about and before the member's signature", async () => {

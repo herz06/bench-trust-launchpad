@@ -22,6 +22,7 @@ import {
   KNOWN_CONFIG_BITS,
   maskFor,
   parseV1,
+  withLoneFeeBit,
   type Config,
   type RawInstruction,
   type V1,
@@ -53,9 +54,16 @@ export type Change =
   // the message's settings
   | { kind: "unknownConfigBits"; bits: number }
   | { kind: "dropConfigBit"; bit: number }
+  /**
+   * Half a priority fee: one of the fee's two mask bits, with 0, 4 or 8
+   * bytes for its value (the second review's H-27 and T3; v1-wire.ts:
+   * withLoneFeeBit). A cluster may read the instructions after it otherwise
+   * than kit, so every check refuses it.
+   */
+  | { kind: "halfPriorityFee"; bit: 1 | 2; valueBytes: 0 | 4 | 8 }
   | {
       kind: "budget";
-      field: keyof Config;
+      field: BudgetField;
       value: "absent" | "zero" | "edge" | "over" | "random";
       random: number;
     }
@@ -249,10 +257,18 @@ export function changeArbitrary(
       }),
     },
     {
+      weight: w("halfPriorityFee"),
+      arbitrary: fc.record({
+        kind: fc.constant("halfPriorityFee" as const),
+        bit: fc.constantFrom(1 as const, 2 as const),
+        valueBytes: fc.constantFrom(0 as const, 4 as const, 8 as const),
+      }),
+    },
+    {
       weight: w("budget", 3),
       arbitrary: fc.record({
         kind: fc.constant("budget" as const),
-        field: fc.constantFrom<keyof Config>(
+        field: fc.constantFrom<BudgetField>(
           "priorityFee",
           "computeUnitLimit",
           "loadedAccountsDataSizeLimit",
@@ -599,7 +615,7 @@ const u64le = (value: bigint) => {
 
 function setBudget(
   tx: V1,
-  field: keyof Config,
+  field: BudgetField,
   value: "absent" | "zero" | "edge" | "over" | "random",
   random: number,
   caps: BudgetCaps
@@ -633,7 +649,10 @@ function setBudget(
 }
 
 /** The caps a relay checks a budget against, so that "edge" and "over" land on them. */
-export type BudgetCaps = Partial<Record<keyof Config, number>>;
+export type BudgetCaps = Partial<Record<BudgetField, number>>;
+
+/** A budget's settings: what a well-made message's config holds. */
+export type BudgetField = Exclude<keyof Config, "rawPriorityFee">;
 
 /** Indices of the instructions of a precompile. */
 function precompileInstructions(tx: V1, program: string): number[] {
@@ -808,6 +827,8 @@ export function applyChange(
         ...tx,
         configMask: (tx.configMask & ~(1 << change.bit)) >>> 0,
       });
+    case "halfPriorityFee":
+      return encodeV1(withLoneFeeBit(tx, change));
     case "budget":
       return encodeV1(
         setBudget(tx, change.field, change.value, change.random, context.caps)
@@ -1161,6 +1182,7 @@ export const CHANGE_KINDS = [
   "signatureSlot",
   "unknownConfigBits",
   "dropConfigBit",
+  "halfPriorityFee",
   "budget",
   "addInstruction",
   "removeInstruction",

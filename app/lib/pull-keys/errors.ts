@@ -94,6 +94,9 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "bad_approval",
   "approval_expired",
   "approval_unavailable",
+  // A passkey approval that would run out before a block takes the change
+  // (the second review's H-15).
+  "passkey_approval_expired",
   "simulation_failed",
   "simulation_unavailable",
   "failed_on_chain",
@@ -108,6 +111,7 @@ const PASSING_REFUSALS: ReadonlySet<string> = new Set([
   "failed_on_chain",
   "approval_expired",
   "approval_unavailable",
+  "passkey_approval_expired",
   "unavailable",
 ]);
 
@@ -221,6 +225,10 @@ const OWN: ReadonlySet<string> = new Set([
   "not_registered",
   "no_replacement",
   "not_sign_in_passkey",
+  // Bench's payer as the program's settings name it couldn't be read, or
+  // Bench's config names another (the second review's H-37).
+  "settings_unread",
+  "wrong_payer",
 ]);
 
 /** What the device's answer was where it signed with a passkey this wallet doesn't have. */
@@ -304,6 +312,10 @@ function ownText(code: string): string {
       return "No replacement is waiting.";
     case "not_sign_in_passkey":
       return SIGN_IN_PASSKEYS_ONLY;
+    case "settings_unread":
+      return "Bench's settings can't be read from the chain right now, so the change can't be checked. Try again in a moment.";
+    case "wrong_payer":
+      return "Bench's page names another payer than Bench's settings on the chain, so nothing was signed.";
     default:
       return "That passkey doesn't approve pulls for this wallet.";
   }
@@ -343,6 +355,13 @@ function refusalText(code: string): string {
       return "Bench's approval of the passkey ran out before the change was sent. Try again.";
     case "approval_unavailable":
       return "Bench couldn't check its approval of the passkey right now. Try again in a minute.";
+    // A sign-in passkey inside its 7-day hold (the second review's H-05):
+    // the approval route approves nothing with it.
+    case "passkey_held":
+      return "This passkey approves nothing until 7 days after it was added. Use one of your other passkeys.";
+    // The relay's margin before an approval runs out (H-15).
+    case "passkey_approval_expired":
+      return "The passkey's approval would run out before the change could land. Approve it again.";
     default:
       return "Bench couldn't take this change.";
   }

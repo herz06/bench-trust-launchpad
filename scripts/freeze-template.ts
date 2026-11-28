@@ -23,6 +23,7 @@ import {
   sendAdminInstruction,
   templateProblem,
 } from "./lib/admin-transaction";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const [rpcUrl, keypairPath, flag] = process.argv.slice(2);
 if (!rpcUrl || !keypairPath || flag !== "--irreversible") {
@@ -32,6 +33,8 @@ if (!rpcUrl || !keypairPath || flag !== "--irreversible") {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 
 const rpc = createSolanaRpc(rpcUrl);
 const admin = await loadKeypair(keypairPath);

@@ -64,6 +64,7 @@ export async function runSaleAction(
  */
 const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "relay_pending",
+  "approval_unavailable",
   "approval_used",
   "simulation_unavailable",
   "failed_on_chain",
@@ -97,6 +98,9 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
  */
 const PASSING: ReadonlySet<string> = new Set([
   "unavailable",
+  "approval_unavailable",
+  "settings_unread",
+  "sale_unread",
   "send_failed",
   "simulation_failed",
   "simulation_unavailable",
@@ -211,6 +215,16 @@ function refusalText(action: SaleAction, code: string): string {
         : "What Bench prepared isn't this take-back, so it wasn't signed.";
     case "unavailable":
       return "Deposits and take-backs aren't available right now.";
+    case "approval_unavailable":
+      return deposit
+        ? "Deposits aren't available right now. You can still take a deposit back."
+        : "Take-backs aren't available right now.";
+    case "settings_unread":
+      return deposit
+        ? "Bench's settings can't be read from the chain right now, so this deposit can't be checked before you sign it."
+        : "Bench's settings can't be read from the chain right now, so this take-back can't be checked before you sign it.";
+    case "sale_unread":
+      return "This sale can't be read from the chain right now, so your order can't be sealed yet.";
     case "request_failed":
       return "Bench's answer couldn't be read.";
     default:

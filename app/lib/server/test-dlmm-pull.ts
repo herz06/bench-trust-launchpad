@@ -215,6 +215,8 @@ export async function setupDlmm(
   /** What each simulation was asked to watch besides bench_payer. */
   const watchedAsked: (readonly Address[] | undefined)[] = [];
   const submissions: PullSubmission[] = [];
+  /** The limits each submission was handed: the relay's deadline. */
+  const submitLimits: ({ deadline?: number } | undefined)[] = [];
   const state = {
     simulation: { err: null as unknown, logs: ["Program log: ok"] as string[] },
     /** Whether the RPC fails the simulation outright. */
@@ -288,8 +290,9 @@ export async function setupDlmm(
       },
     },
     submitter: {
-      async submit(submission) {
+      async submit(submission, limits) {
         submissions.push(submission);
+        submitLimits.push(limits);
         return state.outcome;
       },
     },
@@ -316,8 +319,16 @@ export async function setupDlmm(
   /** The member's DLMM Pro pull as their browser sends it. */
   const pull = async () =>
     signAs(member, await buildPullTransactionFor(context, APPROVAL));
+  /** Relays `transaction`, with its blockhash's last valid height as the browser read it (LIFETIME's). */
   const relay = (transaction: string, memberId = MEMBER) =>
-    relayPull({ memberId, transaction }, deps);
+    relayPull(
+      {
+        memberId,
+        transaction,
+        lastValidBlockHeight: LIFETIME.lastValidBlockHeight,
+      },
+      deps
+    );
   return {
     chain,
     payer,
@@ -334,6 +345,7 @@ export async function setupDlmm(
     watched,
     watchedAsked,
     submissions,
+    submitLimits,
     gift,
     pull,
     relay,

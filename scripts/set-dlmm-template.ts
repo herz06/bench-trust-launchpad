@@ -36,6 +36,7 @@ import {
   readGlobalAsAdmin,
   sendAdminInstruction,
 } from "./lib/admin-transaction";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const [rpcUrl, keypairPath, startingMarketCapSol, spacingArg, orderArg] =
   process.argv.slice(2);
@@ -45,6 +46,8 @@ if (!rpcUrl || !keypairPath || !startingMarketCapSol || !spacingArg) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 const tickSpacing = Number(spacingArg);
 if (!/^[0-9]+$/.test(spacingArg) || !Number.isSafeInteger(tickSpacing)) {
   console.error("the tick spacing is a whole number");

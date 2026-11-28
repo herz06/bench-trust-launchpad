@@ -22,9 +22,13 @@ import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.
 import {
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
+  findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
   getDlmmPoolEncoder,
+  getGlobalDecoder,
+  getGlobalEncoder,
+  getGlobalSize,
   getLaunchRecordEncoder,
   getPullKeysEncoder,
   getTokenStateEncoder,
@@ -289,6 +293,19 @@ function chain() {
       );
       return at;
     },
+    /** Bench's settings, naming `benchPayer` as Bench's payer. */
+    async global(
+      benchPayer: Address,
+      programId: Address = BENCH_PROGRAM_ADDRESS
+    ) {
+      const [at] = await findGlobalPda();
+      const base = getGlobalDecoder().decode(new Uint8Array(getGlobalSize()));
+      write(
+        at,
+        Uint8Array.from(getGlobalEncoder().encode({ ...base, benchPayer })),
+        programId
+      );
+    },
   };
 }
 
@@ -299,6 +316,7 @@ describe("loadPullInput", () => {
     await c.dlmmRecord({ pulls: 2 });
     await c.keys({ counter: 9n });
     c.wallet(2_000_000n);
+    await c.global(stranger);
 
     expect(await loadPullInput(c.reader, config, owner)).toEqual({
       status: "ready",
@@ -320,11 +338,39 @@ describe("loadPullInput", () => {
         walletLamports: 2_000_000n,
         walletPlain: true,
         walletMinimum: WALLET_MINIMUM,
+        // Bench's payer as the program's settings name it.
+        benchPayer: stranger,
         // The pool's accounts, from the token's DLMM Pro record.
         dlmm: ACCOUNTS,
       },
     });
     expect(c.blockhashes()).toBe(1);
+  });
+
+  test("Bench's payer is the one the program's settings name, from the chain, never the config's; none without the program's own settings (the second review's H-37)", async () => {
+    const payerOf = async (
+      setUp: (c: ReturnType<typeof chain>) => Promise<void>
+    ) => {
+      const c = chain();
+      await c.token(SalePhase.Live);
+      await c.dlmmRecord();
+      await c.keys();
+      await setUp(c);
+      const loaded = await loadPullInput(c.reader, config, owner);
+      if (loaded.status !== "ready") throw new Error(loaded.status);
+      return loaded.input.benchPayer;
+    };
+    // The settings name someone else than the config: theirs is what counts.
+    expect(await payerOf((c) => c.global(owner))).toBe(owner);
+    // No settings, or settings that aren't the program's own account.
+    expect(await payerOf(async () => {})).toBeNull();
+    expect(await payerOf((c) => c.global(stranger, stranger))).toBeNull();
+    // Settings that name no payer yet.
+    expect(
+      await payerOf((c) =>
+        c.global(address("11111111111111111111111111111111"))
+      )
+    ).toBeNull();
   });
 
   test("an owner's wallet with nothing in it, which the chain doesn't keep, holds 0, and is a plain wallet", async () => {

@@ -447,10 +447,19 @@ const leavesOpen = (answer: RelayAnswer) =>
   answer.kind === "timesOut" ||
   (answer.kind === "refused" && ASK_AGAIN_CODES.includes(answer.code));
 
+/** The last valid block height fake Bench answers with a close: one per blockhash. */
+const heightOfClose = (wire: string): string =>
+  String(1_000 + Math.max(0, valid.indexOf(wire)));
+
 type Event =
   | { kind: "prepare"; answer: PrepareAnswer }
   | { kind: "sign"; wire: string }
-  | { kind: "relay"; transaction: string; answer: RelayAnswer }
+  | {
+      kind: "relay";
+      transaction: string;
+      lastValidBlockHeight: unknown;
+      answer: RelayAnswer;
+    }
   | { kind: "sleep"; ms: number };
 
 const json = (status: number, body: unknown) =>
@@ -593,8 +602,10 @@ async function runClose(prepares: PrepareAnswer[], relays: RelayAnswer[]) {
     else
       events.push({
         kind: "relay",
-        transaction: (JSON.parse(String(init.body)) as { transaction: string })
-          .transaction,
+        ...(JSON.parse(String(init.body)) as {
+          transaction: string;
+          lastValidBlockHeight: unknown;
+        }),
         answer: answer as RelayAnswer,
       });
     now += answer.takes;
@@ -607,10 +618,17 @@ async function runClose(prepares: PrepareAnswer[], relays: RelayAnswer[]) {
         return json(200, "not json");
       case "refused":
         return json(STATUS_OF[answer.code] ?? 409, refusalBody(answer.code));
+      // With the last valid block height of the close's blockhash.
       case "close":
-        return json(200, { transaction: valid[answer.blockhash] });
+        return json(200, {
+          transaction: valid[answer.blockhash],
+          lastValidBlockHeight: heightOfClose(valid[answer.blockhash]),
+        });
       case "wrong":
-        return json(200, { transaction: wrongCloses[answer.which] });
+        return json(200, {
+          transaction: wrongCloses[answer.which],
+          lastValidBlockHeight: "1000",
+        });
       case "pending":
         return json(202, { status: "pending", signature: "sig" });
       case "closed":
@@ -726,8 +744,13 @@ describe("the browser's close, whatever Bench answers", () => {
                 lastRelay = null;
                 open = false;
               } else if (event.kind === "relay") {
-                // Only ever the last signed close, with its very bytes.
+                // Only ever the last signed close, with its very bytes, and
+                // the last valid block height prepare answered with it
+                // (the second review's H-17).
                 expect(event.transaction).toBe(lastSigned!);
+                expect(event.lastValidBlockHeight).toBe(
+                  heightOfClose(lastSigned!.replace(/\+signed$/, ""))
+                );
                 lastRelay = event.answer;
                 open =
                   event.answer.kind === "refused" &&

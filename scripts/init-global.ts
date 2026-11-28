@@ -8,7 +8,6 @@
  *
  * The keypair file is the upgrade authority's (first run) or the admin's; it is read, never printed.
  */
-import { readFileSync } from "node:fs";
 import {
   appendTransactionMessageInstruction,
   createKeyPairSignerFromBytes,
@@ -30,6 +29,8 @@ import {
   getInitializeGlobalInstructionAsync,
   getSetPasskeyOriginInstruction,
 } from "../app/generated/bench";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
+import { readKeypairFileBytes } from "./lib/keypair-file";
 
 const [rpcUrl, keypairPath, origin] = process.argv.slice(2);
 if (!rpcUrl || !keypairPath || !origin) {
@@ -38,10 +39,12 @@ if (!rpcUrl || !keypairPath || !origin) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 
 const rpc = createSolanaRpc(rpcUrl);
 const signer = await createKeyPairSignerFromBytes(
-  new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8")) as number[])
+  readKeypairFileBytes(keypairPath)
 );
 const [global] = await findGlobalPda();
 const passkeyOrigin = new TextEncoder().encode(origin);

@@ -443,6 +443,8 @@ describe("the browser's helper against these handlers", () => {
     mint: s.mint,
     pool: s.accounts.pool,
     dlmm: s.accounts,
+    // Bench's payer as the chain's settings name it (the second review's H-37).
+    benchPayer: s.payer.address,
   });
 
   /** `fetch` as the member's browser on Bench's page: straight into the handlers. */

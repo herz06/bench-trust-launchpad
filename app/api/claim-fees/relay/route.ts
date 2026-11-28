@@ -8,9 +8,9 @@ import { isSameOrigin } from "@/app/lib/server/same-origin";
 import { getSessionUser } from "@/app/lib/server/session";
 
 /**
- * The relay answers once the claim is confirmed or given up, which takes up
- * to about a minute (it waits 45 seconds for the confirmation): a host that
- * limits a request's time must allow that much.
+ * The relay answers once the claim is confirmed or given up: its reads,
+ * simulation, send and confirmation fit in this, whatever a node does
+ * (claim-fees-relay.ts: CLAIM_RELAY_BUDGET_MS; the second review's H-33).
  */
 export const maxDuration = 90;
 

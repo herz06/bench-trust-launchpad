@@ -286,14 +286,30 @@ describe("the approval key", () => {
     ).toBe(true);
   });
 
-  test("production refuses a file: its key-management signer comes at go-live", async () => {
+  test("production loads its file too: a secret the host holds (decided 2026-11-27)", async () => {
     const file = keypairFile("production-keypair.json");
-    await expect(
-      loadApprovalSigner({
-        NODE_ENV: "production",
-        APPROVAL_SIGNER_KEYPAIR_PATH: file.path,
-      })
-    ).rejects.toThrow(/key-management service/);
+    const signer = await loadApprovalSigner({
+      NODE_ENV: "production",
+      APPROVAL_SIGNER_KEYPAIR_PATH: file.path,
+    });
+    expect(signer.address).toBe(file.address);
+  });
+
+  test("the test vectors' approval key, whose secret is public, is refused in every environment", async () => {
+    // The vectors' secret seed and its public key: a Solana CLI keypair file.
+    const seed = Buffer.from(
+      vectors.depositApproval.testApprovalSecretHex,
+      "hex"
+    );
+    const pub = getAddressEncoder().encode(
+      address(vectors.depositApproval.approvalPublicKey)
+    );
+    const path = join(tempDir, "vectors-keypair.json");
+    writeFileSync(path, JSON.stringify([...seed, ...pub]));
+    for (const NODE_ENV of ["development", "production"])
+      await expect(
+        loadApprovalSigner({ NODE_ENV, APPROVAL_SIGNER_KEYPAIR_PATH: path })
+      ).rejects.toThrow(/secret is public/);
   });
 
   test("without a setting there is no key (test-env.ts sets none)", async () => {

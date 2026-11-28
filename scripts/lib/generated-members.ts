@@ -121,15 +121,23 @@ export async function signAsMember(
 /**
  * The secret `member`'s wallet makes its trust-level seals with in `mint`'s
  * sale (app/lib/trusted-sale/seal.ts), as their browser derives it: their
- * signature of the fixed transaction, hashed. The same every time, since
- * Ed25519 signs deterministically.
+ * signature of the fixed transaction for the sale's `round`
+ * (app/lib/chain/sale-round.ts: readSaleRound), hashed. The same every time,
+ * since Ed25519 signs deterministically.
  */
 export async function memberSecret(
   member: GeneratedMember,
   mint: Address,
-  wallet: Address
+  wallet: Address,
+  round: bigint
 ): Promise<Uint8Array> {
-  const wire = getBase64Decoder().decode(secretTransaction(mint, wallet));
+  const kind = { version: 2, round } as const;
+  const wire = getBase64Decoder().decode(secretTransaction(mint, wallet, kind));
   const signed = await signAsMember(member, wire);
-  return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+  return secretFromSigned(
+    mint,
+    wallet,
+    getBase64Encoder().encode(signed),
+    kind
+  );
 }

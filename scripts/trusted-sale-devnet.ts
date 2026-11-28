@@ -28,7 +28,6 @@
  * Prints each step with the members' internal ids and the signatures; these
  * are generated members only.
  */
-import { readFileSync } from "node:fs";
 import { connections, users } from "@bench-network/db";
 import {
   address,
@@ -68,6 +67,7 @@ import { areConnected } from "../app/lib/server/connections";
 import { db } from "../app/lib/server/db";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
+import { saleRoundThrough } from "../app/lib/chain/sale-round";
 import { createAccountReader } from "../app/lib/server/token-chain";
 import type { DepositRequester } from "../app/lib/server/trusted-sale-access";
 import {
@@ -87,6 +87,7 @@ import {
   secretFromSigned,
   secretTransaction,
 } from "../app/lib/trusted-sale/seal";
+import { readKeypairFileBytes } from "./lib/keypair-file";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -303,19 +304,29 @@ async function prepareRequestOf(
 
 /**
  * The secret the member's wallet seals its levels with in `mint`'s sale, as
- * their browser derives it (app/lib/trusted-sale/seal.ts): the same every
- * time, since Ed25519 signs deterministically.
+ * their browser derives it (app/lib/trusted-sale/seal.ts): for the sale's
+ * round, read from the chain as the browser reads it; the same every time,
+ * since Ed25519 signs deterministically.
  */
 async function memberSecret(
   member: GeneratedMember,
   mint: Address,
   wallet: Address
 ): Promise<Uint8Array> {
+  const kind = {
+    version: 2,
+    round: await saleRoundThrough(accounts, mint),
+  } as const;
   const signed = await signAsMember(
     member,
-    getBase64Decoder().decode(secretTransaction(mint, wallet))
+    getBase64Decoder().decode(secretTransaction(mint, wallet, kind))
   );
-  return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+  return secretFromSigned(
+    mint,
+    wallet,
+    getBase64Encoder().encode(signed),
+    kind
+  );
 }
 
 /** Prepare, sign as the member, relay; prints the outcome. */
@@ -414,7 +425,7 @@ try {
     // Each depositor's wallet topped up to the --fund amount: generated
     // members hold no SOL until someone sends them some.
     const funder = await createKeyPairSignerFromBytes(
-      new Uint8Array(JSON.parse(readFileSync(fundFrom, "utf8")) as number[])
+      readKeypairFileBytes(fundFrom)
     );
     const target = solToLamports(fundSol);
     const depositors = new Map(

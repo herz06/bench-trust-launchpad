@@ -300,13 +300,20 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   }, TIMEOUT_MS);
 
   /** The owner's close as their browser makes it: prepared by Bench, signed with their wallet. */
-  async function signedClose(ownerId: string): Promise<string> {
+  async function signedClose(
+    ownerId: string
+  ): Promise<{ signed: string; lastValidBlockHeight: bigint }> {
     await world.tick();
-    const { transaction } = await prepareCloseSale(
+    // The last valid block height of the close's blockhash, which the
+    // browser hands back to the relay with the signed close.
+    const { transaction, lastValidBlockHeight } = await prepareCloseSale(
       { id: ownerId },
       world.closeDeps()
     );
-    return await world.signAsMember(ownerId, transaction);
+    return {
+      signed: await world.signAsMember(ownerId, transaction),
+      lastValidBlockHeight,
+    };
   }
 
   /**
@@ -335,21 +342,35 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   }
 
   /**
+   * The chain as `real` reads it, except that from the second look at its
+   * height on, the height is past any blockhash's last valid one: the
+   * relay's own look before it signs finds the close in time, the sender's
+   * first look finds it run out. What congestion does, without waiting a
+   * minute for a real blockhash to run out.
+   */
+  const runsOutAfterFirstLook = (
+    real: ReturnType<typeof createCloseSaleRpc>
+  ) => {
+    let looks = 0;
+    return async () => {
+      const height = await real.chainHeight();
+      return ++looks === 1
+        ? height
+        : { ...height, blockHeight: height.blockHeight + 1_000_000n };
+    };
+  };
+
+  /**
    * A close whose sends never reach the cluster, and whose blockhash runs
-   * out at the sender's first look (the relay's own look before it signs
-   * still finds it valid): what congestion does, without waiting a minute
-   * for a real blockhash to run out. The bytes went nowhere, so nothing can
-   * land.
+   * out at the sender's first look (`runsOutAfterFirstLook`). The bytes went
+   * nowhere, so nothing can land.
    */
   const unheardDeps = (): CloseSaleDependencies => {
     const real = createCloseSaleRpc(RPC!);
-    let looks = 0;
     const rpc = {
       ...real,
       send: async () => {},
-      blockhashValid: async (
-        blockhash: Parameters<typeof real.blockhashValid>[0]
-      ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+      chainHeight: runsOutAfterFirstLook(real),
     };
     return world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) });
   };
@@ -1021,11 +1042,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
 
       // Prepared by Bench (simulated without any signature), signed once by
       // the owner. Bench's payer hasn't signed yet.
-      const signed = await signedClose(owner);
+      const { signed, lastValidBlockHeight } = await signedClose(owner);
       const result = await relayCloseSale(
         { id: owner },
         signed,
-        world.closeDeps()
+        world.closeDeps(),
+        lastValidBlockHeight
       );
       expect(result).toEqual({
         status: "closed",
@@ -1051,7 +1073,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       await world.tick();
       const sendsBefore = world.sends;
       expect(
-        await relayCloseSale({ id: owner }, signed, world.closeDeps())
+        await relayCloseSale(
+          { id: owner },
+          signed,
+          world.closeDeps(),
+          lastValidBlockHeight
+        )
       ).toEqual({ status: "closed", launch: "pending" });
       expect(world.sends).toBe(sendsBefore);
       // No second close, and no more deposits: Bench's own code refuses
@@ -1899,13 +1926,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       const { owner, depositors } = await world.ownerWithSale("other", [
         presale,
       ]);
-      const signed = await signedClose(owner);
+      const { signed, lastValidBlockHeight } = await signedClose(owner);
       // The relay's sends never reach the cluster, and its blockhash runs
       // out at the sender's first look. Meanwhile, at the relay's first
       // send, the sale is closed another way: by a close of the owner's
       // that never went through Bench's relay.
       const real = createCloseSaleRpc(RPC!);
-      let looks = 0;
       let direct: SendOutcome | undefined;
       const rpc = {
         ...real,
@@ -1916,16 +1942,15 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           // would rightly say its own close landed.
           direct ??= await closeDirectly(owner, CLOSE_COMPUTE_UNIT_LIMIT - 1);
         },
-        blockhashValid: async (
-          blockhash: Parameters<typeof real.blockhashValid>[0]
-        ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+        chainHeight: runsOutAfterFirstLook(real),
       };
       await world.tick();
       expect(
         await relayCloseSale(
           { id: owner },
           signed,
-          world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) })
+          world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) }),
+          lastValidBlockHeight
         )
       ).toEqual({ status: "closed", launch: "pending" });
       expect(direct?.status).toBe("confirmed");

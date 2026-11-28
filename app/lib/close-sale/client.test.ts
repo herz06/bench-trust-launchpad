@@ -215,6 +215,24 @@ describe("what the member's browser signs", () => {
     );
   });
 
+  test("T14 (the second review's H-37 and H-28): the close is held to the payer this browser's read of the chain names, and to nothing Bench answers", async () => {
+    // A prepare built with OTHER passes where the chain the page read names
+    // OTHER: the check trusts the browser's RPC for the payer, which is why
+    // that RPC is pinned in the bundle at go-live (H-28).
+    expect(
+      await checkPreparedClose(await preparedClose({ benchPayer: OTHER }), {
+        wallet: WALLET,
+        benchPayer: OTHER,
+      })
+    ).toBe(WALLET);
+    // The same prepare is refused where the chain names Bench's payer.
+    await refusedAs(
+      await preparedClose({ benchPayer: OTHER }),
+      "wrong_transaction",
+      "another key than Bench's payer"
+    );
+  });
+
   test("anything added to the close is refused: a transfer from the member's wallet, after the close or before it", async () => {
     for (const extraFirst of [false, true])
       await refusedAs(
@@ -422,9 +440,16 @@ function fakeFetch(
   return { fetch, calls };
 }
 
+/**
+ * The last valid block height prepare answers with each close: the second
+ * and third closes are on later blockhashes than the first.
+ */
+const heightOf = (transaction: string): string =>
+  transaction === SECOND ? "2000" : transaction === THIRD ? "3000" : "1000";
+
 const prepared = (transaction: string, takes?: number): Answer => ({
   status: 200,
-  body: { transaction },
+  body: { transaction, lastValidBlockHeight: heightOf(transaction) },
   takes,
 });
 const closed = (
@@ -492,6 +517,13 @@ async function closeWith(
     relayed: calls
       .filter((call) => call.path === "/api/close-sale/relay")
       .map((call) => (call.body as { transaction: string }).transaction),
+    /** The last valid block height each request to the relay carried. */
+    relayedHeights: calls
+      .filter((call) => call.path === "/api/close-sale/relay")
+      .map(
+        (call) =>
+          (call.body as { lastValidBlockHeight: unknown }).lastValidBlockHeight
+      ),
     signed: signer.signed,
     stages,
     time,
@@ -626,6 +658,9 @@ describe("the close-sale client", () => {
       `${SECOND}+signed`,
       `${THIRD}+signed`,
     ]);
+    // Each with the last valid block height prepare answered with that very
+    // close, which the relay sends it until (the second review's H-17).
+    expect(run.relayedHeights).toEqual(["1000", "2000", "2000", "3000"]);
     // Each close goes through the stages again.
     expect(run.stages).toEqual([...ROUND, ...ROUND, ...ROUND]);
   });
@@ -879,8 +914,17 @@ describe("the close-sale client", () => {
     expect(run.calls).toHaveLength(1);
   });
 
-  test("a prepare answer without a transaction is an error, before anything is signed", async () => {
-    for (const body of ["not json", {}, { transaction: 7 }, null]) {
+  test("a prepare answer without a transaction, or without its last valid block height as a whole number, is an error, before anything is signed", async () => {
+    for (const body of [
+      "not json",
+      {},
+      { transaction: 7 },
+      null,
+      { transaction: FIRST },
+      { transaction: FIRST, lastValidBlockHeight: 1000 },
+      { transaction: FIRST, lastValidBlockHeight: "-1" },
+      { transaction: FIRST, lastValidBlockHeight: "1e3" },
+    ]) {
       const run = await closeWith([{ status: 200, body }]);
       expect(run.error).toMatchObject({ code: "request_failed", status: 0 });
       expect(run.signed).toEqual([]);

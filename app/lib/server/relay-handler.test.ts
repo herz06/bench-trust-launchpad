@@ -150,6 +150,7 @@ function deps(
       // (test-transactions.ts), current by this clock.
       approvalSigner: async () => TEST_APPROVAL_KEY,
       chainTime: async () => TEST_APPROVAL_EXPIRES_AT - 240n,
+      serverTime: () => TEST_APPROVAL_EXPIRES_AT - 240n,
       rpc: {
         simulate: rpc.simulate ?? LANDING.simulate,
         send: async (wire) => {

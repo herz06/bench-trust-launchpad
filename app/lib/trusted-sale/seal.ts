@@ -12,12 +12,21 @@
  * them can reveal the order too, and nobody can reveal another level.
  *
  * The secret comes from the member's own wallet: its signature of a fixed
- * transaction for the token (`secretTransaction`), hashed. Ed25519
- * signatures are deterministic, so the wallet can always derive it again,
- * without Bench. The transaction carries only a memo and an all-zero
- * blockhash, which no validator accepts, so it can never land; signing it
- * stays within the member's signing-only session, which signs transactions
- * and nothing else (app/lib/server/session-profile.ts).
+ * transaction for the token and the sale's round (`secretTransaction`),
+ * hashed. Ed25519 signatures are deterministic, so the wallet can always
+ * derive it again, without Bench. The transaction carries only a memo and
+ * an all-zero blockhash, which no validator accepts, so it can never land;
+ * signing it stays within the member's signing-only session, which signs
+ * transactions and nothing else (app/lib/server/session-profile.ts).
+ *
+ * The round (the second review's H-24): a close reveals every order's level
+ * and secret on the chain, and a close whose launch then lapses reopens the
+ * sale. With one secret per wallet and token for good, each level sealed
+ * after that could be found from its seal by trying levels. So since v2 the
+ * memo names the round too, `"bench-trust-secret-v2:<mint>:<round>"`: when
+ * the sale last reopened (`saleRoundOf`), 0 for a sale that never did. A
+ * v1 secret (`"bench-trust-secret-v1:<mint>"`) is still read, for the
+ * orders sealed with one before.
  *
  * No server-only code: the server checks the same seal the browser makes.
  */
@@ -36,12 +45,53 @@ import {
   type Blockhash,
   type ReadonlyUint8Array,
 } from "@solana/kit";
+import { CLOSE_LAPSE, SalePhase } from "../../generated/bench";
 import { MEMO_PROGRAM_ADDRESS } from "../dlmm/program";
 
 /** Domain of an order's seal. */
 export const SEAL_DOMAIN = "bench-trust-level-v1";
-/** Domain of the memo a wallet signs, and of the hash of that signature. */
+/** Domain of the memo a wallet signs, and of the hash of that signature: v1, the token alone. */
 export const SECRET_DOMAIN = "bench-trust-secret-v1";
+/** v2's: the token and the sale's round (H-24). */
+export const SECRET_DOMAIN_V2 = "bench-trust-secret-v2";
+
+/**
+ * Which secret a wallet signs for: v2 for the sale's round (`saleRoundOf`),
+ * which every new order is sealed with; v1, the token alone, only to read
+ * an order sealed before v2.
+ */
+export type SecretKind = { version: 1 } | { version: 2; round: bigint };
+
+/**
+ * The round of a trusted sale an order's secret is for (H-24): when the sale
+ * last reopened after a close that lapsed, 0 for one that never did. A sale
+ * the program still stores as closed reopened at `closedAt + CLOSE_LAPSE`:
+ * a deposit into it settles the lapse first and writes that as
+ * `reopened_at` (the program's `settle_lapse`).
+ */
+export function saleRoundOf(state: {
+  phase: number;
+  closedAt: bigint;
+  reopenedAt: bigint;
+}): bigint {
+  return state.phase === SalePhase.Closed
+    ? state.closedAt + CLOSE_LAPSE
+    : state.reopenedAt;
+}
+
+/** The memo's text, and the domain its signature is hashed under. */
+function secretTerms(
+  mint: Address,
+  kind: SecretKind
+): { memo: string; domain: string } {
+  if (kind.version === 1)
+    return { memo: `${SECRET_DOMAIN}:${mint}`, domain: SECRET_DOMAIN };
+  if (kind.round < 0n) throw new Error("A round is a time, not below 0");
+  return {
+    memo: `${SECRET_DOMAIN_V2}:${mint}:${kind.round}`,
+    domain: SECRET_DOMAIN_V2,
+  };
+}
 /** The level of an order without a limit: the largest u64. */
 export const NO_LIMIT = (1n << 64n) - 1n;
 /** The smallest level Bench seals: 0.001 SOL, as the smallest deposit. */
@@ -103,15 +153,20 @@ export async function sealOf(
 }
 
 /**
- * The transaction `wallet` signs to derive its secret for `mint`: a memo of
- * `"bench-trust-secret-v1:<mint>"`, paid by the wallet, on a blockhash that
- * makes it impossible to land. Unsigned, in wire format.
+ * The transaction `wallet` signs to derive its `kind` of secret for `mint`:
+ * a memo of `"bench-trust-secret-v2:<mint>:<round>"` (v1:
+ * `"bench-trust-secret-v1:<mint>"`), paid by the wallet, on a blockhash
+ * that makes it impossible to land. Unsigned, in wire format.
  */
-export function secretTransaction(mint: Address, wallet: Address): Uint8Array {
+export function secretTransaction(
+  mint: Address,
+  wallet: Address,
+  kind: SecretKind
+): Uint8Array {
   const memo = {
     programAddress: MEMO_PROGRAM_ADDRESS,
     accounts: [],
-    data: utf8(`${SECRET_DOMAIN}:${mint}`),
+    data: utf8(secretTerms(mint, kind).memo),
   };
   const message = pipe(
     createTransactionMessage({ version: 1 }),
@@ -129,17 +184,19 @@ export function secretTransaction(mint: Address, wallet: Address): Uint8Array {
 }
 
 /**
- * The secret from `wallet`'s signed `secretTransaction`:
- * `SHA-256("bench-trust-secret-v1" ‖ signature)`. Refuses a transaction
- * that isn't that one, or that the wallet didn't sign.
+ * The secret from `wallet`'s signed `secretTransaction` of `kind`:
+ * `SHA-256("bench-trust-secret-v2" ‖ signature)` (v1: under
+ * `"bench-trust-secret-v1"`). Refuses a transaction that isn't that one, or
+ * that the wallet didn't sign.
  */
 export async function secretFromSigned(
   mint: Address,
   wallet: Address,
-  signed: ReadonlyUint8Array
+  signed: ReadonlyUint8Array,
+  kind: SecretKind
 ): Promise<Uint8Array> {
   const expected = getTransactionDecoder().decode(
-    secretTransaction(mint, wallet)
+    secretTransaction(mint, wallet, kind)
   );
   const transaction = getTransactionDecoder().decode(signed);
   const same =
@@ -150,7 +207,7 @@ export async function secretFromSigned(
   if (!same) throw new Error("Not the transaction a secret comes from");
   const signature = transaction.signatures[wallet];
   if (!signature) throw new Error("The wallet didn't sign");
-  return sha256(concat([utf8(SECRET_DOMAIN), signature]));
+  return sha256(concat([utf8(secretTerms(mint, kind).domain), signature]));
 }
 
 /** Lowercase hex, for the requests that carry a seal or a secret. */

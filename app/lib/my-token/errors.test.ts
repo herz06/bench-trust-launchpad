@@ -305,6 +305,19 @@ describe("what the owner is told", () => {
     );
   });
 
+  test("a claim whose payer couldn't be checked, or isn't Bench's: said so (H-37)", () => {
+    expect(
+      myTokenErrorMessage(failed("claim", null, claim("settings_unread")))
+    ).toContain(
+      "Bench's settings couldn't be read from the network, so the claim couldn't be checked."
+    );
+    expect(
+      myTokenErrorMessage(failed("claim", null, claim("wrong_payer")))
+    ).toContain(
+      "Bench prepared a transaction paid by an account that isn't Bench's payer, so it wasn't signed."
+    );
+  });
+
   test("a claim of a pool DLMM Pro opened: refused for that reason, and nothing was claimed", () => {
     expect(
       myTokenFailureOf(failed("claim", "preparing", claim("claims_ended")))

@@ -7,27 +7,30 @@ import {
 
 /**
  * The member's own level route's wiring, as far as it goes without a session
- * or a database: a read from Bench's own pages (a GET's check, which a
- * browser's same-origin GET passes without an Origin), and the limit per
- * member. The handler's rules are in trust-level-handlers.test.ts, the
- * store's in trust-levels.test.ts.
+ * or a database: a POST from Bench's own pages (its Origin, as every POST's:
+ * same-origin.ts; the second review's H-20 moved the read from a GET, whose
+ * URL carried the seal), and the limit per member. The handler's rules are
+ * in trust-level-handlers.test.ts, the store's in trust-levels.test.ts.
  */
 
 const read = (headers: Record<string, string>) =>
   ownTrustLevelDependencies.sameOrigin(
-    new Request(`${TEST_APP_ORIGIN}/api/me/trusted-sale/level`, { headers })
+    new Request(`${TEST_APP_ORIGIN}/api/me/trusted-sale/level`, {
+      method: "POST",
+      headers,
+    })
   );
 
-describe("GET /api/me/trusted-sale/level's wiring", () => {
-  test("a read from Bench's own page passes as a browser sends it: no Origin, Sec-Fetch-Site same-origin", () => {
-    expect(read({ "sec-fetch-site": "same-origin" })).toBe(true);
+describe("POST /api/me/trusted-sale/level's wiring", () => {
+  test("a request from Bench's own page passes: its Origin, as a browser sends it with a POST", () => {
     expect(read({ origin: TEST_APP_ORIGIN })).toBe(true);
   });
 
-  test("another site's page, or another subdomain's, is refused", () => {
+  test("another site's page, another subdomain's, or a request without an Origin is refused", () => {
     expect(read({ origin: "https://evil.example" })).toBe(false);
-    expect(read({ "sec-fetch-site": "cross-site" })).toBe(false);
-    expect(read({ "sec-fetch-site": "same-site" })).toBe(false);
+    expect(read({ origin: `${TEST_APP_ORIGIN}.evil.example` })).toBe(false);
+    expect(read({ "sec-fetch-site": "same-origin" })).toBe(false);
+    expect(read({})).toBe(false);
   });
 
   test("60 requests a minute per member, each member counted alone", () => {

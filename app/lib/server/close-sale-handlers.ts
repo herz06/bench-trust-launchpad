@@ -56,6 +56,12 @@ const prepareSchema = z.strictObject({});
 
 const relaySchema = z.object({
   transaction: z.string().min(1).max(4096),
+  /**
+   * The close's last valid block height, as prepare answered it with the
+   * close (close-sale-relay.ts: the close has run out once the chain is past
+   * it; the second review's H-17). A whole number, as a string.
+   */
+  lastValidBlockHeight: z.string().regex(/^[0-9]{1,20}$/),
 });
 
 function errorResponse(
@@ -137,7 +143,10 @@ export function handleCloseSalePrepare(
       if (!prepareSchema.safeParse(body).success)
         return errorResponse(400, "bad_request", "Expected {}");
       const result = await prepareCloseSale(member, dependencies);
-      return Response.json({ transaction: result.transaction });
+      return Response.json({
+        transaction: result.transaction,
+        lastValidBlockHeight: result.lastValidBlockHeight.toString(),
+      });
     }
   );
 }
@@ -150,11 +159,16 @@ export function handleCloseSaleRelay(
   return handle(request, deps, "relay", async (member, body, dependencies) => {
     const parsed = relaySchema.safeParse(body);
     if (!parsed.success)
-      return errorResponse(400, "bad_request", "Expected { transaction }");
+      return errorResponse(
+        400,
+        "bad_request",
+        "Expected { transaction, lastValidBlockHeight }"
+      );
     const result = await relayCloseSale(
       member,
       parsed.data.transaction,
-      dependencies
+      dependencies,
+      BigInt(parsed.data.lastValidBlockHeight)
     );
     if (result.status === "pending")
       return Response.json(

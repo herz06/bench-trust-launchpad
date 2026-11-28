@@ -106,7 +106,7 @@ import { findBenchToken } from "./trusted-sale-access";
 import { readTicket } from "./trusted-sale-relay";
 import { closeExpiredTicket } from "./trusted-sale-tickets";
 import { toHex } from "../trusted-sale/seal";
-import type { RevealableLevel } from "./trust-levels";
+import type { LevelCheck, RevealableLevel } from "./trust-levels";
 
 /**
  * After the owner's `close_sale` lands: the launch, its read-back and the
@@ -420,6 +420,13 @@ export type LauncherDependencies = {
     mint: Address,
     seals: readonly string[]
   ): Promise<Map<string, RevealableLevel>>;
+  /**
+   * The level store's check value for bench_payer's chain (trust-levels.ts:
+   * readCheck; the second review's H-18), read before anything sealed is
+   * revealed and by the job's preflight. Without it (tests), no check is
+   * made.
+   */
+  checkLevels?(): Promise<LevelCheck>;
   /** After a token's last payout: the levels Bench kept for it are deleted (trust-levels.ts: deleteLevelsOfMint). */
   forgetLevels?(mint: Address): Promise<void>;
   /** bench_payer and the RPC it sends through (bench-sender.ts). */
@@ -511,6 +518,13 @@ export async function verifyLaunch(
  *   hasn't passed: the fill waits for those buyers' own reveals until then,
  *   and the next run after it fills with what was revealed. Nothing of the
  *   launch is sent;
+ * - `levels-unreadable`: the level store can't be trusted for this sale's
+ *   orders (the second review's H-18): its check value doesn't open with
+ *   this server's key, a stored level doesn't open, the store couldn't be
+ *   read, or it has no check value and holds none of the sale's levels
+ *   (another database). Nothing is revealed or filled: revealing without
+ *   those levels would refund the orders in full. For a person to look
+ *   into: the server's key and database;
  * - `payer-short`: bench_payer holds less than DLMM_LAUNCH_MIN_PAYER_LAMPORTS
  *   and what the fill's preparation takes (`fillPreparationLamports`);
  * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
@@ -527,6 +541,7 @@ export type LaunchFailureKind =
   | "pool-taken"
   | "too-many-calls"
   | "reveal-pending"
+  | "levels-unreadable"
   | "payer-short"
   | "simulation-failed"
   | "landed-with-error"
@@ -795,6 +810,40 @@ async function sendFillTransaction(
 }
 
 /**
+ * The levels Bench holds for `sealed` tickets of `token`'s sale, by seal
+ * (lower-case hex), or null where the store can't be trusted for them (the
+ * second review's H-18): its check value doesn't open with this server's
+ * key, a level doesn't open (trust-levels.ts: TrustLevelUnreadableError),
+ * the store can't be read, or it has no check value and holds none of
+ * them. Every sealed order's level was stored before its approval was
+ * signed, so a store of this chain holds them: one that holds none and no
+ * check value is another database. A store with its check value may hold
+ * some and not others (an order whose buyer revealed it, or a level lost):
+ * those wait for the deadline as before.
+ */
+async function keptLevelsOf(
+  token: TokenRef,
+  sealed: readonly UnpaidTicket[],
+  deps: LauncherDependencies
+): Promise<Map<string, RevealableLevel> | null> {
+  if (sealed.length === 0 || !deps.levels)
+    return new Map<string, RevealableLevel>();
+  try {
+    const check = deps.checkLevels ? await deps.checkLevels() : "ok";
+    if (check === "unreadable") return null;
+    const kept = await deps.levels(
+      token.mint,
+      sealed.map((ticket) => toHex(ticket.seal))
+    );
+    if (check === "missing" && kept.size === 0) return null;
+    return kept;
+  } catch {
+    // The store's own error: its text may carry what was asked.
+    return null;
+  }
+}
+
+/**
  * Opens the close's fill book and reveals every order Bench can (docs,
  * Closing the trusted sale; step 15). The book is grown to its full size,
  * four steps of 10,240 bytes a transaction. Then each ticket that holds a
@@ -802,7 +851,9 @@ async function sendFillTransaction(
  * secret Bench kept for its seal, or, for a ticket from before levels,
  * without a limit; 40 to a transaction, the transactions sent side by side.
  * Ready once every order is in, or once the reveal deadline has passed with
- * any; `reveal-pending` before that, where Bench doesn't hold some levels.
+ * any and every batch sent landed; `reveal-pending` before that, where Bench
+ * doesn't hold some levels; `levels-unreadable` where its level store can't
+ * be trusted (`keptLevelsOf`).
  * Nothing that landed is sent again: the book and each batch's tickets are
  * read back.
  */
@@ -892,13 +943,8 @@ async function prepareFill(
         (ticket) => !present.has(ticket.address)
       );
       const sealed = tickets.filter((ticket) => !isUnsealed(ticket.seal));
-      const kept =
-        sealed.length > 0 && deps.levels
-          ? await deps.levels(
-              token.mint,
-              sealed.map((ticket) => toHex(ticket.seal))
-            )
-          : new Map<string, RevealableLevel>();
+      const kept = await keptLevelsOf(token, sealed, deps);
+      if (!kept) return launchFailed("levels-unreadable");
       const reveals: Reveal[] = [];
       for (const ticket of tickets) {
         if (isUnsealed(ticket.seal))
@@ -939,15 +985,19 @@ async function prepareFill(
       if (!book) return launchFailed("chain-error");
     }
 
-    // 3. Ready, or waiting for the deadline.
+    // 3. Ready, or waiting for the deadline. A batch that didn't land holds
+    // the fill, after the deadline too (the second review's H-18): its
+    // levels are held, and the next run sends it again; filling without it
+    // would refund its orders in full.
     if (book.phase !== FillPhase.Revealing || book.count === book.capacity)
       return { status: "ready", book };
+    if (failed) return sentFailure(failed);
     if (
       book.count > 0 &&
       nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS
     )
       return { status: "ready", book };
-    return failed ? sentFailure(failed) : launchFailed("reveal-pending");
+    return launchFailed("reveal-pending");
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
@@ -2077,6 +2127,9 @@ const STOP_REASONS: Partial<
   timeout: "a transaction didn't land in time",
   "rpc-error": "the RPC didn't answer",
   "chain-error": "the chain couldn't be read",
+  // Every sale's levels are in the same store (H-18).
+  "levels-unreadable":
+    "the stored trust levels can't be trusted: check the job's database and WALLET_ENCRYPTION_KEY",
 };
 
 /**
@@ -2118,6 +2171,15 @@ export async function checkSettlePreflight(
   if (!settings) return problem("Bench's global settings don't exist");
   if (settings.benchPayer !== deps.sender.benchPayer.address)
     return problem("the global settings name another bench_payer");
+  // The level store's check value (H-18): one that doesn't open means
+  // another key than the one the levels were stored with. One that isn't
+  // kept, or a store that can't be read now, is left to each launch's own
+  // check (keptLevelsOf): the job's other work doesn't need the store.
+  const check = await deps.checkLevels?.().catch(() => undefined);
+  if (check === "unreadable")
+    return problem(
+      "the stored trust levels' check value doesn't open with this WALLET_ENCRYPTION_KEY"
+    );
   return { ok: true };
 }
 

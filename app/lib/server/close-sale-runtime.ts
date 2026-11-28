@@ -70,8 +70,9 @@ export function createCloseSaleRpc(
   return {
     latestBlockhash: relay.latestBlockhash,
     simulate: (transaction, options) => relay.simulate(transaction, options),
-    blockhashValid: (blockhash) => relay.blockhashValid(blockhash),
-    signatureStatus: (signature) => relay.signatureStatus(signature),
+    chainHeight: () => relay.chainHeight(),
+    signatureStatus: (signature, options) =>
+      relay.signatureStatus(signature, options),
     send: relay.send,
   };
 }

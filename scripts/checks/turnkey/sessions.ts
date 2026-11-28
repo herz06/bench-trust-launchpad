@@ -530,11 +530,13 @@ async function main() {
       );
     }
 
-    // K6: the order secret, then the parent's view of the activities.
+    // K6: the order secret (the kind a new deposit signs: v2, a first
+    // sale's round), then the parent's view of the activities.
     const secretHex = Buffer.from(
       secretTransaction(
         address("So11111111111111111111111111111111111111112"),
-        k.wallet
+        k.wallet,
+        { version: 2, round: 0n }
       )
     ).toString("hex");
     line(

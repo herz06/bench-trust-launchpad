@@ -64,6 +64,7 @@ import {
 } from "../chain/ticket-seal";
 import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
 import type { PacedSender } from "./chain-history";
+import { inTime } from "./relay-rpc";
 import type { AccountReader } from "./token-chain";
 
 /**
@@ -503,13 +504,23 @@ export async function readTreasury(
 /** How many addresses one `getMultipleAccounts` call may name. */
 const ACCOUNTS_PER_READ = 100;
 
+/** How long one request of a listing may take: a search, or a read of a hundred accounts. */
+export const LISTING_REQUEST_TIMEOUT_MS = 30_000;
+
 /**
- * A request sent at once, straight to the node, with nothing that would end
- * it early: how the jobs' listings go out. (The signal is one that is never
- * aborted.)
+ * Requests sent at once, straight to the node: how the jobs' listings go
+ * out, and the launcher's list of a sale's unpaid tickets. Each is given up
+ * at `timeoutMs` (relay-rpc.ts: inTime), aborted then whether or not it
+ * heeds that, so a node that hangs can't hold the close's follow-up or a job
+ * (the second review's H-33).
  */
-const sendDirectly: PacedSender = (request) =>
-  request(new AbortController().signal);
+export function createDirectSender(
+  timeoutMs: number = LISTING_REQUEST_TIMEOUT_MS
+): PacedSender {
+  return (request) => inTime(timeoutMs, request);
+}
+
+const sendDirectly = createDirectSender();
 
 /** Where a token state's sale phase sits: after the discriminator (8), the owner (32), the mint (32) and the number (4). */
 export const TOKEN_STATE_PHASE_OFFSET = 76;

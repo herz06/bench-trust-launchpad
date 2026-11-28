@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   getBase58Decoder,
   type Base64EncodedWireTransaction,
-  type Blockhash,
   type Signature,
 } from "@solana/kit";
 import { createCloseSaleRpc } from "./close-sale-runtime";
@@ -68,6 +67,25 @@ afterEach(() => {
 });
 
 describe("the close's RPC calls", () => {
+  test("a status look held to a slot: an answer from a node behind it is no answer (the second review's H-17)", async () => {
+    node(() => ({
+      context: { slot: 99 },
+      value: [null],
+    }));
+    const rpc = createCloseSaleRpc(SECRET_RPC_URL);
+    // Behind the floor: it throws, whatever it said.
+    expect(
+      await rpc.signatureStatus(SIGNATURE, { minContextSlot: 100n }).then(
+        () => "answered",
+        (error: unknown) => (error as Error).name
+      )
+    ).toBe("RelayBehindError");
+    // At or past it: its answer counts.
+    expect(
+      await rpc.signatureStatus(SIGNATURE, { minContextSlot: 99n })
+    ).toBeNull();
+  });
+
   test("each goes out with a time limit of its own; the simulation checks no signature", async () => {
     node((method) =>
       method === "getLatestBlockhash"
@@ -80,8 +98,15 @@ describe("the close's RPC calls", () => {
               context: { slot: 1 },
               value: { err: null, logs: [], accounts: null, returnData: null },
             }
-          : method === "isBlockhashValid"
-            ? { context: { slot: 1 }, value: true }
+          : method === "getEpochInfo"
+            ? {
+                absoluteSlot: 1_000,
+                blockHeight: 900,
+                epoch: 1,
+                slotIndex: 0,
+                slotsInEpoch: 432_000,
+                transactionCount: null,
+              }
             : method === "sendTransaction"
               ? SIGNATURE
               : {
@@ -102,7 +127,10 @@ describe("the close's RPC calls", () => {
       lastValidBlockHeight: 150n,
     });
     expect(await rpc.simulate(WIRE)).toEqual({ err: null, logs: [] });
-    expect(await rpc.blockhashValid(BLOCKHASH as Blockhash)).toBe(true);
+    expect(await rpc.chainHeight()).toEqual({
+      blockHeight: 900n,
+      slot: 1_000n,
+    });
     await rpc.send(WIRE);
     expect(await rpc.signatureStatus(SIGNATURE)).toEqual({
       confirmed: true,
@@ -111,12 +139,14 @@ describe("the close's RPC calls", () => {
     expect(calls.map((call) => call.method)).toEqual([
       "getLatestBlockhash",
       "simulateTransaction",
-      "isBlockhashValid",
+      "getEpochInfo",
       "sendTransaction",
       "getSignatureStatuses",
     ]);
     expect(calls[1].params).toMatchObject([WIRE, { sigVerify: false }]);
-    expect(calls[2].params).toEqual([BLOCKHASH, { commitment: "confirmed" }]);
+    // The chain's height at "confirmed": the close has run out once it is
+    // past the blockhash's last valid height (the second review's H-17).
+    expect(calls[2].params).toEqual([{ commitment: "confirmed" }]);
     // The sender asks about a close it sent a moment ago: the recent statuses.
     expect(calls[4].params).toEqual([
       [SIGNATURE],
@@ -164,7 +194,7 @@ describe("the close's RPC calls", () => {
     for (const request of [
       () => rpc.latestBlockhash(),
       () => rpc.simulate(WIRE),
-      () => rpc.blockhashValid(BLOCKHASH as Blockhash),
+      () => rpc.chainHeight(),
       () => rpc.send(WIRE),
       () => rpc.signatureStatus(SIGNATURE),
     ]) {
