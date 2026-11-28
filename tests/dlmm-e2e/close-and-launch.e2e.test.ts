@@ -371,6 +371,9 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       ...real,
       send: async () => {},
       chainHeight: runsOutAfterFirstLook(real),
+      // The submitter asks the blockhash itself before an "expired"
+      // (the verification round's N-20 (C)): run out too.
+      blockhashValid: async () => false,
     };
     return world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) });
   };
@@ -1944,6 +1947,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           direct ??= await closeDirectly(owner, CLOSE_COMPUTE_UNIT_LIMIT - 1);
         },
         chainHeight: runsOutAfterFirstLook(real),
+        blockhashValid: async () => false,
       };
       await world.tick();
       expect(

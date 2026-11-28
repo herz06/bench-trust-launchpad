@@ -89,6 +89,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "simulation_failed",
   "wallet_not_plain",
   "token_account_handed_away",
+  "secret_published",
 ]);
 
 /**
@@ -193,6 +194,11 @@ function refusalText(action: SaleAction, code: string): string {
     // someone else's). Only its holder now can give it back or close it.
     case "token_account_handed_away":
       return "Your account of this token is held by another wallet now, so a deposit can't open it. Only that wallet can hand it back or close it.";
+    // The sale opened again after a close that revealed this order: its
+    // old secret is public, and the prepare refuses it (the verification
+    // round's N03-X1).
+    case "secret_published":
+      return "This sale opened again since your last order. Reload the page, then set your level again.";
     case "relay_pending":
       return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
     case "approval_used":

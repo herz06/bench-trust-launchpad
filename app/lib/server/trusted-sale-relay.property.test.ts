@@ -93,6 +93,7 @@ import {
 import { createMemoryTrustLevels } from "./trust-levels";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
+  DEPOSIT_EXPIRY_MARGIN,
   relayTrustedSaleTransaction,
   TrustedSaleError,
   type TrustedSaleDependencies,
@@ -472,7 +473,12 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     if (!terms) return no("approval message");
     if (terms.program !== BENCH_PROGRAM_ADDRESS) return no("approval program");
     if (terms.wallet !== wallet) return no("approval wallet");
-    if (terms.expiresAt < NOW || terms.expiresAt > NOW + MAX_LIFETIME)
+    // At least the margin left (the verification round's N-21): this chain
+    // has no clock of its own, so the server's decides.
+    if (
+      terms.expiresAt < NOW + DEPOSIT_EXPIRY_MARGIN ||
+      terms.expiresAt > NOW + MAX_LIFETIME
+    )
       return no("approval time");
     if (
       terms.seal.every((byte) => byte === 0) ||
@@ -763,7 +769,8 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
         "all 0xFF" as const,
         "tokens waiting" as const
       ),
-      expiresIn: fc.bigInt({ min: 0n, max: MAX_LIFETIME }),
+      // An approval the relay takes has at least the margin left (N-21).
+      expiresIn: fc.bigInt({ min: DEPOSIT_EXPIRY_MARGIN, max: MAX_LIFETIME }),
       late: fc.bigInt({ min: 1n, max: 100n }),
       computeUnitLimit: fc.integer({ min: 1, max: WITHDRAW_CU_CAP }),
       loaded: fc.integer({ min: 1, max: LOADED_CAP }),

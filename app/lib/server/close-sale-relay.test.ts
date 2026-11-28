@@ -2025,9 +2025,11 @@ describe("relay", () => {
       )
     ).toEqual({ status: "closed", launch: "launched" });
     // Ran out by block height, the chain unreadable afterwards: this close
-    // can never land, whatever another did.
-    await refused(
-      relayCloseSale(
+    // can never land, but whether another closed the sale isn't known, so
+    // the browser asks again with the same close (the verification round's
+    // N-23): an "expired" would have it sign a fresh one.
+    expect(
+      await relayCloseSale(
         ownerMember(),
         await signedClose(),
         deps({
@@ -2036,9 +2038,8 @@ describe("relay", () => {
           }),
         }),
         lastValidOf(await signedClose())
-      ),
-      "expired"
-    );
+      )
+    ).toEqual({ status: "pending", signature: expect.any(String) as never });
     chain.failReads = false;
   });
 
@@ -2234,5 +2235,112 @@ describe("T12: a node that never answers (the second review's H-33)", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(node.asked).toContain("sendTransaction");
     expect(guard.begin(OWNER_ID)).toBe(true);
+  });
+});
+
+describe("N-23: after a height verdict, the sale is read from a node at that height's slot", () => {
+  /**
+   * The owner's close landed, unseen: the sale is closed on the chain. The
+   * relay's plain reads come from a node behind that landing, which still
+   * shows the sale open.
+   */
+  async function landedUnseen() {
+    const signed = await signedClose();
+    const [stateAddress] = await findTokenStatePda({ owner: owner.address });
+    const stale = { ...chain.accounts.get(stateAddress)! };
+    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
+    const lagging = {
+      ...chain.reader,
+      getAccount: async (at: Address) =>
+        at === stateAddress ? stale : await chain.reader.getAccount(at),
+    };
+    return { signed, lagging };
+  }
+
+  test("asked about again past its height: a node at the slot shows the sale closed by it, so closed, never expired; nothing signed or sent", async () => {
+    const { signed, lagging } = await landedUnseen();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    const heldTo: bigint[] = [];
+    expect(
+      await relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({
+          accounts: lagging,
+          accountsAt: (slot) => {
+            heldTo.push(slot);
+            return chain.reader;
+          },
+        }),
+        lastValidOf(signed)
+      )
+    ).toEqual({ status: "closed", launch: "launched" });
+    expect(heldTo).toEqual([slotAt(height)]);
+    expectNothingSent();
+  });
+
+  test("no answer from a node far enough on: pending, the browser asks again; never expired", async () => {
+    const { signed, lagging } = await landedUnseen();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    expect(
+      await relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({
+          accounts: lagging,
+          accountsAt: () => ({
+            getAccount: async () => {
+              throw new Error("The node hasn't reached the slot");
+            },
+          }),
+        }),
+        lastValidOf(signed)
+      )
+    ).toEqual({ status: "pending" });
+    expectNothingSent();
+  });
+
+  test("read from the lagging node, as before, it would be called expired, and the browser would sign a close that lands refused at Bench's fee", async () => {
+    const { signed, lagging } = await landedUnseen();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ accounts: lagging }),
+        lastValidOf(signed)
+      ),
+      "expired"
+    );
+  });
+
+  test("the sender's own expired verdict: the sale is read at the chain's height then, from a node that far on; closed by another close meanwhile, closed", async () => {
+    const signed = await signedClose();
+    const [stateAddress] = await findTokenStatePda({ owner: owner.address });
+    const stale = { ...chain.accounts.get(stateAddress)! };
+    const lagging = {
+      ...chain.reader,
+      getAccount: async (at: Address) =>
+        at === stateAddress ? stale : await chain.reader.getAccount(at),
+    };
+    const heldTo: bigint[] = [];
+    expect(
+      await relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({
+          accounts: lagging,
+          accountsAt: (slot) => {
+            heldTo.push(slot);
+            return chain.reader;
+          },
+          sender: stubSender({ status: "expired" }, () =>
+            setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW })
+          ),
+        }),
+        lastValidOf(signed)
+      )
+    ).toEqual({ status: "closed", launch: "launched" });
+    expect(heldTo).toHaveLength(1);
   });
 });

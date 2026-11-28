@@ -64,7 +64,8 @@ import {
   TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   WITHDRAW_COMPUTE_UNIT_LIMIT,
 } from "../trusted-sale/budget";
-import { sealOf } from "../trusted-sale/seal";
+import { readChainTime } from "../pull/chain";
+import { saleRoundOf, sealOf, toHex } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
 import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
@@ -73,6 +74,7 @@ import {
   SYSTEM_PROGRAM_ADDRESS,
   type RelayRpc,
 } from "./pull-key-relay";
+import { readTokenState } from "./launch-chain";
 import { confirmTimeLeft, type RelayBlockhashRpc } from "./relay-rpc";
 import { typedLevelOf } from "./trust-level-crypto";
 import type { TrustLevelStore, TypedLevel } from "./trust-levels";
@@ -129,6 +131,16 @@ import {
  * Nothing here logs, and refusals name no wallet, member or token.
  */
 
+/**
+ * The least time a deposit's approval must have left when the relay takes
+ * it, by the later of this server's clock and the chain's (the verification
+ * round's N-21): the program refuses an approval past its expiry by the
+ * clock of the block that takes the deposit, a few seconds after the
+ * relay's simulation, so one relayed in its last seconds would land and
+ * fail at Bench's fee. As the pull-key relay's margin (PASSKEY_EXPIRY_MARGIN).
+ */
+export const DEPOSIT_EXPIRY_MARGIN = 30n;
+
 /** The budgets of deposits and take-backs (../trusted-sale/budget.ts). */
 export {
   DEPOSIT_COMPUTE_UNIT_LIMIT,
@@ -180,7 +192,7 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
    * order. Without `writeCheck` (tests), no check value is kept.
    */
   trustLevels: Pick<TrustLevelStore, "store" | "own"> &
-    Partial<Pick<TrustLevelStore, "writeCheck">>;
+    Partial<Pick<TrustLevelStore, "writeCheck" | "readCheck">>;
   /**
    * Sets off the pruning of `mint`'s unused levels after a deposit's prepare
    * (trust-level-pruning.ts; the second review's H-20). It returns at once
@@ -281,7 +293,13 @@ export type TrustedSaleErrorCode =
   | "failed_on_chain"
   | "wallet_not_plain"
   | "token_account_handed_away"
-  /** Bench's approval key couldn't be loaded: no deposit now; take-backs go on. */
+  /**
+   * The order's secret was made for an earlier round of a sale that
+   * reopened, and a reveal of that round may have made it public (the
+   * verification round's N03-X1): the member's browser read an old round.
+   */
+  | "secret_published"
+  /** Bench's approval key couldn't be loaded, or its level store can't be trusted: no deposit now; take-backs go on. */
   | "approval_unavailable"
   | "signed_out"
   | "rate_limited";
@@ -299,6 +317,7 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   failed_on_chain: 422,
   wallet_not_plain: 409,
   token_account_handed_away: 409,
+  secret_published: 409,
   approval_unavailable: 503,
 };
 
@@ -402,6 +421,76 @@ const nowSeconds = (deps: { now?: () => bigint }) =>
 
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
+
+/**
+ * The later of this server's clock (`now`) and the chain's, in Unix
+ * seconds: the chain's is the Clock sysvar at "confirmed". A chain clock
+ * that can't be read leaves the server's.
+ */
+async function laterClock(
+  deps: Pick<TrustedSaleDependencies, "accounts">,
+  now: bigint
+): Promise<bigint> {
+  try {
+    const chain = await readChainTime({
+      account: (address) => deps.accounts.getAccount(address),
+    });
+    return chain > now ? chain : now;
+  } catch {
+    return now;
+  }
+}
+
+/**
+ * Refuses a new order's secret where it is one a reveal of this sale may
+ * have published (the verification round's N03-X1): the sale reopened after
+ * a close lapsed, the member's ticket still holds an order sealed before
+ * that (its last approval expired before the reopening, so it was sealed in
+ * the round the close revealed), and the secret is that order's. An order's
+ * secret depends on the sale's round, which the member's browser reads from
+ * its own RPC: one that answers an old round makes the browser seal anew
+ * with the published secret, and anyone could then find the new level from
+ * its seal. Bench holds the old order's level and secret, so the seal of
+ * that level with the new secret is the old seal exactly when the secret is
+ * the old one. A browser that read the round right never sends it.
+ */
+async function refusePublishedSecret(
+  deps: Pick<TrustedSaleDependencies, "accounts" | "trustLevels">,
+  order: {
+    mint: Address;
+    owner: Address;
+    wallet: Address;
+    existing: Awaited<ReturnType<typeof readTicket>>;
+    secret: ReadonlyUint8Array;
+    programAddress: Address;
+  }
+): Promise<void> {
+  const { existing } = order;
+  if (!existing || existing.amount === 0n) return;
+  const state = await readTokenState(
+    deps.accounts,
+    order.owner,
+    order.programAddress
+  );
+  if (!state || state.mint !== order.mint) return;
+  const round = saleRoundOf(state);
+  if (round === 0n || existing.lastApprovalExpiresAt >= round) return;
+  const seal = Uint8Array.from(existing.seal);
+  const kept = await deps.trustLevels.own({
+    mint: order.mint,
+    seal,
+    wallet: order.wallet,
+  });
+  if (!kept) return;
+  if (
+    toHex(await sealOf(order.mint, order.wallet, kept.level, order.secret)) ===
+    toHex(seal)
+  )
+    throw new TrustedSaleError(
+      "secret_published",
+      "This sale opened again since your last order, and your order was sealed for the earlier round. Reload the page and set your level again"
+    );
+}
 
 // ---------------------------------------------------------------- tickets
 
@@ -521,6 +610,14 @@ export async function prepareTrustedSaleTransaction(
     await refuseHandedAway(deps, tokenAccountAddress, access.wallet);
     const ticket = await findTicketAddress(mint, access.wallet, programAddress);
     const existing = await readTicket(deps.accounts, ticket, programAddress);
+    await refusePublishedSecret(deps, {
+      mint,
+      owner: access.token.owner,
+      wallet: access.wallet,
+      existing,
+      secret,
+      programAddress,
+    });
     let expiresAt: bigint;
     try {
       expiresAt = approvalExpiry(
@@ -539,7 +636,17 @@ export async function prepareTrustedSaleTransaction(
     const seal = await sealOf(mint, access.wallet, request.level, secret);
     const approvalKey = await approvalKeyOf(deps);
     // The check value first: a store that holds this chain's levels holds it
-    // too, which the launcher reads before it reveals (H-18).
+    // too, which the launcher reads before it reveals (H-18). One that
+    // doesn't open with this server's key takes no deposit: every launch
+    // would wait on it (the verification round's N-14).
+    if (
+      (await deps.trustLevels.readCheck?.(deps.benchPayer.address)) ===
+      "unreadable"
+    )
+      throw new TrustedSaleError(
+        "approval_unavailable",
+        "Bench can't take deposits right now; you can still take a deposit back"
+      );
     await deps.trustLevels.writeCheck?.(deps.benchPayer.address);
     await deps.trustLevels.store({
       mint,
@@ -825,12 +932,14 @@ async function checkTrustedSaleTransaction(
     if (!isApprovableSeal(terms.seal))
       throw badTransaction("The approval names no order's seal");
     const now = nowSeconds(deps);
-    if (terms.expiresAt < now)
+    if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
+      throw badTransaction("The approval is valid for too long");
+    // At least DEPOSIT_EXPIRY_MARGIN left, by the later of the two clocks
+    // (N-21): the program checks the chain's.
+    if (terms.expiresAt < (await laterClock(deps, now)) + DEPOSIT_EXPIRY_MARGIN)
       throw badTransaction(
         "The approval has expired; prepare the deposit again"
       );
-    if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
-      throw badTransaction("The approval is valid for too long");
     if (!(await isApprovalSignatureValid(signedApproval)))
       throw badTransaction("The approval's signature is invalid");
 

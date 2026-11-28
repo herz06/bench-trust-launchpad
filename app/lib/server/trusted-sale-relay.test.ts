@@ -50,7 +50,10 @@ import {
   getPresaleDepositInstruction,
   getPresaleDepositInstructionDataDecoder,
   getPresaleWithdrawInstruction,
+  getTicketDecoder,
   getTicketEncoder,
+  getTokenStateDecoder,
+  getTokenStateEncoder,
   TICKET_SEED,
 } from "../../generated/bench";
 import {
@@ -99,6 +102,7 @@ import {
 import { createApprovalMemory } from "./trusted-sale-runtime";
 import {
   DEPOSIT_COMPUTE_UNIT_LIMIT,
+  DEPOSIT_EXPIRY_MARGIN,
   findTicketAddress,
   prepareTrustedSaleTransaction,
   relayTrustedSaleTransaction,
@@ -2835,5 +2839,176 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
     );
     expect(error.message).toContain("can't be read");
     expect([payer.signed.length, rpc.simulations.length]).toEqual([0, 0]);
+  });
+});
+
+// ---------------------------------------------------------------- the verification round
+
+/** The token state of `owner`'s token, with `change` written over it. */
+async function patchSale(
+  change: Partial<
+    ReturnType<ReturnType<typeof getTokenStateDecoder>["decode"]>
+  >,
+  owner: Address = OWNER
+) {
+  const [at] = await findTokenStatePda({ owner });
+  const account = chain.accounts.get(at)!;
+  const state = getTokenStateDecoder().decode(account.data);
+  chain.set({
+    ...account,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({ ...state, ...change })
+    ),
+  });
+}
+
+/** The Clock sysvar as the chain has it, at `unixTimestamp`. */
+function setChainClock(unixTimestamp: bigint) {
+  const data = new Uint8Array(40);
+  new DataView(data.buffer).setBigInt64(32, unixTimestamp, true);
+  chain.set({
+    address: "SysvarC1ock11111111111111111111111111111111" as Address,
+    owner: "Sysvar1111111111111111111111111111111111111" as Address,
+    lamports: 1n,
+    executable: false,
+    data,
+  });
+}
+
+describe("the verification round: prepare and the deposit relay", () => {
+  test("N-14: prepare reads the level store's check value: one that doesn't open with this server's key takes no deposit, nothing stored or signed", async () => {
+    await levels.writeCheck(payer.address);
+    const [checkRow] = [...levels.rows.values()];
+    // Another key's sealed value in the check row.
+    const other = createMemoryTrustLevels();
+    await other.writeCheck(addressOf(99));
+    checkRow.levelCiphertext = [...other.rows.values()][0].levelCiphertext;
+    const rows = levels.rows.size;
+    await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(MIN_DEPOSIT_LAMPORTS),
+        deps()
+      ),
+      "approval_unavailable"
+    );
+    expect(levels.rows.size).toBe(rows);
+    expect(TRUSTED_SALE_STATUS.approval_unavailable).toBe(503);
+  });
+
+  test("N03-X1: in a sale that reopened, a new order sealed with the secret of the member's order from before the reopening (published by that round's reveal) is refused, nothing stored; a new round's secret goes through", async () => {
+    const reopenedAt = NOW - 3_600n;
+    await patchSale({ reopenedAt });
+    // The member's order from the round before: sealed with SECRET, its
+    // last approval before the reopening.
+    const ticket = await writeTicket(
+      buyer.address,
+      5_000_000n,
+      reopenedAt - 1_000n
+    );
+    const oldSeal = await sealOf(MINT, buyer.address, LEVEL, SECRET);
+    await levels.store({
+      mint: MINT,
+      seal: oldSeal,
+      level: LEVEL,
+      secret: SECRET,
+      typed: null,
+    });
+    const account = chain.accounts.get(ticket)!;
+    chain.set({
+      ...account,
+      data: Uint8Array.from(
+        getTicketEncoder().encode({
+          ...getTicketDecoder().decode(account.data),
+          seal: oldSeal,
+        })
+      ),
+    });
+    const rows = levels.rows.size;
+    // The same secret, with the same level or another.
+    for (const level of [LEVEL, LEVEL / 2n])
+      await refused(
+        prepareTrustedSaleTransaction(
+          buyerMember(),
+          depositOf(MIN_DEPOSIT_LAMPORTS, MINT, { level }),
+          deps()
+        ),
+        "secret_published"
+      );
+    expect(levels.rows.size).toBe(rows);
+    expect(TRUSTED_SALE_STATUS.secret_published).toBe(409);
+    // The new round's secret: prepared as usual.
+    const fresh = Uint8Array.from({ length: 32 }, (_, i) => 100 + i);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS, MINT, { secret: fresh }),
+      deps()
+    );
+    expect(transaction.length).toBeGreaterThan(0);
+    // The same secret in a sale that never reopened is the round's own: taken.
+    await patchSale({ reopenedAt: 0n });
+    await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS),
+      deps()
+    );
+  });
+
+  test("N03-X1: an order sealed after the reopening keeps its secret for a new deposit (the same round)", async () => {
+    const reopenedAt = NOW - 3_600n;
+    await patchSale({ reopenedAt });
+    const ticket = await writeTicket(
+      buyer.address,
+      5_000_000n,
+      reopenedAt + 600n
+    );
+    const seal = await sealOf(MINT, buyer.address, LEVEL, SECRET);
+    await levels.store({
+      mint: MINT,
+      seal,
+      level: LEVEL,
+      secret: SECRET,
+      typed: null,
+    });
+    const account = chain.accounts.get(ticket)!;
+    chain.set({
+      ...account,
+      data: Uint8Array.from(
+        getTicketEncoder().encode({
+          ...getTicketDecoder().decode(account.data),
+          seal,
+        })
+      ),
+    });
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS),
+      deps()
+    );
+    expect(transaction.length).toBeGreaterThan(0);
+  });
+
+  test("N-21: the relay refuses an approval with less than 30 seconds left, by this server's clock or the chain's, whichever is later; nothing simulated or sent", async () => {
+    expect(DEPOSIT_EXPIRY_MARGIN).toBe(30n);
+    const relay = async (expiresAt: bigint) =>
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(
+          compile(await depositInstructions({ terms: { expiresAt } })),
+          buyer
+        ),
+        deps()
+      );
+    // The server's clock: 29 seconds left is too few.
+    await refused(relay(NOW + 29n), "bad_transaction");
+    // The chain's clock a minute ahead of the server's: 60 seconds left by
+    // the server's is none by the chain's.
+    setChainClock(NOW + 60n);
+    await refused(relay(NOW + 60n), "bad_transaction");
+    expect(rpc.simulations).toHaveLength(0);
+    expect(rpc.sends).toHaveLength(0);
+    // Enough left by both: relayed.
+    const result = await relay(NOW + 120n);
+    expect(result.action).toBe("deposit");
   });
 });

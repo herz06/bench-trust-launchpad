@@ -27,7 +27,9 @@ import {
   RELAY_SEND_TIMEOUT_MS,
   RELAY_SIMULATE_TIMEOUT_MS,
   RELAY_STATUS_TIMEOUT_MS,
+  RelayBehindError,
 } from "./relay-rpc";
+import { LAMPORTS_PER_SIGNATURE } from "./token-chain";
 
 /**
  * Sends Bench-only transactions: transactions Bench builds and pays for
@@ -47,6 +49,18 @@ import {
  *   again with a fresh blockhash. After `timeoutMs` it gives up: the
  *   catch-up run retries later, and the chain allows one token per wallet,
  *   so a late landing can't make a second one.
+ * - The verdict that a blockhash ran out is held to one slot (the
+ *   verification round's N-17, as the relays since the second review's
+ *   H-17): the chain's height comes with the slot it was read at, and the
+ *   signature's last status and `landed()` are asked of a node at least
+ *   that far on. A read that fails, or comes from a node behind, means
+ *   "look again", never "sign again". A height that passes the blockhash's
+ *   within seconds isn't believed (MIN_BLOCKHASH_LIFETIME_MS), and one
+ *   transaction is signed under at most MAX_BLOCKHASHES_PER_SEND
+ *   blockhashes: a lying RPC can't make bench_payer sign without end
+ *   (N-15).
+ * - What bench_payer may spend is counted here, before each signature
+ *   (`SpendCap`): never read back from the RPC's balance (N-15).
  * - A priority fee only for a transaction that asks for one (the launch and
  *   the payouts): it rises with each new blockhash, up to its cap, and sits
  *   in the same message config.
@@ -63,6 +77,13 @@ export type SenderRpc = {
   }>;
   /** At "confirmed". */
   blockHeight(): Promise<bigint>;
+  /**
+   * The chain's block height at "confirmed", and the slot it was read at
+   * (getEpochInfo). Where there is one, the verdict that a blockhash ran
+   * out is held to that slot (see above). A stub without it decides from
+   * `blockHeight` alone, held to nothing.
+   */
+  chainHeight?(): Promise<{ blockHeight: bigint; slot: bigint }>;
   simulate(transaction: Base64EncodedWireTransaction): Promise<{
     err: unknown;
     logs: readonly string[] | null;
@@ -70,9 +91,14 @@ export type SenderRpc = {
   }>;
   /** skipPreflight (simulated just before); the sender resends itself. */
   send(transaction: Base64EncodedWireTransaction): Promise<void>;
-  /** null while the cluster doesn't know the signature. */
+  /**
+   * null while the cluster doesn't know the signature. With
+   * `minContextSlot`, an answer from a node behind that slot is no answer:
+   * it throws (relay-rpc.ts: RelayBehindError).
+   */
   signatureStatus(
-    signature: Signature
+    signature: Signature,
+    options?: { minContextSlot?: bigint }
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
 };
 
@@ -121,6 +147,12 @@ export function createSenderRpc(
         rpc.getBlockHeight({ commitment: "confirmed" }).send({ abortSignal })
       );
     },
+    async chainHeight() {
+      const info = await inTime(blockhashMs, (abortSignal) =>
+        rpc.getEpochInfo({ commitment: "confirmed" }).send({ abortSignal })
+      );
+      return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
+    },
     async simulate(transaction) {
       const { value } = await inTime(simulateMs, (abortSignal) =>
         rpc
@@ -150,12 +182,16 @@ export function createSenderRpc(
           .send({ abortSignal })
       );
     },
-    async signatureStatus(signature) {
+    async signatureStatus(signature, { minContextSlot } = {}) {
       const {
+        context,
         value: [status],
       } = await inTime(statusMs, (abortSignal) =>
         rpc.getSignatureStatuses([signature]).send({ abortSignal })
       );
+      // A node behind the slot asked for says nothing of what landed before it.
+      if (minContextSlot !== undefined && context.slot < minContextSlot)
+        throw new RelayBehindError();
       if (!status) return null;
       return {
         confirmed:
@@ -214,21 +250,95 @@ export type BenchTransaction = {
   /**
    * Asked when a blockhash expired unconfirmed: is the effect on-chain anyway
    * (create_token: the token state exists)? true ends as "landed"; false
-   * re-signs with a fresh blockhash.
+   * re-signs with a fresh blockhash. `at`: the slot the expiry was read at,
+   * where the RPC tells it: read from a node at least that far on, or
+   * throw. A throw says nothing, and is asked again: never a reason to sign
+   * again (N-17).
    */
-  landed(): Promise<boolean>;
+  landed(at?: { minContextSlot: bigint }): Promise<boolean>;
 };
 
-export type SendDependencies = { rpc: SenderRpc; benchPayer: MessageSigner };
+/**
+ * What bench_payer may still spend in one run of the settle job, or in one
+ * close's follow-up, counted where it is spent and never read back from the
+ * RPC's balance (the verification round's N-15): the fee of each signature
+ * the sender makes, at its highest (every signature's base fee and the
+ * round's priority fee), before it is made, whether or not the transaction
+ * then lands; and the rent the launcher lends, before it sends what lends
+ * it (launcher.ts). Neither is counted back: rent that returns later is
+ * spent for the cap.
+ */
+export type SpendCap = {
+  /** Takes `lamports` from what is left; false, taking nothing, where that is more than is left. */
+  take(lamports: bigint): boolean;
+  /** Whether `lamports` more would still fit, taking nothing. */
+  fits(lamports: bigint): boolean;
+  /** What has been taken. */
+  spent(): bigint;
+  /** The cap. */
+  readonly maxLamports: bigint;
+};
+
+/** A cap of `maxLamports` (SpendCap). */
+export function createSpendCap(maxLamports: bigint): SpendCap {
+  let spent = 0n;
+  return {
+    maxLamports,
+    take(lamports) {
+      if (lamports < 0n || spent + lamports > maxLamports) return false;
+      spent += lamports;
+      return true;
+    },
+    fits: (lamports) => lamports >= 0n && spent + lamports <= maxLamports,
+    spent: () => spent,
+  };
+}
+
+/**
+ * The next signature, or rent to lend, would pass the spend cap: nothing
+ * more is signed. Its text names nothing.
+ */
+export class SpendCapError extends Error {
+  constructor() {
+    super("Bench's spending cap for this run is reached");
+    this.name = "SpendCapError";
+  }
+}
+
+export type SendDependencies = {
+  rpc: SenderRpc;
+  benchPayer: MessageSigner;
+  /** Where set, each signature's fee is taken from it first (SpendCap); one that doesn't fit throws SpendCapError. */
+  spend?: SpendCap;
+};
 
 export type SendOptions = {
   /** Default 2000 ms. */
   resendIntervalMs?: number;
   /** Give up after this long; default 120_000 ms (the catch-up run retries later). */
   timeoutMs?: number;
+  /** A height past the blockhash's sooner than this after it was given isn't believed. Default MIN_BLOCKHASH_LIFETIME_MS. */
+  minBlockhashLifetimeMs?: number;
+  /** The most blockhashes one transaction is signed under. Default MAX_BLOCKHASHES_PER_SEND. */
+  maxBlockhashes?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 };
+
+/**
+ * A blockhash is valid for 150 blocks, about a minute at 400 ms a slot: a
+ * height that passes it sooner than this after the RPC gave it isn't
+ * believed (N-15). The sender looks again, and signs nothing new, until it
+ * is this old.
+ */
+export const MIN_BLOCKHASH_LIFETIME_MS = 30_000;
+
+/**
+ * The most blockhashes one transaction is signed under: about a minute
+ * each, so ten minutes of resending (launcher.ts: SEND_TIMEOUT_MS) take
+ * about ten. Past that the send ends as a timeout (N-15).
+ */
+export const MAX_BLOCKHASHES_PER_SEND = 12;
 
 export type SendOutcome =
   | { status: "confirmed"; signature: Signature }
@@ -319,7 +429,40 @@ export async function signBenchTransaction(
   };
 }
 
-/** Version 1 message, bench_payer the fee payer and the last to sign; simulated, sent and resent until confirmed, re-signed with a fresh blockhash (and, if it has a priority fee, a higher one) when one expires and `landed()` says no. */
+/**
+ * What a signing of `transaction` under the `round`-th blockhash can cost
+ * bench_payer at most: every signature's base fee and the round's priority
+ * fee.
+ */
+export function signingFeeLamports(
+  transaction: Pick<BenchTransaction, "signers" | "priorityFee">,
+  round: number
+): bigint {
+  return (
+    LAMPORTS_PER_SIGNATURE * BigInt(1 + transaction.signers.length) +
+    (transaction.priorityFee
+      ? priorityFeeLamports(transaction.priorityFee, round)
+      : 0n)
+  );
+}
+
+/** Takes a signing's fee from `deps.spend`, where there is one; throws SpendCapError where it doesn't fit. */
+function spendOn(
+  deps: SendDependencies,
+  transaction: Pick<BenchTransaction, "signers" | "priorityFee">,
+  round: number
+) {
+  if (deps.spend && !deps.spend.take(signingFeeLamports(transaction, round)))
+    throw new SpendCapError();
+}
+
+/**
+ * Version 1 message, bench_payer the fee payer and the last to sign;
+ * simulated, sent and resent until confirmed, re-signed with a fresh
+ * blockhash (and, if it has a priority fee, a higher one) when one expires
+ * and `landed()` says no. Throws SpendCapError, before signing, where the
+ * signing's fee doesn't fit `deps.spend`.
+ */
 export async function sendBenchTransaction(
   transaction: BenchTransaction,
   deps: SendDependencies,
@@ -327,18 +470,24 @@ export async function sendBenchTransaction(
 ): Promise<SendOutcome> {
   const resendIntervalMs = options.resendIntervalMs ?? 2_000;
   const timeoutMs = options.timeoutMs ?? 120_000;
+  const minLifetimeMs =
+    options.minBlockhashLifetimeMs ?? MIN_BLOCKHASH_LIFETIME_MS;
+  const maxBlockhashes = options.maxBlockhashes ?? MAX_BLOCKHASHES_PER_SEND;
   const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? Date.now;
   const deadline = now() + timeoutMs;
 
-  // One round per blockhash.
+  // One round per blockhash, at most maxBlockhashes of them.
   for (let round = 0; now() < deadline; round++) {
+    if (round >= maxBlockhashes) return { status: "failed", kind: "timeout" };
     let lifetime;
     try {
       lifetime = await deps.rpc.latestBlockhash();
     } catch {
       return { status: "failed", kind: "rpc-error" };
     }
+    const givenAt = now();
+    spendOn(deps, transaction, round);
     const { wire, signature } = await signBenchTransaction(
       transaction,
       deps.benchPayer,
@@ -360,6 +509,54 @@ export async function sendBenchTransaction(
       };
     }
 
+    /**
+     * Whether this signing can still land: "live", "look-again" (no verdict
+     * yet: a read that failed, a node behind the slot, a height not to be
+     * believed yet), "expired" (sign again), or how it ended.
+     */
+    const verdict = async (): Promise<
+      "live" | "look-again" | "expired" | SendOutcome
+    > => {
+      const height = deps.rpc.chainHeight
+        ? await deps.rpc.chainHeight().catch(() => null)
+        : await deps.rpc
+            .blockHeight()
+            .then((blockHeight) => ({ blockHeight, slot: undefined }))
+            .catch(() => null);
+      if (height === null) return "look-again";
+      if (height.blockHeight <= lifetime.lastValidBlockHeight) return "live";
+      // A blockhash lasts about a minute: a height past it within seconds
+      // is a node's mistake, or a lie (N-15).
+      if (now() - givenAt < minLifetimeMs) return "look-again";
+      const at =
+        height.slot === undefined ? undefined : { minContextSlot: height.slot };
+      if (at) {
+        // Whether a block took it, from a node that has reached that slot.
+        let last;
+        try {
+          last = await deps.rpc.signatureStatus(signature, at);
+        } catch {
+          return "look-again";
+        }
+        if (last?.confirmed)
+          return last.err
+            ? { status: "failed", kind: "landed-with-error" }
+            : { status: "confirmed", signature };
+        // Seen but not confirmed: a little longer.
+        if (last !== null) return "look-again";
+      }
+      // This signature can't land anymore. Its effect may have landed
+      // through an earlier signing, or another sender's.
+      let effect: boolean;
+      try {
+        effect = await transaction.landed(at);
+      } catch {
+        // A read that failed says nothing: never a reason to sign again.
+        return "look-again";
+      }
+      return effect ? { status: "landed" } : "expired";
+    };
+
     for (;;) {
       try {
         await deps.rpc.send(wire);
@@ -376,14 +573,9 @@ export async function sendBenchTransaction(
           ? { status: "failed", kind: "landed-with-error" }
           : { status: "confirmed", signature };
       }
-      const height = await deps.rpc.blockHeight().catch(() => null);
-      if (height !== null && height > lifetime.lastValidBlockHeight) {
-        // This signature can't land anymore. Its effect may have landed
-        // between the two reads above, or through an earlier signing.
-        if (await transaction.landed().catch(() => false))
-          return { status: "landed" };
-        break; // sign again, with a fresh blockhash
-      }
+      const ended = await verdict();
+      if (ended === "expired") break; // sign again, with a fresh blockhash
+      if (typeof ended === "object") return ended;
       if (now() >= deadline) return { status: "failed", kind: "timeout" };
     }
   }
@@ -406,6 +598,8 @@ export async function simulateBenchTransaction(
   err: unknown;
 }> {
   const lifetime = await deps.rpc.latestBlockhash();
+  // A signed transaction handed to an RPC may land: its fee counts.
+  spendOn(deps, transaction, 0);
   const { wire } = await signBenchTransaction(
     transaction,
     deps.benchPayer,

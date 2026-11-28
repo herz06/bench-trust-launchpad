@@ -7,7 +7,14 @@
  * right away; this settles whatever that left unfinished.
  *
  *   npm run settle-sales -- --dry-run
- *   npm run settle-sales -- --run --max-sol 0.5
+ *   npm run settle-sales -- --run --max-sol 2
+ *
+ * --max-sol counts what the run signs and lends as it goes (every fee at its
+ * highest, every rent lent, never the balance the RPC reports). 2 SOL lets
+ * one run launch and pay out a sale of up to about 2,700 depositors; a
+ * larger one is passed over, said in a line marked [alert], and is launched
+ * by a run with a larger --max-sol. A sale's book rent comes back with its
+ * last payout.
  *
  * Runs under node, with the server's settings from the environment or
  * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; DATABASE_URL and
