@@ -249,7 +249,7 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
       (input, deps) =>
         startReplacement({ ...input, existing: existingPasskey(passkey) }, deps)
     );
-  // A passkey added less than 7 days ago gets no approval from Bench for
+  // A passkey added less than 6 days ago gets no approval from Bench for
   // pulls yet: it isn't offered to replace them with.
   const held = (passkey: SignInPasskey) =>
     part?.rows.some((row) => row.id === passkey.id && row.approvesFrom) ??
@@ -595,7 +595,7 @@ function PasskeyListPanel({
                           }
                           title={
                             hold
-                              ? "A new passkey approves pulls only 7 days after it was added"
+                              ? "A new passkey approves pulls only 6 days after it was added"
                               : canUseForPulls
                                 ? undefined
                                 : "A wallet has at most 4 passkeys for pulls"

@@ -218,7 +218,7 @@ describe("what the page says", () => {
   });
 });
 
-describe("a passkey added less than 7 days ago (H-05)", () => {
+describe("a passkey added less than 6 days ago (H-05)", () => {
   const held = summary({
     id: "id-h",
     credentialId: "cred-h",
@@ -243,7 +243,7 @@ describe("a passkey added less than 7 days ago (H-05)", () => {
     const [first, added] = part.rows;
     expect(canRemoveRow(part, first)).toBe(false);
     expect(removeBlocked(part, first)).toBe(
-      "Your other passkeys approve only 7 days after they were added: this one can't be removed until then"
+      "Your other passkeys approve only 6 days after they were added: this one can't be removed until then"
     );
     expect(canRemoveRow(part, added)).toBe(true);
     expect(removeBlocked(part, added)).toBeNull();
@@ -273,10 +273,10 @@ describe("a passkey added less than 7 days ago (H-05)", () => {
         "remove"
       );
     expect(refused("passkey_held")).toBe(
-      "That passkey was added less than 7 days ago and approves nothing yet: use one of your other passkeys. Nothing was changed."
+      "That passkey was added less than 6 days ago and approves nothing yet: use one of your other passkeys. Nothing was changed."
     );
     expect(refused("last_approver")).toBe(
-      "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then. Nothing was changed."
+      "Your other passkeys are new and approve nothing for 6 days after they were added, so this one can't be removed until then. Nothing was changed."
     );
   });
 });

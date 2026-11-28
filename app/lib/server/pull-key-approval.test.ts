@@ -272,12 +272,12 @@ describe("POST /api/pull-keys/approval", () => {
     }
   });
 
-  test("a passkey added in Settings less than 7 days ago: 409 passkey_held, nothing mailed or signed; after them, approved (H-05)", async () => {
+  test("a passkey added in Settings less than 6 days ago: 409 passkey_held, nothing mailed or signed; after them, approved (H-05)", async () => {
     for (const step of ["first_key", "replacement"] as const) {
       const { deps, noted, rows } = world();
       const added = keyOf(0x51);
       rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 6 * DAY) })
+        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
       );
       const response = await handleKeyApprovalRequest(
         post(body(step, added)),
@@ -292,10 +292,10 @@ describe("POST /api/pull-keys/approval", () => {
       expect(
         (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps)).status
       ).toBe(200);
-      // Seven days after it was added, it is too.
+      // Six days after it was added, it is too.
       const later = world({ now: () => new Date(NOW.getTime() + DAY) });
       later.rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 6 * DAY) })
+        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
       );
       expect(
         (await handleKeyApprovalRequest(post(body(step, added)), later.deps))

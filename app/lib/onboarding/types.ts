@@ -40,7 +40,7 @@
  *   member's for it (the approval ran out, none was sent, or the member has
  *   no passkey yet: they sign out and sign in with X again, which makes it);
  * - `wrong_passkey` (401): the approval wasn't by one of their passkeys;
- * - `passkey_held` (403): it was by one added less than 7 days ago.
+ * - `passkey_held` (403): it was by one added less than 6 days ago.
  */
 export type OnboardingErrorCode =
   | "forbidden"

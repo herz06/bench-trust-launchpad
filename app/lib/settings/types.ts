@@ -61,7 +61,7 @@ export type SettingsErrorCode =
   | "passkey_needed"
   /** The approval wasn't by one of the member's usable passkeys. */
   | "wrong_passkey"
-  /** The approval was by a passkey added less than 7 days ago: it approves nothing yet. */
+  /** The approval was by a passkey added less than 6 days ago: it approves nothing yet. */
   | "passkey_held";
 
 export type SettingsErrorPayload = {
