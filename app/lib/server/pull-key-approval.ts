@@ -34,12 +34,12 @@ import { createAccountReader } from "./token-chain";
  * (app/lib/pull-keys/encoding.ts: keyApprovalMessage), directly before the
  * new key's proof. Bench signs one only for one of the member's usable
  * sign-in passkeys past its hold: a new sign-in passkey needs a current
- * one's approval and then waits 7 days before Bench approves it here
+ * one's approval and then waits 6 days before Bench approves it here
  * (passkey-rules.ts: heldUntil; the second review's H-05), or X, a code to
  * the member's email and 7 days (passkey-flows.ts). So the wallet's
  * signature alone, such as one a copied Turnkey session makes, gives nobody
  * a pull key, and starts no replacement with a key of its own; nor does
- * one tap that adds a passkey, for a week in which the member is mailed.
+ * one tap that adds a passkey, for 6 days in which the member is mailed.
  *
  * POST /api/pull-keys/approval (app/api/pull-keys/approval/route.ts passes
  * the real dependencies; tests pass their own), guarded as the relay's
@@ -60,7 +60,7 @@ import { createAccountReader } from "./token-chain";
  *   ends the member's sessions, which passkey-store.ts's lockedPasskeys
  *   does. A replacement that still waits, or whose mail never went out,
  *   counts for nothing; one whose date has passed is the only one that
- *   counts, as at a sign-in. One added in Settings less than 7 days ago is
+ *   counts, as at a sign-in. One added in Settings less than 6 days ago is
  *   refused (`passkey_held`);
  * - a replacement's approval is mailed to the member before it is signed
  *   (passkey-notice.ts: approving; the second review's H-06): every
@@ -96,7 +96,7 @@ export type KeyApprovalErrorCode =
   | "unknown_member"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
-  /** One of them, but added less than 7 days ago: Bench approves it from then. */
+  /** One of them, but added less than 6 days ago: Bench approves it from then. */
   | "passkey_held"
   /**
    * The approval key, the chain's clock or Bench's database can't be
@@ -248,7 +248,7 @@ export async function handleKeyApprovalRequest(
     if (!approvingPasskeys(rows, now).includes(named))
       return refused(
         "passkey_held",
-        "That passkey was added less than 7 days ago: Bench approves it for pulls once those days are over"
+        "That passkey was added less than 6 days ago: Bench approves it for pulls once those days are over"
       );
 
     let approvalKey: MessageSigner;

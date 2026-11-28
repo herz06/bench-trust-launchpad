@@ -631,7 +631,7 @@ export function passkeyStoppedMail(input: {
 
 /**
  * Tells a member that a passkey was added to their account (or their first
- * one set up). An added one signs in at once but approves nothing for 7
+ * one set up). An added one signs in at once but approves nothing for 6
  * days (`approvesFrom`): the mail says so, and that one of the member's
  * other passkeys removes it in Settings meanwhile, which it can't stop.
  */
@@ -662,7 +662,7 @@ export function passkeyAddedMail(
     preview: `It signs in at once, and approves nothing until ${from}.`,
     heading: "A passkey was added",
     paragraphs: [
-      `A passkey was added to your Bench account. It signs in at once, but for 7 days it approves nothing: no pulls, and no change of your passkeys or your email address. It approves from ${from}.`,
+      `A passkey was added to your Bench account. It signs in at once, but for 6 days it approves nothing: no pulls, and no change of your passkeys or your email address. It approves from ${from}.`,
       "If that wasn't you, sign in to Bench and remove it in Settings, under Passkeys, with one of your other passkeys. Until then it can't stop you.",
     ],
     button,

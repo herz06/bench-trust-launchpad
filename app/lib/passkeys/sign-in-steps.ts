@@ -110,7 +110,7 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   last_approver:
     "Your other passkeys are new: this one can't be removed until they approve.",
   passkey_held:
-    "That passkey is new: it approves nothing for 7 days after it was added. Use another of your passkeys.",
+    "That passkey is new: it approves nothing for 6 days after it was added. Use another of your passkeys.",
   not_found: "Bench couldn't find that.",
   no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",

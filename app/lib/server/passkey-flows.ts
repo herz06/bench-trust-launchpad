@@ -114,7 +114,7 @@ import { openSignInSession, type XSignInStart } from "./x-sign-in";
  *   remove (never the last, nor the last that approves), stop. A
  *   passkey-approved change while a replacement waits stops it too.
  * - **Approving** is for a usable passkey past its hold: one added in
- *   Settings signs in at once, but approves nothing for its first 7 days
+ *   Settings signs in at once, but approves nothing for its first 6 days
  *   (passkey-rules.ts: heldUntil), on the stop page neither.
  *
  * Every check runs on one answer of which passkeys count (passkey-rules.ts),
@@ -226,14 +226,14 @@ const refuse = {
     new PasskeyFlowError(
       "last_approver",
       409,
-      "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then."
+      "Your other passkeys are new and approve nothing for 6 days after they were added, so this one can't be removed until then."
     ),
-  /** A passkey added in Settings, in its first 7 days: it signs in, but approves nothing yet. */
+  /** A passkey added in Settings, in its first 6 days: it signs in, but approves nothing yet. */
   passkeyHeld: () =>
     new PasskeyFlowError(
       "passkey_held",
       403,
-      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
+      "That passkey was added less than 6 days ago, so it can't approve this yet. Use one of your other passkeys."
     ),
   /** One passkey's answers on the stop page, beyond their limit. */
   rateLimited: () =>
@@ -1300,7 +1300,7 @@ export async function settingsOptions(
 
 /**
  * An approval by a usable passkey past its hold, over `challenge`, from
- * locked rows: its row, or the refusal. A passkey in its first 7 days is
+ * locked rows: its row, or the refusal. A passkey in its first 6 days is
  * refused once its answer verified (`passkey_held`), and only then: whoever
  * can't sign with it learns nothing of it here.
  */
@@ -1376,7 +1376,7 @@ export async function addPasskey(
           credentialId: input.attestation.credentialId,
           publicKey: verified.publicKey,
           transports: input.attestation.transports,
-          // Later than every row before it: its 7 days' hold counts from here.
+          // Later than every row before it: its 6 days' hold counts from here.
           createdAt: addedAt(rows, now),
           activatesAt: null,
         });

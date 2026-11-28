@@ -192,7 +192,7 @@ const refusal = {
     new OnboardingError(
       "passkey_held",
       403,
-      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
+      "That passkey was added less than 6 days ago, so it can't approve this yet. Use one of your other passkeys."
     ),
 };
 

@@ -34,7 +34,7 @@ describe("the passkey mails", () => {
     expect(mail.text).toContain("never asks for your X login or a code");
   });
 
-  test("an added passkey approves nothing for 7 days, says from when, and how to remove it", () => {
+  test("an added passkey approves nothing for 6 days, says from when, and how to remove it", () => {
     const from = new Date("2026-12-04T15:04:00Z");
     const mail = passkeyAddedMail({
       to: "lena@example.com",
@@ -44,7 +44,7 @@ describe("the passkey mails", () => {
     });
     expect(mail.subject).toBe("A passkey was added to your Bench account");
     expect(mail.text).toContain("It signs in at once");
-    expect(mail.text).toContain("for 7 days it approves nothing");
+    expect(mail.text).toContain("for 6 days it approves nothing");
     expect(mail.text).toContain(`It approves from ${mailTime(from)}.`);
     expect(mail.text).toContain(
       "remove it in Settings, under Passkeys, with one of your other passkeys"

@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { propertyOptions } from "@/app/lib/property-testing";
-import { MAX_PASSKEYS, PASSKEY_HOLD_MS } from "@/app/lib/passkeys/wire";
+import {
+  MAX_PASSKEYS,
+  PASSKEY_HOLD_MS,
+  REPLACEMENT_DELAY_MS,
+} from "@/app/lib/passkeys/wire";
 import {
   addedAt,
   approvingPasskeys,
@@ -139,21 +143,27 @@ describe("what a member may do", () => {
   });
 });
 
-describe("a passkey added in Settings is held for 7 days", () => {
-  test("it approves nothing until 7 days after it was added, then like any other", () => {
+describe("a passkey added in Settings is held for 6 days", () => {
+  test("it approves nothing until 6 days after it was added, then like any other", () => {
     const first = row("active", null, true, later(-20 * DAY));
     const added = row("active", null, true, later(-2 * DAY));
     const rows = [first, added];
-    expect(heldUntil(added, rows, NOW)).toEqual(later(5 * DAY));
+    expect(heldUntil(added, rows, NOW)).toEqual(later(4 * DAY));
     expect(approvingPasskeys(rows, NOW)).toEqual([first]);
     // It still counts as the member's: it signs in, and is one of the four.
     expect(effectivePasskeys(rows, NOW).usable).toEqual([first, added]);
     expect(usableByCredential(rows, added.credentialId, NOW)).toBe(added);
-    // At the moment its 7 days are over, and after.
-    expect(heldUntil(added, rows, later(5 * DAY))).toBeNull();
-    expect(heldUntil(added, rows, later(5 * DAY - 1))).toEqual(later(5 * DAY));
-    expect(approvingPasskeys(rows, later(5 * DAY))).toEqual([first, added]);
-    expect(PASSKEY_HOLD_MS).toBe(7 * DAY);
+    // At the moment its 6 days are over, and after.
+    expect(heldUntil(added, rows, later(4 * DAY))).toBeNull();
+    expect(heldUntil(added, rows, later(4 * DAY - 1))).toEqual(later(4 * DAY));
+    expect(approvingPasskeys(rows, later(4 * DAY))).toEqual([first, added]);
+    expect(PASSKEY_HOLD_MS).toBe(6 * DAY);
+  });
+
+  test("it ends at least a day before a replacement asked for at the same time takes effect (decided 2026-11-28)", () => {
+    // So a passkey added when a replacement is asked for can still stop it,
+    // for a day: with both at 7 days it could only in the last moments.
+    expect(REPLACEMENT_DELAY_MS - PASSKEY_HOLD_MS).toBeGreaterThanOrEqual(DAY);
   });
 
   test("the member's first passkey is never held, even one made a moment ago", () => {
@@ -164,8 +174,8 @@ describe("a passkey added in Settings is held for 7 days", () => {
     // added after the first was removed is held all the same.
     const removed = row("removed", null, true, later(-1 * DAY));
     const added = row("active", null, true, NOW);
-    expect(heldUntil(added, [removed, added], NOW)).toEqual(later(7 * DAY));
-    expect(heldUntil(added, [added, removed], NOW)).toEqual(later(7 * DAY));
+    expect(heldUntil(added, [removed, added], NOW)).toEqual(later(6 * DAY));
+    expect(heldUntil(added, [added, removed], NOW)).toEqual(later(6 * DAY));
   });
 
   test("an added passkey is made after every row before it, so it is never taken for the first", () => {

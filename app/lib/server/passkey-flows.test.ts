@@ -33,6 +33,7 @@ import {
 } from "@/app/lib/pull-keys/software-passkey.dev";
 import {
   addApprovalChallenge,
+  PASSKEY_HOLD_MS,
   REPLACEMENT_DELAY_MS,
   toAssertionJSON,
   toAttestationJSON,
@@ -93,9 +94,10 @@ const ORIGIN = "http://localhost:3002";
 const CODE = "48151623";
 const WRONG_CODE = "00000000";
 const DAY = 24 * 60 * 60_000;
+/** A lost passkey's replacement waits this long. */
 const WEEK = 7 * DAY;
-/** Past a passkey's hold: 7 days after it was added, which is at least a moment after the passkey before it. */
-const PAST_HOLD = WEEK + 1_000;
+/** Past a passkey's hold: 6 days after it was added, which is at least a moment after the passkey before it. */
+const PAST_HOLD = PASSKEY_HOLD_MS + 1_000;
 
 /** The mails a member gets about their passkeys, by subject. */
 const SUBJECT = {
@@ -2053,7 +2055,7 @@ run(
           ).toBe("wrong_passkey");
         }
         expect(await states(userId)).toEqual(["active", "active"]);
-        // In its first 7 days it approves nothing, not even its own removal...
+        // In its first 6 days it approves nothing, not even its own removal...
         expect(await refusal(remove(userId, added, added))).toBe(
           "passkey_held"
         );
@@ -2225,9 +2227,9 @@ run(
 
     // ---- a Bench session without a passkey --------------------------------------------------------
 
-    // ---- a passkey added in Settings is held for 7 days (the second review's H-05) -------------------
+    // ---- a passkey added in Settings is held for 6 days (the second review's H-05) -------------------
 
-    describe("a passkey added in Settings, in its first 7 days", () => {
+    describe("a passkey added in Settings, in its first 6 days", () => {
       test("signs in at once, but approves no add, removal, stop or email change; the first passkey approves them all", async () => {
         const { credential, userId } = await memberWithPasskey("lena");
         await confirmEmail(userId, "lena@example.com");
@@ -2302,10 +2304,10 @@ run(
         ).toEqual([(await rowOf(userId, credential)).id]);
       });
 
-      test("approves like any other once its 7 days are over", async () => {
+      test("approves like any other once its 6 days are over", async () => {
         const { credential, userId } = await memberWithPasskey("lena");
         const { added } = await addNew(userId, credential);
-        later(WEEK - 1_000);
+        later(PASSKEY_HOLD_MS - 1_000);
         const early = await addOptions(userId);
         const third = await createSoftwareCredential(ORIGIN);
         expect(
@@ -2332,7 +2334,9 @@ run(
           [(await rowOf(userId, credential)).id, null],
           [
             addedRow.id,
-            new Date(addedRow.createdAt.getTime() + WEEK).toISOString(),
+            new Date(
+              addedRow.createdAt.getTime() + PASSKEY_HOLD_MS
+            ).toISOString(),
           ],
         ]);
         const offered = (options: AssertionOptionsJSON) =>
@@ -2404,17 +2408,17 @@ run(
         expect(await states(userId)).toEqual(["active", "removed", "removed"]);
       });
 
-      test("the 'passkey added' mail says it approves nothing for 7 days, from when, and how to remove it", async () => {
+      test("the 'passkey added' mail says it approves nothing for 6 days, from when, and how to remove it", async () => {
         const { credential, userId } = await memberWithPasskey("lena");
         await confirmEmail(userId, "lena@example.com");
         const { added } = await addNew(userId, credential);
         await settled();
         const [mail] = mails.filter((m) => m.subject === SUBJECT.added);
         const from = new Date(
-          (await rowOf(userId, added)).createdAt.getTime() + WEEK
+          (await rowOf(userId, added)).createdAt.getTime() + PASSKEY_HOLD_MS
         );
         expect(mail.to).toBe("lena@example.com");
-        expect(mail.text).toContain("for 7 days it approves nothing");
+        expect(mail.text).toContain("for 6 days it approves nothing");
         expect(mail.text).toContain(mailTime(from));
         expect(mail.text).toContain("remove it in Settings");
       });

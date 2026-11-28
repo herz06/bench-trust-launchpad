@@ -14,11 +14,11 @@ import { MAX_PASSKEYS, PASSKEY_HOLD_MS } from "@/app/lib/passkeys/wire";
  * One whose warning mail never went out (`announcedAt` null) counts for
  * nothing at all: it neither waits nor takes effect.
  *
- * A passkey added in Settings is held for its first 7 days (`heldUntil`;
+ * A passkey added in Settings is held for its first 6 days (`heldUntil`;
  * the second review's H-05, decided 2026-11-27): it signs in at once, but
  * approves nothing, so one tap that adds a passkey (malware in the browser,
  * say) gets no pull key, no removal, no stop and no email change with it
- * for a week, while the "passkey added" mail tells the member. The member's
+ * for 6 days, while the "passkey added" mail tells the member. The member's
  * first passkey and a replacement are never held.
  */
 
@@ -32,7 +32,7 @@ export type PasskeyRow = {
   activatesAt: Date | null;
   /** When the mail that warns of a replacement went out; null before, and for other passkeys. */
   announcedAt: Date | null;
-  /** When it was made: a passkey added in Settings approves nothing for its first 7 days. */
+  /** When it was made: a passkey added in Settings approves nothing for its first 6 days. */
   createdAt: Date;
 };
 
@@ -123,7 +123,7 @@ export function addedAt(rows: readonly PasskeyRow[], now: Date): Date {
 
 /**
  * Until when `row` approves nothing; null if it approves now. A passkey is
- * held while it is under 7 days old, unless it is the member's first row or
+ * held while it is under 6 days old, unless it is the member's first row or
  * a replacement (one with `activatesAt`, which waited its own 7 days). A
  * held passkey still signs in, and counts as one of the member's passkeys
  * everywhere else.

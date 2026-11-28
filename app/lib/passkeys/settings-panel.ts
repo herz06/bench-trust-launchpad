@@ -18,7 +18,7 @@ export type SignInRow = SignInPasskey & {
   /** It approves pulls (a pull key); null where that isn't known, or the member has no token. */
   pullKey: boolean | null;
   /**
-   * Added in Settings less than 7 days ago: when it starts to approve. It
+   * Added in Settings less than 6 days ago: when it starts to approve. It
    * signs in already, but approves nothing until then (wire.ts:
    * PasskeySummary). null for one that approves.
    */
@@ -132,7 +132,7 @@ export function canRemoveRow(part: SignInPart, row: SignInRow): boolean {
 export function removeBlocked(part: SignInPart, row: SignInRow): string | null {
   if (!part.canRemove) return "Your only passkey can't be removed";
   if (!canRemoveRow(part, row))
-    return "Your other passkeys approve only 7 days after they were added: this one can't be removed until then";
+    return "Your other passkeys approve only 6 days after they were added: this one can't be removed until then";
   return null;
 }
 
@@ -266,9 +266,9 @@ function refusalText(error: PasskeySettingsError): string {
     case "last_passkey":
       return "Your only passkey can't be removed.";
     case "last_approver":
-      return "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then.";
+      return "Your other passkeys are new and approve nothing for 6 days after they were added, so this one can't be removed until then.";
     case "passkey_held":
-      return "That passkey was added less than 7 days ago and approves nothing yet: use one of your other passkeys.";
+      return "That passkey was added less than 6 days ago and approves nothing yet: use one of your other passkeys.";
     case "not_found":
       return "That passkey isn't in your list any more.";
     case "no_passkey":
