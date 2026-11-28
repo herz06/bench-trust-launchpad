@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { fromHex, NO_LIMIT } from "../trusted-sale/seal";
+import { readJsonBody } from "./read-body";
 import { TYPED_TEXT_MAX } from "./trust-level-crypto";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
@@ -17,6 +18,10 @@ import {
  *
  * - The member is the signed-in one (Bench's session). Same-origin requests
  *   only.
+ * - The session and the route's limit per member (rate-limit.ts:
+ *   allowTrustedSaleApproval for prepare, allowTrustedSaleRelay for the
+ *   relay) come before the body, which is read with a cap (read-body.ts; the
+ *   second review's H-14). Every request counts, a refused one too.
  * - prepare: `{ action: "deposit", mint, lamports, level, secret, typed }` or
  *   `{ action: "withdraw", mint }`; answers `{ transaction }`, the unsigned v1
  *   transaction for the member to sign with their Turnkey wallet. A deposit's
@@ -35,7 +40,9 @@ import {
 export type TrustedSaleHandlerDependencies = {
   sameOrigin(request: Request): boolean;
   sessionUser(): Promise<DepositRequester | null>;
-  /** prepare's or relay's dependencies (their rate limit included). */
+  /** The route's limit per member (rate-limit.ts), asked before the body. Asking counts. */
+  allow(memberId: string): boolean;
+  /** prepare's or relay's dependencies; a limit among them isn't asked again (the level changes' own is). */
   dependencies(): Promise<TrustedSaleDependencies>;
 };
 
@@ -114,10 +121,24 @@ async function handle(
       "forbidden",
       "Send trusted-sale requests from Bench's own page"
     );
-  const body = await request.json().catch(() => null);
   try {
     const member = await deps.sessionUser();
     if (!member) return errorResponse(401, "signed_out", "Sign in first");
+    if (!deps.allow(member.id)) {
+      console.error(`[trusted-sale] ${what} refused: rate_limited`);
+      return errorResponse(
+        429,
+        "rate_limited",
+        "Too many requests; try again in a few minutes"
+      );
+    }
+    const body = await readJsonBody(request);
+    if (body.tooLarge)
+      return errorResponse(
+        413,
+        "too_large",
+        "That request is too large for Bench to take"
+      );
     let dependencies: TrustedSaleDependencies;
     try {
       dependencies = await deps.dependencies();
@@ -129,7 +150,11 @@ async function handle(
         "Trusted-sale deposits aren't available right now"
       );
     }
-    return await run(member, body, dependencies);
+    // The member's limit was asked above, once.
+    return await run(member, body.value ?? null, {
+      ...dependencies,
+      allow: undefined,
+    });
   } catch (error) {
     if (error instanceof TrustedSaleError) {
       console.error(`[trusted-sale] ${what} refused: ${error.code}`);

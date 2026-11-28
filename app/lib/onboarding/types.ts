@@ -4,7 +4,7 @@
  *
  *   GET  /api/onboarding                                       → OnboardingState
  *   POST /api/onboarding/terms    { version }                  → OnboardingState
- *   POST /api/onboarding/profile  { benchHandle, name, email } → OnboardingState
+ *   POST /api/onboarding/profile  { benchHandle, name, email, approval } → OnboardingState
  *   POST /api/onboarding/confirm  { code }                     → OnboardingState
  *
  * All four are the signed-in member's own: `private, no-store`, and never
@@ -35,7 +35,12 @@
  *   is no code that could still be confirmed: ask for a new one;
  * - `wrong_code` (400);
  * - `email_taken` (409): the address is another member's. Said only after
- *   the right code, so only to whoever reads that mailbox.
+ *   the right code, so only to whoever reads that mailbox;
+ * - `passkey_needed` (403): the address wasn't approved by a passkey of the
+ *   member's for it (the approval ran out, none was sent, or the member has
+ *   no passkey yet: they sign out and sign in with X again, which makes it);
+ * - `wrong_passkey` (401): the approval wasn't by one of their passkeys;
+ * - `passkey_held` (403): it was by one added less than 7 days ago.
  */
 export type OnboardingErrorCode =
   | "forbidden"
@@ -56,7 +61,10 @@ export type OnboardingErrorCode =
   | "code_expired"
   | "too_many_attempts"
   | "wrong_code"
-  | "email_taken";
+  | "email_taken"
+  | "passkey_needed"
+  | "wrong_passkey"
+  | "passkey_held";
 
 export type OnboardingErrorPayload = {
   error: {

@@ -13,6 +13,7 @@ import {
   listWaitingTokens,
 } from "./launch-chain";
 import type { LauncherDependencies, SettleDependencies } from "./launcher";
+import { RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { databaseTrustLevels, type TrustLevelStore } from "./trust-levels";
 
@@ -44,10 +45,14 @@ export async function createLauncherDependencies(
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
   const levels = options.trustLevels ?? databaseTrustLevels();
   return {
-    accounts: createAccountReader(rpcUrl),
+    // Each read and each of the sender's calls within its time limit (the
+    // second review's H-33).
+    accounts: createAccountReader(rpcUrl, { timeoutMs: RELAY_READ_TIMEOUT_MS }),
     sender: { rpc: createSenderRpc(rpcUrl), benchPayer: payer },
     listUnpaidTickets: (mint) => listUnpaidTickets(rpcUrl, mint),
     levels: (mint, seals) => levels.forSeals(mint, seals),
+    // The store's check value for bench_payer's chain (H-18).
+    checkLevels: () => levels.readCheck(payer.address),
     forgetLevels: async (mint) => {
       await levels.deleteOfMint(mint);
     },

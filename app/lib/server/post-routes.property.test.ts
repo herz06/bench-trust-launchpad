@@ -985,6 +985,7 @@ describe("POST /api/claim-fees/prepare and /relay", () => {
     sameOrigin: () => true,
     sessionUser: async () => ({ id: MEMBER, xUserId: "x_owner" }),
     isNetworkMember: async () => true,
+    allow: () => true,
     dependencies: async () => world.deps,
   });
   /** Bench's payer's signatures and the RPC's sends and simulations. */
@@ -1141,7 +1142,9 @@ describe("POST /api/close-sale/prepare and /relay", () => {
           counts.simulated += 1;
           return { err: null, logs: [] };
         },
-        blockhashValid: async () => true,
+        // Below the close's last valid block height: it can land.
+        chainHeight: async () => ({ blockHeight: 900n, slot: 5_000_900n }),
+        signatureStatus: async () => null,
       },
       sender: {
         submit: async () => {
@@ -1154,7 +1157,7 @@ describe("POST /api/close-sale/prepare and /relay", () => {
         return "launched";
       },
       now: () => 1_800_000_000n,
-      timing: { launchWaitMs: 5_000, sleep: async () => {} },
+      timing: { launchWaitMs: 5_000 },
     };
   });
 
@@ -1167,6 +1170,7 @@ describe("POST /api/close-sale/prepare and /relay", () => {
     }),
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
+    allow: () => true,
     dependencies: async () => relayDeps,
   });
   const read = () => ({
@@ -1227,6 +1231,7 @@ describe("POST /api/pull/relay", () => {
     sameOrigin: () => true,
     sessionUser: async () => ({ id: MEMBER, xUserId: "x_1" }),
     isNetworkMember: async () => true,
+    allow: () => true,
     dependencies: async () => world.deps,
   });
   const read = () => ({
@@ -1277,7 +1282,8 @@ describe("POST /api/pull-keys/relay", () => {
       benchPayer: countingSigner(payer, counts),
       approvalSigner: async () => (await keyOf(13)).address,
       chainTime: async () => 1_800_000_000n,
-      allow: () => true,
+      // This server's clock agrees with the chain's (pull-key-relay.ts).
+      serverTime: () => 1_800_000_000n,
       rpc: {
         simulate: async () => {
           counts.simulated += 1;
@@ -1298,6 +1304,7 @@ describe("POST /api/pull-keys/relay", () => {
       onboardedAt: new Date("2026-11-01T12:00:00Z"),
     }),
     isNetworkMember: async () => true,
+    allow: () => true,
     acceptedTerms: async () => true,
     // A production build: no dev members, so a body naming one is a bad request.
     devMembers: async () => null,
@@ -1375,6 +1382,7 @@ describe("POST /api/pull-keys/approval", () => {
       ],
       approvalKey: async () => countingSigner(approvalKey, counts),
       chainTime: async () => 1_800_000_000n,
+      mailReplacement: async () => "sent",
       now: () => new Date("2026-12-01T12:00:00Z"),
     };
   });
@@ -1479,14 +1487,14 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
       memberWallet: async (id) => wallets[id] ?? null,
       allow: () => true,
       benchPayer: countingSigner(payer, counts),
-      approvalKey: {
+      approvalKey: async () => ({
         address: approvalKey.address,
-        sign: (message) => {
+        sign: (message: Uint8Array) => {
           counts.approved += 1;
           approvals.signed += 1;
           return signBytes(approvalKey.keys.privateKey, message);
         },
-      },
+      }),
       trustLevels: createMemoryTrustLevels(),
       now: () => 1_800_000_000n,
       rpc: {
@@ -1514,6 +1522,7 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
   const deps = (): TrustedSaleHandlerDependencies => ({
     sameOrigin: () => true,
     sessionUser: async () => requester,
+    allow: () => true,
     dependencies: async () => saleDeps,
   });
 
@@ -1901,9 +1910,12 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
       fields: {
         code: fc.oneof(
           fc
+            .integer({ min: 0, max: 99_999_999 })
+            .map((n) => String(n).padStart(8, "0")),
+          fc
             .integer({ min: 0, max: 999_999 })
             .map((n) => String(n).padStart(6, "0")),
-          fc.string({ maxLength: 8 })
+          fc.string({ maxLength: 10 })
         ),
       },
       documented: valid(recoveryConfirmRequestSchema),

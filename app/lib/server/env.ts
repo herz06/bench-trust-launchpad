@@ -1,5 +1,10 @@
 import "server-only";
 import { z } from "zod";
+import { rpcUrlProblem } from "../chain/rpc-url";
+import {
+  CLIENT_ADDRESS_RULE,
+  parseClientAddressSource,
+} from "./client-address";
 
 /**
  * The server's settings, validated on first use (as in phase 1's env.ts), so
@@ -76,11 +81,41 @@ function publicRpcProblem(
   return null;
 }
 
+/** Each process's share of Turnkey's plan rate by default (turnkey-throttle.ts): the server's, and a job's run on its own. */
+export const DEFAULT_SERVER_REQUESTS_PER_SECOND = 2;
+export const DEFAULT_JOB_REQUESTS_PER_SECOND = 1;
+
+/** Requests a second: above 0, at most 99, whole or with a fraction (0.5). */
+const requestsPerSecond = optionalString.pipe(
+  z
+    .string()
+    .regex(
+      /^(?:[0-9]{1,2}(?:\.[0-9]+)?|\.[0-9]+)$/,
+      "requests a second: a number above 0, at most 99"
+    )
+    .transform(Number)
+    .refine(
+      (rate) => rate > 0,
+      "requests a second: a number above 0, at most 99"
+    )
+    .optional()
+);
+
 const runtimeEnvSchema = z
   .object({
-    NODE_ENV: z
-      .enum(["development", "test", "production"])
-      .default("development"),
+    /**
+     * Said, never assumed (the second review's H-34): Next sets it for the
+     * server (`next dev`, `next build`, `next start`), `bun test` for the
+     * tests, and everything else that reads these settings, the jobs and
+     * scripts, must be told. A job on a production host that isn't told
+     * refuses to start, rather than take dev mocks or the fake Turnkey as
+     * development would: production says NODE_ENV=production, a dev
+     * machine NODE_ENV=development (in .env.local).
+     */
+    NODE_ENV: z.enum(
+      ["development", "test", "production"],
+      "must be production on a production host or development on a dev machine (in .env.local): nothing assumes one"
+    ),
     DATABASE_URL: z.string().min(1),
     /** Local development only: dev wallets and the dev routes and pages. Refused in production. */
     BENCH_DEV_MOCKS: optionalString.transform((value) => value === "1"),
@@ -89,7 +124,8 @@ const runtimeEnvSchema = z
     SOLANA_CLUSTER: z.enum(CLUSTERS).default("localnet"),
     /**
      * The server's RPC: simulates, sends and confirms relayed transactions. It
-     * may carry an API key, so it never goes into a response or a log.
+     * may carry an API key, so it never goes into a response or a log. https,
+     * or http on this machine only (../chain/rpc-url.ts).
      */
     SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
     /**
@@ -110,7 +146,10 @@ const runtimeEnvSchema = z
         .transform(Number)
         .optional()
     ),
-    /** Bench's payer for local and devnet: a Solana CLI keypair file, outside git. */
+    /**
+     * Bench's payer: a Solana CLI keypair file, outside git; in production a
+     * secret the host holds as a file (server-keys.ts; decided 2026-11-27).
+     */
     BENCH_PAYER_KEYPAIR_PATH: optionalString,
     /** The passkeys' relying party: Bench's top-level domain (localhost locally). */
     PASSKEY_RP_ID: optionalString,
@@ -134,6 +173,14 @@ const runtimeEnvSchema = z
     TURNKEY_X_OAUTH2_CREDENTIAL_ID: optionalString,
     TURNKEY_X_CLIENT_ID: optionalString,
     /**
+     * Each process's share of Turnkey's plan rate (turnkey-throttle.ts; the
+     * passkey review's finding 5), in requests a second: the server's
+     * (default 2) and a job's run on its own (default 1). Everything that
+     * runs at once must add up to the plan's rate, 3 on Pro.
+     */
+    TURNKEY_SERVER_REQUESTS_PER_SECOND: requestsPerSecond,
+    TURNKEY_JOB_REQUESTS_PER_SECOND: requestsPerSecond,
+    /**
      * Local development only: a fake Turnkey organization and a fake X login
      * stand in for the real ones (app/lib/server/fake-turnkey.dev.ts). Needs
      * dev mocks; refused in production.
@@ -152,10 +199,9 @@ const runtimeEnvSchema = z
      */
     PERMANENT_STORAGE_FAKE: optionalString.transform((value) => value === "1"),
     /**
-     * Local and devnet only: the trusted-sale approval key, a Solana CLI
-     * keypair file outside git, one per environment (approval-signer.ts).
-     * Refused in production, where the key lives in a key-management service
-     * (docs/connections-and-approvals.md, Approval flow, Keys).
+     * The trusted-sale approval key, a Solana CLI keypair file outside git,
+     * one per environment (approval-signer.ts): in production a secret the
+     * host holds as a file (server-keys.ts; decided 2026-11-27).
      */
     APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
     /**
@@ -181,6 +227,15 @@ const runtimeEnvSchema = z
      * made up.
      */
     TWITTERAPI_IO_KEY: optionalString,
+    /**
+     * Where a browser's address comes from, for the limits per browser
+     * (client-address.ts; the passkey review's finding 3):
+     * `cf-connecting-ip` where every request comes through Cloudflare, or
+     * `x-forwarded-for:<n>` for n proxies in front of Bench that each add
+     * to that header. Required in production: the server doesn't start
+     * without it (instrumentation.ts). It replaces BEHIND_CLOUDFLARE.
+     */
+    CLIENT_ADDRESS_HEADER: optionalString,
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -212,12 +267,12 @@ const runtimeEnvSchema = z
         message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
       });
     }
-    if (env.APPROVAL_SIGNER_KEYPAIR_PATH && env.NODE_ENV === "production") {
+    const clientAddress = parseClientAddressSource(env.CLIENT_ADDRESS_HEADER);
+    if (clientAddress === "invalid") {
       context.addIssue({
         code: "custom",
-        path: ["APPROVAL_SIGNER_KEYPAIR_PATH"],
-        message:
-          "a key file is refused in production: the approval key lives in a key-management service",
+        path: ["CLIENT_ADDRESS_HEADER"],
+        message: CLIENT_ADDRESS_RULE,
       });
     }
     if (!devMocks && !env.WALLET_ENCRYPTION_KEY) {
@@ -225,6 +280,16 @@ const runtimeEnvSchema = z
         code: "custom",
         path: ["WALLET_ENCRYPTION_KEY"],
         message: "is required",
+      });
+    }
+    // The server's RPC over https, or on this machine (the second review's
+    // H-13): nobody on the way may answer for the chain Bench signs against.
+    const serverRpc = env.SOLANA_RPC_URL && rpcUrlProblem(env.SOLANA_RPC_URL);
+    if (serverRpc) {
+      context.addIssue({
+        code: "custom",
+        path: ["SOLANA_RPC_URL"],
+        message: serverRpc,
       });
     }
     const publicRpc =
@@ -322,6 +387,11 @@ const runtimeEnvSchema = z
     return {
       ...turnkey,
       TURNKEY_FAKE: fake,
+      TURNKEY_SERVER_REQUESTS_PER_SECOND:
+        env.TURNKEY_SERVER_REQUESTS_PER_SECOND ??
+        DEFAULT_SERVER_REQUESTS_PER_SECOND,
+      TURNKEY_JOB_REQUESTS_PER_SECOND:
+        env.TURNKEY_JOB_REQUESTS_PER_SECOND ?? DEFAULT_JOB_REQUESTS_PER_SECOND,
       /** Sign-in with X works only with every Turnkey setting in place, or the fake org. */
       SIGN_IN_CONFIGURED: fake || Object.values(turnkey).every(Boolean),
       TURNKEY_API_URL: fake
@@ -338,6 +408,8 @@ const runtimeEnvSchema = z
         ? `${appUrl}/dev/fake-x`
         : "https://x.com/i/oauth2/authorize",
       FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
+      /** Null where it isn't set: production then doesn't start (client-address.ts). */
+      CLIENT_ADDRESS: clientAddress === "invalid" ? null : clientAddress,
       NODE_ENV: env.NODE_ENV,
       DATABASE_URL: env.DATABASE_URL,
       DEV_MOCKS: devMocks,

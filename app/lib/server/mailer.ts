@@ -551,8 +551,8 @@ const NEVER_ASKS =
   "Bench never asks for your X login or a code on that page, and never in a mail.";
 
 /**
- * The six-digit code that lets a member who lost every passkey ask for a new
- * one. Unlike the sign-up's code, the code isn't in the subject: an inbox
+ * The eight-digit code that lets a member who lost every passkey ask for a
+ * new one (the sign-up's and Settings' codes have six). Unlike the sign-up's code, the code isn't in the subject: an inbox
  * that shows subjects on a locked screen shows nothing. It says what the
  * code does, that it expires in 10 minutes, and that a new passkey made with
  * it works only 7 days later.
@@ -629,27 +629,44 @@ export function passkeyStoppedMail(input: {
   });
 }
 
-/** Tells a member that a passkey was added to their account (or their first one set up). */
-export function passkeyAddedMail(input: {
-  to: string;
-  appUrl: string;
-  first: boolean;
-}): Mail {
+/**
+ * Tells a member that a passkey was added to their account (or their first
+ * one set up). An added one signs in at once but approves nothing for 7
+ * days (`approvesFrom`): the mail says so, and that one of the member's
+ * other passkeys removes it in Settings meanwhile, which it can't stop.
+ */
+export function passkeyAddedMail(
+  input:
+    | { to: string; appUrl: string; first: true }
+    | { to: string; appUrl: string; first: false; approvesFrom: Date }
+): Mail {
+  const button = { label: "Open Settings", href: settingsUrl(input.appUrl) };
+  const footer = "If it was you, there is nothing you need to do.";
+  if (input.first)
+    return noticeMail({
+      to: input.to,
+      subject: "A passkey was set up for your Bench account",
+      preview: "Each new sign-in on Bench now asks for one of your passkeys.",
+      heading: "Your passkey is set up",
+      paragraphs: [
+        "A passkey was set up for your Bench account. From now on, each new sign-in on Bench asks for X and one of your passkeys.",
+        "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
+      ],
+      button,
+      footer,
+    });
+  const from = mailTime(input.approvesFrom);
   return noticeMail({
     to: input.to,
-    subject: input.first
-      ? "A passkey was set up for your Bench account"
-      : "A passkey was added to your Bench account",
-    preview: "Each new sign-in on Bench now asks for one of your passkeys.",
-    heading: input.first ? "Your passkey is set up" : "A passkey was added",
+    subject: "A passkey was added to your Bench account",
+    preview: `It signs in at once, and approves nothing until ${from}.`,
+    heading: "A passkey was added",
     paragraphs: [
-      input.first
-        ? "A passkey was set up for your Bench account. From now on, each new sign-in on Bench asks for X and one of your passkeys."
-        : "A passkey was added to your Bench account. It works at once, like your other passkeys.",
-      "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
+      `A passkey was added to your Bench account. It signs in at once, but for 7 days it approves nothing: no pulls, and no change of your passkeys or your email address. It approves from ${from}.`,
+      "If that wasn't you, sign in to Bench and remove it in Settings, under Passkeys, with one of your other passkeys. Until then it can't stop you.",
     ],
-    button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
-    footer: "If it was you, there is nothing you need to do.",
+    button,
+    footer,
   });
 }
 
@@ -669,23 +686,5 @@ export function passkeyRemovedMail(input: {
     ],
     button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
     footer: "If it was you, there is nothing you need to do.",
-  });
-}
-
-/** Tells a member that replacing a lost passkey is paused after too many wrong codes. */
-/** Sent at the tenth wrong code in a week: codes for a lost passkey can be asked for again from `until`. */
-export function recoveryPausedMail(input: { to: string; until: Date }): Mail {
-  const until = mailTime(input.until);
-  return noticeMail({
-    to: input.to,
-    subject: "Replacing a passkey on your Bench account is paused",
-    preview: "Too many wrong codes were entered.",
-    heading: "Too many wrong codes",
-    paragraphs: [
-      `Too many wrong codes were entered to replace a lost passkey on your Bench account, so asking for a new passkey is paused until ${until}. Your passkeys stay as they are.`,
-      "If that wasn't you, someone who holds your X account may be trying to replace your passkey. Don't give a code from Bench to anyone.",
-    ],
-    button: null,
-    footer: `If it was you, ask for a new code after ${until}.`,
   });
 }

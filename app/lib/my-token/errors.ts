@@ -273,7 +273,15 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "settings_unread":
       // Not offered again from the pop-up: the page reads the settings again
       // within 20 seconds, and Close then asks with what it read.
-      return "Bench's settings couldn't be read from the network, so a close couldn't be checked. Try again in a moment.";
+      return action === "close"
+        ? "Bench's settings couldn't be read from the network, so a close couldn't be checked. Try again in a moment."
+        : action === "claim"
+          ? "Bench's settings couldn't be read from the network, so the claim couldn't be checked. Try again in a moment."
+          : "Bench's settings couldn't be read from the network, so the pull couldn't be checked. Try again in a moment.";
+    case "wrong_payer":
+      // The browser pins every payer to Global.bench_payer (the second
+      // review's H-37): a prepare that names another wasn't signed.
+      return "Bench prepared a transaction paid by an account that isn't Bench's payer, so it wasn't signed.";
     case "bad_transaction":
       return "The transaction couldn't be read, so it wasn't signed.";
     case "not_own_wallet":

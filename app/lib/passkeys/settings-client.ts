@@ -167,6 +167,7 @@ const summarySchema = z.object({
   createdAt: moment,
   lastUsedAt: moment.nullable(),
   activatesAt: moment.nullable(),
+  approvesFrom: moment.nullable(),
 });
 
 /** A member's passkeys: these fields, and nothing else an answer holds. */
@@ -405,11 +406,29 @@ export async function removeSignInPasskey(
   });
 }
 
-/** Stops a new passkey that waits to replace the member's passkeys, approved by a current one. */
-export async function stopWaitingReplacement(
+/**
+ * Bench's challenge for a stop, asked for ahead (`stopWaitingReplacement`'s
+ * `prepared`): the press then opens the prompt at once, while the browser
+ * still counts it as the member's own tap (Safari wants that for a passkey).
+ * It lasts 5 minutes and works once.
+ */
+export function stopOptionsAhead(
   deps: PasskeySettingsDeps = {}
+): Promise<AssertionOptionsJSON> {
+  return assertionOptions(deps, { purpose: "stop" });
+}
+
+/**
+ * Stops a new passkey that waits to replace the member's passkeys, approved
+ * by a current one: over `prepared` (`stopOptionsAhead`), or a challenge
+ * asked for now.
+ */
+export async function stopWaitingReplacement(
+  deps: PasskeySettingsDeps = {},
+  prepared: AssertionOptionsJSON | null = null
 ): Promise<PasskeyList> {
-  const options = await assertionOptions(deps, { purpose: "stop" });
+  const options =
+    prepared ?? (await assertionOptions(deps, { purpose: "stop" }));
   const approved = await approveWith(deps, options);
   return ask(deps, "send", PASSKEY_ROUTES.stopFromSettings, listSchema, {
     approval: approved.assertion,

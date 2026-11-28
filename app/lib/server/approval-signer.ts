@@ -19,6 +19,7 @@ import {
 } from "../pull-keys/encoding";
 import { loadKeypairFile, type MessageSigner } from "./bench-payer";
 import { serverEnv } from "./env";
+import { guardedSigner, refuseTestKey } from "./server-keys";
 
 /**
  * Trusted-sale approvals (docs/creator-withdrawal-model.md, Connections;
@@ -47,10 +48,13 @@ import { serverEnv } from "./env";
  * passkeys (pull-key-approval.ts).
  *
  * The approval key decides only who may deposit and which passkey may
- * become a pull key; it can't move anyone's SOL or tokens. Local and devnet
- * keep it in a keypair file outside git (APPROVAL_SIGNER_KEYPAIR_PATH);
- * production refuses a file, and its key-management signer comes at go-live
- * (docs, Approval flow, Keys).
+ * become a pull key; it can't move anyone's SOL or tokens. It is a keypair
+ * file outside git (APPROVAL_SIGNER_KEYPAIR_PATH): on local and devnet the
+ * developer's, in production a secret the host holds as a file (decided
+ * 2026-11-27: the user generates the key and shares only its public key;
+ * server-keys.ts). Only deposits and Bench's approval of a key load it: a
+ * take-back, a withdrawal or a pull never waits on it (the second review's
+ * H-26).
  */
 
 export const APPROVAL_DOMAIN = "bench-approval-v2";
@@ -161,33 +165,36 @@ export type ApprovalKeySettings = {
 };
 
 /**
- * Loads the approval key from its settings: a keypair file on local and
- * devnet (non-extractable, like bench_payer's). Production refuses a file:
- * its key-management signer comes at go-live.
+ * Loads the approval key from its settings: a keypair file, in every
+ * environment (non-extractable, like bench_payer's; its bytes never show:
+ * bench-payer.ts: loadKeypairFile). A key whose secret is public is
+ * refused (server-keys.ts: PUBLIC_TEST_KEYS).
  */
-export function loadApprovalSigner(
+export async function loadApprovalSigner(
   settings: ApprovalKeySettings
 ): Promise<MessageSigner> {
-  if (settings.NODE_ENV === "production") {
-    return Promise.reject(
-      new Error(
-        "The approval key lives in a key-management service in production, and none is set up yet"
-      )
-    );
-  }
   if (!settings.APPROVAL_SIGNER_KEYPAIR_PATH)
-    return Promise.reject(new Error("APPROVAL_SIGNER_KEYPAIR_PATH is not set"));
-  return loadKeypairFile(settings.APPROVAL_SIGNER_KEYPAIR_PATH);
+    throw new Error("APPROVAL_SIGNER_KEYPAIR_PATH is not set");
+  return refuseTestKey(
+    await loadKeypairFile(settings.APPROVAL_SIGNER_KEYPAIR_PATH),
+    "The approval key"
+  );
 }
 
 let signer: Promise<MessageSigner> | undefined;
 
-/** Bench's approval key for this environment, loaded once. */
+/**
+ * Bench's approval key for this environment, loaded once. It signs only
+ * once the program's global settings name it as the approval signer, and
+ * bench_payer as Bench's payer (server-keys.ts: guardedSigner).
+ */
 export function approvalSigner(): Promise<MessageSigner> {
-  signer ??= loadApprovalSigner(serverEnv).catch((error: unknown) => {
-    signer = undefined; // a fixed setting works on the next request
-    throw error;
-  });
+  signer ??= loadApprovalSigner(serverEnv)
+    .then((loaded) => guardedSigner(loaded, "approval"))
+    .catch((error: unknown) => {
+      signer = undefined; // a fixed setting works on the next request
+      throw error;
+    });
   return signer;
 }
 

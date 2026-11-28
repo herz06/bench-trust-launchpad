@@ -7,8 +7,6 @@ import {
   decompileTransactionMessage,
   getAddressDecoder,
   getBase64EncodedWireTransaction,
-  getCompiledTransactionMessageDecoder,
-  getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   isAddress,
@@ -61,17 +59,21 @@ import {
 import { isPlainWallet } from "../chain/plain-wallet";
 import { decodeTokenAccount } from "../chain/token-account";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
+import {
+  DEPOSIT_COMPUTE_UNIT_LIMIT,
+  TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  WITHDRAW_COMPUTE_UNIT_LIMIT,
+} from "../trusted-sale/budget";
 import { sealOf } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
+import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
 import {
-  decodeWireTransaction,
   INSTRUCTIONS_SYSVAR_ADDRESS,
-  malformedV1Message,
   SYSTEM_PROGRAM_ADDRESS,
   type RelayRpc,
 } from "./pull-key-relay";
-import type { RelayBlockhashRpc } from "./relay-rpc";
+import { confirmTimeLeft, type RelayBlockhashRpc } from "./relay-rpc";
 import { typedLevelOf } from "./trust-level-crypto";
 import type { TrustLevelStore, TypedLevel } from "./trust-levels";
 import {
@@ -127,42 +129,12 @@ import {
  * Nothing here logs, and refusals name no wallet, member or token.
  */
 
-/**
- * The budgets these transactions state in their v1 message config (on v1 an
- * unset limit means zero).
- *
- * Compute units. Measured in LiteSVM on 2026-11-09: a first deposit (it
- * creates the ticket) used 20,529 compute units, a withdrawal 13,573. Since
- * H-11 a deposit also opens the member's token account, about 23,000 more
- * where it is missing (docs/docs-index.md, step 5, verified on devnet
- * 2026-11-10: a payout with one new token account took up to 37,059, with
- * two 59,314), so a first deposit takes about 43,500. The cap is 100,000,
- * about 2.3 times that. Both the ticket's address and the token account's
- * are searched for on the chain (each try of a bump costs 1,500), and both
- * searches are fixed for a wallet and a mint: a member whose two searches
- * run long would fail every deposit into that sale, so the margin is wide
- * (37 tries beyond the measured ones). It costs nothing: a version 1
- * transaction's fee doesn't grow with its limit, and Bench sets no priority
- * fee on these. A withdrawal is unchanged.
- *
- * Loaded account data: 2 MiB, kept. Each account counts its data and 64
- * bytes; an upgradeable program counts its program data account too. A
- * deposit loads Bench's program (1,180,496 bytes built; devnet's program
- * account holds 1,371,728, the largest build it was ever extended for, and
- * an account never shrinks), SPL Token (134,080 bytes, mainnet's build as
- * LiteSVM ships it), the associated token program (105,032), the System and
- * Ed25519 programs and eight small accounts (about 2 KB in all with the
- * builtins and loaders; the instructions sysvar counts nothing). On devnet
- * that is about 1,613,000 bytes, 484,000 below the limit; with mainnet's
- * program account at the build's own size about 1,422,000. A withdrawal
- * loads neither token program. The limit is the same as for passkey
- * changes and ticket closes (`MAX_LOADED_ACCOUNTS_DATA_SIZE` in
- * `pull-key-relay.ts`): it has to rise here first if Bench's program data
- * passes about 1.85 MB.
- */
-export const DEPOSIT_COMPUTE_UNIT_LIMIT = 100_000;
-export const WITHDRAW_COMPUTE_UNIT_LIMIT = 40_000;
-export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+/** The budgets of deposits and take-backs (../trusted-sale/budget.ts). */
+export {
+  DEPOSIT_COMPUTE_UNIT_LIMIT,
+  TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  WITHDRAW_COMPUTE_UNIT_LIMIT,
+};
 
 /** The associated token program's CreateIdempotent: its one byte of data. */
 const CREATE_IDEMPOTENT = 1;
@@ -194,14 +166,27 @@ export type UsedApproval = {
 export type TrustedSaleDependencies = DepositAccessDependencies & {
   /** Fee payer of every trusted-sale transaction; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
-  /** The approval key (approvalSigner()). */
-  approvalKey: MessageSigner;
   /**
-   * The orders' levels (trust-levels.ts): prepare stores an order's level
-   * before it signs the approval; the relay sends a deposit only if its
-   * approval's seal opens there to the member's own order.
+   * The approval key (approval-signer.ts: approvalSigner), loaded only where
+   * a deposit needs it: a take-back never waits on it (the second review's
+   * H-26). Where it can't be loaded, deposits answer `approval_unavailable`.
    */
-  trustLevels: Pick<TrustLevelStore, "store" | "own">;
+  approvalKey(): Promise<MessageSigner>;
+  /**
+   * The orders' levels (trust-levels.ts): prepare keeps the store's check
+   * value for bench_payer's chain (`writeCheck`, the second review's H-18)
+   * and the order's level before it signs the approval; the relay sends a
+   * deposit only if its approval's seal opens there to the member's own
+   * order. Without `writeCheck` (tests), no check value is kept.
+   */
+  trustLevels: Pick<TrustLevelStore, "store" | "own"> &
+    Partial<Pick<TrustLevelStore, "writeCheck">>;
+  /**
+   * Sets off the pruning of `mint`'s unused levels after a deposit's prepare
+   * (trust-level-pruning.ts; the second review's H-20). It returns at once
+   * and never throws. Without it (tests), nothing is pruned.
+   */
+  pruneLevels?(mint: Address): void;
   /** simulate/send/confirm plus the latest blockhash (relay-rpc.ts). */
   rpc: RelayRpc & RelayBlockhashRpc;
   /**
@@ -229,9 +214,29 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
   approvals?: {
     use(approval: UsedApproval, now: bigint): boolean;
   };
+  /**
+   * The tighter limit of relayed level changes, deposits of 0 SOL
+   * (rate-limit.ts: allowTrustedSaleReseal; the second review's H-15),
+   * asked once the deposit is read and before anything is simulated or
+   * signed. Without it none is asked.
+   */
+  allowReseal?(memberId: string): boolean;
   /** Unix seconds; tests inject. */
   now?: () => bigint;
+  /** Milliseconds, for the relay's budget (TRUSTED_SALE_RELAY_BUDGET_MS); tests inject. */
+  nowMs?: () => number;
 };
+
+/**
+ * How long a relayed deposit or take-back may take until its confirmation
+ * ends: its route allows 90 seconds (app/api/trusted-sale/relay/route.ts),
+ * as long as the member's page waits for it (trusted-sale/client.ts:
+ * RELAY_TIMEOUT_MS). The reads, the simulation and the send each have a
+ * limit of their own (relay-rpc.ts, token-chain.ts: createAccountReader),
+ * and the confirmation is given what is left (confirmTimeLeft), so the relay
+ * answers within the route's time (the second review's H-33).
+ */
+export const TRUSTED_SALE_RELAY_BUDGET_MS = 80_000;
 
 /**
  * Why a trusted-sale transaction didn't go through. Once a transaction is
@@ -276,6 +281,8 @@ export type TrustedSaleErrorCode =
   | "failed_on_chain"
   | "wallet_not_plain"
   | "token_account_handed_away"
+  /** Bench's approval key couldn't be loaded: no deposit now; take-backs go on. */
+  | "approval_unavailable"
   | "signed_out"
   | "rate_limited";
 
@@ -292,6 +299,7 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   failed_on_chain: 422,
   wallet_not_plain: 409,
   token_account_handed_away: 409,
+  approval_unavailable: 503,
 };
 
 export class TrustedSaleError extends Error {
@@ -309,6 +317,20 @@ export class TrustedSaleError extends Error {
 
 const badTransaction = (message: string) =>
   new TrustedSaleError("bad_transaction", message);
+
+/** The approval key, or `approval_unavailable`: what failed to load is the server's own, and nothing of it is said. */
+async function approvalKeyOf(
+  deps: Pick<TrustedSaleDependencies, "approvalKey">
+): Promise<MessageSigner> {
+  try {
+    return await deps.approvalKey();
+  } catch {
+    throw new TrustedSaleError(
+      "approval_unavailable",
+      "Deposits aren't available right now: take-backs still are"
+    );
+  }
+}
 
 const tokenAccountHandedAway = () =>
   new TrustedSaleError(
@@ -378,9 +400,6 @@ function refusedAsNotPlain(simulation: {
 const nowSeconds = (deps: { now?: () => bigint }) =>
   deps.now?.() ?? BigInt(Math.floor(Date.now() / 1000));
 
-const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
-  a.length === b.length && a.every((byte, i) => byte === b[i]);
-
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
 
@@ -445,7 +464,8 @@ async function compileUnsigned(
 /**
  * Builds the unsigned v1 transaction for the signed-in member. Deposit:
  * checkDepositAccess (the level included), then the ticket's last expiry →
- * approvalExpiry → the seal → trustLevels.store → signApproval → [the
+ * approvalExpiry → the seal → trustLevels.writeCheck and .store →
+ * signApproval → [the
  * member's token account of this mint, created if it is missing and paid by
  * their wallet; Ed25519 approval; presale_deposit]. Withdraw: the member's
  * own ticket must hold SOL, and their wallet must still be a plain wallet →
@@ -515,8 +535,12 @@ export async function prepareTrustedSaleTransaction(
     }
     // The order's seal for the member's own wallet, and its level and
     // secret stored under it before anything is signed: if the store fails,
-    // nothing is.
+    // nothing is. The approval key first: without it nothing is stored.
     const seal = await sealOf(mint, access.wallet, request.level, secret);
+    const approvalKey = await approvalKeyOf(deps);
+    // The check value first: a store that holds this chain's levels holds it
+    // too, which the launcher reads before it reveals (H-18).
+    await deps.trustLevels.writeCheck?.(deps.benchPayer.address);
     await deps.trustLevels.store({
       mint,
       seal,
@@ -532,7 +556,7 @@ export async function prepareTrustedSaleTransaction(
         expiresAt,
         seal,
       },
-      deps.approvalKey
+      approvalKey
     );
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
     const deposit = getPresaleDepositInstruction(
@@ -556,13 +580,14 @@ export async function prepareTrustedSaleTransaction(
       owner: access.wallet,
       mint,
     });
-    return {
-      transaction: await compileUnsigned(
-        deps,
-        [tokenAccount, approvalInstruction(approval), deposit],
-        DEPOSIT_COMPUTE_UNIT_LIMIT
-      ),
-    };
+    const transaction = await compileUnsigned(
+      deps,
+      [tokenAccount, approvalInstruction(approval), deposit],
+      DEPOSIT_COMPUTE_UNIT_LIMIT
+    );
+    // The sale's levels no ticket holds, from earlier prepares (H-20).
+    deps.pruneLevels?.(mint);
+    return { transaction };
   }
 
   // A withdrawal: the member's own ticket in an open sale, holding SOL.
@@ -721,25 +746,9 @@ async function checkTrustedSaleTransaction(
   }
 ): Promise<{ action: TrustedSaleAction; approval: UsedApproval | null }> {
   const { member, wallet, deps, programAddress } = context;
-  let compiled;
-  try {
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-  } catch {
-    throw badTransaction("The transaction message can't be read");
-  }
-  if (
-    !sameBytes(
-      getCompiledTransactionMessageEncoder().encode(compiled),
-      transaction.messageBytes
-    )
-  )
-    throw badTransaction("The transaction message has unexpected bytes");
-  if (compiled.version !== 1)
-    throw badTransaction("Only version 1 transactions are relayed");
-  const malformed = malformedV1Message(compiled);
-  if (malformed) throw badTransaction(malformed);
+  // A version 1 message a cluster reads as kit does, or nothing
+  // (../chain/v1-message.ts: decodeV1Message).
+  const compiled = decodeV1Message(transaction, badTransaction);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -800,7 +809,7 @@ async function checkTrustedSaleTransaction(
     );
     if (!signedApproval)
       throw badTransaction("The approval check isn't a single approval");
-    if (signedApproval.signer !== deps.approvalKey.address)
+    if (signedApproval.signer !== (await approvalKeyOf(deps)).address)
       throw badTransaction(
         "The approval isn't signed with Bench's approval key"
       );
@@ -840,6 +849,13 @@ async function checkTrustedSaleTransaction(
       throw new TrustedSaleError(
         "below_minimum",
         "The minimum deposit is 0.001 SOL"
+      );
+    // A level change gains nobody SOL and costs Bench a deposit's fee: it
+    // has a tighter limit of its own (H-15).
+    if (amount === 0n && deps.allowReseal && !deps.allowReseal(member.id))
+      throw new TrustedSaleError(
+        "rate_limited",
+        "Too many level changes; try again in a few minutes"
       );
     // Every approval check again: the token, its owner, the connection, and
     // for a deposit of 0, SOL in the member's ticket.
@@ -1063,14 +1079,9 @@ async function relayOwnTransaction(
   transaction: string,
   deps: TrustedSaleDependencies
 ): Promise<{ action: TrustedSaleAction; signature: Signature }> {
-  let decoded: Transaction;
-  try {
-    decoded = decodeWireTransaction(transaction);
-  } catch (error) {
-    throw badTransaction(
-      error instanceof Error ? error.message : "The transaction can't be read"
-    );
-  }
+  const nowMs = deps.nowMs ?? Date.now;
+  const started = nowMs();
+  const decoded = decodeWireTransaction(transaction, badTransaction);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const { action, approval } = await checkTrustedSaleTransaction(decoded, {
     member,
@@ -1172,7 +1183,14 @@ async function relayOwnTransaction(
   }
   let confirmation;
   try {
-    confirmation = await deps.rpc.confirm(signature);
+    // What is left of the relay's time (H-33).
+    confirmation = await deps.rpc.confirm(signature, {
+      timeoutMs: confirmTimeLeft(
+        started,
+        TRUSTED_SALE_RELAY_BUDGET_MS,
+        nowMs()
+      ),
+    });
   } catch {
     throw new TrustedSaleError(
       "not_confirmed",

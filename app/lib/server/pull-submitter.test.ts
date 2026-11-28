@@ -13,7 +13,6 @@ import {
   createBlockEngine,
   createJitoPullSubmitter,
   createRpcPullSubmitter,
-  EXPIRY_GRACE_MS,
   JITO_MAINNET_BLOCK_ENGINE_URL,
   type BlockEngine,
   type PullRpc,
@@ -24,10 +23,14 @@ const SUBMISSION: PullSubmission = {
   wire: "AQID" as Base64EncodedWireTransaction,
   signature: "5".repeat(88) as Signature,
   blockhash: "4".repeat(44) as Blockhash,
+  lastValidBlockHeight: 200n,
 };
 
 /** A blockhash lasts about a minute. */
 const BLOCKHASH_LIFETIME_MS = 60_000;
+
+/** The slot the chain's height is read at, on the fake chain. */
+const SLOT_PAST = 9_000n;
 
 /** A clock that only moves when the submitter sleeps. */
 function fakeClock() {
@@ -54,30 +57,48 @@ function world() {
     landsAt: undefined as number | undefined,
     err: null as unknown,
     expiresAt: BLOCKHASH_LIFETIME_MS,
+    /** How many blocks the node that answers the height is behind the chain. */
+    heightBehind: 0n,
+    /** A status look held to a slot gets its answer from a node behind it. */
+    statusBehind: false,
+    /** The slots the status looks were held to. */
+    floors: [] as (bigint | undefined)[],
     /** Each returns true for a call that should fail. */
     statusFails: () => false,
     validFails: () => false,
     sendFails: () => false,
+    /** A send whose answer is lost after the node took it. */
+    sendAnswerLost: () => false,
     onSend: () => {},
   };
   const failure = () => new Error(`fetch failed: ${SECRET_RPC_URL}`);
   const rpc: PullRpc = {
-    async signatureStatus() {
+    async signatureStatus(_signature, options) {
+      state.floors.push(options?.minContextSlot);
       if (state.statusFails()) throw failure();
+      if (options?.minContextSlot !== undefined && state.statusBehind)
+        throw new Error("behind the slot");
       if (state.landsAt !== undefined && clock.now() >= state.landsAt)
         return { confirmed: true, err: state.err };
       if (state.seenAt !== undefined && clock.now() >= state.seenAt)
         return { confirmed: false, err: null };
       return null;
     },
-    async blockhashValid() {
+    // The chain is past the blockhash's last valid height (200) once its
+    // minute is over; a node behind answers a lower one.
+    async chainHeight() {
       if (state.validFails()) throw failure();
-      return clock.now() < state.expiresAt;
+      const height = clock.now() < state.expiresAt ? 100n : 201n;
+      return {
+        blockHeight: height - state.heightBehind,
+        slot: SLOT_PAST,
+      };
     },
     async send() {
       if (state.sendFails()) throw failure();
       state.sends.push(clock.now());
       state.onSend();
+      if (state.sendAnswerLost()) throw failure();
     },
   };
   return { clock, state, rpc, options: clock };
@@ -146,10 +167,15 @@ describe("the plain path", () => {
       { rpc: w.rpc },
       w.options
     ).submit(SUBMISSION);
-    expect(outcome).toEqual({ status: "landed-with-error" });
+    expect(outcome).toEqual({
+      status: "landed-with-error",
+      err: {
+        InstructionError: [1, { Custom: BENCH_ERROR__DLMM_NOT_ON_FLOOR }],
+      },
+    });
   });
 
-  test("once the blockhash has run out, the chain is read one last time: expired", async () => {
+  test("once the chain is past the blockhash's last valid height, its status is read at a node past it: expired", async () => {
     const w = world();
     const outcome = await createRpcPullSubmitter(
       { rpc: w.rpc },
@@ -159,12 +185,45 @@ describe("the plain path", () => {
     // Offered every two seconds for the blockhash's minute, never after.
     expect(w.state.sends).toHaveLength(BLOCKHASH_LIFETIME_MS / 2_000);
     expect(Math.max(...w.state.sends)).toBeLessThan(BLOCKHASH_LIFETIME_MS);
-    expect(w.clock.now()).toBe(BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS);
+    // The verdict's look was held to the slot the height was read at
+    // (the second review's H-17); the ones before weren't.
+    expect(w.state.floors.at(-1)).toBe(SLOT_PAST);
+    expect(w.state.floors.slice(0, -1).every((f) => f === undefined)).toBe(
+      true
+    );
+    // No grace is waited: the node past the height has every block before it.
+    expect(w.clock.now()).toBe(BLOCKHASH_LIFETIME_MS);
+  });
+
+  test("H-17: a node behind answers a lower height, which can't end it early: the pull is offered again until a node past the height says so", async () => {
+    const w = world();
+    // The height's node runs 150 blocks behind: it never sees the chain
+    // past the last valid height within the minute; the submission goes on
+    // offering until its own limit.
+    w.state.heightBehind = 150n;
+    w.state.landsAt = BLOCKHASH_LIFETIME_MS - 1_000;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    expect(w.state.sends).toHaveLength(BLOCKHASH_LIFETIME_MS / 2_000);
+  });
+
+  test("H-17: past the height, a status from a node behind the slot is no answer: unknown, never expired", async () => {
+    const w = world();
+    w.state.statusBehind = true;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "unknown" });
   });
 
   test("a block that took it just before the blockhash ran out still counts", async () => {
     const w = world();
-    w.state.landsAt = BLOCKHASH_LIFETIME_MS + 1_000;
+    // Seen by the node past the height at its first look.
+    w.state.landsAt = BLOCKHASH_LIFETIME_MS;
     const outcome = await createRpcPullSubmitter(
       { rpc: w.rpc },
       w.options
@@ -175,7 +234,7 @@ describe("the plain path", () => {
   test("seen but not confirmed when the blockhash runs out: its confirmation is waited for", async () => {
     const w = world();
     w.state.seenAt = BLOCKHASH_LIFETIME_MS - 100;
-    w.state.landsAt = BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS + 4_000;
+    w.state.landsAt = BLOCKHASH_LIFETIME_MS + 4_000;
     const outcome = await createRpcPullSubmitter(
       { rpc: w.rpc },
       w.options
@@ -191,22 +250,35 @@ describe("the plain path", () => {
     ).submit(SUBMISSION);
     expect(unknown).toEqual({ status: "unknown" });
     expect(stuck.clock.now()).toBe(
-      BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS + CONFIRMATION_WAIT_MS
+      BLOCKHASH_LIFETIME_MS + CONFIRMATION_WAIT_MS
     );
   });
 
-  test("an RPC that never takes the pull: not sent, and nothing happened", async () => {
+  test('H-32: a send whose answer failed may have reached the node: never "not sent"; expired once a node past the height doesn\'t know it', async () => {
     const w = world();
     w.state.sendFails = () => true;
     const outcome = await createRpcPullSubmitter(
       { rpc: w.rpc },
       w.options
     ).submit(SUBMISSION);
-    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(outcome).toEqual({ status: "expired" });
     expect(w.state.sends).toHaveLength(0);
   });
 
-  test("an RPC that doesn't answer at all ends it after a few tries", async () => {
+  test("H-32: a send the node took whose answer was lost, and that landed: landed", async () => {
+    const w = world();
+    w.state.sendAnswerLost = () => true;
+    w.state.onSend = () => {
+      w.state.landsAt ??= w.clock.now() + 700;
+    };
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+  });
+
+  test("an RPC that doesn't answer at all ends it after a few tries: unknown, since a send may have reached it (H-32)", async () => {
     const w = world();
     w.state.statusFails = () => true;
     w.state.validFails = () => true;
@@ -215,8 +287,10 @@ describe("the plain path", () => {
       { rpc: w.rpc },
       w.options
     ).submit(SUBMISSION);
-    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(outcome).toEqual({ status: "unknown" });
     expect(w.clock.now()).toBeLessThan(5_000);
+    // Where nothing could be offered at all (Jito's leaders unreadable, below),
+    // it is "not sent".
   });
 
   test("an RPC that stops answering after the pull was sent: unknown, not expired", async () => {
@@ -264,6 +338,35 @@ describe("the plain path", () => {
       expect(JSON.stringify(outcome)).not.toContain("secret-test-key");
       expect(JSON.stringify(outcome)).not.toContain("rpc.example.com");
     }
+  });
+});
+
+describe("its limits (the second review's H-33)", () => {
+  test("the caller's deadline ends it, wherever it stands: unknown once offered", async () => {
+    const w = world();
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION, { deadline: 10_000 });
+    expect(outcome).toEqual({ status: "unknown" });
+    expect(w.clock.now()).toBeLessThanOrEqual(10_000);
+    expect(Math.max(...w.state.sends)).toBeLessThan(10_000);
+  });
+
+  test("a call that never returns is given up at the deadline: the submission answers, on a real clock", async () => {
+    const hanging: PullRpc = {
+      signatureStatus: () => new Promise(() => {}),
+      chainHeight: () => new Promise(() => {}),
+      send: () => new Promise(() => {}),
+    };
+    const started = Date.now();
+    const outcome = await createRpcPullSubmitter(
+      { rpc: hanging },
+      { pollIntervalMs: 5 }
+    ).submit(SUBMISSION, { deadline: started + 150 });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // Nothing answered, nothing was offered for certain.
+    expect(["unknown", "not-sent"]).toContain(outcome.status);
   });
 });
 
@@ -391,14 +494,25 @@ describe("the Jito path", () => {
     expect(jito.calls[2]).toBeLessThan(4_000);
   });
 
-  test("Jito busy until the blockhash runs out: never sent", async () => {
+  test("Jito busy until the blockhash runs out: busy may be an answer lost (H-32), so the chain decides: expired", async () => {
     const w = world();
     const jito = blockEngine(w.clock, Array(200).fill("busy"));
     const outcome = await createJitoPullSubmitter(
       { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
       w.options
     ).submit(SUBMISSION);
-    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(outcome).toEqual({ status: "expired" });
+  });
+
+  test('Jito busy, then two refusals: may have been taken while busy, so not "not sent"; the chain decides', async () => {
+    const w = world();
+    const jito = blockEngine(w.clock, ["busy", "refused", "refused"]);
+    w.state.landsAt = 5_000;
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
   });
 
   test("a bundle Jito refuses twice isn't sent", async () => {

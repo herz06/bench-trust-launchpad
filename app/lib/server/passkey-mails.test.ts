@@ -7,17 +7,16 @@ import {
   passkeyRequestedMail,
   passkeyStoppedMail,
   recoveryCodeMail,
-  recoveryPausedMail,
 } from "./mailer";
 
 const APP = "https://bench.markets";
 
 describe("the passkey mails", () => {
   test("a lost passkey's code is in the mail, never in its subject", () => {
-    const mail = recoveryCodeMail({ to: "lena@example.com", code: "481516" });
-    expect(mail.subject).not.toContain("481516");
-    expect(mail.text).toContain("481516");
-    expect(mail.html).toContain("481516");
+    const mail = recoveryCodeMail({ to: "lena@example.com", code: "48151623" });
+    expect(mail.subject).not.toContain("48151623");
+    expect(mail.text).toContain("48151623");
+    expect(mail.html).toContain("48151623");
     expect(mail.text).toContain("7 days later");
   });
 
@@ -35,6 +34,32 @@ describe("the passkey mails", () => {
     expect(mail.text).toContain("never asks for your X login or a code");
   });
 
+  test("an added passkey approves nothing for 7 days, says from when, and how to remove it", () => {
+    const from = new Date("2026-12-04T15:04:00Z");
+    const mail = passkeyAddedMail({
+      to: "lena@example.com",
+      appUrl: APP,
+      first: false,
+      approvesFrom: from,
+    });
+    expect(mail.subject).toBe("A passkey was added to your Bench account");
+    expect(mail.text).toContain("It signs in at once");
+    expect(mail.text).toContain("for 7 days it approves nothing");
+    expect(mail.text).toContain(`It approves from ${mailTime(from)}.`);
+    expect(mail.text).toContain(
+      "remove it in Settings, under Passkeys, with one of your other passkeys"
+    );
+    expect(mail.text).toContain(`${APP}/settings`);
+    expect(mail.html).toContain(`href="${APP}/settings"`);
+    // The first one isn't held, and says nothing of it.
+    const first = passkeyAddedMail({
+      to: "lena@example.com",
+      appUrl: APP,
+      first: true,
+    });
+    expect(first.text).not.toContain("7 days");
+  });
+
   test("times are written in UTC", () => {
     expect(mailTime(new Date("2026-12-08T14:05:00Z"))).toBe(
       "December 8, 2026 at 14:05 UTC"
@@ -45,9 +70,13 @@ describe("the passkey mails", () => {
     for (const mail of [
       passkeyStoppedMail({ to: "a@example.com", requestedAt: new Date(0) }),
       passkeyAddedMail({ to: "a@example.com", appUrl: APP, first: true }),
-      passkeyAddedMail({ to: "a@example.com", appUrl: APP, first: false }),
+      passkeyAddedMail({
+        to: "a@example.com",
+        appUrl: APP,
+        first: false,
+        approvesFrom: new Date(0),
+      }),
       passkeyRemovedMail({ to: "a@example.com", appUrl: APP }),
-      recoveryPausedMail({ to: "a@example.com", until: new Date(0) }),
       passkeyRequestedMail({
         to: "a@example.com",
         appUrl: `${APP}/"<x>`,

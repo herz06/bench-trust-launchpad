@@ -1,16 +1,13 @@
 import "server-only";
-import { serverEnv } from "./env";
 import { createRateLimiter } from "./rate-limit";
+import { isSameOrigin } from "./same-origin";
 import { getSessionUser } from "./session";
-import {
-  isSameOriginRead,
-  type OwnTrustLevelDependencies,
-} from "./trust-level-handlers";
+import type { OwnTrustLevelDependencies } from "./trust-level-handlers";
 import { databaseTrustLevels } from "./trust-levels";
 import { memberWallet } from "./wallets";
 
 /**
- * `GET /api/me/trusted-sale/level`'s dependencies for this server: the
+ * `POST /api/me/trusted-sale/level`'s dependencies for this server: the
  * member from their session, their own wallet from their row, and the
  * orders' levels from `trust_levels` (migration 0016).
  */
@@ -25,7 +22,7 @@ export const allowOwnTrustLevel = createRateLimiter(60, 60_000);
 const levels = databaseTrustLevels();
 
 export const ownTrustLevelDependencies: OwnTrustLevelDependencies = {
-  sameOrigin: (request) => isSameOriginRead(request, serverEnv.APP_ORIGIN),
+  sameOrigin: isSameOrigin,
   sessionUser: getSessionUser,
   allow: allowOwnTrustLevel,
   memberWallet: (memberId) => memberWallet(memberId),

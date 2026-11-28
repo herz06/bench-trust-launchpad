@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 import {
   RelayError,
   relayPullKeyTransaction,
@@ -16,6 +17,10 @@ import {
  *   member: Bench pays these transactions, and only network members have a
  *   token to protect. Their transaction must carry their own signature, made
  *   in their browser with their Turnkey wallet: no server-side signer.
+ * - The session, the member's limit (10 per 10 minutes, rate-limit.ts:
+ *   allowPullKeyRelay) and then the network come before the body, which is
+ *   read with a cap (read-body.ts; the second review's H-14): nobody's body
+ *   is read before it counts against a member.
  * - A first passkey only for a member who has finished signing up and
  *   accepted the terms as they stand now (decided 2026-11-12): Bench pays the
  *   rent of its account. The relay asks once it knows the change, before
@@ -24,12 +29,15 @@ import {
  *   neither: they protect a pull, and Bench must not stand in their way.
  * - Dev builds with dev mocks also take a dev member's id instead, and sign
  *   for that dev wallet on the server. Nothing more is asked of them, and
- *   nobody is mailed about their keys.
+ *   nobody is mailed about their keys. Only there is the body read before
+ *   the session: it may name the dev member.
  * - A replacement of a signed-in member's passkeys is mailed to them once it
  *   has landed: after the answer where the relay saw it land, and otherwise,
  *   where it was handed to the RPC and may still land (`send_failed` after
  *   the send, `not_confirmed`), once a watch after the answer has seen it
- *   land (passkey-notice.ts).
+ *   land (passkey-notice.ts). It was mailed already when Bench approved it
+ *   (pull-key-approval.ts), which every replacement needs, sent through
+ *   this relay or not.
  * - Every answer is the member's own: `private, no-store`.
  * Same-origin requests only. Logs carry error codes only, never a member with
  * a wallet.
@@ -44,6 +52,8 @@ export type RelayHandlerDependencies = {
     onboardedAt: Date | null;
   } | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
+  /** The route's limit per member (rate-limit.ts: allowPullKeyRelay), asked before the body. Asking counts. */
+  allow(memberId: string): boolean;
   /**
    * Whether the member accepted Bench's terms as they stand now
    * (onboarding.ts: hasAcceptedTerms with TERMS_VERSION). Asked before a
@@ -55,8 +65,10 @@ export type RelayHandlerDependencies = {
     isDevMember(memberId: string): Promise<boolean>;
     signAsDevMember: NonNullable<RelayDependencies["signAsMember"]>;
   } | null>;
-  /** Everything the relay needs except a member signer and the sign-up's check. */
-  relay(): Promise<Omit<RelayDependencies, "signAsMember" | "isSetUp">>;
+  /** Everything the relay needs except a member signer, the sign-up's check and the limit (asked here). */
+  relay(): Promise<
+    Omit<RelayDependencies, "signAsMember" | "isSetUp" | "allow">
+  >;
   /**
    * A replacement of a signed-in member's passkeys has landed: Bench tells
    * them by mail, so a replacement someone else started doesn't go unseen
@@ -106,6 +118,15 @@ function notify(tell: () => void) {
   }
 }
 
+/** Over the member's limit: refused before anything else is read, and noted by its code. */
+function rateLimited() {
+  console.error("[pull-keys] relay refused: rate_limited");
+  return errorResponse(
+    "rate_limited",
+    "Too many pull-key requests; try again in a few minutes"
+  );
+}
+
 export async function handleRelayRequest(
   request: Request,
   deps: RelayHandlerDependencies
@@ -115,34 +136,52 @@ export async function handleRelayRequest(
       "forbidden",
       "Send pull-key changes from Bench's own page"
     );
-  const parsed = requestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
-  if (!parsed.success)
-    return errorResponse("bad_request", "Expected { transaction }");
+
+  type Member = NonNullable<
+    Awaited<ReturnType<RelayHandlerDependencies["sessionUser"]>>
+  >;
+  /** The signed-in member within their limit and in the network, or the answer that refuses them. */
+  const signedInMember = async (): Promise<Member | Response> => {
+    const user = await deps.sessionUser();
+    if (!user) return errorResponse("signed_out", "Sign in first");
+    if (!deps.allow(user.id)) return rateLimited();
+    if (!(await deps.isNetworkMember(user)))
+      return errorResponse(
+        "not_in_network",
+        "Pull keys are for network members: you need an invitation first"
+      );
+    return user;
+  };
 
   /** The signed-in member, once known: only they are told of a replacement (a dev member has no address). */
   let signedIn: string | null = null;
   try {
+    // Dev builds with dev mocks may name a dev member in the body; anywhere
+    // else the member comes from the session, before the body is read.
+    const dev = await deps.devMembers();
+    const early = dev ? null : await signedInMember();
+    if (early instanceof Response) return early;
+
+    const body = await readJsonBody(request);
+    if (body.tooLarge) return bodyTooLarge();
+    const parsed = requestSchema.safeParse(body.value);
+    if (!parsed.success)
+      return errorResponse("bad_request", "Expected { transaction }");
+
     let memberId: string;
     let signAsMember: RelayDependencies["signAsMember"];
     let isSetUp: RelayDependencies["isSetUp"];
     if (parsed.data.memberId) {
-      const dev = await deps.devMembers();
       if (!dev) return errorResponse("bad_request", "Expected { transaction }");
       if (!(await dev.isDevMember(parsed.data.memberId)))
         return errorResponse("unknown_member", "Not a dev member");
+      if (!deps.allow(parsed.data.memberId)) return rateLimited();
       memberId = parsed.data.memberId;
       signAsMember = dev.signAsDevMember;
       isSetUp = undefined;
     } else {
-      const user = await deps.sessionUser();
-      if (!user) return errorResponse("signed_out", "Sign in first");
-      if (!(await deps.isNetworkMember(user)))
-        return errorResponse(
-          "not_in_network",
-          "Pull keys are for network members: you need an invitation first"
-        );
+      const user = early ?? (await signedInMember());
+      if (user instanceof Response) return user;
       memberId = user.id;
       signAsMember = undefined;
       // Both steps of the sign-up: the terms are read only for a member who
@@ -154,7 +193,8 @@ export async function handleRelayRequest(
 
     const result = await relayPullKeyTransaction(
       { memberId, transaction: parsed.data.transaction },
-      { ...(await deps.relay()), signAsMember, isSetUp }
+      // The member's limit was asked above, once.
+      { ...(await deps.relay()), allow: () => true, signAsMember, isSetUp }
     );
     if (result.action === "startPullKeyRecovery" && signedIn !== null) {
       const member = signedIn;

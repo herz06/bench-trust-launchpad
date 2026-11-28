@@ -130,16 +130,32 @@ run("wallets.ts against Postgres", () => {
     expect(found.get(mira)!.id).toBe(ids.dev_mira);
   });
 
-  test("a ciphertext copied onto another member's row doesn't open", async () => {
+  test("a member's wallet can't be overwritten, and a ciphertext copied onto a member without one doesn't open", async () => {
     const [lena] = await database
       .select({ walletCiphertext: users.walletCiphertext })
       .from(users)
       .where(eq(users.id, ids.dev_lena));
+    // The database refuses it for every role (migration 0018).
+    const refused = await database
+      .update(users)
+      .set({ walletCiphertext: lena.walletCiphertext })
+      .where(eq(users.id, ids.dev_mira))
+      .execute()
+      .then(
+        () => null,
+        (error: { cause?: { message?: string } }) => error.cause?.message
+      );
+    expect(refused).toStartWith("a member's wallet is set once");
+    expect(await memberWallet(ids.dev_mira, database)).toBe(
+      await devWalletAddress("dev_mira")
+    );
+    // Onto a member without a wallet it is written, from empty, and doesn't
+    // open: it is bound to Lena's X account.
     await database
       .update(users)
       .set({ walletCiphertext: lena.walletCiphertext })
-      .where(eq(users.id, ids.dev_mira));
-    await expect(memberWallet(ids.dev_mira, database)).rejects.toThrow();
+      .where(eq(users.id, ids.dev_nowallet));
+    await expect(memberWallet(ids.dev_nowallet, database)).rejects.toThrow();
   });
 });
 

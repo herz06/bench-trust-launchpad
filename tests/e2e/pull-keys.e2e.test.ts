@@ -35,6 +35,7 @@ import {
   address,
   appendTransactionMessageInstruction,
   createKeyPairFromBytes,
+  createSignerFromKeyPair,
   createSolanaRpc,
   createTransactionMessage,
   estimateAndSetResourceLimitsFactory,
@@ -67,8 +68,10 @@ import {
   fetchMaybePullKeys,
   findGlobalPda,
   findPullKeysPda,
+  getAcceptBenchPayerInstruction,
   getInitializeGlobalInstructionAsync,
   getSetApprovalSignerInstruction,
+  getSetBenchPayerInstruction,
 } from "@/app/generated/bench";
 import { createPullChainReader, readPullKeysState } from "@/app/lib/pull/chain";
 import {
@@ -261,6 +264,12 @@ suite("pull keys end to end (version 1, through the relay)", () => {
         throw new Error(
           "PULL_KEYS_E2E_APPROVAL_KEYPAIR isn't the approval key this chain's settings name"
         );
+      // The browser pins every payer to the one the settings name (the
+      // second review's H-37), so the test's must be it.
+      if (settings.data.benchPayer !== payer.address)
+        throw new Error(
+          "PULL_KEYS_E2E_PAYER_KEYPAIR isn't the bench_payer this chain's settings name"
+        );
     } else {
       let admin = authority;
       if (!admin) {
@@ -297,6 +306,25 @@ suite("pull keys end to end (version 1, through the relay)", () => {
           approvalSigner: approvalKey.address,
         })
       );
+      // The browser pins every payer to the one the settings name (the
+      // second review's H-37): the admin names the test's, which confirms
+      // with its own key (step 10).
+      await send(
+        admin,
+        getSetBenchPayerInstruction({
+          admin,
+          global,
+          benchPayer: payer.address,
+        })
+      );
+      const payerSigner = await createSignerFromKeyPair(payerKeys);
+      await send(
+        payerSigner,
+        getAcceptBenchPayerInstruction({ benchPayer: payerSigner, global })
+      );
+      const named = await fetchMaybeGlobal(rpc, global);
+      if (!named.exists || named.data.benchPayer !== payer.address)
+        throw new Error("bench_payer wasn't set in the global settings");
     }
 
     // A new member wallet each run: it signs, but never pays.
@@ -753,6 +781,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
               }),
               acceptedTerms: async () => true,
               isNetworkMember: async () => true,
+              allow: () => true,
               devMembers: async () => null,
               replacementStarted: (memberId) => void told.push(memberId),
               replacementUnconfirmed: (memberId) =>
@@ -761,7 +790,6 @@ suite("pull keys end to end (version 1, through the relay)", () => {
                 memberWallet: async () => wallet,
                 benchPayer: payer,
                 rpc: createRelayRpc(RPC!),
-                allow: () => true,
                 approvalSigner: async () => approvalKey.address,
                 chainTime: chainNow,
               }),
@@ -1020,6 +1048,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
               }),
               acceptedTerms: async () => true,
               isNetworkMember: async () => true,
+              allow: () => true,
               devMembers: async () => null,
               replacementStarted: (memberId) => void told.push(memberId),
               replacementUnconfirmed: () => {},
@@ -1027,7 +1056,6 @@ suite("pull keys end to end (version 1, through the relay)", () => {
                 memberWallet: async () => wallet,
                 benchPayer: payer,
                 rpc: createRelayRpc(RPC!),
-                allow: () => true,
                 approvalSigner: async () => approvalKey.address,
                 chainTime: chainNow,
               }),

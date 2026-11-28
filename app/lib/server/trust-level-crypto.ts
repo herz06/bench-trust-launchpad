@@ -29,6 +29,10 @@ import { serverEnv } from "./env";
 
 const VERSION = "v1";
 const LABEL = "bench-trust-level-v1";
+/** AES-GCM's whole tag: a shorter one is never taken (the second review's H-20, T16). */
+const TAG_LENGTH = 16;
+/** The nonce each value is sealed with. */
+const IV_LENGTH = 12;
 /** The plain text of every sealed level, padded with spaces to this many bytes. */
 export const PLAIN_LENGTH = 256;
 /** The largest u64: a level is one, `NO_LIMIT` (app/lib/trusted-sale/seal.ts) the largest. */
@@ -170,8 +174,10 @@ export function sealTrustLevel(
 ): string {
   const context = contextOf(order);
   const plain = plainOf(value);
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", subkey(), iv).setAAD(context);
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv("aes-256-gcm", subkey(), iv, {
+    authTagLength: TAG_LENGTH,
+  }).setAAD(context);
   const body = Buffer.concat([cipher.update(plain), cipher.final()]);
   return [VERSION, iv, cipher.getAuthTag(), body]
     .map((part) =>
@@ -183,7 +189,9 @@ export function sealTrustLevel(
 /**
  * Opens what `sealTrustLevel` sealed for this order. Throws if it was
  * changed, belongs to another order or was sealed under another key. The
- * error names no level, secret, mint or seal.
+ * error names no level, secret, mint or seal. Only the whole 16-byte tag is
+ * taken: Node (24) still opens a value whose tag was cut to its first bytes
+ * unless the length is pinned, and a 4-byte tag can be guessed.
  */
 export function openTrustLevel(
   order: { mint: string; seal: string },
@@ -193,15 +201,17 @@ export function openTrustLevel(
   const [version, iv, tag, body, ...rest] = sealed.split(".");
   if (version !== VERSION || !iv || !tag || !body || rest.length > 0)
     throw new Error("Invalid sealed trust level");
+  const ivBytes = Buffer.from(iv, "base64url");
+  const tagBytes = Buffer.from(tag, "base64url");
+  if (ivBytes.length !== IV_LENGTH || tagBytes.length !== TAG_LENGTH)
+    throw new Error("Invalid sealed trust level");
   let plain: Buffer;
   try {
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      subkey(),
-      Buffer.from(iv, "base64url")
-    )
+    const decipher = createDecipheriv("aes-256-gcm", subkey(), ivBytes, {
+      authTagLength: TAG_LENGTH,
+    })
       .setAAD(context)
-      .setAuthTag(Buffer.from(tag, "base64url"));
+      .setAuthTag(tagBytes);
     plain = Buffer.concat([
       decipher.update(Buffer.from(body, "base64url")),
       decipher.final(),

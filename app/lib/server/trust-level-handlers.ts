@@ -2,13 +2,19 @@ import "server-only";
 import { isAddress, type Address } from "@solana/kit";
 import { NO_LIMIT } from "../trusted-sale/seal";
 import type { OwnTrustLevel } from "./trust-levels";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
- * GET /api/me/trusted-sale/level?mint=<mint>&seal=<64 hex digits> (the route
- * file passes the real dependencies; tests pass their own): the signed-in
- * member's own trust level for their order in a token's trusted sale, as
- * their own view shows it (docs/creator-withdrawal-model.md, Presale and
- * launch; step 15). The level is hidden from everyone else until the close.
+ * POST /api/me/trusted-sale/level with `{ mint, seal }`, the seal as 64 hex
+ * digits (the route file passes the real dependencies; tests pass their
+ * own): the signed-in member's own trust level for their order in a token's
+ * trusted sale, as their own view shows it (docs/creator-withdrawal-model.md,
+ * Presale and launch; step 15). The level is hidden from everyone else until
+ * the close.
+ *
+ * - **In the body, never in the URL** (the second review's H-20): a seal
+ *   maps to its wallet on the chain, and a URL is what access logs keep, so
+ *   a log would pair an IP address with a wallet.
  *
  * - The member's browser reads its ticket's seal from the chain itself
  *   (app/lib/trusted-sale/ticket.ts) and asks what level is behind it.
@@ -18,8 +24,9 @@ import type { OwnTrustLevel } from "./trust-levels";
  *   Any other seal (another member's, one never stored, one Bench can't
  *   open) answers the same 404, so an answer says nothing about anyone
  *   else's order.
- * - A session is required, the request must come from Bench's own pages,
- *   and each member may ask a limited number of times a minute.
+ * - A session is required, the request must come from Bench's own pages
+ *   (its Origin, as every POST's), and each member may ask a limited
+ *   number of times a minute.
  * - 200 `{ level: "none" | "<lamports>", typed: { text, unit } | null }`:
  *   "none" for an order without a limit, else the lamports it is fixed at,
  *   as a decimal string; `typed` what the member typed in the level field,
@@ -31,7 +38,7 @@ import type { OwnTrustLevel } from "./trust-levels";
  */
 
 export type OwnTrustLevelDependencies = {
-  /** Whether a read comes from Bench's own pages (`isSameOriginRead`). */
+  /** Whether the request comes from Bench's own pages (same-origin.ts: its Origin). */
   sameOrigin(request: Request): boolean;
   /** The signed-in member, from their session; null when nobody is signed in. */
   sessionUser(): Promise<{ id: string } | null>;
@@ -71,25 +78,9 @@ function errorResponse(status: number, code: ErrorCode, message: string) {
   );
 }
 
-/**
- * Whether a read (a GET) comes from Bench's own pages. A browser sends no
- * Origin with a GET from the same origin, but says where a request came from
- * in Sec-Fetch-Site: a page of another site, or another subdomain, is
- * refused. An Origin, where one is sent, must be Bench's. A client that
- * sends neither (an older browser) is let through: its session cookie is
- * SameSite=Lax, so no other site's page can send it along, and no other
- * site's page can read the answer.
- */
-export function isSameOriginRead(request: Request, appOrigin: string): boolean {
-  const origin = request.headers.get("origin");
-  if (origin !== null) return origin === appOrigin;
-  const site = request.headers.get("sec-fetch-site");
-  return site === null || site === "same-origin";
-}
-
 const SEAL_HEX = /^[0-9a-fA-F]{64}$/;
 
-/** GET /api/me/trusted-sale/level (see above). */
+/** POST /api/me/trusted-sale/level (see above). */
 export async function handleOwnTrustLevel(
   request: Request,
   deps: OwnTrustLevelDependencies
@@ -109,14 +100,24 @@ export async function handleOwnTrustLevel(
         "rate_limited",
         "Too many requests. Try again in a minute."
       );
-    const query = new URL(request.url).searchParams;
-    const mint = query.get("mint");
-    const seal = query.get("seal");
-    if (!mint || !isAddress(mint) || !seal || !SEAL_HEX.test(seal))
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const asked: unknown = requestBody.value;
+    const { mint, seal, ...rest } =
+      typeof asked === "object" && asked !== null && !Array.isArray(asked)
+        ? (asked as Record<string, unknown>)
+        : {};
+    if (
+      typeof mint !== "string" ||
+      !isAddress(mint) ||
+      typeof seal !== "string" ||
+      !SEAL_HEX.test(seal) ||
+      Object.keys(rest).length > 0
+    )
       return errorResponse(
         400,
         "bad_request",
-        "Expected ?mint=<token address>&seal=<64 hex digits>"
+        "Expected { mint: <token address>, seal: <64 hex digits> }"
       );
     const wallet = await deps.memberWallet(member.id);
     const own = wallet

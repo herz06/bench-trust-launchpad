@@ -9,6 +9,7 @@ import {
   JITO_MAINNET_ENDPOINTS,
 } from "../jito/block-engine";
 import type { LeaderFilter } from "./leader-filter";
+import { inTime } from "./relay-rpc";
 
 /**
  * Hands a signed pull to the cluster and follows it until it has landed or
@@ -28,8 +29,20 @@ import type { LeaderFilter } from "./leader-filter";
  *   lost on its way. Its blockhash limits how long that goes on (about a
  *   minute); a pull whose blockhash ran out can never land, and the owner
  *   approves a new one with the passkey.
+ * - "Ran out" is decided by block height (the second review's H-17): once
+ *   the chain is past the blockhash's last valid block height. A node that
+ *   is behind answers a lower height, so it can only delay that verdict,
+ *   never bring it forward; until it comes, the bytes are offered again.
+ *   Whether a block took them before is then read from a node that has
+ *   reached the slot the height was read at.
  * - Whether it landed is read from the chain (the signature's status on the
  *   server's RPC), never from what the sender was told.
+ * - An offer whose answer failed may still have reached the node or Jito
+ *   (the second review's H-32): it counts as possibly sent, so the end is
+ *   "expired" or "unknown", never "not sent".
+ * - Every call is given up at the submission's limit: its own
+ *   (`SUBMIT_LIMIT_MS`), or the caller's `deadline` where that comes first
+ *   (the second review's H-33).
  * - The signed pull lives only in this call. Nothing is stored, and nothing
  *   here logs. RPC and network errors stay out of the outcome too: their
  *   text could name the server's RPC URL, which may carry an API key.
@@ -41,6 +54,14 @@ export type PullSubmission = {
   signature: Signature;
   /** The transaction's recent blockhash: it can land while this is valid. */
   blockhash: Blockhash;
+  /**
+   * The last block height at which the blockhash is valid, as the
+   * `getLatestBlockhash` that gave it answered (the owner's browser for a
+   * pull, Bench's prepare for a close): no block above it takes the
+   * transaction. A wrong one hurts only whoever gave it: too low, and the
+   * submission ends early; too high, and it runs to its limit.
+   */
+  lastValidBlockHeight: bigint;
 };
 
 export type PullOutcome =
@@ -48,17 +69,21 @@ export type PullOutcome =
   | { status: "landed" }
   /**
    * On-chain but failed: bench_payer paid the fee and nothing else happened.
-   * The plain path only: Jito includes no transaction that fails.
+   * The plain path only: Jito includes no transaction that fails. `err` is
+   * the chain's error, which says why (the close tells another close's
+   * landing from its own refusal by it).
    */
-  | { status: "landed-with-error" }
+  | { status: "landed-with-error"; err: unknown }
   /** Offered, and its blockhash ran out before any block took it: nothing happened. */
   | { status: "expired" }
   /**
-   * Never offered to anyone, so nothing happened:
+   * Never offered to anyone, so nothing happened: no offer was made, or
+   * every one was refused (an offer whose answer failed may have reached
+   * someone, and ends "expired" or "unknown" instead):
    * - "no-trusted-leader": a listed validator led every slot until the
    *   blockhash ran out;
    * - "refused": Jito wouldn't take the bundle;
-   * - "unreachable": Jito or the RPC didn't answer.
+   * - "unreachable": the RPC didn't answer before anything was offered.
    */
   | {
       status: "not-sent";
@@ -71,17 +96,30 @@ export type PullOutcome =
   | { status: "unknown" };
 
 export type PullSubmitter = {
-  submit(submission: PullSubmission): Promise<PullOutcome>;
+  /**
+   * `limits.deadline`: when, in milliseconds since the epoch, the
+   * submission ends wherever it stands (the route's `maxDuration`, less
+   * what came before): no call outlasts it.
+   */
+  submit(
+    submission: PullSubmission,
+    limits?: { deadline?: number }
+  ): Promise<PullOutcome>;
 };
 
 /** What both paths ask the server's RPC; tests replace it. */
 export type PullRpc = {
-  /** null while the cluster doesn't know the signature. `confirmed`: at "confirmed" or later. */
+  /**
+   * null while the cluster doesn't know the signature. `confirmed`: at
+   * "confirmed" or later. With `minContextSlot`, an answer from a node
+   * behind that slot is no answer: it throws.
+   */
   signatureStatus(
-    signature: Signature
+    signature: Signature,
+    options?: { minContextSlot?: bigint }
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
-  /** Whether a transaction with this blockhash can still land, at "confirmed". */
-  blockhashValid(blockhash: Blockhash): Promise<boolean>;
+  /** The chain's block height at "confirmed", and the slot it was read at. */
+  chainHeight(): Promise<{ blockHeight: bigint; slot: bigint }>;
   /** The plain path only: sent as it is, without a preflight and without the node's own retries. */
   send(transaction: Base64EncodedWireTransaction): Promise<void>;
 };
@@ -105,17 +143,12 @@ export type SubmitOptions = {
   pollIntervalMs?: number;
   /** How often the same bytes are offered again. Default 2,000 ms (plain), 3,000 ms (Jito). */
   resendIntervalMs?: number;
-  /** How often the blockhash is checked. Default 2,000 ms. */
+  /** How often the chain's block height is read. Default 2,000 ms. */
   expiryCheckIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 };
 
-/**
- * After the blockhash ran out, the chain is read once more this much later:
- * a block may have taken the pull just before.
- */
-export const EXPIRY_GRACE_MS = 2_500;
 /**
  * If the cluster has seen the pull by then but not confirmed it, its
  * confirmation is waited for this much longer.
@@ -137,6 +170,17 @@ export const SUBMIT_LIMIT_MS = 3 * 60_000;
 const defaultSleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * An offer that failed before anything went out (Jito's leader schedule
+ * couldn't be read): an RPC failure, but nothing may have been offered.
+ */
+class NothingOffered extends Error {
+  constructor() {
+    super("Nothing was offered");
+    this.name = "NothingOffered";
+  }
+}
+
 /** What one offer came to. */
 type Offer =
   /** Handed over. */
@@ -147,23 +191,29 @@ type Offer =
 
 /**
  * Offers the pull with `offer` until the chain has it or its blockhash has
- * run out. `offer` may throw (an RPC that doesn't answer): that counts as an
- * RPC failure.
+ * run out (by block height). `offer` may throw (an RPC that doesn't answer):
+ * that counts as an RPC failure, and as an offer that may have reached
+ * someone.
  */
 async function follow(
   submission: PullSubmission,
   rpc: PullRpc,
   offer: () => Promise<Offer>,
   resendIntervalMs: number,
-  options: SubmitOptions
+  options: SubmitOptions,
+  deadline: number | undefined
 ): Promise<PullOutcome> {
   const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? Date.now;
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   const expiryCheckIntervalMs = options.expiryCheckIntervalMs ?? 2_000;
   const started = now();
+  const limit = Math.min(started + SUBMIT_LIMIT_MS, deadline ?? Infinity);
+  const left = () => limit - now();
 
   let offered = false;
+  /** An offer whose answer failed: it may have reached the node or Jito. */
+  let mayHaveOffered = false;
   /** Why it hasn't been offered yet, if it hasn't. */
   let held: "no-trusted-leader" | "refused" | "unreachable" = "unreachable";
   let refusals = 0;
@@ -171,10 +221,14 @@ async function follow(
   let nextOffer = started;
   let nextExpiryCheck = started + expiryCheckIntervalMs;
 
+  /** `call`, given up once the submission's time is up. */
+  const bounded = <T>(call: () => Promise<T>): Promise<T> =>
+    inTime(Math.max(1, left()), () => call());
+
   /** One RPC call; undefined if it failed. Too many in a row end the submission. */
   async function ask<T>(call: () => Promise<T>): Promise<T | undefined> {
     try {
-      const answer = await call();
+      const answer = await bounded(call);
       rpcFailures = 0;
       return answer;
     } catch {
@@ -183,49 +237,61 @@ async function follow(
       return undefined;
     }
   }
+  const sent = () => offered || mayHaveOffered;
   const gaveUp = (): PullOutcome =>
-    offered ? { status: "unknown" } : { status: "not-sent", reason: held };
+    sent() ? { status: "unknown" } : { status: "not-sent", reason: held };
   const landed = (status: { err: unknown }): PullOutcome =>
-    status.err ? { status: "landed-with-error" } : { status: "landed" };
+    status.err
+      ? { status: "landed-with-error", err: status.err }
+      : { status: "landed" };
 
   for (;;) {
     // 1. Has the chain got it?
     const status = await ask(() => rpc.signatureStatus(submission.signature));
     if (status?.confirmed) return landed(status);
 
-    // 2. Can it still land?
+    // 2. Can it still land? Only a height past the blockhash's says no.
     if (now() >= nextExpiryCheck) {
       nextExpiryCheck = now() + expiryCheckIntervalMs;
-      const valid = await ask(() => rpc.blockhashValid(submission.blockhash));
-      if (valid === false) {
-        if (!offered) return { status: "not-sent", reason: held };
-        // No block can take it anymore. Whether one did is read once the
-        // last blocks have had time to reach the RPC.
-        await sleep(EXPIRY_GRACE_MS);
+      const height = await ask(() => rpc.chainHeight());
+      if (height && height.blockHeight > submission.lastValidBlockHeight) {
+        if (!sent()) return { status: "not-sent", reason: held };
+        // No block can take it anymore. Whether one did is read from a node
+        // that has reached the slot past the last one that could.
         const waitUntil = now() + CONFIRMATION_WAIT_MS;
         for (;;) {
           const last = await ask(() =>
-            rpc.signatureStatus(submission.signature)
+            rpc.signatureStatus(submission.signature, {
+              minContextSlot: height.slot,
+            })
           );
           if (last === null) return { status: "expired" };
           if (last?.confirmed) return landed(last);
-          // Seen but not confirmed, or the RPC didn't answer: a little longer.
-          if (now() >= waitUntil || rpcFailures >= RPC_FAILURE_LIMIT)
+          // Seen but not confirmed, or no answer from a node far enough on:
+          // a little longer.
+          if (
+            now() >= waitUntil ||
+            rpcFailures >= RPC_FAILURE_LIMIT ||
+            left() <= 0
+          )
             return { status: "unknown" };
           await sleep(pollIntervalMs);
         }
       }
     }
     if (rpcFailures >= RPC_FAILURE_LIMIT) return gaveUp();
-    if (now() - started >= SUBMIT_LIMIT_MS) return gaveUp();
+    if (left() <= 0) return gaveUp();
 
-    // 3. Offer it, again if it's time.
+    // 3. Offer it, again if it's time, until a verdict comes.
     if (now() >= nextOffer) {
       let result: Offer | undefined;
       try {
-        result = await offer();
-      } catch {
+        result = await bounded(offer);
+      } catch (error) {
         rpcFailures += 1;
+        // Its answer failed, not necessarily the offer: unless it failed
+        // before anything went out.
+        if (!(error instanceof NothingOffered)) mayHaveOffered = true;
         if (!offered) held = "unreachable";
       }
       if (result === "offered") {
@@ -234,11 +300,16 @@ async function follow(
       } else if (result === "refused") {
         refusals += 1;
         held = "refused";
-        // Once accepted, a later refusal says nothing (it may have landed).
-        if (!offered && refusals >= REFUSAL_LIMIT)
+        // Once it may have been taken, a later refusal says nothing (it may
+        // have landed).
+        if (!sent() && refusals >= REFUSAL_LIMIT)
           return { status: "not-sent", reason: "refused" };
         nextOffer = now() + resendIntervalMs;
       } else if (result) {
+        if (result.wait === "busy")
+          // Jito busy: its rate limit, or no answer in time, which may
+          // have taken the bundle (block-engine.ts can't tell them apart).
+          mayHaveOffered = true;
         if (!offered)
           held = result.wait === "leader" ? "no-trusted-leader" : "unreachable";
         nextOffer = now() + result.retryMs;
@@ -247,7 +318,7 @@ async function follow(
       }
     }
 
-    await sleep(pollIntervalMs);
+    await sleep(Math.max(0, Math.min(pollIntervalMs, left())));
   }
 }
 
@@ -257,7 +328,7 @@ export function createRpcPullSubmitter(
   options: SubmitOptions = {}
 ): PullSubmitter {
   return {
-    submit: (submission) =>
+    submit: (submission, limits) =>
       follow(
         submission,
         deps.rpc,
@@ -266,7 +337,8 @@ export function createRpcPullSubmitter(
           return "offered";
         },
         options.resendIntervalMs ?? 2_000,
-        options
+        options,
+        limits?.deadline
       ),
   };
 }
@@ -282,14 +354,19 @@ export function createJitoPullSubmitter(
 ): PullSubmitter {
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   return {
-    submit: (submission) =>
+    submit: (submission, limits) =>
       follow(
         submission,
         deps.rpc,
         async () => {
-          // Throws if the leader schedule can't be read: then nothing is sent.
-          if (!(await deps.leaders.clear()))
-            return { wait: "leader", retryMs: pollIntervalMs };
+          // A leader schedule that can't be read: nothing is sent.
+          let clear: boolean;
+          try {
+            clear = await deps.leaders.clear();
+          } catch {
+            throw new NothingOffered();
+          }
+          if (!clear) return { wait: "leader", retryMs: pollIntervalMs };
           const answer = await deps.blockEngine.sendBundle(submission.wire);
           if (answer === "accepted") return "offered";
           if (answer === "busy")
@@ -297,7 +374,8 @@ export function createJitoPullSubmitter(
           return "refused";
         },
         options.resendIntervalMs ?? 3_000,
-        options
+        options,
+        limits?.deadline
       ),
   };
 }

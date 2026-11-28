@@ -236,6 +236,7 @@ import {
   createLauncherDependencies,
   createSettleDependencies,
 } from "./launcher-runtime";
+import { checkRowOf, createMemoryTrustLevels } from "./trust-levels";
 import {
   COLLECT_MIN_LAMPORTS,
   COLLECT_PRIORITY_FEE,
@@ -4163,6 +4164,37 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     }
   });
 
+  test("a reveal that didn't land holds the launch, and is logged as an alert: no wallet, no mint", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions.some(
+        (instruction) => instruction.kind === "reveal-orders"
+      )
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : undefined;
+    const f = followUp(w);
+    try {
+      expect(await f.launch(sale)).toBe("failed");
+      await f.kept[0];
+      expect(f.logged).toEqual([
+        "[close-sale] [alert] a reveal didn't land (simulation-failed): the launch waits for it",
+      ]);
+      for (const line of f.logged) {
+        expect(line).not.toContain(sale.owner);
+        expect(line).not.toContain(sale.mint);
+      }
+      // The book opened; no order went in, and nothing of the launch was sent.
+      expect(
+        w.rpc.landed.map((sent) => sent.instructions.at(-1)?.kind)
+      ).toEqual(["open-fill-book"]);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("a launch that can't run on DLMM Pro at all is failed for the owner, and logged by its own kind, for a person to look into", async () => {
     // Someone else's pool where the token's would go, and a pool's creation
     // that makes too many calls by itself.
@@ -4563,6 +4595,7 @@ describe("settleSales: run", () => {
       launched: 2,
       alreadyLive: 0,
       launchFailures: {},
+      revealsHeld: 0,
       failedChecks: {},
       unpaidTokens: 3,
       unpaidTickets: 7,
@@ -4758,6 +4791,39 @@ describe("settleSales: run", () => {
     );
     expect(j.lines).toContain(
       "[settle-sales] launch failed: simulation-failed 1"
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("a reveal that didn't land holds its sale and is said as an alert; the other sales go on", async () => {
+    const b = await busyWorld();
+    // The job launches the earlier sale first: its reveal is refused, the
+    // later sale's lands.
+    let refused = false;
+    b.w.rpc.options.simulationError = (sent) => {
+      if (
+        refused ||
+        !sent.instructions.some(
+          (instruction) => instruction.kind === "reveal-orders"
+        )
+      )
+        return null;
+      refused = true;
+      return { InstructionError: [0, { Custom: 1 }] };
+    };
+    const j = job(b.w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      launched: 1,
+      launchFailures: { "simulation-failed": 1 },
+      revealsHeld: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(b.w.phaseOf(b.earlier)).toBe(SalePhase.Closed);
+    expect(b.w.phaseOf(b.later)).toBe(SalePhase.Live);
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] reveals that didn't land hold the fill of 1 closed sale: the next run sends them again"
     );
     expectCountsOnly(j.lines);
   });
@@ -5679,6 +5745,7 @@ describe("settleSales: dry run", () => {
       launched: 0,
       alreadyLive: 0,
       launchFailures: {},
+      revealsHeld: 0,
       failedChecks: {},
       simulations: { ok: 2, failed: 0, beforeTheFill: 2 },
       unpaidTokens: 1,
@@ -7080,6 +7147,43 @@ describe("the command line", () => {
     expect(() => parseSettleSalesArguments(["--yes"])).toThrow(
       "Unknown argument: --yes"
     );
+  });
+
+  test("--go-ahead names the tokens a person lets go on without a reveal that didn't land: with --run only, mints only", async () => {
+    const a = (await generateKeyPairSigner()).address;
+    const b = (await generateKeyPairSigner()).address;
+    expect(
+      parseSettleSalesArguments([
+        "--run",
+        "--max-sol",
+        "1",
+        "--go-ahead",
+        a,
+        `--go-ahead=${b}`,
+        "--go-ahead",
+        a,
+      ])
+    ).toEqual({
+      help: false,
+      options: { mode: "run", maxLamports: SOL, goAhead: [a, b] },
+    });
+    expect(() =>
+      parseSettleSalesArguments(["--dry-run", "--go-ahead", a])
+    ).toThrow("--go-ahead goes with --run");
+    expect(() =>
+      parseSettleSalesArguments(["--run", "--max-sol", "1", "--go-ahead"])
+    ).toThrow("--go-ahead needs a token's mint");
+    expect(() =>
+      parseSettleSalesArguments([
+        "--run",
+        "--max-sol",
+        "1",
+        "--go-ahead",
+        "not-a-mint",
+      ])
+    ).toThrow("Not a mint address: not-a-mint");
+    expect(SETTLE_SALES_USAGE).toContain("--go-ahead <mint>");
+    expect(SETTLE_SALES_USAGE).toContain("[alert]");
   });
 
   test("SOL amounts print exactly", () => {
@@ -9598,6 +9702,268 @@ describe("the fill before the launch (step 15)", () => {
     );
     expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
     expect(w.record(sale)!.filledTotal).toBe(presale);
+  });
+
+  /**
+   * A sale of two orders, the second sealed, with Bench's level store in
+   * memory (trust-levels.ts) holding its check value and the order's level,
+   * unless a test says otherwise.
+   */
+  async function storedSale(
+    options: { check?: boolean; level?: boolean } = {}
+  ) {
+    const w = await launchWorld();
+    const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+    const level = presale / 5n;
+    const sale = await recordedTokenSale(w, "launch-3", [
+      presale - level / 2n,
+      (3n * level) / 2n,
+    ]);
+    const secret = new Uint8Array(32).fill(7);
+    const seal = await sealTicket(w, sale, 1, level, secret);
+    const store = createMemoryTrustLevels();
+    const payer = w.deps.sender.benchPayer.address;
+    if (options.check ?? true) await store.writeCheck(payer);
+    if (options.level ?? true)
+      await store.store({ mint: sale.mint, seal, level, secret, typed: null });
+    const deps: LauncherDependencies = {
+      ...w.deps,
+      levels: (mint, seals) => store.forSeals(mint, seals),
+      checkLevels: () => store.readCheck(payer),
+    };
+    /** Puts another row's sealed value in `seal`'s row: as a server with another key reads it, it doesn't open. */
+    const spoil = async (at: string) => {
+      const other = createMemoryTrustLevels();
+      await other.store({
+        mint: sale.mint,
+        seal: new Uint8Array(32).fill(1),
+        level,
+        secret,
+        typed: null,
+      });
+      store.rows.get(at)!.levelCiphertext = [
+        ...other.rows.values(),
+      ][0].levelCiphertext;
+    };
+    return { w, sale, seal, store, deps, spoil, payer };
+  }
+
+  const unreadable = { status: "failed", kind: "levels-unreadable" } as const;
+
+  test("T5 (the second review's H-18): a stored level that doesn't open is no level \"not held\": nothing is revealed or filled, before the deadline or after it", async () => {
+    const { w, sale, seal, deps, spoil } = await storedSale();
+    await spoil(toHex(seal));
+    expect(await launchToken(sale, deps)).toEqual(unreadable);
+    w.env.now = CLOSED_AT + REVEAL_DEADLINE;
+    expect(await launchToken(sale, deps)).toEqual(unreadable);
+    // The book was opened; no reveal, no fill, no launch.
+    expect(fillStepsOf(w.rpc.landed)).toEqual([["open-fill-book"]]);
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({
+      phase: FillPhase.Revealing,
+      count: 0,
+    });
+    // The job stops there: every sale's levels are in that store.
+    const report = await job(w, {
+      levels: deps.levels,
+      checkLevels: deps.checkLevels,
+    }).run(RUN);
+    expect(report.launchFailures).toEqual({ "levels-unreadable": 1 });
+    expect(report.ok).toBe(false);
+    expect(report.stopped).toBe(
+      "the stored trust levels can't be trusted: check the job's database and WALLET_ENCRYPTION_KEY"
+    );
+  });
+
+  test("T5: a check value that doesn't open (another key): nothing is revealed, and the job's preflight stops it", async () => {
+    const { sale, store, deps, spoil, payer, w } = await storedSale();
+    await spoil(checkRowOf(payer).seal);
+    expect(await store.readCheck(payer)).toBe("unreadable");
+    expect(await launchToken(sale, deps)).toEqual(unreadable);
+    expect(fillStepsOf(w.rpc.landed)).toEqual([["open-fill-book"]]);
+    expect(await checkSettlePreflight(deps)).toEqual({
+      ok: false,
+      problem:
+        "the stored trust levels' check value doesn't open with this WALLET_ENCRYPTION_KEY",
+    });
+  });
+
+  test("T5: no check value and none of the sale's levels (another database): nothing is revealed; with its levels, or with the check value, it goes on as before", async () => {
+    const none = await storedSale({ check: false, level: false });
+    expect(await launchToken(none.sale, none.deps)).toEqual(unreadable);
+    expect(fillStepsOf(none.w.rpc.landed)).toEqual([["open-fill-book"]]);
+    // The levels without the check value (a database from before it): Bench's.
+    const levels = await storedSale({ check: false });
+    expect(await launchToken(levels.sale, levels.deps)).toEqual({
+      status: "launched",
+    });
+    // The check value without this order's level: the order waits for the
+    // deadline, as one whose level Bench doesn't hold always has.
+    const check = await storedSale({ level: false });
+    expect(await launchToken(check.sale, check.deps)).toEqual({
+      status: "failed",
+      kind: "reveal-pending",
+    });
+    // A store that can't be read: nothing is revealed either.
+    const down = await storedSale();
+    expect(
+      await launchToken(down.sale, {
+        ...down.deps,
+        levels: () => Promise.reject(new Error("the database is down")),
+      })
+    ).toEqual(unreadable);
+  });
+
+  test("T5: a batch that doesn't land in the first run after the deadline holds the fill; the next run sends it again and fills with its order", async () => {
+    const { w, sale, seal, store, payer } = await storedSale();
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    // Before the deadline Bench doesn't hold the sealed order's level (a
+    // level the buyer would reveal): the other order goes in alone.
+    const without = createMemoryTrustLevels();
+    await without.writeCheck(payer);
+    expect(
+      await launchToken(sale, {
+        ...w.deps,
+        levels: (mint, seals) => without.forSeals(mint, seals),
+        checkLevels: () => without.readCheck(payer),
+      })
+    ).toEqual({ status: "failed", kind: "reveal-pending" });
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
+    // The first run after the deadline holds it, and its reveal fails.
+    w.env.now = CLOSED_AT + REVEAL_DEADLINE;
+    const deps: LauncherDependencies = {
+      ...w.deps,
+      levels: (mint, seals) => store.forSeals(mint, seals),
+      checkLevels: () => store.readCheck(payer),
+    };
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions.some(
+        (instruction) => instruction.kind === "reveal-orders"
+      )
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : undefined;
+    expect(await launchToken(sale, deps)).toMatchObject({
+      status: "failed",
+      kind: "simulation-failed",
+      revealHeld: true,
+    });
+    // Not filled without it.
+    expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({
+      phase: FillPhase.Revealing,
+      count: 1,
+    });
+    // The next run: it lands, and the fill has both orders.
+    w.rpc.options.simulationError = undefined;
+    expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
+    expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({ count: 2 });
+    expect((await store.forSeals(sale.mint, [seal])).size).toBe(1);
+  });
+
+  /**
+   * A sale of two orders whose second reveal of Bench's is refused every
+   * time: the first (from before levels) is in the book alone, as Bench
+   * didn't hold the second's level yet. The first order alone buys what the
+   * recorded launch bought, so the fill can go on without the second.
+   */
+  async function neverLandingReveal() {
+    const w = await launchWorld();
+    const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+    const sale = await recordedTokenSale(w, "launch-3", [presale, SOL / 4n]);
+    const secret = new Uint8Array(32).fill(9);
+    const seal = await sealTicket(w, sale, 1, SOL, secret);
+    const payer = w.deps.sender.benchPayer.address;
+    const store = createMemoryTrustLevels();
+    await store.writeCheck(payer);
+    await store.store({
+      mint: sale.mint,
+      seal,
+      level: SOL,
+      secret,
+      typed: null,
+    });
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    const without = createMemoryTrustLevels();
+    await without.writeCheck(payer);
+    expect(
+      await launchToken(sale, {
+        ...w.deps,
+        levels: (mint, seals) => without.forSeals(mint, seals),
+        checkLevels: () => without.readCheck(payer),
+      })
+    ).toEqual({ status: "failed", kind: "reveal-pending" });
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions.some(
+        (instruction) => instruction.kind === "reveal-orders"
+      )
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : undefined;
+    const levels = {
+      levels: (mint: Address, seals: readonly string[]) =>
+        store.forSeals(mint, seals),
+      checkLevels: () => store.readCheck(payer),
+    };
+    return { w, sale, at, presale, levels };
+  }
+
+  test("a reveal that can never land: --go-ahead lets the fill go on without it, only once the deadline has passed and only for the token it names", async () => {
+    const { w, sale, at, presale, levels } = await neverLandingReveal();
+    const named: LauncherDependencies = {
+      ...w.deps,
+      ...levels,
+      goAhead: new Set([sale.mint]),
+    };
+    const held = {
+      status: "failed",
+      kind: "simulation-failed",
+      revealHeld: true,
+    };
+    // Before the deadline: held, the token named or not.
+    expect(await launchToken(sale, named)).toMatchObject(held);
+    // After it: held while nobody named the token...
+    w.env.now = CLOSED_AT + REVEAL_DEADLINE;
+    expect(
+      await launchToken(sale, { ...named, goAhead: undefined })
+    ).toMatchObject(held);
+    expect(
+      await launchToken(sale, { ...named, goAhead: new Set([sale.owner]) })
+    ).toMatchObject(held);
+    expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({
+      phase: FillPhase.Revealing,
+      count: 1,
+    });
+    // ...and filled without it once a person names it: that order gets its
+    // SOL back whole at the payout.
+    expect(await launchToken(sale, named)).toEqual({ status: "launched" });
+    expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({ count: 1 });
+    expect(w.record(sale)!.filledTotal).toBe(presale);
+  });
+
+  test("the job holds that sale and says it as an alert, run after run; with a person's --go-ahead it launches and pays out", async () => {
+    const { w, sale, levels } = await neverLandingReveal();
+    w.env.now = CLOSED_AT + REVEAL_DEADLINE;
+    const held = job(w, levels);
+    expect(await held.run(RUN)).toMatchObject({
+      ok: false,
+      launched: 0,
+      launchFailures: { "simulation-failed": 1 },
+      revealsHeld: 1,
+    });
+    expect(held.lines).toContain(
+      "[settle-sales] [alert] reveals that didn't land hold the fill of 1 closed sale: the next run sends them again"
+    );
+    expectCountsOnly(held.lines);
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+    const ahead = job(w, levels);
+    expect(await ahead.run({ ...RUN, goAhead: [sale.mint] })).toMatchObject({
+      launched: 1,
+      revealsHeld: 0,
+      payoutsComplete: 1,
+    });
+    expect(w.phaseOf(sale)).toBe(SalePhase.Live);
+    // The order whose reveal never landed: its SOL back whole, no tokens.
+    expect(lamportsOf(w, sale.depositors[1])).toBe(SOL / 4n);
+    expect((await holdings(w, sale))[1]).toBe(0n);
   });
 
   test("a level that doesn't open the seal is refused for the whole batch, and nothing of it goes in", async () => {

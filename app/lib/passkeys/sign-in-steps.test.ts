@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
   askBench,
@@ -367,9 +369,13 @@ describe("what a refusal leaves of the step", () => {
       mail_unavailable: "stay",
       limit_reached: "restart",
       last_passkey: "restart",
+      // Settings' and the stop page's: no sign-in step answers them.
+      last_approver: "restart",
+      passkey_held: "restart",
       not_found: "restart",
       no_passkey: "restart",
       wallet_mismatch: "restart",
+      barred: "restart",
       sign_in_failed: "restart",
       request_failed: "stay",
       unreadable: "restart",
@@ -680,7 +686,7 @@ describe("a lost passkey", () => {
     const shown = view(after(opened(PASSKEY_STEP), { kind: "lost" }));
     expect(shown.title).toBe("Lost your passkey?");
     expect(shown.text).toEqual([
-      "We'll send a 6-digit code to l•••@example.com. With it you create a new passkey on this device.",
+      "We'll send an 8-digit code to l•••@example.com. With it you create a new passkey on this device.",
       `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
       "On a computer, a passkey on your phone works too: choose it in the prompt and scan the QR code.",
     ]);
@@ -762,7 +768,7 @@ describe("a lost passkey", () => {
       const shown = view(codePage);
       expect(shown.title).toBe("Enter the code");
       expect(shown.text).toEqual([
-        "We sent a 6-digit code to l•••@example.com.",
+        "We sent an 8-digit code to l•••@example.com.",
       ]);
       expect(shown.codeField).toBe(true);
       expect(shown.primary).toEqual({
@@ -965,6 +971,74 @@ describe("signed in", () => {
     });
     expect(view(page).title).toBe("A new passkey is waiting");
     expect(page.returnTo).toBe("/token/31");
+  });
+
+  test("Stop it stops it right here, signed in: no way to the stop page, whose limits are another's", () => {
+    const waiting = after(opened(PASSKEY_STEP), {
+      kind: "signed_in",
+      signedIn: { ...SIGNED_IN, replacement: REPLACEMENT },
+      returnTo: "/token/31",
+    });
+    // Nothing on the notice leads to the signed-out stop page.
+    expect(JSON.stringify(view(waiting))).not.toContain("/passkey/stop");
+    // While the passkey's prompt is open, nothing else can be pressed.
+    const stopping = signInAfter(waiting, { kind: "stopping" });
+    expect(view(stopping).primary).toEqual({
+      action: "stop",
+      label: "Waiting for your passkey…",
+      disabled: true,
+    });
+    expect(view(stopping).secondary).toEqual([
+      { action: "continue", label: "Continue", disabled: true },
+    ]);
+    // A refusal says why, and the member can try again or go on.
+    const refused = signInAfter(stopping, {
+      kind: "stop_refused",
+      message:
+        "The passkey prompt was closed or ran out of time. Nothing was changed.",
+    });
+    expect(view(refused).error).toBe(
+      "The passkey prompt was closed or ran out of time. Nothing was changed."
+    );
+    expect(view(refused).primary).toEqual({
+      action: "stop",
+      label: "Stop it",
+      disabled: false,
+    });
+    // Stopped: said so, and on to where the member came from.
+    const stopped = signInAfter(signInAfter(refused, { kind: "stopping" }), {
+      kind: "stopped",
+    });
+    const shown = view(stopped);
+    expect(shown.title).toBe("Stopped");
+    expect(shown.text[0]).toBe(
+      "Stopped: the passkey requested on Dec 2, 14:05 won't work."
+    );
+    expect(shown.primary).toEqual({
+      action: "continue",
+      label: "Continue",
+      disabled: false,
+    });
+    expect(shown.error).toBeNull();
+    expect(stopped.returnTo).toBe("/token/31");
+    // A second press after it stopped changes nothing.
+    expect(signInAfter(stopped, { kind: "stopping" })).toBe(stopped);
+  });
+
+  test("the page's Stop it is Settings' stop, never a link to the stop page", () => {
+    // The page itself (app/components/site/sign-in-steps-view.tsx), as it runs: without its comments.
+    const page = readFileSync(
+      fileURLToPath(
+        new URL("../../components/site/sign-in-steps-view.tsx", import.meta.url)
+      ),
+      "utf8"
+    )
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(page).toContain("stopWaitingReplacement(");
+    expect(page).toContain("stopOptionsAhead()");
+    expect(page).not.toContain("STOP_PAGE_PATH");
+    expect(page).not.toContain("/passkey/stop");
   });
 
   test("dates are the member's local time", () => {

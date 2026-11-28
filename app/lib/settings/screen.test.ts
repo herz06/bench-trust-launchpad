@@ -7,6 +7,7 @@ import {
   formNote,
   nameChanged,
   readAgainAfter,
+  SESSIONS_NOTE,
 } from "./screen";
 import type { AccountSettings } from "./types";
 
@@ -155,5 +156,16 @@ describe("the name panel's button", () => {
     expect(nameChanged("L", "Lena", displayNameOf)).toBe(false);
     expect(nameChanged("​​", null, displayNameOf)).toBe(false);
     expect(nameChanged("Lena", null, displayNameOf)).toBe(true);
+  });
+});
+
+describe("what the page says ends a session (the second review's H-09)", () => {
+  test("a sign-in anywhere ends the others; the rest end only Bench's, not a copied signing key", () => {
+    expect(SESSIONS_NOTE).toEqual([
+      "You stay signed in on a device for up to 30 days. Signing in again, on any device, signs out every other one, its signing key included.",
+      "Signing out, removing a passkey or changing your email signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
+    ]);
+    // Never the promise the page made before: that a removal signs out everywhere.
+    expect(SESSIONS_NOTE.join(" ")).not.toContain("everywhere");
   });
 });

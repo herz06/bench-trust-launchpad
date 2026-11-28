@@ -17,10 +17,11 @@
  * Bench's server builds the transaction, so before the wallet is asked, this
  * browser builds the claim again (./transactions.ts) from the member's own
  * wallet, their token and its pool, which the page has read from the chain,
- * and the parts that are Bench's to choose (its payer and the blockhash), and
- * takes the prepared one only if it is the same byte for byte
- * (`checkPreparedClaim`). Anything else is refused as `wrong_transaction`,
- * and nothing is signed.
+ * Bench's payer as the program's settings name it, read from the chain too
+ * (the second review's H-37: never whoever Bench's answer names), and the
+ * blockhash, which alone is Bench's to choose, and takes the prepared one
+ * only if it is the same byte for byte (`checkPreparedClaim`). Anything
+ * else is refused as `wrong_transaction`, and nothing is signed.
  *
  * Whatever prepare or the relay refuses or fails at throws
  * `ClaimFeesRequestError`: with the server's code, or "request_failed" where
@@ -44,7 +45,12 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
-import { memberSigner, type FetchLike } from "../trusted-sale/client";
+import {
+  browserChain,
+  memberSigner,
+  type FetchLike,
+  type TrustedSaleChain,
+} from "../trusted-sale/client";
 import { buildClaimFeesTransactionFor } from "../amm/fees";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 
@@ -68,6 +74,12 @@ export type ClaimFeesClientDeps = {
   timeouts?: { prepareMs?: number; relayMs?: number };
   /** Default: BENCH_PROGRAM_ADDRESS. */
   programAddress?: Address;
+  /**
+   * Where Bench's payer is read from where the page passes none
+   * (`AskedClaim.benchPayer`): the browser's RPC by default
+   * (../trusted-sale/client.ts: browserChain).
+   */
+  chain?: Pick<TrustedSaleChain, "benchPayer">;
 };
 
 /** What the member asks to claim: their own token's fees, from its pool. */
@@ -83,6 +95,13 @@ export type AskedClaim = {
    * this browser from the chain: the claim it builds to hold Bench's to.
    */
   dlmm: DlmmPoolAccounts;
+  /**
+   * Bench's payer as the program's global settings name it, read by this
+   * browser from the chain (../chain/global.ts): the claim's only fee
+   * payer. `claimFees` reads it where the page passes none; the check
+   * refuses a claim without it.
+   */
+  benchPayer?: Address;
 };
 
 /** Bench refused or failed a request: the server's code and message. */
@@ -151,6 +170,14 @@ const unreadable = () =>
     0
   );
 
+/** Bench's settings couldn't be read from the chain: nothing is asked of Bench, and nothing signed. */
+const settingsUnread = () =>
+  new ClaimFeesRequestError(
+    "settings_unread",
+    "Bench's settings can't be read from the chain, so the claim can't be checked",
+    0
+  );
+
 /** A lamport amount as Bench sends it: a decimal string within u64's 20 digits. */
 function lamports(value: unknown): bigint {
   if (typeof value !== "string" || !/^[0-9]{1,20}$/.test(value))
@@ -214,6 +241,13 @@ export async function checkPreparedClaim(
     );
   }
   if (compiled.version !== 1) throw wrong("it isn't a version 1 transaction");
+  // Paid by Bench's payer as the chain names it, never by whoever Bench's
+  // answer names (the second review's H-37).
+  if (!asked.benchPayer) throw settingsUnread();
+  if (compiled.staticAccounts[0] !== asked.benchPayer)
+    throw wrong(
+      "it isn't paid by Bench's payer as the program's settings name it"
+    );
   // The one signer beside the fee payer, so the member's wallet never pays.
   const signer = signerOf(wire);
   if (signer !== asked.wallet)
@@ -222,7 +256,7 @@ export async function checkPreparedClaim(
   try {
     expected = await buildClaimFeesTransactionFor(
       {
-        benchPayer: compiled.staticAccounts[0],
+        benchPayer: asked.benchPayer,
         owner: asked.wallet,
         // The token's pool, as this browser read it from the chain.
         venue: { amm: "dlmm", mint: asked.mint, pool: asked.pool },
@@ -268,6 +302,15 @@ export async function claimFees(
   const sign = deps.signTransaction ?? signWithTurnkeySession;
 
   deps.onStage?.("preparing");
+  // Bench's payer as the program's settings name it, from the chain, before
+  // Bench is asked: where the page read it, that one.
+  const benchPayer =
+    asked.benchPayer ??
+    (await (deps.chain ?? browserChain())
+      .benchPayer(deps.programAddress ?? BENCH_PROGRAM_ADDRESS)
+      .catch(() => null));
+  if (!benchPayer) throw settingsUnread();
+  const held: AskedClaim = { ...asked, benchPayer };
   const prepared = await post<{
     transaction?: unknown;
     payout?: { owner?: unknown; bench?: unknown } | null;
@@ -286,7 +329,7 @@ export async function claimFees(
     bench: lamports(prepared.payout?.bench),
   };
   // Held to the member's own claim before the wallet sees it.
-  await checkPreparedClaim(prepared.transaction, asked, deps.programAddress);
+  await checkPreparedClaim(prepared.transaction, held, deps.programAddress);
 
   deps.onStage?.("signing");
   const signed = await sign(prepared.transaction);

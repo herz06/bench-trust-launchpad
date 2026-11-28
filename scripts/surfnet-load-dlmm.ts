@@ -14,6 +14,7 @@
  */
 import { address } from "@solana/kit";
 import { DLMM_PRO_PROGRAM, writeDlmmFixtures } from "./lib/surfnet";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const [rpcUrl, authorityArg] = process.argv.slice(2);
 if (!rpcUrl || !authorityArg) {
@@ -22,6 +23,8 @@ if (!rpcUrl || !authorityArg) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 
 const loaded = await writeDlmmFixtures(rpcUrl, address(authorityArg));
 console.log(

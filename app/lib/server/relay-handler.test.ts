@@ -129,6 +129,7 @@ function deps(
     sameOrigin: (request) => request.headers.get("origin") === ORIGIN,
     sessionUser: async () => SIGNED_UP,
     isNetworkMember: async () => true,
+    allow: () => true,
     acceptedTerms: async (memberId) => {
       termsRead.push(memberId);
       return true;
@@ -150,6 +151,7 @@ function deps(
       // (test-transactions.ts), current by this clock.
       approvalSigner: async () => TEST_APPROVAL_KEY,
       chainTime: async () => TEST_APPROVAL_EXPIRES_AT - 240n,
+      serverTime: () => TEST_APPROVAL_EXPIRES_AT - 240n,
       rpc: {
         simulate: rpc.simulate ?? LANDING.simulate,
         send: async (wire) => {
@@ -158,7 +160,6 @@ function deps(
         },
         confirm: rpc.confirm ?? LANDING.confirm,
       },
-      allow: () => true,
     }),
     ...overrides,
   };
@@ -738,6 +739,137 @@ describe("every answer", () => {
   });
 });
 
+/** A request whose body counts the times it was read from, and how much of it there is. */
+function counted(text: string, headers: Record<string, string> = {}) {
+  let reads = 0;
+  const bytes = new TextEncoder().encode(text);
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        reads += 1;
+        if (reads === 1) controller.enqueue(bytes);
+        else controller.close();
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const request = new Request(`${ORIGIN}/api/pull-keys/relay`, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/json", ...headers },
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
+  return { request, reads: () => reads };
+}
+
+describe("the session before the body (the second review's H-14)", () => {
+  /** A production build's surroundings: no dev members. */
+  const production = (overrides: Partial<RelayHandlerDependencies> = {}) =>
+    deps({ devMembers: async () => null, ...overrides });
+
+  test("signed out, over the limit, or outside the network: refused without a byte of the body read", async () => {
+    const body = JSON.stringify(await register());
+    const asked: string[] = [];
+    const refusals: Array<[string, Partial<RelayHandlerDependencies>]> = [
+      ["signed_out", { sessionUser: async () => null }],
+      ["rate_limited", { allow: () => false }],
+      [
+        "not_in_network",
+        {
+          isNetworkMember: async () => {
+            asked.push("network");
+            return false;
+          },
+        },
+      ],
+    ];
+    for (const [code, overrides] of refusals) {
+      const { request, reads } = counted(body);
+      const { value, sent } = production(overrides);
+      const response = await handleRelayRequest(request, value);
+      expect([code, await errorCode(response)]).toEqual([code, code]);
+      expect(reads()).toBe(0);
+      expect(sent).toEqual([]);
+    }
+    expect(errors).toEqual(["[pull-keys] relay refused: rate_limited"]);
+    expect(asked).toEqual(["network"]);
+  });
+
+  test("the limit counts before the network is asked: a member over it costs no database read", async () => {
+    const counts: string[] = [];
+    const { value } = production({
+      allow: (memberId) => {
+        counts.push(memberId);
+        return false;
+      },
+      isNetworkMember: async () => {
+        counts.push("network");
+        return true;
+      },
+    });
+    const response = await handleRelayRequest(post(await register()), value);
+    expect(response.status).toBe(429);
+    expect(counts).toEqual(["member-1"]);
+  });
+
+  test("counted once per request, by the member, and the change is relayed", async () => {
+    const counts: string[] = [];
+    const { value, sent } = production({
+      allow: (memberId) => {
+        counts.push(memberId);
+        return true;
+      },
+    });
+    const response = await handleRelayRequest(post(await register()), value);
+    expect(response.status).toBe(200);
+    expect(counts).toEqual(["member-1"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("a body over 16 KiB: 413, whether its length says so or it only arrives so, and nothing is relayed", async () => {
+    const big = JSON.stringify({
+      transaction: (await register()).transaction,
+      padding: "x".repeat(17_000),
+    });
+    const headerSets: Record<string, string>[] = [
+      {},
+      { "content-length": String(big.length) },
+    ];
+    for (const headers of headerSets) {
+      const { request } = counted(big, headers);
+      const { value, sent } = production();
+      const response = await handleRelayRequest(request, value);
+      expect(response.status).toBe(413);
+      expect(await errorCode(response)).toBe("too_large");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(sent).toEqual([]);
+    }
+    // A dev build's too.
+    const { request } = counted(big);
+    const dev = deps();
+    expect((await handleRelayRequest(request, dev.value)).status).toBe(413);
+  });
+
+  test("a dev member's change counts against the dev member", async () => {
+    const counts: string[] = [];
+    const dev = deps({
+      sessionUser: async () => null,
+      allow: (memberId) => {
+        counts.push(memberId);
+        return counts.length < 2;
+      },
+    });
+    const ask = () =>
+      handleRelayRequest(
+        post({ memberId: DEV_MEMBER, transaction: base64(unsigned) }),
+        dev.value
+      );
+    expect((await ask()).status).toBe(200);
+    expect(await errorCode(await ask())).toBe("rate_limited");
+    expect(counts).toEqual([DEV_MEMBER, DEV_MEMBER]);
+  });
+});
+
 describe("the route", () => {
   test("reads the terms as they stand now, hands both kinds of replacement to the notice, with Next's after, and checks Bench's approval against its key and the chain's clock", () => {
     const source = readFileSync(
@@ -752,6 +884,8 @@ describe("the route", () => {
       "replacementUnconfirmed: notice.unconfirmed,",
       "approvalSigner: async () => (await approvalSigner()).address,",
       "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
+      // The member's limit, asked by the handler before the body.
+      "isNetworkMember: (member) => isNetworkMember(member), allow: allowPullKeyRelay,",
     ])
       expect(source).toContain(wiring);
     expect(source).toContain('import { after } from "next/server";');

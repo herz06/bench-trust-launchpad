@@ -17,7 +17,10 @@ import {
   type Instruction,
 } from "@solana/kit";
 import {
+  profileDifferences,
+  SESSION_PROFILE_NAME,
   SESSION_PROFILE_SCOPE,
+  SESSION_PROFILE_SECONDS,
   SYSTEM_PROGRAM_ADDRESS,
   sessionScopeRefuses,
 } from "./session-profile";
@@ -105,5 +108,49 @@ describe("Bench's session profile", () => {
     );
     expect(sessionScopeRefuses(messageOf([transfer]))).toBe(false);
     expect(sessionScopeRefuses(messageOf([emptyMemo, transfer]))).toBe(false);
+  });
+});
+
+describe("the profile an organization holds, against Bench's (--check; the second review's H-12)", () => {
+  const benchs = {
+    sessionProfileId: "profile-1",
+    sessionProfileName: SESSION_PROFILE_NAME,
+    scope: SESSION_PROFILE_SCOPE,
+    expirationSeconds: String(SESSION_PROFILE_SECONDS),
+  };
+
+  test("Bench's profile, by its id among others, passes", () => {
+    expect(
+      profileDifferences(
+        [{ ...benchs, sessionProfileId: "profile-0", scope: "x" }, benchs],
+        "profile-1"
+      )
+    ).toEqual([]);
+  });
+
+  test("an id that names no profile, or a weaker one, is said, field by field", () => {
+    expect(profileDifferences([benchs], "profile-2")).toEqual([
+      "no profile with that id in the organization",
+    ]);
+    // The first scope, from before durable nonces were refused.
+    const older = {
+      ...benchs,
+      sessionProfileName: "bench-signing",
+      scope: "activity.kind == 'SIGN_TRANSACTION'",
+      expirationSeconds: "31536000",
+    };
+    expect(profileDifferences([older], "profile-1")).toEqual([
+      `its name is "bench-signing", Bench's "${SESSION_PROFILE_NAME}"`,
+      `its scope is "activity.kind == 'SIGN_TRANSACTION'", Bench's ${JSON.stringify(SESSION_PROFILE_SCOPE)}`,
+      `its sessions last 31536000 seconds, Bench's ${SESSION_PROFILE_SECONDS}`,
+    ]);
+    expect(
+      profileDifferences(
+        [{ ...benchs, expirationSeconds: undefined }],
+        "profile-1"
+      )
+    ).toEqual([
+      `its sessions have no limit, Bench's last ${SESSION_PROFILE_SECONDS} seconds`,
+    ]);
   });
 });

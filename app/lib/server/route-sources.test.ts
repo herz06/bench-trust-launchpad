@@ -267,10 +267,11 @@ describe("the routes under /api/me/", () => {
       handler: "handleOwnTrustLevel",
       signedOut: () =>
         handleOwnTrustLevel(
-          new Request(
-            `${TEST_APP_ORIGIN}/api/me/trusted-sale/level?mint=x&seal=y`,
-            { headers: { "sec-fetch-site": "same-origin" } }
-          ),
+          new Request(`${TEST_APP_ORIGIN}/api/me/trusted-sale/level`, {
+            method: "POST",
+            headers: { origin: TEST_APP_ORIGIN },
+            body: JSON.stringify({ mint: "x", seal: "y" }),
+          }),
           {
             sameOrigin: () => true,
             sessionUser: async () => null,

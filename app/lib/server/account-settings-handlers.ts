@@ -14,6 +14,7 @@ import type {
 } from "../settings/types";
 import { assertionSchema, type AssertionJSON } from "../passkeys/wire";
 import { SettingsError } from "./account-settings";
+import { bodyTooLarge, readJsonBody } from "./read-body";
 
 /**
  * A member's email address and display name on the Settings page: the five
@@ -229,7 +230,9 @@ export function handleChangeDisplayName(
   deps: SettingsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "name", async (memberId) => {
-    const parsed = nameSchema.safeParse(await request.json().catch(() => null));
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = nameSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(400, "bad_request", "Send a name");
     const name = displayNameOf(parsed.data.name);
@@ -246,9 +249,9 @@ export function handleStartEmailChange(
   deps: SettingsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "email", async (memberId) => {
-    const parsed = emailSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = emailSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(400, "bad_request", "Send an email address");
     const email = emailOf(parsed.data.email);
@@ -264,9 +267,9 @@ export function handleConfirmEmailChange(
   deps: SettingsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "confirm", async (memberId) => {
-    const parsed = confirmSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = confirmSchema.safeParse(requestBody.value);
     const code = parsed.success ? emailCodeOf(parsed.data.code) : null;
     // Not a wrong guess: nothing is counted for text that can't be a code.
     if (code === null)
@@ -288,9 +291,9 @@ export function handleCancelEmailChange(
   deps: SettingsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "cancel", async (memberId) => {
-    const parsed = cancelSchema.safeParse(
-      await request.json().catch(() => null)
-    );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = cancelSchema.safeParse(requestBody.value);
     if (!parsed.success)
       return errorResponse(400, "bad_request", "Send an empty object");
     await deps.cancelEmailChange(memberId);

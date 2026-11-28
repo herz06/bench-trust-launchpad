@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { SignInStep } from "@/app/lib/passkeys/wire";
 import { PasskeyFlowError } from "./passkey-flows";
 import {
+  NO_STEP,
   handleAddPasskey,
   handlePasskeyList,
   handlePasskeyOptions,
@@ -19,7 +20,10 @@ import {
   handleStopOptions,
   type PasskeyRouteDependencies,
 } from "./passkey-handlers";
+import { MAX_PASSKEY_BODY_BYTES } from "./read-body";
 import { TEST_APP_ORIGIN } from "./test-env";
+import { TurnkeyBusyError } from "./turnkey-throttle";
+import { MemberBarredError } from "./x-sign-in";
 
 const MEMBER = "6f0c6a4e-1f7e-4c55-9a39-7c2a0c3f1b11";
 const KEY = `02${"ab".repeat(32)}`;
@@ -160,7 +164,7 @@ const POSTS: Array<
     { attestation: ATTESTATION, publicKey: KEY },
   ],
   ["/api/auth/recovery/code", handleRecoveryCode, {}],
-  ["/api/auth/recovery/confirm", handleRecoveryConfirm, { code: "123456" }],
+  ["/api/auth/recovery/confirm", handleRecoveryConfirm, { code: "12345678" }],
   [
     "/api/auth/recovery/passkey",
     handleRecoveryPasskey,
@@ -296,6 +300,56 @@ describe("sign-in", () => {
     expect(JSON.stringify(await response.json())).not.toContain("secret");
   });
 
+  test("a barred member is told so, and nothing goes on", async () => {
+    const { deps, calls } = fakes({
+      beginXSignIn: async () => {
+        throw new MemberBarredError();
+      },
+    });
+    const response = await handleSignInX(
+      post("/api/auth/x", POSTS[0][2]),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toEqual({
+      code: "barred",
+      message: "This account is barred from signing in. Please contact Bench.",
+    });
+    expect(calls.some((c) => c.startsWith("startStep"))).toBe(false);
+    expect(calls.some((c) => c.startsWith("setStepToken"))).toBe(false);
+  });
+
+  test("Turnkey's requests taken for now: a 429 that says to wait, at X and at the passkey", async () => {
+    for (const thrown of [
+      new TurnkeyBusyError(),
+      Object.assign(
+        new Error(
+          "Turnkey error 8: Resource exhausted; please wait a minute and try again."
+        ),
+        { code: 8 }
+      ),
+    ]) {
+      const { deps } = fakes({
+        beginXSignIn: async () => {
+          throw thrown;
+        },
+        signIn: async () => {
+          throw thrown;
+        },
+      });
+      for (const response of [
+        await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps),
+        await handleSignInPasskey(
+          post("/api/auth/passkey", { assertion: ASSERTION, publicKey: KEY }),
+          deps
+        ),
+      ]) {
+        expect(response.status).toBe(429);
+        expect((await response.json()).error.code).toBe("rate_limited");
+      }
+    }
+  });
+
   test("the step again, from its cookie", async () => {
     const { deps } = fakes();
     const response = await handlePendingStep(
@@ -304,15 +358,157 @@ describe("sign-in", () => {
     );
     expect(response.status).toBe(200);
   });
+
+  test("without a step cookie: no step, answered at once, counted nowhere and logged nowhere (the second review's H-03)", async () => {
+    // console.error is the file's own spy (beforeAll): what it saw from here on.
+    const errors = spyOn(console, "error");
+    for (const token of [undefined, ""]) {
+      const counted: string[] = [];
+      const logged = errors.mock.calls.length;
+      const { deps, calls } = fakes({
+        stepToken: async () => token,
+        allow: (key, route) => {
+          counted.push(`${route} ${key}`);
+          return true;
+        },
+      });
+      const response = await handlePendingStep(
+        new Request(`${TEST_APP_ORIGIN}/api/auth/pending`),
+        deps
+      );
+      expect(response.status).toBe(410);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "step_expired",
+          message: "This sign-in has run out. Sign in with X again.",
+        },
+      });
+      // Nothing asked of the step, and no key in any limit's map.
+      expect(calls).toEqual([]);
+      expect(counted).toEqual([]);
+      expect(errors.mock.calls.slice(logged)).toEqual([]);
+    }
+    // With the cookie, the browser counts.
+    const counted: string[] = [];
+    const { deps } = fakes({
+      allow: (key, route) => {
+        counted.push(`${route} ${key}`);
+        return true;
+      },
+    });
+    await handlePendingStep(
+      new Request(`${TEST_APP_ORIGIN}/api/auth/pending`),
+      deps
+    );
+    expect(counted).toEqual(["step 203.0.113.7"]);
+  });
+
+  test("the answer without a cookie is the flows' own for a step that isn't there", async () => {
+    // The flows' refusal for no token, read without a database: the step's
+    // lookup asks nothing for a missing token.
+    const untouched = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("the database was asked");
+        },
+      }
+    );
+    const flows = await import("./passkey-flows");
+    const refused = await flows
+      .currentSignInStep(
+        {
+          database: {
+            transaction: async (run: (tx: unknown) => unknown) =>
+              run(untouched),
+          },
+          now: () => new Date(),
+        } as unknown as Parameters<typeof flows.currentSignInStep>[0],
+        undefined
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(refused).toBeInstanceOf(PasskeyFlowError);
+    const error = refused as PasskeyFlowError;
+    expect({
+      code: error.code,
+      status: error.status,
+      message: error.message,
+    }).toEqual({ ...NO_STEP });
+  });
+});
+
+describe("bodies (the second review's H-14)", () => {
+  test("every POST takes a body up to 32 KiB, after its limit, and refuses a larger one with 413 before anything is done", async () => {
+    for (const [path, handler, body] of POSTS) {
+      const asked: string[] = [];
+      const { deps, calls } = fakes({
+        allow: (key, route) => {
+          asked.push(route);
+          return true;
+        },
+      });
+      const padded = {
+        ...(body as Record<string, unknown>),
+        padding: "x".repeat(MAX_PASSKEY_BODY_BYTES),
+      };
+      const response = await handler(post(path, padded), deps);
+      expect({ path, status: response.status }).toEqual({ path, status: 413 });
+      expect((await response.json()).error.code).toBe("too_large");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(calls).toEqual([]);
+      // The limit first, and for X sign-in only the browser's: everyone's
+      // counts only a body that is one.
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked).not.toContain("all");
+    }
+  });
+
+  test("the largest body Bench's pages send fits: a new passkey's attestation with the approving passkey's answer, every field at its longest", async () => {
+    const longest = (length: number) => "A".repeat(length);
+    const add = {
+      attestation: {
+        credentialId: longest(1364),
+        clientDataJSON: longest(2800),
+        attestationObject: longest(12000),
+        transports: [
+          "ble",
+          "cable",
+          "hybrid",
+          "internal",
+          "nfc",
+          "smart-card",
+          "usb",
+        ],
+      },
+      approval: {
+        credentialId: longest(1364),
+        authenticatorData: longest(1400),
+        clientDataJSON: longest(2800),
+        signature: longest(100),
+      },
+    };
+    expect(JSON.stringify(add).length).toBeLessThan(MAX_PASSKEY_BODY_BYTES);
+    const { deps } = fakes();
+    const response = await handleAddPasskey(
+      post("/api/passkeys/add", add),
+      deps
+    );
+    expect(response.status).toBe(200);
+  });
 });
 
 describe("the stop page", () => {
-  test("has a cap in all: over it, neither of its routes does anything, whichever browser asks", async () => {
+  test("has no count of everyone's: each route counts the browser alone, so a flood from others leaves a member's stop open", async () => {
     const asked: string[] = [];
-    const { deps, calls } = fakes({
+    const { deps } = fakes({
       allow: (key, route) => {
         asked.push(`${route} ${key}`);
-        return !(key === "all" && route === "stopPage");
+        // Everyone's count is full, as a flood would leave it.
+        return key !== "all";
       },
     });
     const options = await handleStopOptions(
@@ -323,20 +519,71 @@ describe("the stop page", () => {
       post("/api/passkey-stop", { assertion: ASSERTION }),
       deps
     );
-    expect([options.status, stop.status]).toEqual([429, 429]);
-    expect(calls).toEqual([]);
-    // Each counted the browser too, and asked the cap in all.
+    expect([options.status, stop.status]).toEqual([200, 200]);
+    expect(asked).toEqual(["stopPage 203.0.113.7", "stopPage 203.0.113.7"]);
+  });
+
+  test("a stop hands the flow its limit per passkey, which counts on the stop route's own", async () => {
+    const asked: string[] = [];
+    let limit: ((credentialId: string) => boolean) | null = null;
+    const { deps } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return true;
+      },
+      stopFromPage: async (_input, allowVerified) => {
+        limit = allowVerified;
+        return { stopped: null };
+      },
+    });
+    await handleStop(post("/api/passkey-stop", { assertion: ASSERTION }), deps);
+    expect(limit).not.toBeNull();
+    // The flow asks it only once an answer verified (passkey-flows.ts).
+    expect(asked).toEqual(["stopPage 203.0.113.7"]);
+    limit!("credential-1");
     expect(asked).toEqual([
       "stopPage 203.0.113.7",
-      "stopPage all",
-      "stopPage 203.0.113.7",
-      "stopPage all",
+      "stopCredential credential-1",
     ]);
-    // The cap is the stop page's own: a sign-in goes on.
-    expect(
-      (await handleSignInPasskey(post("/api/auth/passkey", POSTS[1][2]), deps))
-        .status
-    ).toBe(200);
+  });
+});
+
+describe("X sign-in's count of everyone's", () => {
+  test("counts only a request whose body is one, after the browser's own", async () => {
+    const asked: string[] = [];
+    const { deps } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return true;
+      },
+    });
+    const junk = await handleSignInX(post("/api/auth/x", { junk: true }), deps);
+    expect(junk.status).toBe(400);
+    expect(asked).toEqual(["signInX 203.0.113.7"]);
+    const good = await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps);
+    expect(good.status).toBe(200);
+    expect(asked).toEqual([
+      "signInX 203.0.113.7",
+      "signInX 203.0.113.7",
+      "signInX all",
+    ]);
+  });
+
+  test("full, it refuses before X is asked", async () => {
+    const { deps, calls } = fakes({ allow: (key) => key !== "all" });
+    const response = await handleSignInX(
+      post("/api/auth/x", POSTS[0][2]),
+      deps
+    );
+    expect(response.status).toBe(429);
+    expect(calls).toEqual([]);
+  });
+
+  test("the new step replaces the one this browser's cookie named", async () => {
+    const { deps, calls } = fakes();
+    await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps);
+    const started = calls.find((c) => c.startsWith("startStep"));
+    expect(started).toEndWith(`"${KEY}","step-token"]`);
   });
 });
 

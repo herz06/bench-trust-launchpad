@@ -18,6 +18,7 @@ import {
 } from "./turnkey-wallet";
 
 const oidcToken = "header.payload.signature";
+const DAY = 24 * 60 * 60 * 1000;
 const solana = {
   addressFormat: "ADDRESS_FORMAT_SOLANA",
   address: "So1Address",
@@ -27,6 +28,7 @@ function fakeClient(state: {
   organizations?: string[];
   wallets?: { walletId: string }[];
   accounts?: { addressFormat: string; address: string }[];
+  apiKeys?: Record<string, unknown>[];
 }) {
   const calls: Record<string, unknown[]> = {};
   const record = (name: string, args: unknown) =>
@@ -55,7 +57,7 @@ function fakeClient(state: {
         {
           authenticators: [],
           oauthProviders: [{ providerName: "X", subject: "x:1" }],
-          apiKeys: [],
+          apiKeys: state.apiKeys ?? [],
           mfaPolicies: [],
         },
       ],
@@ -176,6 +178,50 @@ describe("checkTurnkeyWallet: Turnkey's record against the saved wallet", () => 
       await expect(
         checkTurnkeyWallet(client, oidcToken, saved)
       ).rejects.toBeInstanceOf(WalletMismatchError);
+    }
+  });
+
+  test("before a sign-in, the last sign-in's session may be live, and no more: a second means a session wasn't ended", async () => {
+    const now = Date.UTC(2026, 10, 28);
+    const sessionKey = (startedDaysAgo: number) => ({
+      apiKeyName: `Login Session - ${startedDaysAgo}`,
+      expirationSeconds: "2592000",
+      createdAt: {
+        seconds: String((now - startedDaysAgo * DAY) / 1000),
+        nanos: "0",
+      },
+      credential: { type: "CREDENTIAL_TYPE_LOGIN" },
+    });
+    // One live, and others long expired, which Turnkey still lists.
+    await checkTurnkeyWallet(
+      fakeClient({
+        organizations: ["org-1"],
+        apiKeys: [sessionKey(2), sessionKey(40), sessionKey(31)],
+      }).client,
+      oidcToken,
+      saved,
+      now
+    );
+    for (const apiKeys of [
+      [sessionKey(2), sessionKey(1)],
+      // A key of an hour, made by a read-write session beside the member's own.
+      [sessionKey(2), { ...sessionKey(0), expirationSeconds: "3600" }],
+    ]) {
+      const refused = checkTurnkeyWallet(
+        fakeClient({ organizations: ["org-1"], apiKeys }).client,
+        oidcToken,
+        saved,
+        now
+      );
+      await expect(refused).rejects.toBeInstanceOf(TurnkeyDriftError);
+      await expect(
+        checkTurnkeyWallet(
+          fakeClient({ organizations: ["org-1"], apiKeys }).client,
+          oidcToken,
+          saved,
+          now
+        )
+      ).rejects.toThrow("more than one live session");
     }
   });
 });
@@ -497,6 +543,86 @@ describe("nothing in the member's Turnkey organization but what Bench puts there
     ).toThrow("something Bench doesn't know: passkeyLogins");
     // Empty, it is no way in.
     assertOnlyBenchCredentials([{ ...user, passkeyLogins: [] }]);
+  });
+
+  const NOW = Date.UTC(2026, 10, 28);
+  /** An API key Turnkey lists, made `daysAgo` days before NOW, lasting `seconds`. */
+  const keyOf = (
+    seconds: string | null | undefined,
+    daysAgo = 1,
+    type = "CREDENTIAL_TYPE_LOGIN"
+  ) => ({
+    apiKeyName: "Login Session",
+    expirationSeconds: seconds,
+    createdAt: { seconds: String((NOW - daysAgo * DAY) / 1000), nanos: "0" },
+    credential: { type },
+  });
+  const withKeys = (...apiKeys: Record<string, unknown>[]) => [
+    { ...user, apiKeys },
+  ];
+
+  test("a live key that never expires, or lasts longer than a session can, is a way in (the second review's H-10)", () => {
+    assertOnlyBenchCredentials(withKeys(keyOf("2592000")), { now: NOW });
+    assertOnlyBenchCredentials(withKeys(keyOf("3600", 0)), { now: NOW });
+    for (const [seconds, said] of [
+      [null, "never expires"],
+      [undefined, "never expires"],
+      ["", "never expires"],
+      ["0", "never expires"],
+      ["-5", "never expires"],
+      ["soon", "never expires"],
+      ["2592001", "lasts longer than a session"],
+      // Ten years, as a read-write session of phase 1 can make one.
+      ["315360000", "lasts longer than a session"],
+    ] as const)
+      expect(() =>
+        assertOnlyBenchCredentials(withKeys(keyOf(seconds)), { now: NOW })
+      ).toThrow(said);
+  });
+
+  test("an expired key is no way in: Turnkey still lists it, and refuses it", () => {
+    // Ended a day ago, and one of ten years that ended long ago.
+    assertOnlyBenchCredentials(withKeys(keyOf("2592000", 31)), { now: NOW });
+    assertOnlyBenchCredentials(
+      withKeys(keyOf("315360000", 3660), keyOf("2592000", 31)),
+      { now: NOW, maxLiveKeys: 0 }
+    );
+    // Its last second still counts.
+    expect(() =>
+      assertOnlyBenchCredentials(
+        withKeys({
+          ...keyOf("2592000"),
+          createdAt: { seconds: String(NOW / 1000 - 2592000 + 1) },
+        }),
+        { now: NOW, maxLiveKeys: 0 }
+      )
+    ).toThrow("more than one live session");
+    // A listing that doesn't say when a key began counts it as live.
+    expect(() =>
+      assertOnlyBenchCredentials(withKeys({ expirationSeconds: "315360000" }), {
+        now: NOW,
+      })
+    ).toThrow("lasts longer than a session");
+  });
+
+  test("an email or a phone on the user, or a key one of them logs in with, is a way in", () => {
+    for (const users of [
+      [{ ...user, userEmail: "lena@example.com" }],
+      [{ ...user, userPhoneNumber: "+15555550100" }],
+      withKeys(keyOf("900", 0, "CREDENTIAL_TYPE_EMAIL_AUTH_KEY_P256")),
+      withKeys(keyOf("900", 0, "CREDENTIAL_TYPE_OTP_AUTH_KEY_P256")),
+      withKeys(keyOf("900", 0, "CREDENTIAL_TYPE_RECOVER_USER_KEY_P256")),
+    ])
+      expect(() => assertOnlyBenchCredentials(users, { now: NOW })).toThrow(
+        "an email or phone login"
+      );
+    // Empty, they are none.
+    assertOnlyBenchCredentials(
+      [{ ...user, userEmail: "", userPhoneNumber: "" }],
+      {
+        now: NOW,
+      }
+    );
   });
 
   test("the record as a real organization's getUsers returns it (2026-11-26) is fine", () => {

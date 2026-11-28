@@ -122,7 +122,11 @@ function browser(
 ) {
   const order: string[] = [];
   const approvals: { rpId: string; challenge: Uint8Array }[] = [];
-  const posted: { path: string; transaction: string }[] = [];
+  const posted: {
+    path: string;
+    transaction: string;
+    lastValidBlockHeight: string;
+  }[] = [];
   const answer = options.answer ?? {
     status: 200,
     body: { status: "landed", signature: "5".repeat(88) },
@@ -153,6 +157,7 @@ function browser(
     walletLamports: options.walletLamports ?? 1_000_000_000n,
     walletPlain: options.walletPlain ?? true,
     walletMinimum: WALLET_MINIMUM,
+    benchPayer,
     dlmm: ACCOUNTS,
   };
   const fetchImpl: FetchLike = async (path, init) => {
@@ -161,6 +166,9 @@ function browser(
       path: String(path),
       transaction: (JSON.parse(String(init?.body)) as { transaction: string })
         .transaction,
+      lastValidBlockHeight: (
+        JSON.parse(String(init?.body)) as { lastValidBlockHeight: string }
+      ).lastValidBlockHeight,
     });
     return new Response(JSON.stringify(answer.body), {
       status: answer.status,
@@ -351,6 +359,46 @@ describe("pulling in the browser", () => {
     }
   });
 
+  test("the rent is lent by Bench's payer as the program's settings name it (the second review's H-37): another one in Bench's config, or settings that couldn't be read, stop the pull before the passkey", async () => {
+    const other = address("7Yz5mVEGoR9YEnmQTMPZPqQ6Xc7pLRLqqSJbKqz9T6nV");
+    for (const [chainPayer, code] of [
+      [other, "wrong_payer"],
+      [null, "settings_unread"],
+      [undefined, "settings_unread"],
+    ] as const) {
+      const stages: string[] = [];
+      const b = browser();
+      const error = await pullLiquidity(
+        { ...b.input, benchPayer: chainPayer },
+        { ...b.deps, onStage: (stage) => stages.push(stage) }
+      ).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PullRequestError);
+      expect(error).toMatchObject({ code, status: 0 });
+      // Nothing asked of anyone: not the passkey, the wallet or Bench.
+      expect(b.order).toEqual([]);
+      expect(b.posted).toHaveLength(0);
+      expect(stages).toEqual([]);
+    }
+  });
+
+  test("the relay is sent the pull's blockhash's last valid block height, as the page read it (the second review's H-17)", async () => {
+    const b = browser();
+    await pullLiquidity(b.input, b.deps);
+    expect(b.posted[0].lastValidBlockHeight).toBe(
+      b.input.lifetime.lastValidBlockHeight.toString()
+    );
+  });
+
+  test("the pull names the chain's payer as its lender: where the config agrees, that one", async () => {
+    const b = browser();
+    await pullLiquidity(b.input, b.deps);
+    const transaction = getTransactionDecoder().decode(
+      getBase64Encoder().encode(b.posted[0].transaction)
+    );
+    // The lender's signature slot is the chain's payer's, left empty.
+    expect(Object.keys(transaction.signatures)).toContain(benchPayer);
+  });
+
   test("the wallet's minimum is the one the page read from the cluster", async () => {
     const b = browser({ walletLamports: WALLET_MINIMUM + FEE });
     const error = await pullLiquidity(
@@ -538,7 +586,7 @@ describe("the pop-up's stages and the relay's time", () => {
     expect(error).toBeInstanceOf(PullRequestError);
     expect(error).toMatchObject({ code: "request_failed", status: 0 });
     expect((error as Error).message).toContain("may still land");
-    expect(PULL_RELAY_TIMEOUT_MS).toBe(240_000);
+    expect(PULL_RELAY_TIMEOUT_MS).toBe(130_000);
   });
 });
 

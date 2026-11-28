@@ -30,17 +30,22 @@ const read = (status: number, body: unknown) =>
   fetchOwnLevel(MINT, SEAL, { fetch: bench(status, body).fetch });
 
 describe("a member's own level, as Bench answers it", () => {
-  test("asks for this token and this seal only, never kept, with a time limit", async () => {
+  test("asks for this token and this seal only, in a POST's body and never in the URL (the second review's H-20), never kept, with a time limit", async () => {
     const { fetch, asked } = bench(200, { level: "none", typed: null });
     await fetchOwnLevel(MINT, SEAL, { fetch });
     expect(asked).toHaveLength(1);
     const url = new URL(asked[0].url, "https://bench.example");
     expect(url.pathname).toBe("/api/me/trusted-sale/level");
-    expect([...url.searchParams]).toEqual([
-      ["mint", MINT],
-      ["seal", toHex(SEAL)],
-    ]);
-    expect(asked[0].init.method).toBe("GET");
+    expect(url.search).toBe("");
+    expect(asked[0].url).not.toContain(toHex(SEAL));
+    expect(asked[0].init.method).toBe("POST");
+    expect(JSON.parse(String(asked[0].init.body))).toEqual({
+      mint: MINT,
+      seal: toHex(SEAL),
+    });
+    expect(new Headers(asked[0].init.headers).get("content-type")).toBe(
+      "application/json"
+    );
     expect(asked[0].init.cache).toBe("no-store");
     expect(asked[0].init.signal).toBeInstanceOf(AbortSignal);
   });

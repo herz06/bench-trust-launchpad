@@ -34,12 +34,14 @@ import { memberWallet } from "./wallets";
 export const allowCloseSalePrepare = createRateLimiter(10, 10 * 60_000);
 
 /**
- * Relayed closes, whose fee Bench pays, and the launches they ask for: 30 per
- * member per 10 minutes. The owner's browser asks about its close again when
- * an answer is lost, and those count; the ones refused while another relay
- * of theirs is still running don't (closeSaleInFlight comes first).
+ * Relayed closes, whose fee Bench pays, and the launches they ask for: 60 per
+ * member per 10 minutes, counted by the route before anything is read (the
+ * second review's H-14). The owner's browser asks about its close again every
+ * 5 seconds while an answer is lost or the close is still being sent, and
+ * those count too, the ones answered "close pending" included: 60 is a
+ * press's 5 minutes of them, so an honest close never ends as rate-limited.
  */
-export const allowCloseSaleRelay = createRateLimiter(30, 10 * 60_000);
+export const allowCloseSaleRelay = createRateLimiter(60, 10 * 60_000);
 
 /**
  * One relayed close per member at a time (close-sale-relay.ts). In memory,
@@ -70,8 +72,9 @@ export function createCloseSaleRpc(
   return {
     latestBlockhash: relay.latestBlockhash,
     simulate: (transaction, options) => relay.simulate(transaction, options),
-    blockhashValid: (blockhash) => relay.blockhashValid(blockhash),
-    signatureStatus: (signature) => relay.signatureStatus(signature),
+    chainHeight: () => relay.chainHeight(),
+    signatureStatus: (signature, options) =>
+      relay.signatureStatus(signature, options),
     send: relay.send,
   };
 }
@@ -146,11 +149,18 @@ export function createCloseFollowUp(
     const work = followUp
       .then(({ settled }) => settled)
       .then(({ launch, payout }) => {
+        // A reveal that didn't land, or a level store that can't be trusted,
+        // holds every order of the sale: a person looks at once (the go-live
+        // monitoring pages on lines marked "[alert]").
         if (launch.status === "failed")
           console.error(
             launch.kind === "read-back-failed"
               ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
-              : `[close-sale] launch failed: ${launch.kind}`
+              : launch.revealHeld
+                ? `[close-sale] [alert] a reveal didn't land (${launch.kind}): the launch waits for it`
+                : launch.kind === "levels-unreadable"
+                  ? "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits"
+                  : `[close-sale] launch failed: ${launch.kind}`
           );
         if (payout && payout.status !== "complete")
           console.error(

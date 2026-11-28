@@ -309,20 +309,35 @@ const browserClock: CloseSaleClock = {
 const LAUNCH_OUTCOMES = ["launched", "pending", "failed"] as const;
 
 /**
+ * A signed close, with the last valid block height of its blockhash as
+ * prepare answered it: the relay sends it until the chain is past that
+ * height (the second review's H-17).
+ */
+type SignedClose = { signed: string; lastValidBlockHeight: string };
+
+/**
  * Asks Bench's relay about a signed close: the outcome once the sale is
  * closed, or null where the answer leaves it open (202, "still on its way",
  * or an answer that can't be read). Refusals throw.
  */
 async function askRelay(
   fetchImpl: FetchLike,
-  transaction: string,
+  close: SignedClose,
   timeoutMs: number
 ): Promise<CloseSaleOutcome | null> {
   const answer = await post<{
     status?: unknown;
     signature?: unknown;
     launch?: unknown;
-  } | null>(fetchImpl, "/api/close-sale/relay", { transaction }, timeoutMs);
+  } | null>(
+    fetchImpl,
+    "/api/close-sale/relay",
+    {
+      transaction: close.signed,
+      lastValidBlockHeight: close.lastValidBlockHeight,
+    },
+    timeoutMs
+  );
   const launch = LAUNCH_OUTCOMES.find((outcome) => outcome === answer?.launch);
   if (answer?.status !== "closed" || !launch) return null;
   return {
@@ -368,7 +383,7 @@ export async function closeTrustedSale(
    * Asks the relay about one signed close, with the same bytes each time,
    * until its answer says what became of it or the time is up.
    */
-  const settle = async (signed: string): Promise<CloseSaleOutcome> => {
+  const settle = async (close: SignedClose): Promise<CloseSaleOutcome> => {
     // Whether an answer has left it open: the close may be on its way.
     let open = false;
     for (;;) {
@@ -377,7 +392,7 @@ export async function closeTrustedSale(
       try {
         const outcome = await askRelay(
           fetchImpl,
-          signed,
+          close,
           Math.min(relayMs, left)
         );
         if (outcome) return outcome;
@@ -398,14 +413,17 @@ export async function closeTrustedSale(
   };
 
   /** The last signed close, and the relay's answer that it ran out. */
-  let last: { signed: string; ranOut: CloseSaleRequestError } | null = null;
+  let last: { close: SignedClose; ranOut: CloseSaleRequestError } | null = null;
   for (let attempt = 1; ; attempt++) {
     deps.onStage?.("preparing");
     // The time is up before a new close could be sent: the last one ran out.
     if (last && timeLeft() <= 0) throw last.ranOut;
     let prepared;
     try {
-      prepared = await post<{ transaction?: unknown } | null>(
+      prepared = await post<{
+        transaction?: unknown;
+        lastValidBlockHeight?: unknown;
+      } | null>(
         fetchImpl,
         "/api/close-sale/prepare",
         {},
@@ -419,7 +437,7 @@ export async function closeTrustedSale(
         if (timeLeft() <= 0) throw error;
         deps.onStage?.("confirming");
         try {
-          return await settle(last.signed);
+          return await settle(last.close);
         } catch (relayError) {
           // The relay's node may not see the close yet and call the last one
           // run out: Bench's prepare found the sale closed, and that stands.
@@ -430,12 +448,19 @@ export async function closeTrustedSale(
       if (last && timeLeft() <= 0) throw last.ranOut;
       throw error;
     }
-    if (typeof prepared?.transaction !== "string")
+    // The close, and its blockhash's last valid block height as a whole
+    // number: anything else isn't an answer that can be read.
+    if (
+      typeof prepared?.transaction !== "string" ||
+      typeof prepared.lastValidBlockHeight !== "string" ||
+      !/^[0-9]{1,20}$/.test(prepared.lastValidBlockHeight)
+    )
       throw new CloseSaleRequestError(
         "request_failed",
         "Bench's answer can't be read",
         0
       );
+    const lastValidBlockHeight = prepared.lastValidBlockHeight;
     // Held to the member's own close before the wallet sees it.
     await checkPreparedClose(prepared.transaction, asked, deps.programAddress);
     deps.onStage?.("signing");
@@ -452,8 +477,9 @@ export async function closeTrustedSale(
       );
     // From here on Bench's relay may have sent it, whatever comes back.
     deps.onStage?.("confirming");
+    const close: SignedClose = { signed, lastValidBlockHeight };
     try {
-      return await settle(signed);
+      return await settle(close);
     } catch (error) {
       if (
         !(error instanceof CloseSaleRequestError) ||
@@ -462,7 +488,7 @@ export async function closeTrustedSale(
       )
         throw error;
       // It can never land: a new one is prepared and signed.
-      last = { signed, ranOut: error };
+      last = { close, ranOut: error };
     }
   }
 }

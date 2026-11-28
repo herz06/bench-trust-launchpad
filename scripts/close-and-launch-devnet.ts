@@ -232,6 +232,7 @@ import { createLauncherDependencies } from "../app/lib/server/launcher-runtime";
 import { chainClock } from "../app/lib/server/pull-key-approval";
 import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
 import { createRelayRpc } from "../app/lib/server/relay-rpc";
+import { saleRoundThrough } from "../app/lib/chain/sale-round";
 import {
   createAccountReader,
   type ChainAccount,
@@ -654,7 +655,13 @@ async function trustedSaleStep(
             level: step.level,
             // As the member's browser derives it: their wallet's signature
             // of a fixed transaction, hashed.
-            secret: await memberSecret(from, mint, wallet),
+            secret: await memberSecret(
+              from,
+              mint,
+              wallet,
+              // The sale's round, as the browser reads it (H-24).
+              await saleRoundThrough(deps.accounts, mint)
+            ),
             typed: null,
           }
         : { action: "withdraw", mint },
@@ -932,6 +939,7 @@ async function closeThroughRelay(
     }),
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
+    allow: () => true,
     dependencies: () => createCloseSaleDependencies(() => true),
   };
   // The browser's requests, as the routes take them. A request's own time

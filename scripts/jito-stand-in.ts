@@ -32,7 +32,6 @@
  * (default: ~/.config/bench/mainnet-jito-test-keypair.json); it is read,
  * never printed.
  */
-import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -66,6 +65,8 @@ import {
   createPullSubmitter,
 } from "../app/lib/server/pull-runtime";
 import { VALIDATOR_BLOCKLIST } from "../app/lib/server/validator-blocklist";
+import { rpcArgumentRefusal } from "./lib/rpc-url";
+import { readKeypairFileBytes } from "./lib/keypair-file";
 
 const MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
@@ -92,6 +93,11 @@ const reasonOf = (error: unknown) =>
 
 const rpcUrl = process.env.JITO_TEST_RPC_URL;
 if (!rpcUrl) refuse("set JITO_TEST_RPC_URL to a mainnet RPC");
+{
+  // https only: it signs with the mainnet test key (the second review's H-13).
+  const refusal = rpcArgumentRefusal(rpcUrl);
+  if (refusal) refuse(refusal);
+}
 const keypairPath =
   process.env.JITO_TEST_KEYPAIR ??
   path.join(os.homedir(), ".config/bench/mainnet-jito-test-keypair.json");
@@ -108,7 +114,7 @@ try {
   if ((await rpc.getGenesisHash().send()) !== MAINNET_GENESIS_HASH)
     refuse("this RPC isn't mainnet: Jito runs on mainnet");
   const wallet = await createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8")) as number[])
+    readKeypairFileBytes(keypairPath)
   );
   const balance = async () =>
     (await rpc.getBalance(wallet.address, { commitment: "confirmed" }).send())
@@ -202,6 +208,7 @@ try {
     wire,
     signature,
     blockhash: lifetime.blockhash,
+    lastValidBlockHeight: lifetime.lastValidBlockHeight,
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   say(

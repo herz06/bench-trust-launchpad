@@ -126,6 +126,62 @@ describe("a sealed trust level", () => {
     expect(() => openTrustLevel(ORDER, "")).toThrow();
   });
 
+  test("T16 (the second review's H-20): only the whole 16-byte tag opens it; a tag cut to its first bytes, or a nonce of another length, doesn't", () => {
+    const sealed = sealTrustLevel(ORDER, level());
+    const [version, iv, tag, body] = sealed.split(".");
+    const tagBytes = Buffer.from(tag, "base64url");
+    expect(tagBytes).toHaveLength(16);
+    for (const cut of [4, 8, 12, 15])
+      expect(() =>
+        openTrustLevel(
+          ORDER,
+          [
+            version,
+            iv,
+            tagBytes.subarray(0, cut).toString("base64url"),
+            body,
+          ].join(".")
+        )
+      ).toThrow("Invalid sealed trust level");
+    const ivBytes = Buffer.from(iv, "base64url");
+    expect(() =>
+      openTrustLevel(
+        ORDER,
+        [version, ivBytes.subarray(0, 8).toString("base64url"), tag, body].join(
+          "."
+        )
+      )
+    ).toThrow("Invalid sealed trust level");
+    expect(openTrustLevel(ORDER, sealed).level).toBe(40_000_000_000n);
+  });
+
+  // Node is what the server runs on (Node 24 in CI); the suite runs on Bun.
+  const node = Bun.which("node");
+  test.skipIf(!node)(
+    "T16: why the length is pinned: Node opens a GCM value whose tag was cut to 4 bytes unless it is",
+    () => {
+      const run = Bun.spawnSync([
+        node!,
+        "--no-deprecation",
+        "-e",
+        `const c = require("node:crypto");
+       const key = c.randomBytes(32), iv = c.randomBytes(12);
+       const e = c.createCipheriv("aes-256-gcm", key, iv);
+       const body = Buffer.concat([e.update("level"), e.final()]);
+       const tag = e.getAuthTag().subarray(0, 4);
+       const open = (options) => {
+         try {
+           const d = c.createDecipheriv("aes-256-gcm", key, iv, options);
+           d.setAuthTag(tag);
+           return Buffer.concat([d.update(body), d.final()]).toString();
+         } catch { return "refused"; }
+       };
+       process.stdout.write(JSON.stringify([open(undefined), open({ authTagLength: 16 })]));`,
+      ]);
+      expect(JSON.parse(run.stdout.toString())).toEqual(["level", "refused"]);
+    }
+  );
+
   test("is always as long, whatever the level and whatever was typed", () => {
     const lengths = new Set(
       [

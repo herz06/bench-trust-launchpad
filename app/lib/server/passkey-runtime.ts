@@ -1,10 +1,15 @@
 import "server-only";
+import { isIPv4, isIPv6 } from "node:net";
 import { cookies } from "next/headers";
 import { after } from "next/server";
+import {
+  clientAddressOf,
+  DEVELOPMENT_CLIENT_ADDRESS,
+  type ClientAddressSource,
+} from "./client-address";
 import { allowCodeMail } from "./code-mail-limit";
 import { db } from "./db";
 import { serverEnv } from "./env";
-import { newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import {
   addPasskey,
@@ -28,11 +33,12 @@ import type {
   PasskeyRouteDependencies,
 } from "./passkey-handlers";
 import {
+  newRecoveryCode,
   signInCookieAttributes,
   signInCookieName,
   signInCookieOptions,
 } from "./pending-sign-in";
-import { createRateLimiter } from "./rate-limit";
+import { createRateLimiter, type RateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { createSession, currentSessionId, getSessionUser } from "./session";
 import { turnkeyServer } from "./turnkey-server";
@@ -51,13 +57,23 @@ import { beginXSignIn } from "./x-sign-in";
  *
  * - `signInX`: 20 per browser in 10 minutes, and 60 a minute in all: each
  *   X sign-in asks Turnkey several times, and Turnkey's requests are shared
- *   by everyone (turnkey-throttle.ts).
+ *   by everyone. Those calls go through the server's Turnkey throttle,
+ *   sign-ins first (turnkey-throttle.ts).
  * - `step`: 60 per browser in 10 minutes (a step's answers and reloads).
  * - `recovery`: 20 per browser in 10 minutes.
- * - `stopPage`: 20 per browser in 10 minutes, and 120 a minute in all: it
- *   is signed out, and each challenge it hands out is a row.
+ * - `stopPage`: 20 per browser in 10 minutes. No count of everyone's: a
+ *   flood would fill it while a member's stop waits (the second review's
+ *   H-01), and a challenge it hands out is no row (passkey-crypto.ts).
+ * - `stopCredential`: 10 stops per passkey in 10 minutes, counted once an
+ *   answer verified: only the passkey's holder can use it up.
  * - `settings`: 120 per member in 10 minutes (a page reads its list when it
  *   loads); `settingsChange`: 30 per member in 10 minutes.
+ *
+ * A browser is its address (`clientOf`), from the header the server's
+ * CLIENT_ADDRESS_HEADER names (client-address.ts): `cf-connecting-ip` where
+ * every request comes through Cloudflare, or the address the outermost of
+ * the proxies in front of Bench added to `x-forwarded-for`, never the one a
+ * client wrote first; an IPv6 address by its /64.
  */
 
 const MINUTE = 60_000;
@@ -70,44 +86,108 @@ export const PASSKEY_LIMITS: Record<
   step: { limit: 60, windowMs: 10 * MINUTE },
   recovery: { limit: 20, windowMs: 10 * MINUTE },
   stopPage: { limit: 20, windowMs: 10 * MINUTE },
+  stopCredential: { limit: 10, windowMs: 10 * MINUTE },
   settings: { limit: 120, windowMs: 10 * MINUTE },
   settingsChange: { limit: 30, windowMs: 10 * MINUTE },
 };
 
-/** X sign-ins in all, per minute. */
+/** X sign-ins in all, per minute (only those whose body is one count). */
 export const SIGN_INS_PER_MINUTE = 60;
-/** The stop page's answers in all, per minute. */
-export const STOP_PAGE_PER_MINUTE = 120;
 
 const limiters = Object.fromEntries(
   Object.entries(PASSKEY_LIMITS).map(([route, { limit, windowMs }]) => [
     route,
     createRateLimiter(limit, windowMs),
   ])
-) as Record<PasskeyRoute, (key: string) => boolean>;
+) as Record<PasskeyRoute, RateLimiter>;
 const allSignIns = createRateLimiter(SIGN_INS_PER_MINUTE, MINUTE);
-const allStops = createRateLimiter(STOP_PAGE_PER_MINUTE, MINUTE);
 
-/** Whether this browser or member may ask this route once more now. Asking counts. */
+/**
+ * Whether this browser, member or passkey may ask this route once more
+ * now. Asking counts. "all" is X sign-ins in all; no browser's key is ever
+ * "all" (`clientOf`), and on every other route it is a key like any other.
+ */
 export function allowPasskeyRoute(key: string, route: PasskeyRoute): boolean {
   if (route === "signInX" && key === "all") return allSignIns("all");
-  if (route === "stopPage" && key === "all") return allStops("all");
   return limiters[route](`${route}:${key}`);
 }
 
-/** The browser's address as the proxy in front of Bench gives it; one key for all without one. */
-export function clientOf(request: Request): string {
-  return (
-    request.headers.get("cf-connecting-ip") ??
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    "unknown"
-  ).slice(0, 64);
+/** An IPv6 address's 8 groups, or null for anything else. */
+function ipv6Groups(text: string): number[] | null {
+  if (!isIPv6(text)) return null;
+  let address = text.toLowerCase();
+  // An IPv4 address written at the end (::ffff:192.0.2.1): its two groups.
+  const tail = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+  if (tail) {
+    const [a, b, c, d] = tail[2].split(".").map(Number);
+    address = `${tail[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, rest] = address.split("::");
+  const groups = (part: string | undefined) =>
+    part ? part.split(":").map((group) => parseInt(group, 16)) : [];
+  const front = groups(head);
+  const back = groups(rest);
+  const zeros = rest === undefined ? 0 : 8 - front.length - back.length;
+  return [...front, ...new Array<number>(zeros).fill(0), ...back];
+}
+
+/**
+ * A limit's key for a browser's address: `ip4:<address>`; `ip6:<its
+ * /64>::/64`, since one /64 is one subscriber, and anyone can have a whole
+ * one; and `other:<text>` for anything else. Never "all", nor a member's
+ * id. Without an address, every such request shares `unknown`.
+ */
+export function clientKey(address: string | null | undefined): string {
+  let text = (address ?? "").trim();
+  if (text === "") return "unknown";
+  // A port after it, as some proxies write: [2001:db8::1]:443, 192.0.2.1:80.
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(text);
+  if (bracketed) text = bracketed[1];
+  else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(text)) text = text.split(":")[0];
+  // A zone (fe80::1%eth0) says nothing about who sent it.
+  text = text.replace(/%.*$/, "");
+  if (isIPv4(text)) return `ip4:${text}`;
+  const groups = ipv6Groups(text);
+  if (groups) {
+    // IPv4 as IPv6 (::ffff:192.0.2.1) is that IPv4 address.
+    if (
+      groups.slice(0, 5).every((group) => group === 0) &&
+      groups[5] === 0xffff
+    )
+      return `ip4:${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`;
+    return `ip6:${groups
+      .slice(0, 4)
+      .map((group) => group.toString(16))
+      .join(":")}::/64`;
+  }
+  return `other:${text.slice(0, 64)}`;
+}
+
+/**
+ * The browser's address as the proxies in front of Bench give it, as a
+ * limit's key (`clientKey`), from the header the setting names
+ * (client-address.ts): a header nothing in front of Bench sets is never
+ * read, and of `x-forwarded-for` only the entry the outermost proxy added.
+ * Production names its setting, or doesn't start; development and tests
+ * without one take the right-most `x-forwarded-for` entry, which Next sets
+ * to the socket's address where no proxy did.
+ */
+export function clientOf(
+  request: Request,
+  source: ClientAddressSource | null = serverEnv.CLIENT_ADDRESS,
+  production: boolean = serverEnv.NODE_ENV === "production"
+): string {
+  if (source === null && production)
+    throw new Error("CLIENT_ADDRESS_HEADER is required in production");
+  return clientKey(
+    clientAddressOf(request.headers, source ?? DEVELOPMENT_CLIENT_ADDRESS)
+  );
 }
 
 /** The flows' dependencies for this server. */
 export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies> {
   const [turnkey, mailer] = await Promise.all([
-    turnkeyServer(),
+    turnkeyServer("sign-in"),
     serverMailer(),
   ]);
   return {
@@ -119,7 +199,7 @@ export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies
         await task();
       }),
     allowCodeMail: (address) => allowCodeMail(address, "sign-in"),
-    newCode: newEmailCode,
+    newCode: newRecoveryCode,
     now: () => new Date(),
     rpId: serverEnv.PASSKEY_RP_ID,
     origin: serverEnv.PASSKEY_ORIGIN,
@@ -161,10 +241,10 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
       await createSession(userId, expiresAt, { endOthers: true });
     },
     async beginXSignIn(input) {
-      return beginXSignIn(await turnkeyServer(), input);
+      return beginXSignIn(await turnkeyServer("sign-in"), input);
     },
-    startStep: async (start, publicKey) =>
-      startSignInStep(await deps(), start, publicKey),
+    startStep: async (start, publicKey, replaces) =>
+      startSignInStep(await deps(), start, publicKey, replaces),
     currentStep: async (token) => currentSignInStep(await deps(), token),
     signIn: async (token, input) =>
       finishWithPasskey(await deps(), token, input),
@@ -176,7 +256,8 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     finishRecovery: async (token, input) =>
       finishRecovery(await deps(), token, input),
     stopOptions: async () => stopPageOptions(await deps()),
-    stopFromPage: async (input) => stopFromPage(await deps(), input),
+    stopFromPage: async (input, allowVerified) =>
+      stopFromPage(await deps(), input, allowVerified),
     list: async (userId) => passkeyList(await deps(), userId),
     options: async (userId, request) =>
       settingsOptions(await deps(), userId, request),

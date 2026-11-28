@@ -1,13 +1,18 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { pendingSignIns } from "@bench-network/db";
-import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { base64url } from "../pull-keys/encoding";
-import { SIGN_IN_STEP_MS } from "../passkeys/wire";
+import { RECOVERY_CODE_DIGITS, SIGN_IN_STEP_MS } from "../passkeys/wire";
 import type { Database } from "./db";
 import { serverEnv } from "./env";
 import type { Transaction } from "./onboarding";
-import { openSignInToken, sealSignInToken } from "./passkey-crypto";
+import {
+  keyedHash,
+  openSignInToken,
+  sameText,
+  sealSignInToken,
+} from "./passkey-crypto";
 
 /**
  * The step between X and the passkey at sign-in (migration 0014,
@@ -20,7 +25,16 @@ import { openSignInToken, sealSignInToken } from "./passkey-crypto";
  *   each X sign-in makes its own row, so no step can be swapped for
  *   another's.
  * - **At most 10 minutes,** and never past X's token's own expiry less a
- *   minute. A member keeps at most three live steps; older ones go.
+ *   minute.
+ * - **One per browser:** a new X sign-in replaces the step the browser's
+ *   cookie named, and no other. Another browser's sign-ins (whoever else
+ *   holds the X account) never end this one's step, with a code or without
+ *   (the second review's H-19; the passkey review's finding 4): no step is
+ *   ended to make room. What is stored is bounded all the same: every step
+ *   needs an X sign-in that X and Turnkey accepted, and those are capped
+ *   (passkey-runtime.ts: 60 a minute in all, per server process), and each
+ *   step lasts 10 minutes at most, after which the next X sign-in deletes
+ *   it.
  * - **Taken once:** a sign-in deletes its row in the transaction that
  *   checks the passkey, before Turnkey is asked for the session.
  * - **A lost-passkey request drops X's token for good** (the database
@@ -61,8 +75,43 @@ export function newChallenge(): string {
   return base64url(randomBytes(32));
 }
 
-/** At most this many live steps per member. */
-const LIVE_STEPS_PER_MEMBER = 3;
+/** A lost passkey's new code: eight digits, each as likely as any other, leading zeros kept. */
+export function newRecoveryCode(): string {
+  return randomInt(0, 10 ** RECOVERY_CODE_DIGITS)
+    .toString()
+    .padStart(RECOVERY_CODE_DIGITS, "0");
+}
+
+/**
+ * What a step keeps of its code: the code's keyed hash, under the codes'
+ * subkey (passkey-crypto.ts: keyedHash), never the code, so a read of the
+ * database doesn't give it; and bound to the step and its member (the
+ * passkey review's finding 8), so one code gives another hash on every
+ * step, and a hash copied onto another step, or a step moved to another
+ * member, takes no code.
+ */
+export function recoveryCodeHash(
+  step: Pick<PendingStep, "id" | "userId">,
+  code: string
+): string {
+  return keyedHash(
+    "bench-code-hash-v1",
+    `recovery:${step.userId.toLowerCase()}:${step.id}:${code}`
+  );
+}
+
+/**
+ * Whether `code` is the step's, in the same time whether or not it is. Only
+ * a keyed hash made for this step counts: a code mailed before keyed hashes
+ * had six digits, and is asked for again.
+ */
+export function recoveryCodeMatches(
+  stored: string,
+  step: Pick<PendingStep, "id" | "userId">,
+  code: string
+): boolean {
+  return sameText(stored, recoveryCodeHash(step, code));
+}
 
 export type PendingStep = typeof pendingSignIns.$inferSelect;
 
@@ -75,6 +124,8 @@ export type NewPendingStep = {
   challenge: string;
   /** When X's token expires, if it says. */
   tokenExpiresAt: Date | null;
+  /** The cookie's token of the step this browser held until now, if any: the new step replaces it. */
+  replaces?: string;
 };
 
 /** Writes a new step and returns its cookie token and when it runs out. */
@@ -94,8 +145,12 @@ export async function createPendingSignIn(
   if (expiresAt <= now)
     throw new Error("X's token runs out before a step could be taken");
   await database.transaction(async (tx) => {
-    // Old steps go: the expired ones of anyone, and this member's beyond the last few.
+    // Old steps go: the expired ones of anyone, and the one this browser held.
     await tx.delete(pendingSignIns).where(lt(pendingSignIns.expiresAt, now));
+    if (input.replaces && input.replaces.length <= 100)
+      await tx
+        .delete(pendingSignIns)
+        .where(eq(pendingSignIns.id, idOf(input.replaces)));
     await tx.insert(pendingSignIns).values({
       id,
       userId: input.userId,
@@ -106,16 +161,7 @@ export async function createPendingSignIn(
       expiresAt,
       createdAt: now,
     });
-    const live = await tx
-      .select({ id: pendingSignIns.id })
-      .from(pendingSignIns)
-      .where(eq(pendingSignIns.userId, input.userId))
-      .orderBy(asc(pendingSignIns.createdAt));
-    for (const old of live.slice(
-      0,
-      Math.max(0, live.length - LIVE_STEPS_PER_MEMBER)
-    ))
-      await tx.delete(pendingSignIns).where(eq(pendingSignIns.id, old.id));
+    // No other step goes: not even another browser's of the same member.
   });
   return { token, expiresAt };
 }

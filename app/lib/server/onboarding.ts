@@ -17,13 +17,18 @@ import type { OnboardingErrorCode, OnboardingState } from "../onboarding/types";
 import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
 import { MEMBER_ID } from "./member-sql";
+import { KEYED_HASH_PREFIX, keyedHash, sameText } from "./passkey-crypto";
 
 /**
  * Signing up after the first X sign-in, in Bench's database
  * (docs/README__Bench.md, "1. Signing Up"; docs/connections-and-approvals.md,
  * sections 2 and 3.7): a member accepts Bench's terms, chooses a Bench
  * handle and a display name, and confirms an email address with a six-digit
- * code sent to it. No passkey is asked for (section 7.3).
+ * code sent to it. The member made their first passkey at sign-in, right
+ * after X; the address is approved with it, as a change of address in
+ * Settings is (`startSignUp`: the second review's H-08): the email is the
+ * way back to a lost passkey, so a copy of the Bench session alone mustn't
+ * set it.
  *
  * - **Phase 1's statements, kept.** The handle and the name, a new code, a
  *   wrong guess and the confirmation are written with the four statements
@@ -37,9 +42,9 @@ import { MEMBER_ID } from "./member-sql";
  *   (migration 0011), so nothing here tries. Only the current version can
  *   be accepted.
  * - **A code is six digits, lasts 10 minutes and takes five wrong guesses.**
- *   Only its SHA-256 is stored. After the fifth wrong guess the right code
- *   no longer counts: a new one has to be asked for. One code a minute at
- *   the most.
+ *   Only its keyed hash is stored (`emailCodeHash`). After the fifth wrong
+ *   guess the right code no longer counts: a new one has to be asked for.
+ *   One code a minute at the most.
  * - **One member's sign-up goes one step at a time.** Every step locks the
  *   member's row for its transaction. So five wrong guesses are five,
  *   however many arrive at once; a right code is never counted as a wrong
@@ -171,27 +176,79 @@ const refusal = {
       409,
       "That email address is already used on Bench. Use another one."
     ),
+  passkeyNeeded: () =>
+    new OnboardingError(
+      "passkey_needed",
+      403,
+      "Approve the address with your passkey, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
+    ),
+  wrongPasskey: () =>
+    new OnboardingError(
+      "wrong_passkey",
+      401,
+      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+    ),
+  passkeyHeld: () =>
+    new OnboardingError(
+      "passkey_held",
+      403,
+      "That passkey was added less than 7 days ago, so it can't approve this yet. Use one of your other passkeys."
+    ),
 };
+
+/**
+ * A passkey's refusal of the address, by its code (passkey-flows.ts:
+ * checkEmailApproval), as the sign-up answers it.
+ */
+export function passkeyApprovalRefusal(code: string): OnboardingError {
+  if (code === "wrong_passkey") return refusal.wrongPasskey();
+  if (code === "passkey_held") return refusal.passkeyHeld();
+  return refusal.passkeyNeeded();
+}
 
 /** A new code: six digits, each as likely as any other, leading zeros kept. */
 export function newEmailCode(): string {
   return randomInt(0, 1_000_000).toString().padStart(6, "0");
 }
 
-/** What is stored of a code: its SHA-256, in hex. The code itself never is. */
-export function emailCodeHash(code: string): string {
-  return createHash("sha256").update(code).digest("hex");
+/**
+ * What is stored of an email code: its keyed hash, under a subkey of its own
+ * (passkey-crypto.ts: keyedHash; the second review's H-31), so a read of the
+ * database doesn't give the code; and bound to the member it was mailed for
+ * (the passkey review's finding 8), so one code gives another hash on every
+ * member's row, and the codes someone mailed to accounts of their own tell
+ * nothing of anyone else's. The code itself is never stored.
+ */
+export function emailCodeHash(memberId: string, code: string): string {
+  return keyedHash(
+    "bench-code-hash-v1",
+    `email:${memberId.toLowerCase()}:${code}`
+  );
 }
 
+/** How a code was stored before keyed hashes (phase 1's, and phase 2's until migration 0018): its SHA-256, in hex. */
+const PLAIN_HASH = /^[0-9a-f]{64}$/;
+
 /**
- * Whether the stored hash is the typed code's, in the same time whether or
- * not it is. What is stored is compared as the bytes its hex stands for; a
- * stored text that isn't a hash is nobody's code.
+ * Whether `code` is the one whose hash is stored on `memberId`'s row, in the
+ * same time whether or not it is. A keyed hash is compared as such, for
+ * this member only. A plain SHA-256, as codes were stored before keyed
+ * hashes, still counts for the code it was mailed with, so that a code
+ * phase 1 mailed a moment before phase 2 took over works for the rest of
+ * its 10 minutes. A stored text of any other form is nobody's code.
  */
-export function sameHash(stored: string, typed: string): boolean {
-  const a = Buffer.from(stored, "hex");
-  const b = Buffer.from(typed, "hex");
-  return a.length === b.length && timingSafeEqual(a, b);
+export function emailCodeMatches(
+  stored: string,
+  memberId: string,
+  code: string
+): boolean {
+  if (stored.startsWith(KEYED_HASH_PREFIX))
+    return sameText(stored, emailCodeHash(memberId, code));
+  if (!PLAIN_HASH.test(stored)) return false;
+  return timingSafeEqual(
+    Buffer.from(stored, "hex"),
+    createHash("sha256").update(code).digest()
+  );
 }
 
 /** users.id is a uuid: anything else names no member, and never reaches Postgres as one. */
@@ -402,6 +459,13 @@ export async function onboardingState(
 /**
  * The member's row, locked until the transaction ends: whatever else is
  * signing this member up waits here, and then reads what this step left.
+ *
+ * Not FOR UPDATE, as Settings' email change doesn't (account-settings.ts):
+ * that would also hold up the key checks of rows that name the member. The
+ * email step takes the member's passkeys lock after this one
+ * (passkey-flows.ts: checkEmailApproval), and a passkey added in Settings
+ * at the same moment holds that lock while its row's key check waits here:
+ * the two would wait on each other, and Postgres would end one of them.
  */
 async function lockedMember(tx: Transaction, memberId: string) {
   const [member] = await tx
@@ -415,7 +479,7 @@ async function lockedMember(tx: Transaction, memberId: string) {
     })
     .from(users)
     .where(eq(users.id, memberId))
-    .for("update")
+    .for("no key update")
     .limit(1);
   return member;
 }
@@ -445,6 +509,12 @@ export const withoutCode = (now: Date) => ({
  * code is taken back and the refusal is `mail_unavailable`: the handle and
  * the name stay saved, and another code can be asked for at once.
  *
+ * The address is approved by one of the member's passkeys, as a change of
+ * address in Settings is (`deps.approve`). Its refusals (`passkey_needed`,
+ * `wrong_passkey`, `passkey_held`) come after the approval's challenge was
+ * taken, and that stays taken: nothing else is written, and the
+ * transaction is committed, so the same answer can't be tried again.
+ *
  * Whether the address is another member's is not looked at (see above).
  */
 export async function startSignUp(
@@ -454,6 +524,20 @@ export async function startSignUp(
     now(): Date;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
+    /**
+     * The member's passkey approves exactly this address, in the sign-up's
+     * own transaction (passkey-flows.ts: checkEmailApproval, by way of
+     * onboarding-runtime.ts). Throws an OnboardingError when it doesn't
+     * (`passkeyApprovalRefusal`).
+     */
+    approve(tx: Transaction, address: string): Promise<void>;
+    /**
+     * The handle, the name and the code are written: called once the
+     * transaction is committed, before the code's mail is sent, whatever
+     * then becomes of it. A replacement the approval stopped is mailed from
+     * here.
+     */
+    written?(): void;
   },
   database: Database = db
 ): Promise<void> {
@@ -474,10 +558,10 @@ export async function startSignUp(
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
     throw new Error("onboarding: a code is six digits");
-  const hash = emailCodeHash(code);
+  const hash = emailCodeHash(memberId, code);
 
-  await inDatabase(() =>
-    database.transaction(async (tx) => {
+  const refused = await inDatabase(() =>
+    database.transaction(async (tx): Promise<OnboardingError | null> => {
       const member = await lockedMember(tx, memberId);
       if (!member) throw refusal.signedOut();
       if (!(await accepted(tx, memberId, TERMS_VERSION)))
@@ -503,15 +587,28 @@ export async function startSignUp(
         if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
       }
 
+      // Every check that needs no passkey comes before: a refusal from here
+      // on keeps the approval's challenge taken.
       try {
-        await tx
-          .update(users)
-          .set({ benchHandle, name, updatedAt: now })
-          .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+        await deps.approve(tx, email);
+      } catch (error) {
+        if (error instanceof OnboardingError) return error;
+        throw error;
+      }
+
+      try {
+        // In a transaction of its own inside this one (a savepoint): a
+        // handle taken meanwhile leaves the approval's challenge taken.
+        await tx.transaction((attempt) =>
+          attempt
+            .update(users)
+            .set({ benchHandle, name, updatedAt: now })
+            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)))
+        );
       } catch (error) {
         // Someone took the handle between the look above and here.
         if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
-          throw refusal.handleTaken();
+          return refusal.handleTaken();
         throw error;
       }
       await tx
@@ -525,8 +622,15 @@ export async function startSignUp(
           updatedAt: now,
         })
         .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+      return null;
     })
   );
+  if (refused) throw refused;
+  try {
+    deps.written?.();
+  } catch {
+    // A notice never fails the sign-up: its step is written.
+  }
 
   // After the transaction: a slow mail must not hold a database connection,
   // or the member's row.
@@ -588,7 +692,6 @@ export async function confirmSignUp(
   if (digits === null) throw refusal.notACode();
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = deps.now();
-  const typedHash = emailCodeHash(digits);
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -600,7 +703,7 @@ export async function confirmSignUp(
       if (waiting.expiresAt <= now.getTime()) return "codeExpired";
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return "tooManyAttempts";
-      if (!sameHash(member.emailCodeHash, typedHash)) {
+      if (!emailCodeMatches(member.emailCodeHash, memberId, digits)) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })

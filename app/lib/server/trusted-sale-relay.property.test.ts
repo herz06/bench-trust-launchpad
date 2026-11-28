@@ -637,7 +637,7 @@ function bench() {
     },
     allow: () => true,
     benchPayer: payer,
-    approvalKey: approvals,
+    approvalKey: async () => approvals,
     trustLevels: levels,
     now: () => NOW,
     rpc: {

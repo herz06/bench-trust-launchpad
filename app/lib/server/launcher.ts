@@ -1,5 +1,5 @@
 import "server-only";
-import { type Address, type Instruction } from "@solana/kit";
+import { type Address, type Instruction, isAddress } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -106,7 +106,7 @@ import { findBenchToken } from "./trusted-sale-access";
 import { readTicket } from "./trusted-sale-relay";
 import { closeExpiredTicket } from "./trusted-sale-tickets";
 import { toHex } from "../trusted-sale/seal";
-import type { RevealableLevel } from "./trust-levels";
+import type { LevelCheck, RevealableLevel } from "./trust-levels";
 
 /**
  * After the owner's `close_sale` lands: the launch, its read-back and the
@@ -420,6 +420,13 @@ export type LauncherDependencies = {
     mint: Address,
     seals: readonly string[]
   ): Promise<Map<string, RevealableLevel>>;
+  /**
+   * The level store's check value for bench_payer's chain (trust-levels.ts:
+   * readCheck; the second review's H-18), read before anything sealed is
+   * revealed and by the job's preflight. Without it (tests), no check is
+   * made.
+   */
+  checkLevels?(): Promise<LevelCheck>;
   /** After a token's last payout: the levels Bench kept for it are deleted (trust-levels.ts: deleteLevelsOfMint). */
   forgetLevels?(mint: Address): Promise<void>;
   /** bench_payer and the RPC it sends through (bench-sender.ts). */
@@ -431,6 +438,13 @@ export type LauncherDependencies = {
   now?: () => bigint;
   /** The sender's timing; tests inject a clock. */
   send?: SendOptions;
+  /**
+   * Mints whose fill may go on without a reveal of Bench's that didn't land,
+   * once the reveal deadline has passed: those orders are refunded in full.
+   * Set by a person only (the settle job's `--go-ahead`), for a reveal that
+   * can never land; nothing sets it on its own.
+   */
+  goAhead?: ReadonlySet<string>;
 };
 
 const nowSeconds = (deps: { now?: () => bigint }) =>
@@ -511,6 +525,13 @@ export async function verifyLaunch(
  *   hasn't passed: the fill waits for those buyers' own reveals until then,
  *   and the next run after it fills with what was revealed. Nothing of the
  *   launch is sent;
+ * - `levels-unreadable`: the level store can't be trusted for this sale's
+ *   orders (the second review's H-18): its check value doesn't open with
+ *   this server's key, a stored level doesn't open, the store couldn't be
+ *   read, or it has no check value and holds none of the sale's levels
+ *   (another database). Nothing is revealed or filled: revealing without
+ *   those levels would refund the orders in full. For a person to look
+ *   into: the server's key and database;
  * - `payer-short`: bench_payer holds less than DLMM_LAUNCH_MIN_PAYER_LAMPORTS
  *   and what the fill's preparation takes (`fillPreparationLamports`);
  * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
@@ -527,6 +548,7 @@ export type LaunchFailureKind =
   | "pool-taken"
   | "too-many-calls"
   | "reveal-pending"
+  | "levels-unreadable"
   | "payer-short"
   | "simulation-failed"
   | "landed-with-error"
@@ -541,6 +563,14 @@ export type LaunchFailure = {
   kind: LaunchFailureKind;
   /** With `read-back-failed`: the checks that didn't hold. */
   checks?: LaunchCheck[];
+  /**
+   * A reveal of Bench's didn't land (`kind` says how its sending ended), so
+   * the fill waits for it, after the reveal deadline too: the next run sends
+   * it again, since every order Bench holds is filled (the owner,
+   * 2026-11-28). For a person to look at at once: callers log it as an
+   * alert. Only `goAhead` lets the fill go on without it.
+   */
+  revealHeld?: true;
   /** Tests and local dev tooling only: never logged, stored or sent. */
   cause?: unknown;
 };
@@ -795,6 +825,40 @@ async function sendFillTransaction(
 }
 
 /**
+ * The levels Bench holds for `sealed` tickets of `token`'s sale, by seal
+ * (lower-case hex), or null where the store can't be trusted for them (the
+ * second review's H-18): its check value doesn't open with this server's
+ * key, a level doesn't open (trust-levels.ts: TrustLevelUnreadableError),
+ * the store can't be read, or it has no check value and holds none of
+ * them. Every sealed order's level was stored before its approval was
+ * signed, so a store of this chain holds them: one that holds none and no
+ * check value is another database. A store with its check value may hold
+ * some and not others (an order whose buyer revealed it, or a level lost):
+ * those wait for the deadline as before.
+ */
+async function keptLevelsOf(
+  token: TokenRef,
+  sealed: readonly UnpaidTicket[],
+  deps: LauncherDependencies
+): Promise<Map<string, RevealableLevel> | null> {
+  if (sealed.length === 0 || !deps.levels)
+    return new Map<string, RevealableLevel>();
+  try {
+    const check = deps.checkLevels ? await deps.checkLevels() : "ok";
+    if (check === "unreadable") return null;
+    const kept = await deps.levels(
+      token.mint,
+      sealed.map((ticket) => toHex(ticket.seal))
+    );
+    if (check === "missing" && kept.size === 0) return null;
+    return kept;
+  } catch {
+    // The store's own error: its text may carry what was asked.
+    return null;
+  }
+}
+
+/**
  * Opens the close's fill book and reveals every order Bench can (docs,
  * Closing the trusted sale; step 15). The book is grown to its full size,
  * four steps of 10,240 bytes a transaction. Then each ticket that holds a
@@ -802,7 +866,11 @@ async function sendFillTransaction(
  * secret Bench kept for its seal, or, for a ticket from before levels,
  * without a limit; 40 to a transaction, the transactions sent side by side.
  * Ready once every order is in, or once the reveal deadline has passed with
- * any; `reveal-pending` before that, where Bench doesn't hold some levels.
+ * any and every batch sent landed; `reveal-pending` before that, where Bench
+ * doesn't hold some levels; `levels-unreadable` where its level store can't
+ * be trusted (`keptLevelsOf`). A batch that didn't land holds the fill,
+ * before the deadline and after it (`revealHeld`), unless a person named the
+ * token in `goAhead` and the deadline has passed.
  * Nothing that landed is sent again: the book and each batch's tickets are
  * read back.
  */
@@ -892,13 +960,8 @@ async function prepareFill(
         (ticket) => !present.has(ticket.address)
       );
       const sealed = tickets.filter((ticket) => !isUnsealed(ticket.seal));
-      const kept =
-        sealed.length > 0 && deps.levels
-          ? await deps.levels(
-              token.mint,
-              sealed.map((ticket) => toHex(ticket.seal))
-            )
-          : new Map<string, RevealableLevel>();
+      const kept = await keptLevelsOf(token, sealed, deps);
+      if (!kept) return launchFailed("levels-unreadable");
       const reveals: Reveal[] = [];
       for (const ticket of tickets) {
         if (isUnsealed(ticket.seal))
@@ -939,15 +1002,20 @@ async function prepareFill(
       if (!book) return launchFailed("chain-error");
     }
 
-    // 3. Ready, or waiting for the deadline.
+    // 3. Ready, or waiting. A batch that didn't land holds the fill, after
+    // the deadline too (the second review's H-18; the owner, 2026-11-28:
+    // every order Bench holds is filled): its levels are held, and the next
+    // run sends it again; filling without it would refund its orders in
+    // full. Only a person lets the fill go on without it, once the deadline
+    // has passed (`goAhead`, for a reveal that can never land).
     if (book.phase !== FillPhase.Revealing || book.count === book.capacity)
       return { status: "ready", book };
-    if (
-      book.count > 0 &&
-      nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS
-    )
-      return { status: "ready", book };
-    return failed ? sentFailure(failed) : launchFailed("reveal-pending");
+    const pastDeadline =
+      nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS;
+    if (failed && !(pastDeadline && deps.goAhead?.has(token.mint)))
+      return { ...sentFailure(failed), revealHeld: true };
+    if (book.count > 0 && pastDeadline) return { status: "ready", book };
+    return launchFailed("reveal-pending");
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
@@ -1928,7 +1996,17 @@ export type SettleDependencies = LauncherDependencies & {
 };
 
 export type SettleOptions =
-  { mode: "dry-run" } | { mode: "run"; maxLamports: bigint };
+  | { mode: "dry-run" }
+  | {
+      mode: "run";
+      maxLamports: bigint;
+      /**
+       * `--go-ahead`: the mints whose fill may go on without a reveal of
+       * Bench's that didn't land, once the deadline has passed
+       * (LauncherDependencies.goAhead). A person's choice, by hand.
+       */
+      goAhead?: readonly Address[];
+    };
 
 type Counts<Kind extends string> = Partial<Record<Kind, number>>;
 
@@ -1949,6 +2027,12 @@ export type SettleReport = {
   launched: number;
   alreadyLive: number;
   launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
+  /**
+   * Closed sales whose fill waits on a reveal of Bench's that didn't land
+   * (LaunchFailure.revealHeld): each is in `launchFailures` too, by how its
+   * sending ended. Said as an alert, for a person to look at at once.
+   */
+  revealsHeld: number;
   /** The read-back's checks that failed, over every launch. */
   failedChecks: Counts<LaunchCheck>;
   /**
@@ -2077,6 +2161,9 @@ const STOP_REASONS: Partial<
   timeout: "a transaction didn't land in time",
   "rpc-error": "the RPC didn't answer",
   "chain-error": "the chain couldn't be read",
+  // Every sale's levels are in the same store (H-18).
+  "levels-unreadable":
+    "the stored trust levels can't be trusted: check the job's database and WALLET_ENCRYPTION_KEY",
 };
 
 /**
@@ -2118,6 +2205,15 @@ export async function checkSettlePreflight(
   if (!settings) return problem("Bench's global settings don't exist");
   if (settings.benchPayer !== deps.sender.benchPayer.address)
     return problem("the global settings name another bench_payer");
+  // The level store's check value (H-18): one that doesn't open means
+  // another key than the one the levels were stored with. One that isn't
+  // kept, or a store that can't be read now, is left to each launch's own
+  // check (keptLevelsOf): the job's other work doesn't need the store.
+  const check = await deps.checkLevels?.().catch(() => undefined);
+  if (check === "unreadable")
+    return problem(
+      "the stored trust levels' check value doesn't open with this WALLET_ENCRYPTION_KEY"
+    );
   return { ok: true };
 }
 
@@ -2177,6 +2273,14 @@ export async function settleSales(
   const payer = deps.sender.benchPayer.address;
   const dryRun = options.mode === "dry-run";
   const maxLamports = options.mode === "run" ? options.maxLamports : 0n;
+  // The launches alone take a person's --go-ahead; nothing else reads it.
+  const goAhead =
+    options.mode === "run" && options.goAhead?.length
+      ? new Set<string>(options.goAhead)
+      : undefined;
+  const launchDeps: LauncherDependencies = goAhead
+    ? { ...deps, goAhead }
+    : deps;
   const report: SettleReport = {
     mode: options.mode,
     ok: false,
@@ -2185,6 +2289,7 @@ export async function settleSales(
     launched: 0,
     alreadyLive: 0,
     launchFailures: {},
+    revealsHeld: 0,
     failedChecks: {},
     unpaidTokens: 0,
     unpaidTickets: 0,
@@ -2358,7 +2463,7 @@ export async function settleSales(
       if (!(await affords(DLMM_LAUNCH_RESERVE_LAMPORTS + preparation))) break;
       let outcome: LaunchOutcome;
       try {
-        outcome = await launchToken(sale, deps);
+        outcome = await launchToken(sale, launchDeps);
       } catch {
         problems++;
         count(report.launchFailures, "unexpected-error");
@@ -2372,6 +2477,7 @@ export async function settleSales(
         // after the deadline fills with what was revealed.
         if (outcome.kind !== "reveal-pending") problems++;
         count(report.launchFailures, outcome.kind);
+        if (outcome.revealHeld) report.revealsHeld++;
         // Live all the same where only the read-back failed: its
         // depositors are paid out as any other's.
         if (outcome.kind === "read-back-failed")
@@ -2410,6 +2516,13 @@ export async function settleSales(
       say(`launch failed: ${listed(report.launchFailures)}`);
     if (total(report.failedChecks) > 0)
       say(`read-back failed: ${listed(report.failedChecks)}`);
+    // Every order Bench holds is filled, so a reveal that didn't land holds
+    // its sale: a person looks at once (the go-live monitoring pages on
+    // lines marked "[alert]").
+    if (report.revealsHeld > 0)
+      say(
+        `[alert] reveals that didn't land hold the fill of ${report.revealsHeld} closed ${report.revealsHeld === 1 ? "sale" : "sales"}: the next run sends them again`
+      );
   }
 
   /**
@@ -3157,9 +3270,18 @@ treasury once 0.05 SOL has collected.
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>
 
-  --dry-run        lists what a run would do and simulates each launch; sends nothing
-  --run            does it, in that order
-  --max-sol <SOL>  the most bench_payer may spend (required with --run)
+  npm run settle-sales -- --run --max-sol <SOL> --go-ahead <mint>
+
+  --dry-run          lists what a run would do and simulates each launch; sends nothing
+  --run              does it, in that order
+  --max-sol <SOL>    the most bench_payer may spend (required with --run)
+  --go-ahead <mint>  with --run: once the reveal deadline has passed, that sale is
+                     filled without the reveals of Bench's that didn't land, and
+                     their orders are refunded in full. For a reveal that can
+                     never land; may be given more than once
+
+A reveal of Bench's that didn't land holds its sale's fill, after the deadline
+too, and is said in a line marked [alert]: the next run sends it again.
 
 Output is counts only: no wallet, mint, member or signature.`;
 
@@ -3176,6 +3298,7 @@ export function parseSettleSalesArguments(
 ): { help: true } | { help: false; options: SettleOptions } {
   let mode: "dry-run" | "run" | undefined;
   let maxSol: string | undefined;
+  const goAhead: Address[] = [];
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2) as [string, string?];
     switch (flag) {
@@ -3197,6 +3320,15 @@ export function parseSettleSalesArguments(
         maxSol = given;
         break;
       }
+      case "--go-ahead": {
+        const given = inline ?? args[++i];
+        if (given === undefined || given.startsWith("--"))
+          throw new SettleUsageError("--go-ahead needs a token's mint");
+        if (!isAddress(given))
+          throw new SettleUsageError(`Not a mint address: ${given}`);
+        if (!goAhead.includes(given)) goAhead.push(given);
+        break;
+      }
       default:
         throw new SettleUsageError(`Unknown argument: ${args[i]}`);
     }
@@ -3205,6 +3337,8 @@ export function parseSettleSalesArguments(
   if (mode === "dry-run") {
     if (maxSol !== undefined)
       throw new SettleUsageError("--max-sol goes with --run");
+    if (goAhead.length > 0)
+      throw new SettleUsageError("--go-ahead goes with --run");
     return { help: false, options: { mode } };
   }
   if (maxSol === undefined) throw new SettleUsageError("--run needs --max-sol");
@@ -3216,5 +3350,11 @@ export function parseSettleSalesArguments(
   }
   if (maxLamports <= 0n)
     throw new SettleUsageError("--max-sol must be more than 0");
-  return { help: false, options: { mode, maxLamports } };
+  return {
+    help: false,
+    options:
+      goAhead.length > 0
+        ? { mode, maxLamports, goAhead }
+        : { mode, maxLamports },
+  };
 }

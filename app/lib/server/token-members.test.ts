@@ -163,11 +163,16 @@ run("opening tokens: the database side", () => {
     }
     expect(message).not.toBe("");
     expect(message).not.toContain(wallet);
-    // Leave the database as the other tests expect it: no extra wallets.
-    await database
-      .update(users)
-      .set({ walletCiphertext: null })
-      .where(eq(users.id, row.id));
+    // Leave the database as the other tests expect it: no extra wallets. A
+    // wallet is never taken away (migration 0018), so as a replica does:
+    // a test reset only.
+    await database.transaction(async (tx) => {
+      await tx.execute(raw`set local session_replication_role = replica`);
+      await tx
+        .update(users)
+        .set({ walletCiphertext: null })
+        .where(eq(users.id, row.id));
+    });
     ids.swapped = row.id;
   });
 

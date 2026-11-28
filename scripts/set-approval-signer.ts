@@ -14,7 +14,6 @@
  * backend (APPROVAL_SIGNER_KEYPAIR_PATH on local and devnet; a key-management
  * service in production).
  */
-import { readFileSync } from "node:fs";
 import {
   appendTransactionMessageInstruction,
   createKeyPairSignerFromBytes,
@@ -36,6 +35,9 @@ import {
   findGlobalPda,
   getSetApprovalSignerInstructionAsync,
 } from "../app/generated/bench";
+import { PUBLIC_TEST_KEYS } from "../app/lib/chain/public-test-keys";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
+import { readKeypairFileBytes } from "./lib/keypair-file";
 
 const ZERO_ADDRESS = "11111111111111111111111111111111";
 
@@ -46,16 +48,25 @@ if (!rpcUrl || !keypairPath || !approvalSigner) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 if (!isAddress(approvalSigner) || approvalSigner === ZERO_ADDRESS) {
   console.error(
     "the approval key must be a Solana address, not the all-zero key"
   );
   process.exit(1);
 }
+// Never a key whose secret is public (the second review's H-26).
+if (PUBLIC_TEST_KEYS.has(approvalSigner)) {
+  console.error(
+    `the approval key must not be ${PUBLIC_TEST_KEYS.get(approvalSigner)}: its secret is public`
+  );
+  process.exit(1);
+}
 
 const rpc = createSolanaRpc(rpcUrl);
 const admin = await createKeyPairSignerFromBytes(
-  new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8")) as number[])
+  readKeypairFileBytes(keypairPath)
 );
 const [global] = await findGlobalPda();
 const before = await fetchMaybeGlobal(rpc, global);
@@ -64,6 +75,13 @@ if (!before.exists) {
 }
 if (before.data.admin !== admin.address) {
   throw new Error("the keypair isn't the global settings' admin");
+}
+// Two keys, never one: the approval key isn't Bench's payer (H-26).
+if (before.data.benchPayer === approvalSigner) {
+  console.error(
+    "the approval key must not be Bench's payer: the two are kept apart"
+  );
+  process.exit(1);
 }
 
 const instruction = await getSetApprovalSignerInstructionAsync({

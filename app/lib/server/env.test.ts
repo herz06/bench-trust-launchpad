@@ -3,6 +3,7 @@ import { SECRET_RPC_URL } from "./test-env";
 import { parseServerEnv } from "./env";
 
 const base = {
+  NODE_ENV: "development",
   DATABASE_URL: "postgres://unused@localhost:5433/unused",
   BENCH_DEV_MOCKS: "1",
 };
@@ -26,6 +27,45 @@ const production = {
   TWITTERAPI_IO_KEY: "twitterapi-secret-key",
 };
 
+describe("which environment this is (the second review's H-34)", () => {
+  test("is said, never assumed: without NODE_ENV, or with another word, nothing starts", () => {
+    const unsaid: Record<string, string> = { ...base };
+    delete unsaid.NODE_ENV;
+    for (const source of [
+      unsaid,
+      { ...base, NODE_ENV: "" },
+      { ...base, NODE_ENV: "staging" },
+    ]) {
+      let message = "";
+      try {
+        parseServerEnv(source);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain(
+        "NODE_ENV: must be production on a production host or development on a dev machine (in .env.local): nothing assumes one"
+      );
+      // Not the value, whatever it was.
+      expect(message).not.toContain("staging");
+    }
+  });
+
+  test("a job told it runs in production takes no dev mocks and no fake Turnkey", () => {
+    for (const fake of [
+      "BENCH_DEV_MOCKS",
+      "TURNKEY_FAKE",
+      "PERMANENT_STORAGE_FAKE",
+    ])
+      expect(() => parseServerEnv({ ...production, [fake]: "1" })).toThrow(
+        new RegExp(fake)
+      );
+    // A dev machine says so, and gets them.
+    expect(parseServerEnv({ ...base, TURNKEY_FAKE: "1" }).TURNKEY_FAKE).toBe(
+      true
+    );
+  });
+});
+
 describe("server settings", () => {
   test("a passkey's origin is Bench's own, and its RP ID is the app's host or a domain it ends in", () => {
     expect(() =>
@@ -47,6 +87,41 @@ describe("server settings", () => {
     expect(() =>
       parseServerEnv({ ...base, PASSKEY_ORIGIN: "http://localhost:3003" })
     ).toThrow(/PASSKEY_ORIGIN/);
+  });
+
+  test("the server's RPC is https, or http on this machine only (the second review's H-13); the reason names no URL", () => {
+    for (const rpc of [
+      "http://rpc.example.com/?api-key=secret-key",
+      "http://203.0.113.7:8899",
+      "ws://rpc.example.com",
+      "ftp://rpc.example.com",
+    ]) {
+      let message = "";
+      try {
+        parseServerEnv({ ...production, SOLANA_RPC_URL: rpc });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain("SOLANA_RPC_URL: must be https");
+      expect(message).not.toContain("rpc.example.com");
+      expect(message).not.toContain("secret-key");
+      expect(message).not.toContain("203.0.113.7");
+      // In development too.
+      expect(() => parseServerEnv({ ...base, SOLANA_RPC_URL: rpc })).toThrow(
+        /SOLANA_RPC_URL/
+      );
+    }
+    for (const rpc of [
+      "https://mainnet.helius-rpc.com/?api-key=secret-key",
+      "http://localhost:8899",
+      "http://127.0.0.1:8997",
+      "http://[::1]:8899",
+    ])
+      expect(
+        parseServerEnv({ ...base, SOLANA_RPC_URL: rpc }).SOLANA_RPC_URL
+      ).toBe(rpc);
+    // Unset, localnet's own default is on this machine.
+    expect(parseServerEnv(base).SOLANA_RPC_URL).toBe("http://localhost:8899");
   });
 
   test("dev mocks are refused in production", () => {
@@ -222,6 +297,7 @@ describe("server settings", () => {
     );
     expect(() =>
       parseServerEnv({
+        NODE_ENV: "development",
         DATABASE_URL: base.DATABASE_URL,
         WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
         TURNKEY_FAKE: "1",
@@ -241,6 +317,7 @@ describe("server settings", () => {
     ).toThrow(/PERMANENT_STORAGE_FAKE/);
     expect(() =>
       parseServerEnv({
+        NODE_ENV: "development",
         DATABASE_URL: base.DATABASE_URL,
         WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
         PERMANENT_STORAGE_FAKE: "1",
@@ -284,7 +361,7 @@ describe("server settings", () => {
     ).toBe("/keys/uploader-keypair.json");
   });
 
-  test("the approval key: a file on local and devnet only, refused in production", () => {
+  test("the approval key: a file in every environment, production too (the second review's H-26: the host holds it as a secret file; the start-up check needs it there)", () => {
     expect(parseServerEnv(base).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
     expect(
       parseServerEnv({
@@ -292,14 +369,14 @@ describe("server settings", () => {
         APPROVAL_SIGNER_KEYPAIR_PATH: " /keys/approval-keypair.json ",
       }).APPROVAL_SIGNER_KEYPAIR_PATH
     ).toBe("/keys/approval-keypair.json");
-    expect(() =>
+    expect(
       parseServerEnv({
         ...production,
-        APPROVAL_SIGNER_KEYPAIR_PATH: "/keys/approval-keypair.json",
-      })
-    ).toThrow(
-      /APPROVAL_SIGNER_KEYPAIR_PATH: a key file is refused in production/
-    );
+        APPROVAL_SIGNER_KEYPAIR_PATH: "/run/secrets/approval-keypair.json",
+      }).APPROVAL_SIGNER_KEYPAIR_PATH
+    ).toBe("/run/secrets/approval-keypair.json");
+    // Unset here; in production the start-up check refuses to run without
+    // it (server-keys.ts: checkServerKeysAtStart).
     expect(parseServerEnv(production).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
   });
 

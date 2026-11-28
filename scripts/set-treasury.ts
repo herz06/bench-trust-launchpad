@@ -29,6 +29,7 @@ import {
   sendAdminInstruction,
   ZERO_ADDRESS,
 } from "./lib/admin-transaction";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
 
 const [rpcUrl, keypairPath, treasury] = process.argv.slice(2);
 if (!rpcUrl || !keypairPath || !treasury) {
@@ -37,6 +38,8 @@ if (!rpcUrl || !keypairPath || !treasury) {
   );
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 if (!isAddress(treasury) || treasury === ZERO_ADDRESS) {
   console.error("the treasury must be a Solana address, not the all-zero key");
   process.exit(1);

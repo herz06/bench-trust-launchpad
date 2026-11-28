@@ -26,8 +26,8 @@ import {
   secretFromSigned,
   secretTransaction,
 } from "../../app/lib/trusted-sale/seal";
+import { notLoopbackDatabase } from "./loopback-database";
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const GENERATED_PREFIX = fakeXUserId("");
 
 /** A generated member: a `users` row whose X account id the fake organization made. */
@@ -43,15 +43,8 @@ export function generatedMembersOnlyRefusal(): string | null {
     return "dev builds only: needs BENCH_DEV_MOCKS=1";
   if (!serverEnv.TURNKEY_FAKE)
     return "needs the fake Turnkey organization: TURNKEY_FAKE=1";
-  let host: string;
-  try {
-    host = new URL(serverEnv.DATABASE_URL).hostname;
-  } catch {
-    return "DATABASE_URL isn't a URL";
-  }
-  if (!LOCAL_HOSTS.has(host))
-    return "only a local database: generated members only, never real ones";
-  return null;
+  // A database on this machine only: generated members, never real ones.
+  return notLoopbackDatabase(serverEnv.DATABASE_URL);
 }
 
 /** Every generated member, by handle. */
@@ -121,15 +114,23 @@ export async function signAsMember(
 /**
  * The secret `member`'s wallet makes its trust-level seals with in `mint`'s
  * sale (app/lib/trusted-sale/seal.ts), as their browser derives it: their
- * signature of the fixed transaction, hashed. The same every time, since
- * Ed25519 signs deterministically.
+ * signature of the fixed transaction for the sale's `round`
+ * (app/lib/chain/sale-round.ts: readSaleRound), hashed. The same every time,
+ * since Ed25519 signs deterministically.
  */
 export async function memberSecret(
   member: GeneratedMember,
   mint: Address,
-  wallet: Address
+  wallet: Address,
+  round: bigint
 ): Promise<Uint8Array> {
-  const wire = getBase64Decoder().decode(secretTransaction(mint, wallet));
+  const kind = { version: 2, round } as const;
+  const wire = getBase64Decoder().decode(secretTransaction(mint, wallet, kind));
   const signed = await signAsMember(member, wire);
-  return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+  return secretFromSigned(
+    mint,
+    wallet,
+    getBase64Encoder().encode(signed),
+    kind
+  );
 }

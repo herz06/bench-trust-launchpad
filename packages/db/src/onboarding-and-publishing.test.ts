@@ -208,7 +208,7 @@ run("publishing a profile and accepting terms", () => {
       expect(references).toHaveLength(0);
     });
 
-    test("the triggers: one on every update of a member's row, two that keep accepted terms as they are", async () => {
+    test("the triggers: two on every update of a member's row, two that keep accepted terms as they are", async () => {
       const triggers = await owner`
         select c.relname as on_table, t.tgname as name, p.proname as calls, t.tgenabled as enabled,
                (t.tgtype & 1) <> 0 as each_row, (t.tgtype & 2) <> 0 as before,
@@ -224,6 +224,8 @@ run("publishing a profile and accepting terms", () => {
       expect(triggers.map((trigger) => ({ ...trigger }))).toEqual([
         { on_table: "terms_acceptances", name: "terms_acceptances_no_truncate", calls: "reject_permanent_change", ...all, each_row: false, on_delete: false, on_update: false, on_truncate: true },
         { on_table: "terms_acceptances", name: "terms_acceptances_permanent", calls: "reject_permanent_change", ...all, each_row: true, on_delete: true, on_update: true, on_truncate: false },
+        // 0018's: a member's X account and wallet (member-rules.test.ts).
+        { on_table: "users", name: "users_identity_permanent", calls: "check_member_identity_change", ...all, each_row: true, on_delete: false, on_update: true, on_truncate: false },
         // Not limited to statements that name the column (only_columns is empty): it compares
         // the row before and after, whatever the statement set.
         { on_table: "users", name: "users_profile_published_permanent", calls: "check_profile_published_change", ...all, each_row: true, on_delete: false, on_update: true, on_truncate: false },

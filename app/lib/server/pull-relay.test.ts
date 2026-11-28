@@ -40,11 +40,18 @@ import {
 } from "../dlmm/pull";
 import { getSecp256r1Instruction } from "../pull-keys/encoding";
 import { getTipInstruction, MAX_TIP_LAMPORTS } from "../pull/jito";
-import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
+import {
+  encodeV1,
+  LONE_FEE_BIT_VARIANTS,
+  parseV1,
+  withLoneFeeBit,
+  type V1,
+} from "../testing/v1-wire";
 import { SECP256R1_PROGRAM_ADDRESS } from "./pull-key-relay";
 import {
   checkPullTransaction,
   MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT,
+  PULL_RELAY_BUDGET_MS,
   PullError,
   type PullErrorCode,
 } from "./pull-relay";
@@ -214,9 +221,25 @@ describe("relaying a pull", () => {
     });
   });
 
+  test("the submitter is handed the blockhash's last valid height as the browser read it, and what is left of the relay's 110 seconds (the second review's H-17 and H-33)", async () => {
+    const s = await setupDlmm();
+    s.deps.nowMs = () => 5_000_000;
+    await s.relay(await s.pull());
+    expect(s.submissions[0].lastValidBlockHeight).toBe(
+      LIFETIME.lastValidBlockHeight
+    );
+    expect(s.submitLimits).toEqual([
+      { deadline: 5_000_000 + PULL_RELAY_BUDGET_MS },
+    ]);
+    expect(PULL_RELAY_BUDGET_MS).toBe(110_000);
+  });
+
   test("what became of it is passed on", async () => {
     const s = await setupDlmm();
-    s.state.outcome = { status: "landed-with-error" };
+    s.state.outcome = {
+      status: "landed-with-error",
+      err: { InstructionError: [1, { Custom: 6000 }] },
+    };
     const failed = await s.relay(await s.pull());
     expect(failed).toEqual({
       status: "failed",
@@ -433,9 +456,8 @@ describe("what the relay refuses before anything is signed", () => {
     untouched(s);
   });
 
-  test("the fee payer is the owner as the chain names the token's: a state that names another owner leaves no fee payer that passes", async () => {
-    const s = await setupDlmm();
-    const wire = await s.pull();
+  /** `s`'s token state at the member's own address, answered as naming `owner` (what only a lying RPC can answer). */
+  async function stateNaming(s: DlmmSetup, owner: Address) {
     const a = await findDlmmTokenAccounts({
       owner: s.member.address,
       mint: s.mint,
@@ -446,12 +468,39 @@ describe("what the relay refuses before anything is signed", () => {
       data: Uint8Array.from(
         getTokenStateEncoder().encode({
           ...getTokenStateDecoder().decode(state.data),
-          owner: (await newKeys()).address,
+          owner,
         })
       ),
     });
-    await refused(s.relay(wire), "bad_transaction", "fee payer");
+  }
+
+  test("a token state at the member's address that names another owner is no token of theirs: refused before anything is checked further", async () => {
+    const s = await setupDlmm();
+    const wire = await s.pull();
+    await stateNaming(s, (await newKeys()).address);
+    await refused(s.relay(wire), "no_token");
     untouched(s);
+  });
+
+  test("T13 (the second review's H-35): a state naming bench_payer as the owner, and a simulation that shows no movement, never makes bench_payer pay a pull's fee and tip", async () => {
+    // A hostile RPC answers the member's token state with bench_payer as its
+    // owner, and a simulation in which bench_payer's lamports don't move
+    // (the fake's default). The member builds a pull that bench_payer pays
+    // and tips from.
+    const s = await setupDlmm({ tip: true });
+    await stateNaming(s, s.payer.address);
+    const wire = await signAs(
+      s.member,
+      dlmmHandBuilt(s.payer.address, [
+        getSecp256r1Instruction(APPROVAL.signature),
+        await dlmmPull(s),
+        getTipInstruction({ payer: s.payer.address, ...TIP }),
+      ])
+    );
+    await refused(s.relay(wire), "no_token");
+    // Nothing simulated, signed or submitted.
+    untouched(s);
+    expect(s.simulated).toHaveLength(0);
   });
 
   test("a budget that is missing, over the caps, with a larger heap or any priority fee", async () => {
@@ -1008,6 +1057,19 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
       await refused(s.relay(appended), "bad_transaction", "unexpected bytes");
     }
     untouched(s);
+  });
+
+  test("half a priority fee: one of the fee's two mask bits, with 0, 4 or 8 value bytes (the second review's T3)", async () => {
+    for (const tip of [false, true]) {
+      const s = await setupDlmm({ tip });
+      for (const variant of LONE_FEE_BIT_VARIANTS) {
+        const wire = await rewrittenDlmm(s, (tx) =>
+          withLoneFeeBit(tx, variant)
+        );
+        await refused(s.relay(wire), "bad_transaction", "half a priority fee");
+      }
+      untouched(s);
+    }
   });
 
   test("config mask bits no setting has", async () => {

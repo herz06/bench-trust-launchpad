@@ -21,6 +21,7 @@ import {
   getTokenStateDecoder,
   getTokenStateEncoder,
 } from "../../generated/bench";
+import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
 import { buildCloseSaleTransaction } from "../close-sale/transactions";
 import { propertyOptions } from "../property-testing";
 import {
@@ -336,11 +337,24 @@ function bench() {
         blockhash: getAddressDecoder().decode(BLOCKHASHES[0]),
         lastValidBlockHeight: 1_000n,
       }),
+      // As a node simulates: a close on a blockhash it doesn't know fails
+      // with BlockhashNotFound, whatever else it holds.
       simulate: async (wire) => {
         seen.simulated.push(wire);
-        return { err: null, logs: [] };
+        const refuse = (message: string) => new Error(message);
+        const { lifetimeToken } = decodeV1Message(
+          decodeWireTransaction(wire, refuse),
+          refuse
+        );
+        return VALID.has(lifetimeToken)
+          ? { err: null, logs: [] }
+          : { err: "BlockhashNotFound", logs: [] };
       },
-      blockhashValid: async (blockhash) => VALID.has(blockhash),
+      // The chain at height 1,000: past the run-out blockhash's last valid
+      // height (`lastValidOf`), within the others'.
+      chainHeight: async () => ({ blockHeight: 1_000n, slot: 5_001_000n }),
+      // A close signed here never landed.
+      signatureStatus: async () => null,
     },
     sender: {
       submit: async ({ wire }) => {
@@ -353,15 +367,57 @@ function bench() {
       return "launched";
     },
     now: () => NOW,
-    timing: { launchWaitMs: 5_000, sleep: async () => {} },
+    timing: { launchWaitMs: 5_000 },
   };
   return { deps, payer, seen };
 }
 
-const send = (name: Name, wire: Uint8Array, deps: CloseSaleDependencies) =>
+/**
+ * The last valid block height prepare answers with a close on the
+ * blockhash of `index` (BLOCKHASHES), which the owner's browser hands back:
+ * the run-out one's is below the chain's height of 1,000.
+ */
+const lastValidOf = (index: number): bigint => (index < 3 ? 2_000n : 500n);
+
+/**
+ * `judge`, where the relay may also hold a close back: answered "pending",
+ * nothing of Bench's signed or sent, and the browser asks again. That is the
+ * answer for a close whose blockhash its node doesn't know and whose last
+ * valid height the chain isn't past (node behind). For the statement it
+ * isn't accepted: it is wrong only after a signature or a send, or for a
+ * close the statement allows.
+ */
+function judgeClose(
+  verdict: Verdict,
+  outcome: Awaited<ReturnType<typeof send>>,
+  touched: { signed: number; simulated: number; sent: number }
+): string | null {
+  if (
+    outcome.kind === "accepted" &&
+    outcome.value.status === "pending" &&
+    !outcome.value.signature
+  ) {
+    if (touched.signed || touched.sent)
+      return "held back after something was signed or sent";
+    return verdict.allowed ? "held back what is allowed" : null;
+  }
+  return judge(verdict, outcome, touched);
+}
+
+const send = (
+  name: Name,
+  wire: Uint8Array,
+  deps: CloseSaleDependencies,
+  blockhash: number
+) =>
   outcomeOf(
     () =>
-      relayCloseSale({ id: ID[name] }, getBase64Decoder().decode(wire), deps),
+      relayCloseSale(
+        { id: ID[name] },
+        getBase64Decoder().decode(wire),
+        deps,
+        lastValidOf(blockhash)
+      ),
     (error): error is CloseSaleError => error instanceof CloseSaleError
   );
 
@@ -435,14 +491,14 @@ async function oneCase(
   const verdict = await allowed(wire, owner.address);
   survey.count(verdict.allowed ? `allowed ${verdict.why}` : verdict.why);
   const { deps, payer, seen } = bench();
-  const outcome = await send(input.owner, wire, deps);
+  const outcome = await send(input.owner, wire, deps, input.blockhash);
   const wrong =
-    judge(verdict, outcome, {
+    judgeClose(verdict, outcome, {
       signed: payer.signed.length,
       simulated: seen.simulated.length,
       sent: seen.sent.length,
     }) ??
-    (outcome.kind === "accepted"
+    (outcome.kind === "accepted" && verdict.allowed
       ? await sentAsSigned(seen.sent.slice(0, 1), wire, payerKey.address)
       : null);
   if (!wrong) return null;
@@ -513,7 +569,9 @@ describe("the close relay, against what it may sign", () => {
             why: "close",
           });
           const { deps } = bench();
-          expect((await send(input.owner, wire, deps)).kind).toBe("accepted");
+          expect(
+            (await send(input.owner, wire, deps, input.blockhash % 3)).kind
+          ).toBe("accepted");
         }),
         propertyOptions(6)
       );

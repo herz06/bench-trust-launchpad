@@ -1,4 +1,4 @@
-import "./test-env";
+import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
@@ -33,7 +33,13 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import { checkPreparedClose } from "../close-sale/client";
-import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
+import {
+  encodeV1,
+  LONE_FEE_BIT_VARIANTS,
+  parseV1,
+  withLoneFeeBit,
+  type V1,
+} from "../testing/v1-wire";
 import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
@@ -52,7 +58,7 @@ import {
 } from "../../generated/bench";
 import type { MessageSigner } from "./bench-payer";
 import {
-  CLOSE_EXPIRY_GRACE_MS,
+  CLOSE_RELAY_BUDGET_MS,
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   CloseSaleError,
@@ -74,7 +80,9 @@ import {
   type PullRpc,
   type PullSubmitter,
 } from "./pull-submitter";
+import { createCloseSaleRpc } from "./close-sale-runtime";
 import { createInFlight } from "./rate-limit";
+import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
 import {
   createFakeChain,
   deployPrograms,
@@ -123,21 +131,67 @@ let launches: Array<{ owner: Address; mint: Address }>;
 let launchOutcome: () => Promise<LaunchOutcome>;
 /** The fake clock, in milliseconds: sleeping moves it. */
 let time: number;
-/** Blockhashes a transaction can still land with. */
-let validBlockhashes: Set<string>;
+/** The chain's block height now: each blockhash lands transactions up to its own last valid height. */
+let height: bigint;
+/** Each blockhash's last valid block height, as getLatestBlockhash answers it. */
+let lastValidHeights: Map<string, bigint>;
+/**
+ * Blockhashes a transaction can still land with: those whose last valid
+ * height the chain hasn't passed. Running one out moves the chain past it
+ * (and past every older one).
+ */
+const validBlockhashes = {
+  has: (blockhash: string) => {
+    const last = lastValidHeights.get(blockhash);
+    return last !== undefined && height <= last;
+  },
+  delete: (blockhash: string) => {
+    const last = lastValidHeights.get(blockhash);
+    if (last !== undefined && height <= last) height = last + 1n;
+  },
+};
 /** What the RPC answers for a recent blockhash now. */
 let currentBlockhash: Blockhash;
 let blockhashCounter: number;
 
-/** A fresh blockhash, valid from now on, and the one the RPC gives out next. */
+/** A fresh blockhash, valid from now on for 150 blocks, and the one the RPC gives out next. */
 function freshBlockhash(): Blockhash {
   blockhashCounter += 1;
   const bytes = new Uint8Array(32).fill(200);
   new DataView(bytes.buffer).setUint32(0, blockhashCounter);
   currentBlockhash = getAddressDecoder().decode(bytes) as string as Blockhash;
-  validBlockhashes.add(currentBlockhash);
+  lastValidHeights.set(currentBlockhash, height + 150n);
   return currentBlockhash;
 }
+
+/** The signature of the close `signed` once Bench's payer signs it (recorded as a signature of the payer's). */
+async function closeSignatureOf(signed: string): Promise<Signature> {
+  const decoded = decode(signed);
+  return getSignatureFromTransaction({
+    ...decoded,
+    signatures: {
+      ...decoded.signatures,
+      [payer.address]: await payer.sign(new Uint8Array(decoded.messageBytes)),
+    },
+  });
+}
+
+/**
+ * The last valid block height of the blockhash `wire` names, as prepare
+ * answered it; for bytes that aren't a close, the current blockhash's.
+ */
+function lastValidOf(wire: string): bigint {
+  let blockhash: string = currentBlockhash;
+  try {
+    blockhash = closeOf(wire).blockhash;
+  } catch {
+    // Not a close: what the browser would have been given anyway.
+  }
+  return lastValidHeights.get(blockhash) ?? 0n;
+}
+
+/** The slot a height is read at, on the fake chain. */
+const slotAt = (blockHeight: bigint) => 5_000_000n + blockHeight;
 
 async function setLaunchesOpen(open: boolean) {
   const [address] = await findGlobalPda();
@@ -233,7 +287,10 @@ function closeOf(wire: string) {
   };
 }
 
+/** A close the program refused for another reason than a closed sale. */
 const PROGRAM_ERROR = { InstructionError: [0, { Custom: 6054 }] };
+/** The program's refusal of a close because the sale isn't open (SaleNotOpen, 6043). */
+const SALE_NOT_OPEN = { InstructionError: [0, { Custom: 6043 }] };
 
 type FakeRpc = CloseSaleRpc &
   PullRpc & {
@@ -247,13 +304,20 @@ type FakeRpc = CloseSaleRpc &
     simulationBehind?: boolean;
     sends: string[];
     statusQuestions: Signature[];
-    blockhashQuestions: string[];
+    /** The slot each status question was held to, or undefined. */
+    statusFloors: (bigint | undefined)[];
+    /** How often the chain's height was asked for. */
+    heightQuestions: number;
     simulationError?: unknown;
     simulateThrows?: boolean;
     latestThrows?: boolean;
     sendThrows?: boolean;
     statusThrows?: boolean;
-    blockhashThrows?: boolean;
+    heightThrows?: boolean;
+    /** The height's node is this many blocks behind the chain. */
+    heightBehind?: bigint;
+    /** A status question held to a slot gets an answer from a node behind it: none. */
+    statusBehind?: boolean;
     /** Which send lands, counting from 1; 0: none. */
     landOnSend: number;
     /** Every send lands, each signature once: for closes relayed side by side. */
@@ -283,12 +347,16 @@ function fakeRpc(): FakeRpc {
     replacedBlockhash: [],
     sends: [],
     statusQuestions: [],
-    blockhashQuestions: [],
+    statusFloors: [],
+    heightQuestions: 0,
     landOnSend: 1,
     expireOnSend: 0,
     async latestBlockhash() {
       if (fake.latestThrows) throw new Error("The RPC is down");
-      return { blockhash: currentBlockhash, lastValidBlockHeight: 1_000n };
+      return {
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lastValidHeights.get(currentBlockhash)!,
+      };
     },
     async simulate(transaction, options) {
       if (fake.simulateThrows) throw new Error("The RPC is down");
@@ -305,10 +373,11 @@ function fakeRpc(): FakeRpc {
         ? { err: fake.simulationError, logs: ["Program log: refused"] }
         : { err: null, logs: ["Program log: Instruction: CloseSale"] };
     },
-    async blockhashValid(blockhash) {
-      fake.blockhashQuestions.push(blockhash);
-      if (fake.blockhashThrows) throw new Error("The RPC is down");
-      return validBlockhashes.has(blockhash);
+    async chainHeight() {
+      fake.heightQuestions += 1;
+      if (fake.heightThrows) throw new Error("The RPC is down");
+      const seen = height - (fake.heightBehind ?? 0n);
+      return { blockHeight: seen, slot: slotAt(seen) };
     },
     async send(transaction) {
       if (fake.sendThrows) throw new Error("The RPC is down");
@@ -328,16 +397,22 @@ function fakeRpc(): FakeRpc {
       const open =
         effectivePhase(await saleOf(close.owner), NOW) === SalePhase.Open;
       if (fake.landWithError || !open) {
-        statuses.set(signature, { confirmed: true, err: PROGRAM_ERROR });
+        statuses.set(signature, {
+          confirmed: true,
+          err: open ? PROGRAM_ERROR : SALE_NOT_OPEN,
+        });
         return;
       }
       await setSale(close.owner, { phase: SalePhase.Closed, closedAt: NOW });
       if (!fake.hideStatus)
         statuses.set(signature, { confirmed: true, err: null });
     },
-    async signatureStatus(signature) {
+    async signatureStatus(signature, options) {
       fake.statusQuestions.push(signature);
+      fake.statusFloors.push(options?.minContextSlot);
       if (fake.statusThrows) throw new Error("The RPC is down");
+      if (options?.minContextSlot !== undefined && fake.statusBehind)
+        throw new Error("The node hasn't reached the slot");
       return statuses.get(signature) ?? null;
     },
   };
@@ -375,7 +450,7 @@ function deps(
     timing: {
       // A real timer, never reached unless a test's launch hangs.
       launchWaitMs: 5_000,
-      sleep,
+      nowMs: () => time,
     },
     ...overrides,
   };
@@ -389,7 +464,8 @@ beforeEach(async () => {
   payer = await testPayer();
   owner = await wallet();
   other = await wallet();
-  validBlockhashes = new Set();
+  height = 1_000n;
+  lastValidHeights = new Map();
   blockhashCounter = 0;
   freshBlockhash();
   rpc = fakeRpc();
@@ -772,7 +848,10 @@ describe("prepare", () => {
     const signed = await signedClose();
     // The relay asks again before it signs anything.
     setBalance(payer.address, needed - 1n);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "payer_low");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "payer_low"
+    );
     expectNothingSent();
   });
 
@@ -829,7 +908,12 @@ describe("prepare", () => {
 describe("relay", () => {
   test("the member's signed close: simulated, signed by Bench's payer, sent, landed, launched", async () => {
     const signed = await signedClose();
-    const result = await relayCloseSale(ownerMember(), signed, deps());
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
 
     // Simulated exactly as the member sent it: without Bench's signature.
     expect(rpc.simulations.slice(1)).toEqual([signed]);
@@ -861,7 +945,8 @@ describe("relay", () => {
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
-      deps()
+      deps(),
+      lastValidOf(await signedClose())
     );
     expect(result.status).toBe("closed");
     expect(rpc.sends).toHaveLength(3);
@@ -880,25 +965,27 @@ describe("relay", () => {
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
-      deps()
+      deps(),
+      lastValidOf(await signedClose())
     );
     expect(result.status).toBe("closed");
     expect(calls).toBe(3);
   });
 
-  test("the blockhash runs out before the close lands: expired, once the last blocks are in; prepare again", async () => {
+  test("the blockhash runs out before the close lands: expired by block height, once a node past it doesn't know the close; prepare again", async () => {
     rpc.landOnSend = 0;
     rpc.expireOnSend = 3;
-    const started = time;
+    const signed = await signedClose();
     const error = await refused(
-      relayCloseSale(ownerMember(), await signedClose(), deps()),
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
       "expired"
     );
     expect(PREPARE_AGAIN_CODES).toContain(error.code);
     expect(rpc.sends).toHaveLength(3);
     expect(new Set(rpc.sends).size).toBe(1);
-    // The sender waited for the last blocks before it gave up.
-    expect(time - started).toBeGreaterThanOrEqual(CLOSE_EXPIRY_GRACE_MS);
+    // The last look at the close's own status was held to the slot the
+    // height past its last block was read at (the second review's H-17).
+    expect(rpc.statusFloors.at(-1)).toBe(slotAt(height));
     expect((await saleOf(owner.address)).phase).toBe(SalePhase.Open);
     expect(launches).toEqual([]);
 
@@ -906,10 +993,12 @@ describe("relay", () => {
     freshBlockhash();
     rpc.landOnSend = rpc.sends.length + 1;
     rpc.expireOnSend = 0;
+    const fresh = await signedClose();
     const result = await relayCloseSale(
       ownerMember(),
-      await signedClose(),
-      deps()
+      fresh,
+      deps(),
+      lastValidOf(fresh)
     );
     expect(result.status).toBe("closed");
   });
@@ -918,10 +1007,12 @@ describe("relay", () => {
     rpc.landOnSend = 3;
     rpc.expireOnSend = 3;
     rpc.hideStatus = true;
+    const signed = await signedClose();
     const result = await relayCloseSale(
       ownerMember(),
-      await signedClose(),
-      deps()
+      signed,
+      deps(),
+      lastValidOf(signed)
     );
     // Closed, but not known to be by this signature.
     expect(result).toEqual({ status: "closed", launch: "launched" });
@@ -934,9 +1025,14 @@ describe("relay", () => {
     rpc.landOnSend = 0;
     rpc.beforeLanding = () => {
       rpc.statusThrows = true;
-      rpc.blockhashThrows = true;
+      rpc.heightThrows = true;
     };
-    const first = await relayCloseSale(ownerMember(), signed, deps());
+    const first = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
     expect(first).toEqual({
       status: "pending",
       signature: getSignatureFromTransaction(decode(rpc.sends[0])),
@@ -948,9 +1044,14 @@ describe("relay", () => {
     // it the same way, so it is the very same transaction, and it lands.
     rpc.beforeLanding = undefined;
     rpc.statusThrows = false;
-    rpc.blockhashThrows = false;
+    rpc.heightThrows = false;
     rpc.landOnSend = rpc.sends.length + 1;
-    const second = await relayCloseSale(ownerMember(), signed, deps());
+    const second = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
     expect(second).toEqual({
       status: "closed",
       signature: (first as { signature: Signature }).signature,
@@ -959,239 +1060,230 @@ describe("relay", () => {
     expect(new Set(rpc.sends).size).toBe(1);
   });
 
-  test("asked about again once it ran out: expired, with nothing signed or sent, after the last blocks", async () => {
+  test("asked about again once the chain is past its last block: expired, with nothing signed or sent", async () => {
     const signed = await signedClose();
     validBlockhashes.delete(closeOf(signed).blockhash);
-    const started = time;
     const error = await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
       "expired"
     );
     expect(error.message).toContain("prepare it again");
-    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
     expect(rpc.simulations).toHaveLength(1); // prepare's
+    expectNothingSent();
+    // Nothing of Bench's was asked about either: no signature was made.
+    expect(rpc.statusQuestions).toHaveLength(0);
+  });
+
+  test("asked about again once it ran out, the sale closed meanwhile by it or another close: closed, nothing signed or sent", async () => {
+    const signed = await signedClose();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({ status: "closed", launch: "launched" });
     expectNothingSent();
   });
 
-  test("asked about again once it ran out, having landed in the last moment: closed", async () => {
+  test("H-17: a node behind answers a lower height, which can't call the close run out; it is sent again until a verdict", async () => {
+    // The chain is past the close's last block only for a node that is up
+    // to date; the one that answers the height is 200 blocks behind.
+    rpc.landOnSend = 0;
+    rpc.heightBehind = 200n;
+    rpc.expireOnSend = 2;
     const signed = await signedClose();
-    validBlockhashes.delete(closeOf(signed).blockhash);
-    // The landing reaches the RPC's nodes only during the wait.
     const result = await relayCloseSale(
       ownerMember(),
       signed,
       deps({
-        timing: {
-          launchWaitMs: 5_000,
-          sleep: async (ms) => {
-            time += ms;
-            await setSale(owner.address, {
-              phase: SalePhase.Closed,
-              closedAt: NOW,
-            });
-          },
-        },
-      })
+        // Sent until the relay's time is up: what became of it is unknown.
+        timing: { launchWaitMs: 5_000, nowMs: () => time },
+      }),
+      lastValidOf(signed)
     );
-    expect(result).toEqual({ status: "closed", launch: "launched" });
-    expectNothingSent();
+    expect(result).toMatchObject({ status: "pending" });
+    // Offered again and again, never called run out by the lagging node.
+    expect(rpc.sends.length).toBeGreaterThan(10);
+    expect(rpc.statusFloors.every((floor) => floor === undefined)).toBe(true);
   });
 
-  test("a simulation that doesn't know the blockhash, while a look the grace later calls it valid: pending, with nothing signed or sent", async () => {
-    // The simulation's node is behind, or the blockhash is in its last
-    // blocks, which a simulation refuses already: a close the browser took
-    // for run out could still land beside a new one. So it is asked about
-    // again.
+  test("a simulation that doesn't know the blockhash, from a node behind it: pending, with nothing signed or sent; asked again it lands", async () => {
     rpc.simulationBehind = true;
     // Prepare's simulation runs on the node's own latest blockhash, so the
     // node being behind doesn't stop it; the relay's runs on the close's.
     const signed = await signedClose();
-    const started = time;
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
-      status: "pending",
-    });
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({ status: "pending" });
     expect(rpc.replacedBlockhash).toEqual([true, false]);
-    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
     expectNothingSent();
     // Asked again once the simulation's node has caught up: it lands.
     rpc.simulationBehind = false;
-    const result = await relayCloseSale(ownerMember(), signed, deps());
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
     expect(result).toMatchObject({ status: "closed", launch: "launched" });
     expect(rpc.sends).toHaveLength(1);
   });
 
-  test("a simulation that doesn't know the blockhash, and a look the grace later that agrees: expired, with nothing signed or sent", async () => {
+  test("a simulation that doesn't know the blockhash, the chain past its last block by the next look: expired, nothing signed or sent", async () => {
     const signed = await signedClose();
-    // The relay's own first look comes from a node that still has the
-    // blockhash; the simulation and the next look don't.
-    const blockhashValid = rpc.blockhashValid;
-    let looks = 0;
-    rpc.blockhashValid = async (blockhash) =>
-      ++looks === 1 ? true : await blockhashValid(blockhash);
-    validBlockhashes.delete(closeOf(signed).blockhash);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "expired");
-    rpc.blockhashValid = blockhashValid;
-    expect(looks).toBe(2);
-    expectNothingSent();
-  });
-
-  test("one look calls the blockhash run out and the look the grace later doesn't: pending, with nothing signed or sent", async () => {
-    // A node of a pooled RPC that hasn't seen the block behind a fresh
-    // blockhash yet answers "not valid" too.
-    const signed = await signedClose();
-    const blockhashValid = rpc.blockhashValid;
-    let looks = 0;
-    rpc.blockhashValid = async (blockhash) =>
-      ++looks === 1 ? false : await blockhashValid(blockhash);
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
-      status: "pending",
-    });
-    expect(looks).toBe(2);
-    expect(rpc.simulations).toHaveLength(1); // prepare's
-    expectNothingSent();
-    // Asked again: the close is signed, sent and lands.
-    const result = await relayCloseSale(ownerMember(), signed, deps());
-    rpc.blockhashValid = blockhashValid;
-    expect(result).toMatchObject({ status: "closed", launch: "launched" });
-  });
-
-  test("one look calls the blockhash run out and the look the grace later gets no answer: pending, with nothing signed or sent", async () => {
-    // No answer says nothing about the close: it may still land.
-    const signed = await signedClose();
-    const blockhashValid = rpc.blockhashValid;
-    let looks = 0;
-    rpc.blockhashValid = async (blockhash) => {
-      looks += 1;
-      if (looks === 1) return false;
-      if (looks === 2) throw new Error("The RPC is down");
-      return await blockhashValid(blockhash);
+    // The relay's own height comes from a node behind the expiry; the
+    // simulation's is past it, and so is the next height.
+    let asked = 0;
+    const chainHeight = rpc.chainHeight;
+    rpc.chainHeight = async () => {
+      asked += 1;
+      if (asked === 1) return { blockHeight: lastValidOf(signed), slot: 1n };
+      return await chainHeight();
     };
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
-      status: "pending",
-    });
-    rpc.blockhashValid = blockhashValid;
-    expect(looks).toBe(2);
-    expect(rpc.simulations).toHaveLength(1); // prepare's
-    expectNothingSent();
-  });
-
-  test("the sender saw the blockhash run out, and the look the grace later gets no answer: pending, with this close's signature", async () => {
-    const signed = await signedClose();
-    let submitted: Signature | undefined;
-    const result = await relayCloseSale(
-      ownerMember(),
-      signed,
-      deps({
-        sender: {
-          async submit(submission) {
-            submitted = submission.signature;
-            rpc.blockhashThrows = true;
-            return { status: "expired" };
-          },
-        },
-      })
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "expired"
     );
-    expect(submitted).toBeDefined();
-    expect(result).toEqual({ status: "pending", signature: submitted });
+    rpc.chainHeight = chainHeight;
+    expect(asked).toBe(2);
+    expect(rpc.sends).toHaveLength(0);
   });
 
-  test("the sender saw the blockhash run out, and the look the grace later calls it valid: pending, with this close's signature", async () => {
-    const signed = await signedClose();
-    let submitted: Signature | undefined;
-    const result = await relayCloseSale(
-      ownerMember(),
-      signed,
-      deps({
-        sender: {
-          async submit(submission) {
-            submitted = submission.signature;
-            return { status: "expired" };
-          },
-        },
-      })
-    );
-    // The very close Bench signed and handed to the sender: it may still land.
-    expect(submitted).toBeDefined();
-    expect(result).toEqual({ status: "pending", signature: submitted });
-  });
-
-  test("the sender saw the blockhash run out, and the look the grace later agrees: expired", async () => {
+  test("the sender's own verdict, expired by block height: the token says whether another close closed the sale; otherwise expired", async () => {
     const signed = await signedClose();
     await refused(
       relayCloseSale(
         ownerMember(),
         signed,
-        deps({
-          sender: stubSender({ status: "expired" }, () => {
-            validBlockhashes.delete(closeOf(signed).blockhash);
-          }),
-        })
+        deps({ sender: stubSender({ status: "expired" }) }),
+        lastValidOf(signed)
       ),
       "expired"
     );
-  });
-
-  test("asked again about a close that landed already (the simulation says AlreadyProcessed): closed where the token is, close_failed where it stayed open", async () => {
-    const signed = await signedClose();
-    rpc.simulationError = "AlreadyProcessed";
-    // Landed: the token shows it a moment later, also on a node behind.
-    const landed = await relayCloseSale(
+    const closedMeanwhile = await relayCloseSale(
       ownerMember(),
       signed,
       deps({
-        timing: {
-          launchWaitMs: 5_000,
-          sleep: async (ms) => {
-            time += ms;
-            await setSale(owner.address, {
-              phase: SalePhase.Closed,
-              closedAt: NOW,
-            });
-          },
-        },
-      })
+        sender: stubSender({ status: "expired" }, () =>
+          setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW })
+        ),
+      }),
+      lastValidOf(signed)
     );
-    expect(landed).toEqual({ status: "closed", launch: "launched" });
-    expectNothingSent();
-
-    // Landed refused: the sale stayed open.
-    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
-    const started = time;
-    await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
-      "close_failed"
-    );
-    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
-    expectNothingSent();
+    expect(closedMeanwhile).toEqual({ status: "closed", launch: "launched" });
   });
 
-  test("a blockhash check the RPC doesn't answer leaves it to the simulation", async () => {
-    rpc.blockhashThrows = true;
+  test("the sender is handed the close's last valid height and what is left of the relay's time (the second review's H-17 and H-33)", async () => {
+    const signed = await signedClose();
+    let seen: { lastValidBlockHeight: bigint; deadline?: number } | undefined;
+    const started = time;
+    await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        sender: {
+          async submit(submission, limits) {
+            seen = {
+              lastValidBlockHeight: submission.lastValidBlockHeight,
+              deadline: limits?.deadline,
+            };
+            return { status: "landed" };
+          },
+        },
+      }),
+      lastValidOf(signed)
+    );
+    expect(seen).toEqual({
+      lastValidBlockHeight: lastValidOf(signed),
+      deadline: started + CLOSE_RELAY_BUDGET_MS,
+    });
+  });
+
+  test("asked again about a close that landed already (the simulation says AlreadyProcessed): its own status decides, never the token (the second review's H-29)", async () => {
+    const signed = await signedClose();
+    const signatureOf = () => closeSignatureOf(signed);
+    rpc.simulationError = "AlreadyProcessed";
+    const statusOf = rpc.signatureStatus;
+    const answering = (answer: { confirmed: boolean; err: unknown } | null) => {
+      rpc.signatureStatus = async (_signature, options) => {
+        expect(
+          (options as { searchHistory?: boolean } | undefined)?.searchHistory
+        ).toBe(true);
+        return answer;
+      };
+    };
+    // Landed and took: closed, though a lagging node shows the token open.
+    answering({ confirmed: true, err: null });
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({
+      status: "closed",
+      signature: await signatureOf(),
+      launch: "launched",
+    });
+    // Landed refused because another close had closed the sale: closed.
+    answering({ confirmed: true, err: SALE_NOT_OPEN });
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({ status: "closed", launch: "launched" });
+    // Landed refused for another reason: close_failed, the sale is open.
+    answering({ confirmed: true, err: PROGRAM_ERROR });
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "close_failed"
+    );
+    // Not known (yet) where the RPC answered: pending, never close_failed.
+    answering(null);
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({ status: "pending", signature: await signatureOf() });
+    rpc.signatureStatus = statusOf;
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("a height the RPC doesn't answer leaves it to the simulation", async () => {
+    rpc.heightThrows = true;
+    const signed = await signedClose();
     const result = await relayCloseSale(
       ownerMember(),
-      await signedClose(),
-      deps({ sender: stubSender({ status: "landed" }) })
+      signed,
+      deps({ sender: stubSender({ status: "landed" }) }),
+      lastValidOf(signed)
     );
     expect(result.status).toBe("closed");
   });
 
   test("refuses who isn't signed in, a flood, a member without a wallet, and what isn't a transaction", async () => {
     const signed = await signedClose();
-    await refused(relayCloseSale(null, signed, deps()), "signed_out");
     await refused(
-      relayCloseSale(ownerMember(), signed, deps({ allow: () => false })),
+      relayCloseSale(null, signed, deps(), lastValidOf(signed)),
+      "signed_out"
+    );
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ allow: () => false }),
+        lastValidOf(signed)
+      ),
       "rate_limited"
     );
     await refused(
       relayCloseSale(
         memberOf("33333333-3333-4333-8333-333333333333"),
         signed,
-        deps()
+        deps(),
+        lastValidOf(signed)
       ),
       "no_wallet"
     );
     await refused(
-      relayCloseSale(ownerMember(), "not base64!", deps()),
+      relayCloseSale(
+        ownerMember(),
+        "not base64!",
+        deps(),
+        lastValidOf("not base64!")
+      ),
       "bad_transaction"
     );
     // A byte after the transaction's own.
@@ -1199,7 +1291,7 @@ describe("relay", () => {
       Uint8Array.from([...getBase64Encoder().encode(signed), 0])
     );
     await refused(
-      relayCloseSale(ownerMember(), longer, deps()),
+      relayCloseSale(ownerMember(), longer, deps(), lastValidOf(longer)),
       "bad_transaction"
     );
     expectNothingSent();
@@ -1208,7 +1300,12 @@ describe("relay", () => {
   test("refuses a missing or forged member signature, and a filled-in Bench slot", async () => {
     const { transaction } = await prepareCloseSale(ownerMember(), deps());
     await refused(
-      relayCloseSale(ownerMember(), transaction, deps()),
+      relayCloseSale(
+        ownerMember(),
+        transaction,
+        deps(),
+        lastValidOf(transaction)
+      ),
       "bad_transaction"
     );
     // Another key's signature in the member's slot.
@@ -1223,14 +1320,14 @@ describe("relay", () => {
       },
     });
     const error = await refused(
-      relayCloseSale(ownerMember(), forged, deps()),
+      relayCloseSale(ownerMember(), forged, deps(), lastValidOf(forged)),
       "bad_transaction"
     );
     expect(error.message).toContain("signature");
     const prefilled = await signAs(await signAs(transaction, owner), payer);
     payer.signed.length = 0;
     await refused(
-      relayCloseSale(ownerMember(), prefilled, deps()),
+      relayCloseSale(ownerMember(), prefilled, deps(), lastValidOf(prefilled)),
       "bad_transaction"
     );
     expectNothingSent();
@@ -1239,7 +1336,7 @@ describe("relay", () => {
   test("refuses another member relaying the owner's close, and a close of another member's sale", async () => {
     const signed = await signedClose();
     await refused(
-      relayCloseSale(memberOf(OTHER_ID), signed, deps()),
+      relayCloseSale(memberOf(OTHER_ID), signed, deps(), lastValidOf(signed)),
       "not_own_wallet"
     );
     // The other member's own signature on a close of the owner's sale.
@@ -1248,7 +1345,7 @@ describe("relay", () => {
       other
     );
     await refused(
-      relayCloseSale(memberOf(OTHER_ID), crafted, deps()),
+      relayCloseSale(memberOf(OTHER_ID), crafted, deps(), lastValidOf(crafted)),
       "not_own_wallet"
     );
     expectNothingSent();
@@ -1260,7 +1357,8 @@ describe("relay", () => {
     const result = await relayCloseSale(
       ownerMember(),
       await signAs(await craftedClose(), owner),
-      deps()
+      deps(),
+      lastValidOf(await signAs(await craftedClose(), owner))
     );
     expect(result.status).toBe("closed");
   });
@@ -1293,7 +1391,10 @@ describe("relay", () => {
       relayCloseSale(
         ownerMember(),
         getBase64EncodedWireTransaction(compileTransaction(message)),
-        deps()
+        deps(),
+        lastValidOf(
+          getBase64EncodedWireTransaction(compileTransaction(message))
+        )
       ),
       "bad_transaction"
     );
@@ -1306,7 +1407,10 @@ describe("relay", () => {
       relayCloseSale(
         ownerMember(),
         await signAs(await craftedClose({ feePayer: owner.address }), owner),
-        deps()
+        deps(),
+        lastValidOf(
+          await signAs(await craftedClose({ feePayer: owner.address }), owner)
+        )
       ),
       "bad_transaction"
     );
@@ -1334,7 +1438,8 @@ describe("relay", () => {
         relayCloseSale(
           ownerMember(),
           await signAs(await craftedClose({ config }), owner),
-          deps()
+          deps(),
+          lastValidOf(await signAs(await craftedClose({ config }), owner))
         ),
         "bad_transaction"
       );
@@ -1351,7 +1456,15 @@ describe("relay", () => {
             await craftedClose({ config: { ...BUDGET, priorityFeeLamports } }),
             owner
           ),
-          deps()
+          deps(),
+          lastValidOf(
+            await signAs(
+              await craftedClose({
+                config: { ...BUDGET, priorityFeeLamports },
+              }),
+              owner
+            )
+          )
         ),
         "bad_transaction"
       );
@@ -1366,7 +1479,8 @@ describe("relay", () => {
         relayCloseSale(
           ownerMember(),
           await signAs(await craftedClose({ config }), owner),
-          deps()
+          deps(),
+          lastValidOf(await signAs(await craftedClose({ config }), owner))
         ),
         "bad_transaction"
       );
@@ -1377,7 +1491,8 @@ describe("relay", () => {
     const result = await relayCloseSale(
       ownerMember(),
       await signAs(await craftedClose({ config: BUDGET }), owner),
-      deps()
+      deps(),
+      lastValidOf(await signAs(await craftedClose({ config: BUDGET }), owner))
     );
     expect(result.status).toBe("closed");
   });
@@ -1403,7 +1518,8 @@ describe("relay", () => {
         relayCloseSale(
           ownerMember(),
           await signAs(await craftedClose({ instructions }), owner),
-          deps()
+          deps(),
+          lastValidOf(await signAs(await craftedClose({ instructions }), owner))
         ),
         "bad_transaction"
       );
@@ -1429,7 +1545,13 @@ describe("relay", () => {
           await craftedClose({ instructions: ([close]) => [advance, close] }),
           owner
         ),
-        deps()
+        deps(),
+        lastValidOf(
+          await signAs(
+            await craftedClose({ instructions: ([close]) => [advance, close] }),
+            owner
+          )
+        )
       ),
       "bad_transaction"
     );
@@ -1487,7 +1609,13 @@ describe("relay", () => {
             await craftedClose({ instructions: () => [close] }),
             owner
           ),
-          deps()
+          deps(),
+          lastValidOf(
+            await signAs(
+              await craftedClose({ instructions: () => [close] }),
+              owner
+            )
+          )
         ),
         "bad_transaction"
       );
@@ -1499,28 +1627,40 @@ describe("relay", () => {
     const signed = await signedClose();
     await setLaunchesOpen(false);
     await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
       "launches_not_open"
     );
     await setLaunchesOpen(true);
 
     // Every depositor took their SOL back after prepare.
     await setSale(owner.address, { presaleTotal: 0n, depositors: 0 });
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "empty_sale");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "empty_sale"
+    );
     await setSale(owner.address, { presaleTotal: 5n * SOL, depositors: 2 });
 
     const [pullKeys] = await findPullKeysPda({ owner: owner.address });
     const keys = chain.accounts.get(pullKeys)!;
     chain.accounts.delete(pullKeys);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "no_pull_key");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "no_pull_key"
+    );
     chain.set(keys);
 
     setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE - 1n);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "payer_low");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "payer_low"
+    );
 
     const [tokenState] = await findTokenStatePda({ owner: owner.address });
     chain.accounts.delete(tokenState);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "no_token");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "no_token"
+    );
 
     expect(rpc.simulations).toHaveLength(1); // prepare's
     expectNothingSent();
@@ -1530,21 +1670,29 @@ describe("relay", () => {
     const signed = await signedClose();
     rpc.simulationError = PROGRAM_ERROR;
     const error = await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
       "simulation_failed"
     );
     expect(error.logs).toEqual(["Program log: refused"]);
     expectNothingSent();
     // Nothing was kept: the same signed close goes through afterwards.
     rpc.simulationError = undefined;
-    const result = await relayCloseSale(ownerMember(), signed, deps());
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
     expect(result.status).toBe("closed");
   });
 
   test("an RPC that doesn't answer the simulation: nothing signed or sent", async () => {
     const signed = await signedClose();
     rpc.simulateThrows = true;
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "send_failed");
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed)),
+      "send_failed"
+    );
     expectNothingSent();
   });
 
@@ -1557,7 +1705,9 @@ describe("relay", () => {
       await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
       return { ...(await simulate(transaction)), err: PROGRAM_ERROR };
     };
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({
       status: "closed",
       launch: "launched",
     });
@@ -1571,7 +1721,12 @@ describe("relay", () => {
       sign: async () => new Uint8Array(64).fill(7) as SignatureBytes,
     };
     await refused(
-      relayCloseSale(ownerMember(), signed, deps({ benchPayer: broken })),
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ benchPayer: broken }),
+        lastValidOf(signed)
+      ),
       "send_failed"
     );
     expect(rpc.sends).toHaveLength(0);
@@ -1582,7 +1737,9 @@ describe("relay", () => {
     await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
     // Its blockhash long gone, as after its own landing.
     validBlockhashes.delete(closeOf(signed).blockhash);
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({
       status: "closed",
       launch: "launched",
     });
@@ -1594,7 +1751,9 @@ describe("relay", () => {
   test("a live token is success too, with no launch left to ask for", async () => {
     const signed = await signedClose();
     await setSale(owner.address, { phase: SalePhase.Live, closedAt: NOW });
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({
       status: "closed",
       launch: "launched",
     });
@@ -1604,11 +1763,18 @@ describe("relay", () => {
 
   test("the same signed close relayed again after it landed: closed, nothing signed or sent again", async () => {
     const signed = await signedClose();
-    const first = await relayCloseSale(ownerMember(), signed, deps());
+    const first = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps(),
+      lastValidOf(signed)
+    );
     expect(first.status).toBe("closed");
     const sends = rpc.sends.length;
     payer.signed.length = 0;
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+    expect(
+      await relayCloseSale(ownerMember(), signed, deps(), lastValidOf(signed))
+    ).toEqual({
       status: "closed",
       launch: "launched",
     });
@@ -1625,8 +1791,18 @@ describe("relay", () => {
         return { status: "unknown" };
       },
     };
-    await relayCloseSale(ownerMember(), signed, deps({ sender: capture }));
-    await relayCloseSale(ownerMember(), signed, deps({ sender: capture }));
+    await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({ sender: capture }),
+      lastValidOf(signed)
+    );
+    await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({ sender: capture }),
+      lastValidOf(signed)
+    );
     expect(wires).toHaveLength(2);
     expect(wires[1]).toBe(wires[0]);
   });
@@ -1669,9 +1845,13 @@ describe("relay", () => {
           asked.push("a simulation");
           return rpc.simulate(transaction, options);
         },
-        blockhashValid: async (blockhash) => {
-          asked.push("whether the blockhash is valid");
-          return rpc.blockhashValid(blockhash);
+        chainHeight: async () => {
+          asked.push("the chain's height");
+          return rpc.chainHeight();
+        },
+        signatureStatus: async (signature, options) => {
+          asked.push("a signature's status");
+          return rpc.signatureStatus(signature, options);
         },
       },
     });
@@ -1679,14 +1859,15 @@ describe("relay", () => {
     rpc.beforeLanding = () => {
       rpc.beforeLanding = undefined;
       during = refused(
-        relayCloseSale(ownerMember(), signed, watched),
+        relayCloseSale(ownerMember(), signed, watched, lastValidOf(signed)),
         "close_pending"
       );
     };
     const result = await relayCloseSale(
       ownerMember(),
       signed,
-      deps({ allow: counting })
+      deps({ allow: counting }),
+      lastValidOf(signed)
     );
     await during;
     expect(result.status).toBe("closed");
@@ -1699,13 +1880,25 @@ describe("relay", () => {
     const refusedOne = await signedClose();
     rpc.simulationError = PROGRAM_ERROR;
     await refused(
-      relayCloseSale(ownerMember(), refusedOne, deps()),
+      relayCloseSale(
+        ownerMember(),
+        refusedOne,
+        deps(),
+        lastValidOf(refusedOne)
+      ),
       "simulation_failed"
     );
     rpc.simulationError = undefined;
     rpc.landOnSend = rpc.sends.length + 1;
     expect(
-      (await relayCloseSale(ownerMember(), await signedClose(), deps())).status
+      (
+        await relayCloseSale(
+          ownerMember(),
+          await signedClose(),
+          deps(),
+          lastValidOf(await signedClose())
+        )
+      ).status
     ).toBe("closed");
   });
 
@@ -1715,12 +1908,18 @@ describe("relay", () => {
     let during: Promise<unknown> | undefined;
     rpc.beforeLanding = () => {
       rpc.beforeLanding = undefined;
-      during = relayCloseSale(memberOf(OTHER_ID), others, deps());
+      during = relayCloseSale(
+        memberOf(OTHER_ID),
+        others,
+        deps(),
+        lastValidOf(others)
+      );
     };
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
-      deps()
+      deps(),
+      lastValidOf(await signedClose())
     );
     expect(result.status).toBe("closed");
     expect(await during).toMatchObject({ status: "closed" });
@@ -1730,7 +1929,12 @@ describe("relay", () => {
   test("a close the program refuses on-chain: reported, no launch", async () => {
     rpc.landWithError = true;
     const error = await refused(
-      relayCloseSale(ownerMember(), await signedClose(), deps()),
+      relayCloseSale(
+        ownerMember(),
+        await signedClose(),
+        deps(),
+        lastValidOf(await signedClose())
+      ),
       "close_failed"
     );
     expect(error.message).toContain("refused on-chain");
@@ -1744,7 +1948,12 @@ describe("relay", () => {
     rpc.beforeLanding = () =>
       setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
     expect(
-      await relayCloseSale(ownerMember(), await signedClose(), deps())
+      await relayCloseSale(
+        ownerMember(),
+        await signedClose(),
+        deps(),
+        lastValidOf(await signedClose())
+      )
     ).toEqual({ status: "closed", launch: "launched" });
     expect(launches).toHaveLength(1);
   });
@@ -1759,7 +1968,8 @@ describe("relay", () => {
       const result = await relayCloseSale(
         ownerMember(),
         signed,
-        deps({ sender: stubSender(outcome) })
+        deps({ sender: stubSender(outcome) }),
+        lastValidOf(signed)
       );
       expect(result).toEqual({
         status: "pending",
@@ -1775,25 +1985,47 @@ describe("relay", () => {
         sender: stubSender({ status: "unknown" }, () =>
           setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW })
         ),
-      })
+      }),
+      lastValidOf(signed)
     );
     expect(result).toEqual({ status: "closed", launch: "launched" });
-    // Landed and refused, with the chain unreadable afterwards: refused.
+    // Landed and refused, with the chain unreadable afterwards: its own
+    // error says what it came to (the second review's H-29).
     await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
     await refused(
       relayCloseSale(
         ownerMember(),
         await signedClose(),
         deps({
-          sender: stubSender({ status: "landed-with-error" }, () => {
-            chain.failReads = true;
-          }),
-        })
+          sender: stubSender(
+            { status: "landed-with-error", err: PROGRAM_ERROR },
+            () => {
+              chain.failReads = true;
+            }
+          ),
+        }),
+        lastValidOf(await signedClose())
       ),
       "close_failed"
     );
     chain.failReads = false;
-    // Ran out, with the chain unreadable afterwards: nothing can be said yet.
+    // Landed and refused because the sale was closed, by another close of
+    // the owner's, while a lagging node still shows it open: closed.
+    expect(
+      await relayCloseSale(
+        ownerMember(),
+        await signedClose(),
+        deps({
+          sender: stubSender({
+            status: "landed-with-error",
+            err: SALE_NOT_OPEN,
+          }),
+        }),
+        lastValidOf(await signedClose())
+      )
+    ).toEqual({ status: "closed", launch: "launched" });
+    // Ran out by block height, the chain unreadable afterwards: this close
+    // can never land, whatever another did.
     await refused(
       relayCloseSale(
         ownerMember(),
@@ -1802,9 +2034,10 @@ describe("relay", () => {
           sender: stubSender({ status: "expired" }, () => {
             chain.failReads = true;
           }),
-        })
+        }),
+        lastValidOf(await signedClose())
       ),
-      "send_failed"
+      "expired"
     );
     chain.failReads = false;
   });
@@ -1831,7 +2064,8 @@ describe("relay", () => {
       const result = await relayCloseSale(
         ownerMember(),
         await signedClose(),
-        deps({ timing: { launchWaitMs: 20, sleep } })
+        deps({ timing: { launchWaitMs: 20, nowMs: () => time } }),
+        lastValidOf(await signedClose())
       );
       expect(result).toMatchObject({ status: "closed", launch: expected });
     }
@@ -1845,7 +2079,8 @@ describe("relay", () => {
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
-      deps()
+      deps(),
+      lastValidOf(await signedClose())
     );
     expect(result.status).toBe("closed");
     expect(rpc.sends).toHaveLength(1);
@@ -1885,10 +2120,26 @@ describe("relay: what step 10's fuzzing added", () => {
       })),
     }));
     const error = await refused(
-      relayCloseSale(ownerMember(), wire, deps()),
+      relayCloseSale(ownerMember(), wire, deps(), lastValidOf(wire)),
       "bad_transaction"
     );
     expect(error.message).toContain("doesn't have");
+    expectNothingSent();
+  });
+
+  test("half a priority fee: one of the fee's two mask bits, with 0, 4 or 8 value bytes (the second review's T3)", async () => {
+    for (const variant of LONE_FEE_BIT_VARIANTS) {
+      const error = await refused(
+        relayCloseSale(
+          ownerMember(),
+          await rewritten((tx) => withLoneFeeBit(tx, variant)),
+          deps(),
+          lastValidOf(await rewritten((tx) => withLoneFeeBit(tx, variant)))
+        ),
+        "bad_transaction"
+      );
+      expect(error.message).toContain("half a priority fee");
+    }
     expectNothingSent();
   });
 
@@ -1905,10 +2156,83 @@ describe("relay: what step 10's fuzzing added", () => {
       }),
     ]) {
       await refused(
-        relayCloseSale(ownerMember(), await rewritten(edit), deps()),
+        relayCloseSale(
+          ownerMember(),
+          await rewritten(edit),
+          deps(),
+          lastValidOf(await rewritten(edit))
+        ),
         "bad_transaction"
       );
     }
     expectNothingSent();
+  });
+});
+
+describe("T12: a node that never answers (the second review's H-33)", () => {
+  /** Each call's limit, shortened: the real ones are 10 and 15 seconds. */
+  const LIMITS = {
+    blockhashTimeoutMs: 40,
+    simulateTimeoutMs: 40,
+    sendTimeoutMs: 40,
+    statusTimeoutMs: 40,
+  };
+  let node: ReturnType<typeof silentNode> | undefined;
+  afterEach(() => {
+    node?.restore();
+    node = undefined;
+  });
+
+  test("its simulation never answered: the relay answers at the simulation's limit, nothing is signed or sent, and the owner's turn is free again", async () => {
+    const signed = await signedClose();
+    node = silentNode();
+    const real = createCloseSaleRpc(SECRET_RPC_URL, LIMITS);
+    const started = Date.now();
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({
+          rpc: real,
+          sender: createRpcPullSubmitter({ rpc: real }),
+          timing: { launchWaitMs: 5_000 },
+        }),
+        lastValidOf(signed)
+      ),
+      "send_failed"
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // The chain's height (no answer: left to the simulation), then the
+    // simulation.
+    expect(node.asked).toEqual(["getEpochInfo", "simulateTransaction"]);
+    expect(payer.signed).toHaveLength(0);
+    expect(guard.begin(OWNER_ID)).toBe(true);
+  });
+
+  test("simulated, then nothing more: the close is offered until the relay's time is up, answered \"pending\", and the owner's turn is free again", async () => {
+    const signed = await signedClose();
+    node = silentNode({ simulateTransaction: SIMULATION_PASSED });
+    const real = createCloseSaleRpc(SECRET_RPC_URL, LIMITS);
+    // 300 ms of the relay's time left, as after reads that took long.
+    const nowMs = () => Date.now() - (CLOSE_RELAY_BUDGET_MS - 300);
+    const started = Date.now();
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        rpc: real,
+        sender: createRpcPullSubmitter(
+          { rpc: real },
+          { pollIntervalMs: 10, resendIntervalMs: 50 }
+        ),
+        timing: { launchWaitMs: 5_000, nowMs },
+      }),
+      lastValidOf(signed)
+    );
+    // It may still land: the owner's browser asks again.
+    expect(result).toMatchObject({ status: "pending" });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(node.asked).toContain("sendTransaction");
+    expect(guard.begin(OWNER_ID)).toBe(true);
   });
 });

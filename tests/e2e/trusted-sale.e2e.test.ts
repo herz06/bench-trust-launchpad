@@ -112,10 +112,12 @@ import {
   type TrustedSaleDependencies,
 } from "@/app/lib/server/trusted-sale-relay";
 import {
+  createTrustedSaleChain,
   depositIntoTrustedSale,
   withdrawFromTrustedSale,
   type FetchLike,
 } from "@/app/lib/trusted-sale/client";
+import { createPullChainReader } from "@/app/lib/pull/chain";
 import { closeExpiredTicket } from "@/app/lib/server/trusted-sale-tickets";
 import { createMemoryTrustLevels } from "@/app/lib/server/trust-levels";
 import { fromHex, NO_LIMIT, sealOf } from "@/app/lib/trusted-sale/seal";
@@ -320,7 +322,7 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
         (members.get(id)?.wallet.walletAddress as Address | undefined) ?? null,
       allow: () => true,
       benchPayer: payer,
-      approvalKey,
+      approvalKey: async () => approvalKey,
       rpc: {
         ...createRelayRpc(RPC!),
         latestBlockhash: () => createSenderRpc(RPC!).latestBlockhash(),
@@ -433,6 +435,11 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       fetch,
       signTransaction: (wire: string) => signAsMember(id, wire),
       wallet: walletOf(id),
+      // Bench's payer as the local chain's settings name it, read the way
+      // the member's browser reads it (the second review's H-38).
+      chain: createTrustedSaleChain(
+        createPullChainReader(RPC ?? "http://127.0.0.1:8997")
+      ),
     };
     if (request.action === "deposit")
       // An order without a limit; its secret signed by the member's wallet.

@@ -1,4 +1,4 @@
-import "./test-env";
+import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
@@ -50,16 +50,27 @@ import {
   CLAIM_FEES_FEE_LAMPORTS,
   CLAIM_FEES_STATUS,
   CLAIM_MIN_PAYOUT_LAMPORTS,
+  CLAIM_RELAY_BUDGET_MS,
   ClaimFeesError,
   prepareClaimFees,
   relayClaimFees,
   type ClaimFeesDependencies,
   type ClaimFeesErrorCode,
 } from "./claim-fees-relay";
+import { createClaimFeesRpc } from "./claim-fees-runtime";
+import { createInFlight } from "./rate-limit";
+import { RELAY_MIN_CONFIRM_MS } from "./relay-rpc";
+import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
 import { FEES, hold, RENT, SOL, WSOL_RENT } from "./test-claim-fees";
 import { setupDlmmClaim } from "./test-dlmm-claim-fees";
 import { decode, MEMBER, newKeys, signAs, SYSTEM_PROGRAM } from "./test-pull";
 import { testBlockhash } from "./test-token-chain";
+import {
+  encodeV1,
+  LONE_FEE_BIT_VARIANTS,
+  parseV1,
+  withLoneFeeBit,
+} from "../testing/v1-wire";
 
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const NOBODY = "33333333-3333-4333-8333-333333333333";
@@ -785,16 +796,34 @@ describe("relay", () => {
     await refused(s.relay("AAAA"), "bad_transaction");
     expect(s.chain.reads).toHaveLength(0);
     // A byte after the transaction's own. A version 1 transaction ends with
-    // its signatures, so the byte ends up in the message: no longer the claim.
+    // its signatures, so the byte ends up in the message, which then isn't
+    // written back as it came (../chain/v1-message.ts, every relay's reader
+    // since the second review's H-27).
     const longer = getBase64Decoder().decode(
       Uint8Array.from([...getBase64Encoder().encode(wire), 0])
     );
-    await refused(s.relay(longer), "bad_transaction", "isn't the claim");
+    await refused(s.relay(longer), "bad_transaction", "unexpected bytes");
     // And a byte less.
     const shorter = getBase64Decoder().decode(
       getBase64Encoder().encode(wire).slice(0, -1)
     );
     await refused(s.relay(shorter), "bad_transaction");
+    expect(s.simulated).toHaveLength(1); // prepare's
+    untouched(s);
+  });
+
+  test("half a priority fee: one of the fee's two mask bits, with 0, 4 or 8 value bytes (the second review's T3)", async () => {
+    const s = await dlmmWorld();
+    const wire = await s.claim();
+    const parsed = parseV1(Uint8Array.from(getBase64Encoder().encode(wire)));
+    if (!parsed.ok) throw new Error(parsed.why);
+    for (const variant of LONE_FEE_BIT_VARIANTS) {
+      const halved = await signAs(
+        s.member,
+        getBase64Decoder().decode(encodeV1(withLoneFeeBit(parsed.tx, variant)))
+      );
+      await refused(s.relay(halved), "bad_transaction", "half a priority fee");
+    }
     expect(s.simulated).toHaveLength(1); // prepare's
     untouched(s);
   });
@@ -1427,5 +1456,93 @@ describe("relay", () => {
     expect(s.confirmed).toEqual([
       getSignatureFromTransaction(decode(s.sent[0])),
     ]);
+  });
+});
+
+describe("T12: a node that never answers (the second review's H-33)", () => {
+  /** Each call's limit, shortened: the real ones are 10, 15 and 45 seconds. */
+  const LIMITS = {
+    blockhashTimeoutMs: 40,
+    simulateTimeoutMs: 40,
+    sendTimeoutMs: 40,
+    statusTimeoutMs: 20,
+    confirmTimeoutMs: 80,
+    pollIntervalMs: 5,
+  };
+  let node: ReturnType<typeof silentNode> | undefined;
+  afterEach(() => {
+    node?.restore();
+    node = undefined;
+  });
+
+  test("its simulation never answered: the relay answers at the simulation's limit, nothing is signed or sent, and the member's turn is given back", async () => {
+    const s = await dlmmWorld();
+    const inFlight = createInFlight();
+    const claim = await s.claim();
+    const signedBefore = s.payer.signed.length;
+    node = silentNode();
+    const started = Date.now();
+    await refused(
+      relayClaimFees({ id: MEMBER }, claim, {
+        ...s.deps,
+        inFlight,
+        rpc: createClaimFeesRpc(SECRET_RPC_URL, LIMITS),
+      }),
+      "send_failed",
+      "didn't answer the simulation"
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(node.asked).toEqual(["simulateTransaction"]);
+    expect(s.payer.signed).toHaveLength(signedBefore);
+    expect(inFlight.begin(MEMBER)).toBe(true);
+  });
+
+  test('simulated, then nothing more: the send and every status look are given up, "not seen" is answered in time, and the member\'s turn is given back', async () => {
+    const s = await dlmmWorld();
+    const inFlight = createInFlight();
+    const claim = await s.claim();
+    node = silentNode({ simulateTransaction: SIMULATION_PASSED });
+    const started = Date.now();
+    await refused(
+      relayClaimFees({ id: MEMBER }, claim, {
+        ...s.deps,
+        inFlight,
+        rpc: createClaimFeesRpc(SECRET_RPC_URL, LIMITS),
+      }),
+      "not_confirmed"
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // A send whose answer never came counts as sent: it is waited for.
+    expect(node.asked.slice(0, 3)).toEqual([
+      "simulateTransaction",
+      "sendTransaction",
+      "getSignatureStatuses",
+    ]);
+    expect(inFlight.begin(MEMBER)).toBe(true);
+  });
+
+  test("the confirmation is given what is left of the relay's 80 seconds, never less than 5", async () => {
+    const s = await dlmmWorld();
+    const given: (number | undefined)[] = [];
+    for (const spent of [1_000, 30_000, 79_000]) {
+      const claim = await s.claim();
+      let readings = 0;
+      // The relay's first reading starts it; the next is `spent` later.
+      const nowMs = () => (readings++ === 0 ? 0 : spent);
+      const result = await relayClaimFees({ id: MEMBER }, claim, {
+        ...s.deps,
+        nowMs,
+        rpc: {
+          ...s.deps.rpc,
+          confirm: async (_signature, options) => {
+            given.push(options?.timeoutMs);
+            return { err: null };
+          },
+        },
+      });
+      expect(result.status).toBe("claimed");
+    }
+    expect(given).toEqual([79_000, 50_000, RELAY_MIN_CONFIRM_MS]);
+    expect(CLAIM_RELAY_BUDGET_MS).toBe(80_000);
   });
 });

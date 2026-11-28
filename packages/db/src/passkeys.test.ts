@@ -524,6 +524,9 @@ run("passkeys, sign-in steps, challenges and code counts", () => {
           )
         ).toBe(RESTRICT_VIOLATION);
         await sql`update passkeys set announced_at = now() where id = ${pending}`;
+        // A week before its date: when a replacement takes effect is the app's rule, by its own
+        // clock (passkey-store.ts), not the database's. The second review's H-31 asked for a date
+        // check here; it was left out, since the app's tests run a fake clock (member-rules.test.ts).
         await sql`update passkeys set state = 'active' where id = ${pending}`;
         await sql`update passkeys set state = 'replaced', ended_at = now() where id = ${pending}`;
 
@@ -704,6 +707,10 @@ run("passkeys, sign-in steps, challenges and code counts", () => {
       }
       // What a step moves through: the challenge, the tries and the code.
       await app`update pending_sign_ins set challenge = ${"B".repeat(43)}, attempts = attempts + 1, code_attempts = 1 where id = ${id}`;
+      // A confirmed code too, whatever was typed: that only the right code confirms it is the
+      // app's rule (passkey-flows.ts), not the database's (the second review's H-31,
+      // member-rules.test.ts).
+      await app`update pending_sign_ins set code_confirmed_at = now() where id = ${id}`;
     });
 
     test("names the browser's session key and a 32-byte challenge", async () => {
@@ -791,6 +798,14 @@ run("passkeys, sign-in steps, challenges and code counts", () => {
       await failure(() => app`update recovery_code_events set kind = 'sent'`)
     ).toBe(NO_PRIVILEGE);
     await app`delete from recovery_code_events where at < now() - interval '7 days'`;
+    // Every one of them, too: that only those past their week go is the app's rule
+    // (passkey-flows.ts), not the database's (the second review's H-31, member-rules.test.ts).
+    await app`delete from recovery_code_events where user_id = ${member}`;
+    expect(
+      (
+        await owner`select count(*)::int as left from recovery_code_events where user_id = ${member}`
+      )[0].left
+    ).toBe(0);
   });
 
   test("the app's role has exactly these rights on the four tables", async () => {

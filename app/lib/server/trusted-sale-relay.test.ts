@@ -1,5 +1,5 @@
-import "./test-env";
-import { beforeEach, describe, expect, test } from "bun:test";
+import { SECRET_RPC_URL } from "./test-env";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   AccountRole,
   appendTransactionMessageInstructions,
@@ -74,7 +74,15 @@ import {
 import { createMemoryTrustLevels, type TrustLevelOrder } from "./trust-levels";
 import { INSTRUCTIONS_SYSVAR_ADDRESS } from "./pull-key-relay";
 import { createInFlight } from "./rate-limit";
-import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
+import { createRelayRpc, RELAY_MIN_CONFIRM_MS } from "./relay-rpc";
+import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
+import {
+  encodeV1,
+  LONE_FEE_BIT_VARIANTS,
+  parseV1,
+  withLoneFeeBit,
+  type V1,
+} from "../testing/v1-wire";
 import {
   createFakeChain,
   deployPrograms,
@@ -96,6 +104,7 @@ import {
   relayTrustedSaleTransaction,
   TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   TRUSTED_SALE_STATUS,
+  TRUSTED_SALE_RELAY_BUDGET_MS,
   TrustedSaleError,
   WITHDRAW_COMPUTE_UNIT_LIMIT,
   type TrustedSaleDependencies,
@@ -222,7 +231,7 @@ function deps(
     memberWallet: async (id) => wallets[id] ?? null,
     allow: () => true,
     benchPayer: payer,
-    approvalKey,
+    approvalKey: async () => approvalKey,
     trustLevels: levels,
     rpc,
     now: () => NOW,
@@ -529,7 +538,12 @@ describe("prepare", () => {
       seal,
     });
     expect(approvalKey.signed).toHaveLength(1);
-    expect([...levels.rows.keys()]).toEqual([toHex(seal)]);
+    // The order's row, beside the check value for bench_payer's chain (H-18).
+    expect(
+      [...levels.rows.values()]
+        .filter((row) => row.mint === MINT)
+        .map((row) => row.seal)
+    ).toEqual([toHex(seal)]);
     expect(
       await levels.own({ mint: MINT, seal, wallet: buyer.address })
     ).toEqual({ level: LEVEL, typed: { text: "6000", unit: "usd" } });
@@ -755,6 +769,52 @@ describe("relay", () => {
     );
     expect(result.action).toBe("withdraw");
     await expectSentWithBothSignatures(rpc.sends[0]);
+  });
+
+  test("the approval key is loaded for deposits alone (the second review's H-26): a take-back goes through without it, a deposit is refused as approval_unavailable, nothing stored", async () => {
+    let loads = 0;
+    const keyless = deps({
+      approvalKey: async () => {
+        loads += 1;
+        throw new Error("The keypair file can't be read (ENOENT)");
+      },
+    });
+    // A take-back, prepared and relayed: the key is never asked for.
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      keyless
+    );
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(transaction, buyer),
+      keyless
+    );
+    expect(result.action).toBe("withdraw");
+    expect(loads).toBe(0);
+    // A deposit's prepare: refused before its level is stored.
+    const error = await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(10_000_000n),
+        keyless
+      ),
+      "approval_unavailable"
+    );
+    expect(error.status).toBe(503);
+    // The loader's words stay on the server.
+    expect(error.message).not.toContain("ENOENT");
+    expect(levels.rows.size).toBe(0);
+    expect(loads).toBe(1);
+    // A deposit prepared while the key loaded, relayed once it doesn't.
+    const signed = await signAs(await preparedDeposit(), buyer);
+    rpc.sends.length = 0;
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, keyless),
+      "approval_unavailable"
+    );
+    expect(rpc.sends).toHaveLength(0);
   });
 
   test("the terms: a deposit asks for them when it is prepared and again at the relay; a take-back never does", async () => {
@@ -1347,6 +1407,114 @@ describe("relay: one deposit or take-back per member at a time", () => {
       ).catch(() => null);
       expect(taken.size).toBe(0);
     }
+  });
+});
+
+describe("T12: a node that never answers (the second review's H-33)", () => {
+  /** Each call's limit, shortened: the real ones are 10, 15 and 45 seconds. */
+  const LIMITS = {
+    blockhashTimeoutMs: 40,
+    simulateTimeoutMs: 40,
+    sendTimeoutMs: 40,
+    statusTimeoutMs: 20,
+    confirmTimeoutMs: 80,
+    pollIntervalMs: 5,
+  };
+  let node: ReturnType<typeof silentNode> | undefined;
+  afterEach(() => {
+    node?.restore();
+    node = undefined;
+  });
+
+  test("its simulation never answered: the relay answers at the simulation's limit, nothing is signed or sent, and the member's turn is given back", async () => {
+    const inFlight = createInFlight();
+    const signed = await signAs(await preparedDeposit(), buyer);
+    const signedBefore = payer.signed.length;
+    node = silentNode();
+    const started = Date.now();
+    await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        signed,
+        deps({ inFlight, rpc: createRelayRpc(SECRET_RPC_URL, LIMITS) })
+      ),
+      "simulation_unavailable"
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(node.asked).toEqual(["simulateTransaction"]);
+    expect(payer.signed).toHaveLength(signedBefore);
+    expect(inFlight.begin(BUYER_ID)).toBe(true);
+  });
+
+  test("simulated, then nothing more: the send is given up at its limit and answered as one that may have reached the network, in time, and the member's turn is given back", async () => {
+    const inFlight = createInFlight();
+    const signed = await signAs(await preparedDeposit(), buyer);
+    node = silentNode({ simulateTransaction: SIMULATION_PASSED });
+    const started = Date.now();
+    const error = await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        signed,
+        deps({ inFlight, rpc: createRelayRpc(SECRET_RPC_URL, LIMITS) })
+      ),
+      "send_failed"
+    );
+    expect(error.message).toContain("may have reached the network");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(node.asked).toEqual(["simulateTransaction", "sendTransaction"]);
+    expect(inFlight.begin(BUYER_ID)).toBe(true);
+  });
+
+  test('sent, then no status look answered: the confirmation is given up at its limit, "not confirmed" is answered in time, and the member\'s turn is given back', async () => {
+    const inFlight = createInFlight();
+    const signed = await signAs(await preparedDeposit(), buyer);
+    node = silentNode({
+      simulateTransaction: SIMULATION_PASSED,
+      sendTransaction: "1".repeat(88),
+    });
+    const started = Date.now();
+    await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        signed,
+        deps({ inFlight, rpc: createRelayRpc(SECRET_RPC_URL, LIMITS) })
+      ),
+      "not_confirmed"
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(node.asked.slice(0, 3)).toEqual([
+      "simulateTransaction",
+      "sendTransaction",
+      "getSignatureStatuses",
+    ]);
+    expect(inFlight.begin(BUYER_ID)).toBe(true);
+  });
+
+  test("the confirmation is given what is left of the relay's 80 seconds, never less than 5", async () => {
+    const given: (number | undefined)[] = [];
+    for (const spent of [1_000, 30_000, 79_000]) {
+      rpc = fakeRpc();
+      const confirm = rpc.confirm.bind(rpc);
+      rpc.confirm = (signature, options) => {
+        given.push(options?.timeoutMs);
+        return confirm(signature);
+      };
+      const signed = await signAs(await preparedDeposit(), buyer);
+      let readings = 0;
+      // The relay's first reading starts it; the next is `spent` later.
+      const nowMs = () => (readings++ === 0 ? 0 : spent);
+      expect(
+        (
+          await relayTrustedSaleTransaction(
+            buyerMember(),
+            signed,
+            deps({ nowMs })
+          )
+        ).action
+      ).toBe("deposit");
+    }
+    expect(given).toEqual([79_000, 50_000, RELAY_MIN_CONFIRM_MS]);
+    expect(TRUSTED_SALE_RELAY_BUDGET_MS).toBe(80_000);
   });
 });
 
@@ -1959,6 +2127,21 @@ describe("relay: the cases step 10's fuzzing added", () => {
     );
   });
 
+  test("half a priority fee: one of the fee's two mask bits, with 0, 4 or 8 value bytes (the second review's T3), in a deposit and a take-back", async () => {
+    for (const variant of LONE_FEE_BIT_VARIANTS) {
+      await refusedBeforeSigning(
+        await rewritten(await deposit(), (tx) => withLoneFeeBit(tx, variant)),
+        /half a priority fee/
+      );
+      await refusedBeforeSigning(
+        await rewritten(await withdrawal(), (tx) =>
+          withLoneFeeBit(tx, variant)
+        ),
+        /half a priority fee/
+      );
+    }
+  });
+
   test("an extra signer: another wallet signing too", async () => {
     const instructions = await depositInstructions();
     const [creation, check, presale] = instructions;
@@ -2242,32 +2425,69 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
     return { programAddress: ED25519_PROGRAM_ADDRESS, data };
   }
 
-  test("prepare stores the order's level under the seal it signs, before it signs", async () => {
+  test("prepare keeps the store's check value and the order's level under the seal it signs, before it signs (the second review's H-18)", async () => {
     const events: string[] = [];
     const recording = deps({
       trustLevels: {
+        writeCheck: async (benchPayer) => {
+          events.push("check");
+          await levels.writeCheck(benchPayer);
+        },
         store: async (order) => {
           events.push("store");
           await levels.store(order);
         },
         own: (query) => levels.own(query),
       },
-      approvalKey: {
+      approvalKey: async () => ({
         address: approvalKey.address,
         sign: (message) => (events.push("sign"), approvalKey.sign(message)),
-      },
+      }),
     });
     const { transaction } = await prepareTrustedSaleTransaction(
       buyerMember(),
       depositOf(2_000_000n),
       recording
     );
-    expect(events).toEqual(["store", "sign"]);
+    expect(events).toEqual(["check", "store", "sign"]);
+    // The check value for bench_payer's chain opens with this server's key.
+    expect(await levels.readCheck(payer.address)).toBe("ok");
     const seal = approvalTermsOf(transaction).seal;
     expect(seal).toEqual(await sealOf(MINT, buyer.address, LEVEL, SECRET));
     expect(await levels.forSeals(MINT, [seal])).toEqual(
       new Map([[toHex(seal), { level: LEVEL, secret: SECRET }]])
     );
+  });
+
+  test("a deposit's prepare sets off the pruning of the sale's unused levels, once it is built; a take-back's or a refused one's doesn't (the second review's H-20)", async () => {
+    const pruned: Address[] = [];
+    const pruning = deps({ pruneLevels: (mint) => void pruned.push(mint) });
+    await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(2_000_000n),
+      pruning
+    );
+    expect(pruned).toEqual([MINT]);
+    // A take-back: nothing is stored, nothing pruned.
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      pruning
+    );
+    // A deposit refused before it is built.
+    await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(2_000_000n),
+      deps({
+        pruneLevels: (mint) => void pruned.push(mint),
+        rpc: {
+          ...rpc,
+          latestBlockhash: () => Promise.reject(new Error("down")),
+        },
+      })
+    ).catch(() => null);
+    expect(pruned).toEqual([MINT]);
   });
 
   test("a store that fails signs nothing: no approval exists, and the prepare fails as the database did", async () => {
@@ -2326,7 +2546,9 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
       deps()
     );
     expect(approvalKey.signed).toHaveLength(1);
-    expect(levels.rows.size).toBe(1);
+    expect(
+      [...levels.rows.values()].filter((row) => row.mint === MINT)
+    ).toHaveLength(1);
   });
 
   test("the secret must be 32 bytes, and what was typed an amount the level field takes: refused before anything is read", async () => {
@@ -2434,6 +2656,40 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
       rpc.simulations.length,
       rpc.sends.length,
     ]).toEqual([0, 0, 0]);
+  });
+
+  test("H-15: level changes (0 SOL) have a tighter limit of their own at the relay; deposits of SOL don't count against it", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const asked: string[] = [];
+    const limited = deps({
+      allowReseal: (id) => (asked.push(id), false),
+    });
+    const levelChange = await signAs(
+      (
+        await prepareTrustedSaleTransaction(
+          buyerMember(),
+          depositOf(0n),
+          limited
+        )
+      ).transaction,
+      buyer
+    );
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), levelChange, limited),
+      "rate_limited"
+    );
+    expect(error.message).toContain("level changes");
+    expect(asked).toEqual([BUYER_ID]);
+    expect([payer.signed.length, rpc.simulations.length]).toEqual([0, 0]);
+    // A deposit of SOL isn't asked about it.
+    asked.length = 0;
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(await preparedDeposit(), buyer),
+      limited
+    );
+    expect(result.action).toBe("deposit");
+    expect(asked).toEqual([]);
   });
 
   test("the relay sends only a deposit whose seal Bench holds: one it never stored is refused before anything is signed or simulated", async () => {

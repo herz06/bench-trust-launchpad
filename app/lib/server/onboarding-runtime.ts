@@ -7,6 +7,7 @@ import {
   confirmSignUp,
   newEmailCode,
   onboardingState,
+  passkeyApprovalRefusal,
   startSignUp,
 } from "./onboarding";
 import type {
@@ -14,6 +15,12 @@ import type {
   OnboardingHandlerDependencies,
 } from "./onboarding-handlers";
 import { serverMailer } from "./outside-runtime";
+import {
+  checkEmailApproval,
+  notifyStopped,
+  PasskeyFlowError,
+} from "./passkey-flows";
+import { passkeyFlowDependencies } from "./passkey-runtime";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { getSessionUser } from "./session";
@@ -30,6 +37,12 @@ import {
  *
  * Of the session's member only the id is taken: nothing else of their row,
  * and nothing of a wallet, goes any further from here.
+ *
+ * The sign-up's address is approved by one of the member's passkeys, as a
+ * change of address in Settings is (passkey-flows.ts: checkEmailApproval;
+ * account-settings-runtime.ts), with the passkeys' own dependencies on
+ * this database. A replacement that approval stopped is mailed once the
+ * sign-up's step is written, whatever its code's mail does.
  *
  * Once a member finishes signing up, their token's metadata file goes up in
  * the background (Next's `after`; token-files.ts), so that their first
@@ -126,8 +139,17 @@ export function onboardingDependencies(
     state: (memberId) => onboardingState(memberId, now(), database),
     acceptTerms: (memberId, version) =>
       acceptTerms(memberId, version, database),
-    startSignUp: (memberId, input) =>
-      startSignUp(
+    startSignUp: async (memberId, input, approval) => {
+      const passkeys = {
+        ...(await passkeyFlowDependencies()),
+        database,
+        ...(on.after ? { later: on.after } : {}),
+      };
+      // A replacement the approval stopped: told of once the step is written.
+      const approved: {
+        outcome: Awaited<ReturnType<typeof checkEmailApproval>> | null;
+      } = { outcome: null };
+      await startSignUp(
         memberId,
         input,
         {
@@ -137,9 +159,32 @@ export function onboardingDependencies(
           send: async (mail) =>
             allowCodeMail(mail.to, "onboarding") &&
             (await serverMailer()).send(mail),
+          // The member's passkey approves exactly this address.
+          approve: async (tx, address) => {
+            // None sent: the page asks for one (`passkey_needed`).
+            if (!approval) throw passkeyApprovalRefusal("passkey_needed");
+            try {
+              approved.outcome = await checkEmailApproval(
+                passkeys,
+                tx,
+                memberId,
+                approval,
+                address
+              );
+            } catch (error) {
+              if (error instanceof PasskeyFlowError)
+                throw passkeyApprovalRefusal(error.code);
+              throw error;
+            }
+          },
+          written: () => {
+            const told = approved.outcome;
+            if (told) notifyStopped(passkeys, told.email, told.stopped);
+          },
         },
         database
-      ),
+      );
+    },
     async confirmSignUp(memberId, code) {
       await confirmSignUp(memberId, code, { now }, database);
       // Signed up: their token's file goes up now, after the answer.

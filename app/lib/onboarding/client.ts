@@ -4,8 +4,11 @@
  *
  *   fetchOnboarding()        → where the member stands
  *   acceptTerms(version)     → accepts the terms as the page showed them
- *   saveSignUp({ … })        → saves the Bench handle and the name, and
- *                              sends a code to the email address
+ *   saveSignUp({ … }, approval) → saves the Bench handle and the name, and
+ *                              sends a code to the email address, which
+ *                              one of the member's passkeys approved
+ *                              (app/lib/passkeys/settings-client.ts:
+ *                              approveEmailChange)
  *   confirmEmail(code)       → confirms the address with that code
  *
  * Each answers with the member's new `OnboardingState`. Whatever Bench
@@ -15,6 +18,7 @@
  *
  * Fetch is a parameter, so tests pass their own. No server-only code.
  */
+import type { AssertionJSON } from "../passkeys/wire";
 import type { FetchLike } from "../trusted-sale/client";
 import type { OnboardingErrorCode, OnboardingState } from "./types";
 
@@ -108,15 +112,21 @@ export function acceptTerms(
   return ask(deps, "/api/onboarding/terms", { version });
 }
 
-/** Saves the Bench handle and the name, and has a code sent to the email address. */
+/**
+ * Saves the Bench handle and the name, and has a code sent to the email
+ * address, with a passkey's approval of exactly that address: the email is
+ * the way back to an account whose passkeys are lost.
+ */
 export function saveSignUp(
   input: { benchHandle: string; name: string; email: string },
+  approval: AssertionJSON,
   deps: OnboardingClientDeps = {}
 ): Promise<OnboardingState> {
   return ask(deps, "/api/onboarding/profile", {
     benchHandle: input.benchHandle,
     name: input.name,
     email: input.email,
+    approval,
   });
 }
 

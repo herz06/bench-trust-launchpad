@@ -23,6 +23,8 @@ import {
   challengeSchema,
   credentialIdSchema,
   PASSKEY_ERROR_CODES,
+  RECOVERY_CODE_DIGITS,
+  recoveryCodeSchema,
   REPLACEMENT_DELAY_MS,
   sessionPublicKeySchema,
   SIGN_IN_STEP_MS,
@@ -36,6 +38,20 @@ import {
 } from "./wire";
 
 export { SIGN_IN_PAGE_PATH } from "./page-paths";
+
+/**
+ * A lost passkey's code as it is sent: its eight digits, without the
+ * spaces someone typed or pasted between or around them; null for anything
+ * that isn't exactly eight digits.
+ */
+export function recoveryCodeOf(typed: string): string | null {
+  if (typeof typed !== "string") return null;
+  const code = typed.replace(/\s+/g, "");
+  return recoveryCodeSchema.safeParse(code).success ? code : null;
+}
+
+/** What the page says when the typed code isn't eight digits. */
+export const RECOVERY_CODE_HINT = `Enter the ${RECOVERY_CODE_DIGITS} digits from the mail.`;
 
 /** The days a lost passkey's replacement waits, as the pages say it. */
 export const REPLACEMENT_DAYS = Math.round(
@@ -91,9 +107,14 @@ const FALLBACK: Record<SignInErrorCode, string> = {
     "The mail couldn't be sent, so nothing changed. Try again later.",
   limit_reached: "Your account has as many passkeys as it can have.",
   last_passkey: "That is your last passkey.",
+  last_approver:
+    "Your other passkeys are new: this one can't be removed until they approve.",
+  passkey_held:
+    "That passkey is new: it approves nothing for 7 days after it was added. Use another of your passkeys.",
   not_found: "Bench couldn't find that.",
   no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
+  barred: "This account is barred from signing in. Please contact Bench.",
   sign_in_failed: "Signing in failed. Sign in with X again.",
   request_failed: "Bench didn't answer. Check your connection and try again.",
   unreadable: "Bench's answer can't be read. Sign in with X again.",
@@ -482,8 +503,19 @@ export type SignInScreen =
   | StepScreen
   /** A lost passkey's replacement was requested: no session, it works from `activatesAt`. */
   | { at: "requested"; activatesAt: string }
-  /** Signed in. With a replacement waiting, it is shown before the member goes on. */
-  | { at: "signed_in"; replacement: PendingReplacement | null }
+  /**
+   * Signed in. With a replacement waiting, it is shown before the member
+   * goes on, and stopped right here with a passkey, as Settings stops one
+   * (the member is signed in by now): `stopping` while that runs,
+   * `stopped` once it did, `error` if it didn't.
+   */
+  | {
+      at: "signed_in";
+      replacement: PendingReplacement | null;
+      stopping: boolean;
+      stopped: boolean;
+      error: string | null;
+    }
   /** The sign-in can't go on. `retry`: Bench never answered, so it is asked again. */
   | { at: "failed"; message: string; retry: boolean };
 
@@ -525,6 +557,10 @@ export type SignInEvent =
   | { kind: "back" }
   /** Bench opened the session and the browser stored it. */
   | { kind: "signed_in"; signedIn: SignedIn; returnTo: string }
+  /** "Stop it", signed in: the passkey's prompt, then Settings' stop. */
+  | { kind: "stopping" }
+  | { kind: "stopped" }
+  | { kind: "stop_refused"; message: string }
   /** A lost passkey's replacement is requested. */
   | { kind: "requested"; requested: ReplacementRequested }
   /** Bench refused, didn't answer, or the browser's prompt failed. */
@@ -548,6 +584,16 @@ const onStep = (step: SignInStep): StepScreen => ({
 const sentToOf = (step: SignInStep, before: string | null) =>
   step.step === "recovery_code" ? step.sentTo : before;
 
+const signedInScreen = (
+  replacement: PendingReplacement | null
+): SignInScreen => ({
+  at: "signed_in",
+  replacement,
+  stopping: false,
+  stopped: false,
+  error: null,
+});
+
 /** The page after `event`. */
 export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
   const screen = page.screen;
@@ -564,7 +610,7 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
       return {
         ...page,
         returnTo: safeReturnTo(event.returnTo),
-        screen: { at: "signed_in", replacement: event.replacement },
+        screen: signedInScreen(event.replacement),
       };
     case "step": {
       // A new code on the code's own step: say that it went out.
@@ -614,7 +660,27 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
       return {
         ...page,
         returnTo: safeReturnTo(event.returnTo),
-        screen: { at: "signed_in", replacement: event.signedIn.replacement },
+        screen: signedInScreen(event.signedIn.replacement),
+      };
+    case "stopping":
+      if (screen.at !== "signed_in" || !screen.replacement || screen.stopped)
+        return page;
+      return { ...page, screen: { ...screen, stopping: true, error: null } };
+    case "stopped":
+      if (screen.at !== "signed_in") return page;
+      return {
+        ...page,
+        screen: { ...screen, stopping: false, stopped: true, error: null },
+      };
+    case "stop_refused":
+      if (screen.at !== "signed_in") return page;
+      return {
+        ...page,
+        screen: {
+          ...screen,
+          stopping: false,
+          error: sentence(event.message) || FALLBACK.request_failed,
+        },
       };
     case "requested":
       return {
@@ -714,7 +780,10 @@ export type SignInAction =
   | "resend_code"
   /** "Create your new passkey": a lost passkey's replacement. */
   | "create_recovery"
-  /** To the stop page (a link). */
+  /**
+   * Stops a waiting replacement with a passkey, signed in: Settings' stop,
+   * on this page (never the signed-out stop page).
+   */
   | "stop"
   /** Signed in: on to where the member came from. */
   | "continue"
@@ -868,6 +937,18 @@ export function signInView(
     case "signed_in":
       if (!screen.replacement)
         return { ...BLANK, title: "Signing you in…", loading: true };
+      if (screen.stopped)
+        return {
+          ...BLANK,
+          title: "Stopped",
+          text: [
+            `Stopped: the passkey requested on ${when(
+              screen.replacement.requestedAt
+            )} won't work.`,
+            "If you didn't ask for it, someone could sign in to your X account and read your mail: change both passwords.",
+          ],
+          primary: button("continue", "Continue"),
+        };
       return {
         ...BLANK,
         title: "A new passkey is waiting",
@@ -878,8 +959,13 @@ export function signInView(
             screen.replacement.activatesAt
           )} and replace yours, unless you stop it.`,
         ],
-        primary: button("stop", "Stop it"),
-        secondary: [button("continue", "Continue")],
+        error: screen.error,
+        primary: button(
+          "stop",
+          screen.stopping ? "Waiting for your passkey…" : "Stop it",
+          screen.stopping
+        ),
+        secondary: [button("continue", "Continue", screen.stopping)],
       };
     case "failed":
       return {
@@ -923,7 +1009,7 @@ function stepView(
           ...shown,
           title: "Lost your passkey?",
           text: [
-            `We'll send a 6-digit code to ${step.recoveryEmail}. With it you create a new passkey on this device.`,
+            `We'll send an ${RECOVERY_CODE_DIGITS}-digit code to ${step.recoveryEmail}. With it you create a new passkey on this device.`,
             `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
             PHONE_HINT,
           ],
@@ -987,7 +1073,9 @@ function stepView(
         ...BLANK,
         ...shown,
         title: "Enter the code",
-        text: [`We sent a 6-digit code to ${page.sentTo ?? step.sentTo}.`],
+        text: [
+          `We sent an ${RECOVERY_CODE_DIGITS}-digit code to ${page.sentTo ?? step.sentTo}.`,
+        ],
         codeField: true,
         primary: button(
           "confirm_code",

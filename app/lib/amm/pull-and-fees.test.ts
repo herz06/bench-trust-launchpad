@@ -257,6 +257,9 @@ describe("the fee claim, on the token's AMM", () => {
       mint: MINT,
       pool: ACCOUNTS.pool,
       dlmm: ACCOUNTS,
+      // Bench's payer as the chain's settings name it (the second review's
+      // H-37): the claim is held to it.
+      benchPayer: PAYER,
     };
     // It answers the wallet that is to sign: the owner's.
     expect(await checkPreparedClaim(await wire(ACCOUNTS), asked)).toBe(OWNER);

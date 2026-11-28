@@ -214,6 +214,7 @@ import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
 import { readMarketSnapshot } from "../app/lib/server/market-chain";
 import { handlePullRelay } from "../app/lib/server/pull-handler";
 import {
+  allowPullRelay,
   createPullRelayDependencies,
   readPullConfig,
 } from "../app/lib/server/pull-runtime";
@@ -795,6 +796,7 @@ async function pullFrom(
         sessionUser: async () => ({ id: owner.id, xUserId: owner.xUserId }),
         // Generated members stand in for network members.
         isNetworkMember: async () => true,
+        allow: allowPullRelay,
         dependencies: createPullRelayDependencies,
       }),
     now: () => now,
@@ -921,6 +923,7 @@ async function claimAs(
     sessionUser: async () => ({ id: owner.id, xUserId: owner.xUserId }),
     // Generated members stand in for network members.
     isNetworkMember: async () => true,
+    allow,
     dependencies: () => createClaimFeesDependencies(allow),
   });
   return claimFees(askedClaimOf(token), {
@@ -1657,6 +1660,7 @@ async function expectClaimRefusalOnDlmm(
               xUserId: owner.xUserId,
             }),
             isNetworkMember: async () => true,
+            allow: allowClaimFeesPrepare,
             dependencies: () =>
               createClaimFeesDependencies(allowClaimFeesPrepare),
           }

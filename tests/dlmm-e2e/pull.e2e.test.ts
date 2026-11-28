@@ -185,7 +185,10 @@ import {
 import { checkTrade } from "@/app/lib/trade/plan";
 import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "@/app/lib/trade/quote";
 import { TradeSendError } from "@/app/lib/trade/send";
-import type { FetchLike } from "@/app/lib/trusted-sale/client";
+import {
+  createTrustedSaleChain,
+  type FetchLike,
+} from "@/app/lib/trusted-sale/client";
 import dlmmInterface from "../../anchor/idls/dlmm_pro.json";
 import { failedNames } from "../../scripts/lib/dlmm-devnet";
 import {
@@ -309,14 +312,19 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
 
   /**
    * Bench, as the owner's browser reaches it: `POST /api/pull/relay`, wired
-   * as for a cluster without Jito. `posted` is told what the browser sent,
+   * as for a cluster without Jito. `posted` is told what the browser sent
+   * (the transaction, and the whole body with its block height),
    * and every pull the relay hands to the cluster is noted (`submitted`).
    */
   const benchPulls =
-    (ownerId: string, posted?: (transaction: string) => void): FetchLike =>
+    (
+      ownerId: string,
+      posted?: (transaction: string, body: string) => void
+    ): FetchLike =>
     async (path, init) => {
       posted?.(
-        (JSON.parse(String(init.body)) as { transaction: string }).transaction
+        (JSON.parse(String(init.body)) as { transaction: string }).transaction,
+        String(init.body)
       );
       const pullRpc = createPullRpc(RPC!);
       const submitter = createPullSubmitter("plain", pullRpc);
@@ -324,6 +332,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         sameOrigin: () => true,
         sessionUser: async () => ({ id: ownerId, xUserId: "x" }),
         isNetworkMember: async () => true,
+        allow: () => true,
         dependencies: async () => ({
           accounts: createAccountReader(RPC!),
           memberWallet: async (id) => world.walletOf(id),
@@ -397,7 +406,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
   async function pullWith(
     ownerId: string,
     loaded: PullReadiness,
-    posted?: (transaction: string) => void
+    posted?: (transaction: string, body: string) => void
   ): Promise<PullOutcome> {
     if (loaded.status !== "ready")
       throw new Error(`the page has no pull ready: ${loaded.status}`);
@@ -414,13 +423,13 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
   const pullFrom = async (
     ownerId: string,
     read: (ownerId: string) => Promise<PullReadiness> = page,
-    posted?: (transaction: string) => void
+    posted?: (transaction: string, body: string) => void
   ): Promise<PullOutcome> => pullWith(ownerId, await read(ownerId), posted);
 
   /** A pull that must land: its signature. */
   async function pull(
     ownerId: string,
-    posted?: (transaction: string) => void
+    posted?: (transaction: string, body: string) => void
   ): Promise<Signature> {
     const outcome = await pullFrom(ownerId, page, posted);
     if (outcome.status !== "landed")
@@ -652,6 +661,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
     return found;
   }
 
+  /**
+   * Where the member's browser reads Bench's payer for a claim (the second
+   * review's H-37): the program's settings, through its own RPC.
+   */
+  const claimChain = () => createTrustedSaleChain(createPullChainReader(RPC!));
+
   /** Bench's claim routes as the owner's browser reaches them; every claim the relay hands to the cluster is counted. */
   const benchClaims =
     (memberId: string): FetchLike =>
@@ -661,6 +676,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         sameOrigin: () => true,
         sessionUser: async () => ({ id: memberId, xUserId: "x" }),
         isNetworkMember: async () => true,
+        allow: () => true,
         dependencies: async () => ({
           accounts: createAccountReader(RPC!),
           memberWallet: async (id) => world.walletOf(id),
@@ -732,6 +748,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
   ) =>
     claimFees(await askedClaim(memberId, mint), {
       fetch: benchClaims(memberId),
+      chain: claimChain(),
       signTransaction: async (wire) => {
         const wireSigned = await world.signAsMember(memberId, wire);
         signed.push(wireSigned);
@@ -1000,18 +1017,19 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       await world.buy(await world.trader(), mint, SOL);
       await fundForPull(owner);
       const posted: string[] = [];
-      await pull(owner, (wire) => posted.push(wire));
+      await pull(owner, (_wire, body) => posted.push(body));
       expect(posted).toHaveLength(1);
 
-      // The very request the browser made, made again. The wallet holds
-      // what the first pull paid it: only the approval stands against it.
+      // The very request the browser made, made again (its transaction and
+      // its block height). The wallet holds what the first pull paid it:
+      // only the approval stands against it.
       const submittedBefore = submitted.length;
       const payerBefore = await world.balance(world.payer.address);
       const walletBefore = await world.balance(world.walletOf(owner));
       const response = await benchPulls(owner)("/api/pull/relay", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ transaction: posted[0] }),
+        body: posted[0],
       });
       expect(response.ok).toBe(false);
       const answer = (await response.json()) as { error?: { code?: string } };
@@ -1934,6 +1952,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       expect(shown.waiting).toBeGreaterThan(0n);
       const claimed = await claimFees(await askedClaim(owner, mint), {
         fetch: benchClaims(owner),
+        chain: claimChain(),
         signTransaction: (wire) => world.signAsMember(owner, wire),
       });
       expect(claimed.payout.owner).toBe(shown.owner);
@@ -2095,6 +2114,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       };
       const claimed = await claimFees(await askedClaim(owner, mint), {
         fetch: benchClaims(owner),
+        chain: claimChain(),
         signTransaction: (wire) => world.signAsMember(owner, wire),
       });
       world.sent.push(claimed.signature as Signature);
@@ -2317,6 +2337,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         const before = await world.balance(world.walletOf(owner));
         const claimed = await claimFees(await askedClaim(owner, mint), {
           fetch: benchClaims(owner),
+          chain: claimChain(),
           signTransaction: (wire) => world.signAsMember(owner, wire),
         });
         world.sent.push(claimed.signature as Signature);

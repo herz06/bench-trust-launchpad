@@ -14,7 +14,6 @@
  * itself). The keypair files are read, never printed. Each step's signer pays
  * its fee.
  */
-import { readFileSync } from "node:fs";
 import {
   appendTransactionMessageInstruction,
   createKeyPairSignerFromBytes,
@@ -40,6 +39,9 @@ import {
   getAcceptBenchPayerInstructionAsync,
   getSetBenchPayerInstructionAsync,
 } from "../app/generated/bench";
+import { PUBLIC_TEST_KEYS } from "../app/lib/chain/public-test-keys";
+import { requireSecureRpcUrl } from "./lib/rpc-url";
+import { readKeypairFileBytes } from "./lib/keypair-file";
 
 const ZERO_ADDRESS = "11111111111111111111111111111111";
 const USAGE =
@@ -51,12 +53,12 @@ if (!rpcUrl || !adminOrFlag || !payerPath) {
   console.error(USAGE);
   process.exit(1);
 }
+// https, or http on this machine only (the second review's H-13).
+requireSecureRpcUrl(rpcUrl);
 const confirmOnly = adminOrFlag === "--confirm";
 
 async function signerFrom(path: string): Promise<KeyPairSigner> {
-  return createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(path, "utf8")) as number[])
-  );
+  return createKeyPairSignerFromBytes(readKeypairFileBytes(path));
 }
 
 /** Sends `instruction` as a version 1 transaction paid by `signer` and waits for it. */
@@ -110,6 +112,20 @@ const [global] = await findGlobalPda();
 const before = await fetchMaybeGlobal(rpc, global);
 if (!before.exists) {
   throw new Error("no global settings yet: run scripts/init-global.ts first");
+}
+// Never a key whose secret is public, nor the approval key (the second
+// review's H-26).
+if (PUBLIC_TEST_KEYS.has(payer.address)) {
+  console.error(
+    `Bench's payer must not be ${PUBLIC_TEST_KEYS.get(payer.address)}: its secret is public`
+  );
+  process.exit(1);
+}
+if (before.data.approvalSigner === payer.address) {
+  console.error(
+    "Bench's payer must not be the approval key: the two are kept apart"
+  );
+  process.exit(1);
 }
 
 let named: string | null = null;

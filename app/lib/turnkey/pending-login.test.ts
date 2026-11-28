@@ -27,6 +27,11 @@ describe("pending X sign-in", () => {
     ).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   });
 
+  test("X is asked for read access alone, never a refresh token (H-07)", () => {
+    expect(X_SCOPES).toBe("users.read tweet.read");
+    expect(X_SCOPES.split(" ")).not.toContain("offline.access");
+  });
+
   test("the X authorize URL carries the client, callback, scopes, state and challenge", async () => {
     const pending = newPendingLogin(publicKey, "/dev/pull-keys");
     const url = new URL(await authorizeUrl(config, pending));

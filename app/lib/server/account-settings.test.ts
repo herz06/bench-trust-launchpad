@@ -11,6 +11,7 @@
  * it refuses before it asks the database anything) are tested first, and
  * run either way.
  */
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   afterAll,
@@ -21,7 +22,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { sessions, users } from "@bench-network/db";
+import { passkeys, sessions, users } from "@bench-network/db";
 import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -73,7 +74,8 @@ import type { SettingsHandlerDependencies } from "./account-settings-handlers";
 import { serverEnv } from "./env";
 import { settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
-import { insertPasskey } from "./passkey-store";
+import { announcePasskey, insertPasskey } from "./passkey-store";
+import { allowCodeMail } from "./code-mail-limit";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -88,6 +90,7 @@ const T0 = new Date("2026-11-12T12:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const SECOND = 1_000;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const unix = (date: Date) => date.getTime() / 1000;
 
 /** A member's id that no member has. */
@@ -381,6 +384,20 @@ run(
       return member;
     }
 
+    /** A code's hash on a row as nothing here writes it, made for no member in particular. */
+    const someCodeHash = (code: string) => emailCodeHash(NOBODY, code);
+    /** A member's row given a code's columns as nothing here writes them, its hash made for this member. */
+    async function withCode(
+      member: Member,
+      columns: (member: Member) => Partial<typeof users.$inferInsert>
+    ): Promise<Member> {
+      await ownerDb
+        .update(users)
+        .set(columns(member))
+        .where(eq(users.id, member.id));
+      return member;
+    }
+
     /** A member's row, whole: what a step left of it. */
     async function rowOf(member: { id: string }): Promise<Row> {
       const [row] = await ownerDb
@@ -658,7 +675,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "Lena@New.Example",
-          emailCodeHash: emailCodeHash("048291"),
+          emailCodeHash: emailCodeHash(member.id, "048291"),
           emailCodeExpiresAt: at(5 * MINUTE + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: at(5 * MINUTE),
           emailCodeAttempts: 0,
@@ -825,7 +842,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "other.hasty@example.com",
-          emailCodeHash: emailCodeHash("222222"),
+          emailCodeHash: emailCodeHash(member.id, "222222"),
           emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
           emailCodeExpiresAt: at(EMAIL_CODE_RESEND_MS + EMAIL_CODE_TTL_MS),
           updatedAt: at(EMAIL_CODE_RESEND_MS),
@@ -868,7 +885,7 @@ run(
         });
         await ask(justSignedUp, "new.held@example.com", T0, "222222");
         expect((await rowOf(justSignedUp)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(justSignedUp.id, "222222")
         );
 
         // Rows as nothing here writes them: a code sent a moment ago that has
@@ -879,7 +896,7 @@ run(
             "held_expired",
             {
               pendingEmail: "next@example.com",
-              emailCodeHash: emailCodeHash("111111"),
+              emailCodeHash: someCodeHash("111111"),
               emailCodeExpiresAt: T0,
               emailCodeSentAt: T0,
             },
@@ -888,7 +905,7 @@ run(
             "held_unsent",
             {
               pendingEmail: "next@example.com",
-              emailCodeHash: emailCodeHash("111111"),
+              emailCodeHash: someCodeHash("111111"),
               emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
               emailCodeSentAt: null,
             },
@@ -902,7 +919,7 @@ run(
           });
           await ask(member, "newest@example.com", T0, "222222");
           expect((await rowOf(member)).emailCodeHash).toBe(
-            emailCodeHash("222222")
+            emailCodeHash(member.id, "222222")
           );
         }
       });
@@ -952,7 +969,7 @@ run(
             }),
           ]);
           expect((await rowOf(member)).emailCodeHash).toBe(
-            emailCodeHash("222222")
+            emailCodeHash(member.id, "222222")
           );
         }
       });
@@ -969,7 +986,7 @@ run(
         };
         const code = {
           pendingEmail: "newer@example.com",
-          emailCodeHash: emailCodeHash("777777"),
+          emailCodeHash: someCodeHash("777777"),
           emailCodeAttempts: 2,
         };
         const newer: Array<[string, Partial<Row>]> = [
@@ -1044,7 +1061,7 @@ run(
         });
         await ask(member, "new.cancelled_meanwhile@example.com", T0, "222222");
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       });
 
@@ -1092,7 +1109,7 @@ run(
         expect(await rowOf(taken)).toMatchObject({
           email: "asks_taken@example.com",
           pendingEmail: "occupied@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(taken.id, "111111"),
         });
       });
 
@@ -1120,7 +1137,7 @@ run(
           expect(outbox).toEqual([confirmationCodeMail({ to: email, code })]);
           expect(await rowOf(member)).toMatchObject({
             pendingEmail: email,
-            emailCodeHash: emailCodeHash(code),
+            emailCodeHash: emailCodeHash(member.id, code),
           });
         }
       });
@@ -1290,7 +1307,7 @@ run(
           email: "whole@example.com",
           onboardedAt: T0,
           pendingEmail: "partial@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: someCodeHash("111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         };
@@ -1311,8 +1328,11 @@ run(
           ]);
           expect(await rowOf(member)).toEqual(before);
         }
-        // With all of them it is a code.
-        const member = await addMember("all_parts", whole);
+        // With all of them it is a code: its hash made for this member.
+        const member = await withCode(
+          await addMember("all_parts", whole),
+          (member) => ({ emailCodeHash: emailCodeHash(member.id, "111111") })
+        );
         expect(await confirm(member, "111111")).toEqual({
           previousEmail: "whole@example.com",
         });
@@ -1405,7 +1425,7 @@ run(
         expect((await rowOf(member)).email).toBe("new.stubborn@example.com");
       });
 
-      test("the stored hash counts as the bytes it stands for, and a stored text that is no hash is nobody's code", async () => {
+      test("a stored text that is no hash of the code is nobody's code, and a code mailed before keyed hashes still confirms", async () => {
         // Rows as nothing here writes them.
         const stored = (handle: string, hash: string) => ({
           benchHandle: null,
@@ -1416,14 +1436,25 @@ run(
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         });
-        const hash = emailCodeHash("111111");
-        for (const [handle, text] of [
-          ["hash_text", "not-a-hash"],
-          ["hash_short", hash.slice(0, 62)],
+        // Of the same code, for another member: the one whose row it was copied from.
+        const elsewhere = await changing("hash_elsewhere", "111111");
+        expect((await rowOf(elsewhere)).emailCodeHash).toBe(
+          emailCodeHash(elsewhere.id, "111111")
+        );
+        const hashes: [string, (member: Member) => string][] = [
+          ["hash_text", () => "not-a-hash"],
+          ["hash_short", (m) => emailCodeHash(m.id, "111111").slice(0, -2)],
+          ["hash_capitals", (m) => emailCodeHash(m.id, "111111").toUpperCase()],
           // The code itself, as a writer that forgot to hash it would leave it.
-          ["hash_plain", "111111"],
-        ]) {
-          const member = await addMember(handle, stored(handle, text));
+          ["hash_plain", () => "111111"],
+          // The code's hash made for another member (the passkey review's finding 8).
+          ["hash_other_member", () => emailCodeHash(elsewhere.id, "111111")],
+        ];
+        for (const [handle, text] of hashes) {
+          const member = await withCode(
+            await addMember(handle, stored(handle, "")),
+            (member) => ({ emailCodeHash: text(member) })
+          );
           expect(await refusal(confirm(member, "111111"))).toEqual([
             "wrong_code",
             400,
@@ -1433,15 +1464,17 @@ run(
             email: `${handle}@example.com`,
           });
         }
-        // The same hash in capitals is the same hash.
-        const capitals = await addMember(
-          "hash_capitals",
-          stored("hash_capitals", hash.toUpperCase())
+        // A code mailed before keyed hashes: its plain SHA-256 is stored. It
+        // still counts for its 10 minutes (the second review's H-31).
+        const before = await addMember(
+          "hash_before",
+          stored(
+            "hash_before",
+            createHash("sha256").update("111111").digest("hex")
+          )
         );
-        await confirm(capitals, "111111");
-        expect((await rowOf(capitals)).email).toBe(
-          "new.hash_capitals@example.com"
-        );
+        await confirm(before, "111111");
+        expect((await rowOf(before)).email).toBe("new.hash_before@example.com");
       });
 
       test("a member the database doesn't have confirms nothing", async () => {
@@ -1718,7 +1751,7 @@ run(
           expect(row).toMatchObject({
             email: "renewing@example.com",
             pendingEmail: "renewed@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
             emailCodeAttempts: 1,
           });
           expect(outbox.map((mail) => mail.to)).toEqual([
@@ -1731,7 +1764,7 @@ run(
           expect(row).toMatchObject({
             email: "new.renewing@example.com",
             pendingEmail: "renewed@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
             emailCodeAttempts: 0,
           });
         }
@@ -1874,7 +1907,7 @@ run(
         ]);
         expect(await rowOf(member)).toMatchObject({
           pendingEmail: "other.impatient@example.com",
-          emailCodeHash: emailCodeHash("222222"),
+          emailCodeHash: emailCodeHash(member.id, "222222"),
           emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
         });
       });
@@ -1907,7 +1940,7 @@ run(
           appDb
         );
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash("222222")
+          emailCodeHash(member.id, "222222")
         );
       });
 
@@ -1925,7 +1958,7 @@ run(
         // hash, and a hash without an address.
         for (const [handle, half] of [
           ["half_address", { pendingEmail: "half@example.com" }],
-          ["half_hash", { emailCodeHash: emailCodeHash("111111") }],
+          ["half_hash", { emailCodeHash: someCodeHash("111111") }],
         ] as const) {
           const halved = await addMember(handle, {
             name: "Half",
@@ -2012,7 +2045,7 @@ run(
         expect(before).toMatchObject({
           onboardedAt: null,
           pendingEmail: "apart_signing_up@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(member.id, "111111"),
         });
         outbox.length = 0;
         statements.length = 0;
@@ -2135,7 +2168,7 @@ run(
           email: "apart_overlapping@example.com",
           onboardedAt: T0,
           pendingEmail: "new.apart_overlapping@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: emailCodeHash(member.id, "111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         });
       });
@@ -2169,7 +2202,7 @@ run(
           expect(ended).toEqual(["ok", "ok"]);
           expect(row).toMatchObject({
             pendingEmail: "new.apart_waiting@example.com",
-            emailCodeHash: emailCodeHash("222222"),
+            emailCodeHash: emailCodeHash(member.id, "222222"),
           });
         } else {
           expect(ended).toEqual(["ok", "not_set_up"]);
@@ -2482,7 +2515,7 @@ run(
             "new.unlucky@example.com",
             "unlucky@example.com",
             "The Unlucky One",
-            emailCodeHash("111111"),
+            emailCodeHash(member.id, "111111"),
             member.id,
             "pending_email",
           ]) {
@@ -2503,7 +2536,7 @@ run(
           );
           for (const secret of [
             "unlucky_clear@example.com",
-            emailCodeHash("222222"),
+            emailCodeHash(other.id, "222222"),
             other.id,
             "pending_email",
           ])
@@ -2665,7 +2698,7 @@ run(
           name: "Parts",
           onboardedAt: T0,
           pendingEmail: "parts@example.com",
-          emailCodeHash: emailCodeHash("111111"),
+          emailCodeHash: someCodeHash("111111"),
           emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
           emailCodeSentAt: T0,
         };
@@ -2720,7 +2753,7 @@ run(
         const sent = JSON.stringify(settings);
         for (const secret of [
           member.id,
-          emailCodeHash("111111"),
+          emailCodeHash(member.id, "111111"),
           "sealed-wallet",
           "lookup-hash",
           "x_private",
@@ -2862,7 +2895,10 @@ run(
        * session in this database names; only the cookie that carries the
        * session's token is taken as read.
        */
-      async function routesFor(member: Member) {
+      async function routesFor(
+        member: Member,
+        after?: (task: () => Promise<unknown>) => void
+      ) {
         const token = await insertSession(
           member.id,
           new Date(Date.now() + 60 * MINUTE),
@@ -2872,6 +2908,7 @@ run(
           database: appDb,
           sessionUser: () => findSessionUser(token, appDb),
           sessionId: async () => sessionIdOf(token),
+          after,
         });
         // The member's passkey, as if made at sign-in: an email change asks for it.
         const credential = await createSoftwareCredential(
@@ -3031,7 +3068,9 @@ run(
           // of the server's own. The old address has heard nothing.
           expect(mailsTo(newAddress)).toHaveLength(1);
           const code = codeMailedTo(newAddress);
-          expect((await rowOf(member)).emailCodeHash).toBe(emailCodeHash(code));
+          expect((await rowOf(member)).emailCodeHash).toBe(
+            emailCodeHash(member.id, code)
+          );
           expect(mailsTo(oldAddress)).toEqual([]);
 
           // At once again: not yet, and no second mail.
@@ -3411,6 +3450,27 @@ run(
             new Date(Date.now() + 60 * MINUTE),
             appDb
           );
+          // The newcomer's passkey, made at sign-in, approves the sign-up's address.
+          const credential = await createSoftwareCredential(
+            serverEnv.PASSKEY_ORIGIN
+          );
+          await appDb.transaction((tx) =>
+            insertPasskey(tx, {
+              userId: newcomer.id,
+              credentialId: base64url(credential.credentialId),
+              publicKey: credential.publicKey,
+              transports: ["internal"],
+              activatesAt: null,
+              createdAt: new Date(),
+            })
+          );
+          const options = await settingsOptions(
+            { ...(await passkeyFlowDependencies()), database: appDb },
+            newcomer.id,
+            { purpose: "email", email: address }
+          );
+          if (options.purpose !== "email")
+            throw new Error("email options expected");
           const signedUp = await handleSignUpProfile(
             new Request(`${TEST_APP_ORIGIN}/api/onboarding/profile`, {
               method: "POST",
@@ -3422,6 +3482,12 @@ run(
                 benchHandle: "aimer_new",
                 name: "An Aimer",
                 email: address,
+                approval: toAssertionJSON({
+                  credentialId: credential.credentialId,
+                  ...(await credential.assert(
+                    fromBase64url(options.options.challenge)
+                  )),
+                }),
               }),
             }),
             onboardingDependencies({
@@ -3463,6 +3529,97 @@ run(
           "[settings] code mail held back: address_limit",
           "[settings] email refused: mail_unavailable",
         ]);
+      });
+
+      test("a change approved while a new passkey waits stops it, and the stop is mailed even when the code's mail doesn't go out (H-30)", async () => {
+        const member = await finished("stopper");
+        // The notices this server leaves for after the answer, run when the test says.
+        const later: Array<() => Promise<unknown>> = [];
+        const routes = await routesFor(member, (task) => void later.push(task));
+        // A replacement of the member's passkeys waits, its mail gone out.
+        await appDb.transaction(async (tx) => {
+          const waiting = await insertPasskey(tx, {
+            userId: member.id,
+            credentialId: "waiting-replacement",
+            publicKey: (
+              await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN)
+            ).publicKey,
+            transports: ["internal"],
+            activatesAt: new Date(Date.now() + 8 * DAY),
+            createdAt: new Date(),
+          });
+          await announcePasskey(tx, waiting.id, new Date());
+        });
+        // Whoever does this on purpose first uses up the new address's hour.
+        const address = "Full.Hour@settings.example";
+        await logged(async () => {
+          for (let n = 0; n < 5; n++) allowCodeMail(address, "settings");
+          const [status, body] = await answer(
+            await handleStartEmailChange(
+              await emailPost(routes, { email: address }),
+              routes
+            )
+          );
+          expect([status, body.error.code]).toEqual([503, "mail_unavailable"]);
+        });
+        // The waiting passkey is stopped all the same...
+        expect(
+          (
+            await appDb
+              .select({ state: passkeys.state })
+              .from(passkeys)
+              .where(eq(passkeys.userId, member.id))
+          )
+            .map((row) => row.state)
+            .sort()
+        ).toEqual(["active", "cancelled"]);
+        // ...and the member is told, at the address they have.
+        for (const task of later.splice(0)) await task();
+        const told = devMailOutbox
+          .newest()
+          .filter((mail) => mail.to === "stopper@example.com");
+        expect(told.map((mail) => mail.subject)).toContain(
+          "The new passkey for your Bench account was stopped"
+        );
+      });
+
+      test("an approval that is refused spends its challenge: the member's own answer over it is refused too (H-30)", async () => {
+        const member = await finished("respender");
+        const routes = await routesFor(member);
+        const owner = passkeyOf.get(routes)!;
+        const address = "respender.new@settings.example";
+        const options = await settingsOptions(
+          { ...(await passkeyFlowDependencies()), database: appDb },
+          member.id,
+          { purpose: "email", email: address }
+        );
+        if (options.purpose !== "email")
+          throw new Error("email options expected");
+        const challenge = fromBase64url(options.options.challenge);
+        const forger = await createSoftwareCredential(serverEnv.PASSKEY_ORIGIN);
+        const answerWith = async (credential: SoftwareCredential) =>
+          answer(
+            await handleStartEmailChange(
+              post("email", {
+                email: address,
+                approval: toAssertionJSON({
+                  credentialId: owner.credential.credentialId,
+                  ...(await credential.assert(challenge)),
+                }),
+              }),
+              routes
+            )
+          );
+        await logged(async () => {
+          const [first, refused] = await answerWith(forger);
+          expect([first, refused.error.code]).toEqual([401, "wrong_passkey"]);
+          const [second, again] = await answerWith(owner.credential);
+          expect([second, again.error.code]).toEqual([403, "passkey_needed"]);
+        });
+        expect((await rowOf(member)).pendingEmail).toBeNull();
+        expect(
+          devMailOutbox.newest().filter((mail) => mail.to === address)
+        ).toEqual([]);
       });
 
       test("the server's codes are not one and the same", () => {

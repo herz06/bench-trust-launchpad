@@ -8,8 +8,11 @@ import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
  * press it wasn't meant for. `frame-ancestors 'none'` says it to browsers
  * that read Content-Security-Policy, `X-Frame-Options: DENY` to older ones;
  * both refuse Bench's own pages too. They say only who may frame Bench: the
- * frames Bench shows (Turnkey's, Birdeye's chart) are untouched. No other
- * code of the app sets either header.
+ * frame Bench shows (Birdeye's chart) is the page's own policy's to allow.
+ * On a page, proxy.ts's strict policy (content-security-policy.ts), which
+ * says frame-ancestors 'none' too, takes this header's place: Next sets the
+ * proxy's headers after these. Everything the proxy doesn't run for (the
+ * API, static files) keeps these two.
  */
 const FRAMING_HEADERS = [
   { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },

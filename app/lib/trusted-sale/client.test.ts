@@ -16,12 +16,14 @@ import {
   getU32Encoder,
   getU64Encoder,
   pipe,
+  setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
   type Blockhash,
   type Instruction,
   type SignatureBytes,
+  type V1TransactionConfig,
 } from "@solana/kit";
 import {
   findAssociatedTokenPda,
@@ -36,15 +38,17 @@ import {
   getPresaleWithdrawInstruction,
 } from "../../generated/bench";
 import {
-  checkPrepared,
+  checkPrepared as checkPreparedAs,
   depositIntoTrustedSale,
   memberSigner,
   PREPARE_TIMEOUT_MS,
   RELAY_TIMEOUT_MS,
   TrustedSaleRequestError,
   withdrawFromTrustedSale,
+  type AskedAction,
   type DepositOrder,
   type FetchLike,
+  type TrustedSaleChain,
   type TrustedSaleClientDeps,
 } from "./client";
 import {
@@ -54,8 +58,15 @@ import {
   secretFromSigned,
   secretTransaction,
   toHex,
+  type SecretKind,
 } from "./seal";
-import { encodeV1, parseV1 } from "../testing/v1-wire";
+import {
+  encodeV1,
+  LONE_FEE_BIT_VARIANTS,
+  parseV1,
+  withLoneFeeBit,
+  type V1,
+} from "../testing/v1-wire";
 import { findTicketAddress } from "./ticket";
 
 const addressOf = (seed: number): Address =>
@@ -75,24 +86,72 @@ const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
 /** A seal as the browser might have made it, for the checks asked directly. */
 const SEAL = new Uint8Array(32).fill(5);
 
-/** A transaction paid by `feePayer` holding `instructions`, unsigned: as Bench's prepare answers it. */
+/**
+ * The sale's round as the chain says it (seal.ts: saleRoundOf; the second
+ * review's H-24): MINT's sale reopened once, at this time.
+ */
+const ROUND = 1_800_604_800n;
+
+/** The chain as the member's browser reads it: the program's settings name PAYER as Bench's payer, and MINT's sale is in ROUND. */
+const CHAIN: TrustedSaleChain = {
+  benchPayer: async () => PAYER,
+  saleRound: async () => ROUND,
+};
+
+/** What was asked, without the wallet and the payer, which default to the member's and the chain's. */
+type Loose = AskedAction extends infer A
+  ? A extends unknown
+    ? Omit<A, "wallet" | "benchPayer"> & {
+        wallet?: string;
+        benchPayer?: Address;
+      }
+    : never
+  : never;
+
+/** `checkPrepared` for the member's wallet and the payer the chain names, unless `asked` names others. */
+const checkPrepared = (wire: string, asked: Loose) =>
+  checkPreparedAs(wire, {
+    wallet: MEMBER,
+    benchPayer: PAYER,
+    ...asked,
+  } as AskedAction);
+
+/**
+ * A transaction paid by `feePayer` holding `instructions`, unsigned: as
+ * Bench's prepare answers it, with a budget within both actions' caps
+ * (a version 0 one has none).
+ */
 function wire(
   feePayer: Address,
   instructions: Instruction[],
-  version: 0 | 1 = 1
+  version: 0 | 1 = 1,
+  config: V1TransactionConfig = {
+    computeUnitLimit: 40_000,
+    loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+  }
 ): string {
+  const lifetime = {
+    blockhash: addressOf(9) as unknown as Blockhash,
+    lastValidBlockHeight: 10n,
+  };
+  if (version === 0)
+    return getBase64EncodedWireTransaction(
+      compileTransaction(
+        pipe(
+          createTransactionMessage({ version: 0 }),
+          (m) =>
+            setTransactionMessageFeePayerSigner(createNoopSigner(feePayer), m),
+          (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+          (m) => appendTransactionMessageInstructions(instructions, m)
+        )
+      )
+    );
   const message = pipe(
-    createTransactionMessage({ version }),
+    createTransactionMessage({ version: 1 }),
     (m) => setTransactionMessageFeePayerSigner(createNoopSigner(feePayer), m),
-    (m) =>
-      setTransactionMessageLifetimeUsingBlockhash(
-        {
-          blockhash: addressOf(9) as unknown as Blockhash,
-          lastValidBlockHeight: 10n,
-        },
-        m
-      ),
-    (m) => appendTransactionMessageInstructions(instructions, m)
+    (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageConfig(config, m)
   );
   return getBase64EncodedWireTransaction(compileTransaction(message));
 }
@@ -264,16 +323,23 @@ async function signAsMember(transaction: string): Promise<string> {
   );
 }
 
-/** The transaction the member's secret for `mint` comes from, unsigned, as the client hands it to the wallet. */
-const secretWire = (mint: Address = MINT) =>
-  getBase64Decoder().decode(secretTransaction(mint, MEMBER));
+/** The secret a new order is sealed with: v2, for the sale's round (H-24). */
+const CURRENT: SecretKind = { version: 2, round: ROUND };
 
-/** The member's secret for `mint`'s sale, with this wallet. */
-async function secretOf(mint: Address = MINT): Promise<Uint8Array> {
+/** The transaction the member's `kind` of secret for `mint` comes from, unsigned, as the client hands it to the wallet. */
+const secretWire = (mint: Address = MINT, kind: SecretKind = CURRENT) =>
+  getBase64Decoder().decode(secretTransaction(mint, MEMBER, kind));
+
+/** The member's `kind` of secret for `mint`'s sale, with this wallet. */
+async function secretOf(
+  mint: Address = MINT,
+  kind: SecretKind = CURRENT
+): Promise<Uint8Array> {
   return secretFromSigned(
     mint,
     MEMBER,
-    getBase64Encoder().encode(await signAsMember(secretWire(mint)))
+    getBase64Encoder().encode(await signAsMember(secretWire(mint, kind))),
+    kind
   );
 }
 
@@ -366,7 +432,12 @@ const depositing = (
   deps: TrustedSaleClientDeps,
   order: DepositOrder = noLimit
 ) =>
-  depositIntoTrustedSale(MINT, lamports, { wallet: MEMBER, ...order, ...deps });
+  depositIntoTrustedSale(MINT, lamports, {
+    wallet: MEMBER,
+    chain: CHAIN,
+    ...order,
+    ...deps,
+  });
 
 describe("the trusted-sale client", () => {
   test("a deposit: the order's secret, its seal, prepare, the check, sign, relay", async () => {
@@ -417,6 +488,8 @@ describe("the trusted-sale client", () => {
     const prepared = await withdrawal();
     const { fetch, calls } = preparing(prepared);
     const result = await withdrawFromTrustedSale(MINT, {
+      wallet: MEMBER,
+      chain: CHAIN,
       fetch,
       signTransaction: async () => "signed",
     });
@@ -460,6 +533,8 @@ describe("the trusted-sale client", () => {
     ]);
     await expect(
       withdrawFromTrustedSale(MINT, {
+        wallet: MEMBER,
+        chain: CHAIN,
         fetch: relay.fetch,
         signTransaction: async (transaction) => transaction,
       })
@@ -556,6 +631,8 @@ describe("the trusted-sale client", () => {
     ) => {
       const stages: string[] = [];
       await withdrawFromTrustedSale(MINT, {
+        wallet: MEMBER,
+        chain: CHAIN,
         fetch: fakeFetch(answers).fetch,
         signTransaction,
         onStage: (stage) => stages.push(stage),
@@ -628,6 +705,7 @@ describe("the order's secret", () => {
       await depositIntoTrustedSale(mint, 2_000_000n, {
         ...noLimit,
         wallet: MEMBER,
+        chain: CHAIN,
         fetch,
         signTransaction: signAsMember,
       }).catch(() => {});
@@ -743,6 +821,86 @@ describe("the order's level is the member's", () => {
         "Bench prepared a transaction that isn't this deposit: it is for another amount",
     });
     expect(signed).toEqual([]);
+  });
+
+  test("H-24: a new order is sealed with the secret of the sale's round as the chain says it; a round that can't be read signs nothing and asks Bench nothing", async () => {
+    const { fetch, calls } = preparing((body) => preparedFor(body));
+    const wallet = memberWallet();
+    await depositing(2_000_000n, { fetch, ...wallet });
+    // The first thing signed: this round's memo.
+    expect(wallet.signed[0]).toBe(secretWire(MINT, CURRENT));
+    const body = calls[0].body as { secret: string };
+    expect(body.secret).toBe(toHex(await secretOf(MINT, CURRENT)));
+    expect(body.secret).not.toBe(toHex(await secretOf(MINT, { version: 1 })));
+    for (const saleRound of [
+      async () => null,
+      async () => {
+        throw new Error("no RPC");
+      },
+    ]) {
+      const other = fakeFetch([]);
+      const unsigned = memberWallet();
+      await expect(
+        depositing(2_000_000n, {
+          fetch: other.fetch,
+          ...unsigned,
+          chain: { ...CHAIN, saleRound },
+        })
+      ).rejects.toMatchObject({ code: "sale_unread", status: 0 });
+      expect(unsigned.signed).toEqual([]);
+      expect(other.calls).toHaveLength(0);
+    }
+  });
+
+  test("H-24: a level kept from an order sealed before rounds counted (v1), or in the sale's first round: confirmed with that secret, sealed anew with this round's", async () => {
+    const kept = { level: 40_000_000_000n, typed: null };
+    for (const earlier of [
+      { version: 1 },
+      { version: 2, round: 0n },
+    ] as const) {
+      const sealed = await sealOf(
+        MINT,
+        MEMBER,
+        kept.level,
+        await secretOf(MINT, earlier)
+      );
+      const { fetch, calls } = preparing((body) => preparedFor(body));
+      const wallet = memberWallet();
+      await depositing(
+        2_000_000n,
+        { fetch, ...wallet },
+        { ...kept, keeps: sealed }
+      );
+      // This round's memo, then the earlier ones until one makes the seal.
+      expect(wallet.signed[0]).toBe(secretWire(MINT, CURRENT));
+      expect(wallet.signed).toContain(secretWire(MINT, earlier));
+      // Sealed with this round's secret all the same.
+      expect((calls[0].body as { secret: string }).secret).toBe(
+        toHex(await secretOf(MINT, CURRENT))
+      );
+    }
+    // In the first round, the v1 and this round's secrets are the only ones.
+    const firstRound = { ...CHAIN, saleRound: async () => 0n };
+    const sealed = await sealOf(
+      MINT,
+      MEMBER,
+      kept.level,
+      await secretOf(MINT, { version: 2, round: 7n })
+    );
+    const other = fakeFetch([]);
+    const wallet = memberWallet();
+    await expect(
+      depositing(
+        2_000_000n,
+        { fetch: other.fetch, ...wallet, chain: firstRound },
+        { ...kept, keeps: sealed }
+      )
+    ).rejects.toMatchObject({ code: "level_unconfirmed", status: 0 });
+    expect(wallet.signed).toEqual([
+      secretWire(MINT, { version: 2, round: 0n }),
+      secretWire(MINT, { version: 1 }),
+    ]);
+    expect(other.calls).toHaveLength(0);
   });
 
   test("a level kept keeps its seal; a level Bench showed that isn't the one sealed is never sealed in its place", async () => {
@@ -901,6 +1059,7 @@ describe("nothing is signed that isn't the action asked for", () => {
       ...noLimit,
       fetch,
       wallet,
+      chain: CHAIN,
       signTransaction: async (transaction) => {
         if (transaction !== secretWire()) signed.push(transaction);
         return signAsMember(transaction);
@@ -1157,9 +1316,11 @@ describe("nothing is signed that isn't the action asked for", () => {
       approvalCheck(),
       await depositOf(10_000_000n, { feePayer: MEMBER }),
     ]);
-    // The member is then the fee payer, and no other signer is left.
+    // The fee payer isn't Bench's payer as the chain names it.
     expect((await asked(paidByMember)).error).toMatchObject({
-      code: "bad_transaction",
+      code: "wrong_transaction",
+      message:
+        "Bench prepared a transaction that isn't this deposit: it isn't paid by Bench's payer as the program's settings name it",
     });
     const legacy = wire(
       PAYER,
@@ -1348,5 +1509,205 @@ describe("a request that hangs ends", () => {
   test("the defaults: 20 seconds to prepare, 90 to relay", () => {
     expect(PREPARE_TIMEOUT_MS).toBe(20_000);
     expect(RELAY_TIMEOUT_MS).toBe(90_000);
+  });
+});
+
+describe("the browser holds what Bench prepared to what the relay holds it to (the second review's H-38)", () => {
+  /** `prepared` with `edit` made to it, as v1-wire.ts writes it (unsigned). */
+  function edited(prepared: string, edit: (tx: V1) => V1): string {
+    const parsed = parseV1(
+      Uint8Array.from(getBase64Encoder().encode(prepared))
+    );
+    if (!parsed.ok) throw new Error(parsed.why);
+    return getBase64Decoder().decode(encodeV1(edit(parsed.tx)));
+  }
+  const depositAsked = {
+    action: "deposit",
+    mint: MINT,
+    lamports: 2_000_000n,
+    seal: SEAL,
+  } as const;
+  const withdrawAsked = { action: "withdraw", mint: MINT } as const;
+
+  test("half a priority fee, with 0, 4 or 8 value bytes (T3): refused as unreadable, a deposit and a take-back alike", async () => {
+    for (const variant of LONE_FEE_BIT_VARIANTS)
+      for (const [prepared, asked] of [
+        [await deposit(), depositAsked],
+        [await withdrawal(), withdrawAsked],
+      ] as const) {
+        const halved = edited(prepared, (tx) => withLoneFeeBit(tx, variant));
+        await expect(checkPrepared(halved, asked)).rejects.toMatchObject({
+          code: "bad_transaction",
+          message: expect.stringContaining("half a priority fee"),
+        });
+        // And the signing step's own reading refuses it too.
+        expect(() => memberSigner(halved)).toThrow(TrustedSaleRequestError);
+      }
+  });
+
+  test("a fee payer other than Bench's payer as the chain names it: refused, whoever Bench's answer names", async () => {
+    // Bench's answer paid by STRANGER throughout, the program's settings
+    // naming PAYER.
+    const theirs = wire(STRANGER, [
+      await openingOf(),
+      approvalCheck(),
+      await depositOf(2_000_000n, { feePayer: STRANGER }),
+    ]);
+    await expect(checkPrepared(theirs, depositAsked)).rejects.toMatchObject({
+      code: "wrong_transaction",
+      message:
+        "Bench prepared a transaction that isn't this deposit: it isn't paid by Bench's payer as the program's settings name it",
+    });
+    // The same transaction passes where the settings name STRANGER.
+    expect(
+      await checkPrepared(theirs, { ...depositAsked, benchPayer: STRANGER })
+    ).toBe(MEMBER);
+  });
+
+  test("the budget: both limits within the action's caps, no priority fee, no heap", async () => {
+    const instructions = async () => [
+      await openingOf(),
+      approvalCheck(),
+      await depositOf(2_000_000n),
+    ];
+    const limits = {
+      computeUnitLimit: 100_000,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    };
+    // Bench's own deposit budget passes.
+    expect(
+      await checkPrepared(
+        wire(PAYER, await instructions(), 1, limits),
+        depositAsked
+      )
+    ).toBe(MEMBER);
+    for (const config of [
+      { loadedAccountsDataSizeLimit: 2 * 1024 * 1024 },
+      { computeUnitLimit: 100_000 },
+      { ...limits, computeUnitLimit: 100_001 },
+      { ...limits, loadedAccountsDataSizeLimit: 2 * 1024 * 1024 + 1 },
+      { ...limits, priorityFeeLamports: 1n },
+      { ...limits, priorityFeeLamports: 0n },
+      { ...limits, heapSize: 256 * 1024 },
+    ])
+      await expect(
+        checkPrepared(
+          wire(PAYER, await instructions(), 1, config),
+          depositAsked
+        )
+      ).rejects.toMatchObject({
+        code: "wrong_transaction",
+        message:
+          "Bench prepared a transaction that isn't this deposit: its budget isn't a trusted-sale transaction's",
+      });
+    // A take-back's cap is its own: 40,000.
+    await expect(
+      checkPrepared(wire(PAYER, [await withdrawOf()], 1, limits), withdrawAsked)
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+  });
+
+  test("an account nothing names, an extra signer, or something written that the action doesn't write: refused", async () => {
+    const attacker = addressOf(88);
+    for (const [prepared, asked] of [
+      [await deposit(), depositAsked],
+      [await withdrawal(), withdrawAsked],
+    ] as const) {
+      // An account no instruction names (read-only, last).
+      const named = edited(prepared, (tx) => ({
+        ...tx,
+        accounts: [
+          ...tx.accounts,
+          getAddressEncoder().encode(attacker) as Uint8Array,
+        ],
+        header: {
+          ...tx.header,
+          readonlyNonSigners: tx.header.readonlyNonSigners + 1,
+        },
+      }));
+      await expect(checkPrepared(named, asked)).rejects.toMatchObject({
+        code: "wrong_transaction",
+        message: expect.stringContaining(
+          "it names accounts this sale's transaction doesn't use"
+        ),
+      });
+      // Every account but the signers writable: Global and the programs
+      // among them, which neither action writes.
+      const writes = edited(prepared, (tx) => ({
+        ...tx,
+        header: { ...tx.header, readonlyNonSigners: 0 },
+      }));
+      await expect(checkPrepared(writes, asked)).rejects.toMatchObject({
+        code: "wrong_transaction",
+        message: expect.stringContaining(
+          "it would write accounts the sale's transaction doesn't write"
+        ),
+      });
+    }
+  });
+
+  test("the sketch of the review's section 3: an attacker's program and account beside the take-back, never signed", async () => {
+    // What a second reading would need: another program and an account of
+    // the attacker's among the static accounts, which no instruction of the
+    // take-back names.
+    const program = addressOf(90);
+    const account = addressOf(91);
+    const prepared = edited(await withdrawal(), (tx) => ({
+      ...tx,
+      accounts: [
+        ...tx.accounts,
+        getAddressEncoder().encode(account) as Uint8Array,
+        getAddressEncoder().encode(program) as Uint8Array,
+      ],
+    }));
+    const signed: string[] = [];
+    const { fetch, calls } = preparing(prepared);
+    await expect(
+      withdrawFromTrustedSale(MINT, {
+        wallet: MEMBER,
+        chain: CHAIN,
+        fetch,
+        signTransaction: async (transaction) => {
+          signed.push(transaction);
+          return transaction;
+        },
+      })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+    expect(signed).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a take-back needs the member's wallet, and Bench's payer from the chain, before Bench is asked", async () => {
+    const { fetch, calls } = fakeFetch([]);
+    const stages: string[] = [];
+    await expect(
+      withdrawFromTrustedSale(MINT, { fetch, chain: CHAIN })
+    ).rejects.toMatchObject({ code: "bad_request" });
+    for (const unread of [
+      async () => null,
+      async () => {
+        throw new Error("no RPC");
+      },
+    ]) {
+      await expect(
+        withdrawFromTrustedSale(MINT, {
+          wallet: MEMBER,
+          fetch,
+          chain: { benchPayer: unread, saleRound: CHAIN.saleRound },
+          onStage: (stage) => stages.push(stage),
+        })
+      ).rejects.toMatchObject({ code: "settings_unread", status: 0 });
+      // A deposit stops there too, before the secret is signed.
+      const wallet = memberWallet();
+      await expect(
+        depositing(2_000_000n, {
+          fetch,
+          ...wallet,
+          chain: { benchPayer: unread, saleRound: CHAIN.saleRound },
+        })
+      ).rejects.toMatchObject({ code: "settings_unread" });
+      expect(wallet.signed).toEqual([]);
+    }
+    expect(calls).toHaveLength(0);
+    expect(stages).toEqual(["preparing", "preparing"]);
   });
 });

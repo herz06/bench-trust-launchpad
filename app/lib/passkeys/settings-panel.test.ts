@@ -3,12 +3,16 @@ import { PasskeySettingsError } from "./settings-client";
 import {
   addText,
   alsoStops,
+  canRemoveRow,
   emailApproval,
+  localFormats,
   passkeySettingsMessage,
   readListAgainAfter,
+  removeBlocked,
   removeText,
   replacementWarning,
   rowDates,
+  rowHold,
   rowMarks,
   signInPart,
   waitingDates,
@@ -34,6 +38,7 @@ const summary = (over: Partial<PasskeySummary>): PasskeySummary => ({
   createdAt: "2026-11-19T10:00:00.000Z",
   lastUsedAt: "2026-11-25T08:30:00.000Z",
   activatesAt: null,
+  approvesFrom: null,
   ...over,
 });
 const A = summary({});
@@ -82,6 +87,7 @@ describe("the sign-in passkeys as the page lists them", () => {
           addedAt: A.createdAt,
           lastUsedAt: A.lastUsedAt,
           pullKey: true,
+          approvesFrom: null,
         },
         {
           id: "id-b",
@@ -92,6 +98,7 @@ describe("the sign-in passkeys as the page lists them", () => {
           addedAt: B.createdAt,
           lastUsedAt: null,
           pullKey: false,
+          approvesFrom: null,
         },
       ],
       waiting: null,
@@ -186,7 +193,7 @@ describe("what the page says", () => {
     const settled: SignInPart = part({}, ["cred-a"]);
     const [a, b] = settled.rows;
     expect(removeText(settled, a, f)).toEqual([
-      "You can't sign in with it afterwards. One of your passkeys approves the removal, this one included. You stay signed in here, and Bench signs you out everywhere else.",
+      "You can't sign in with it afterwards. One of your passkeys approves the removal, this one included. You stay signed in here, and your other devices are signed out of Bench. A signing key copied from one of them still works until your next sign-in.",
       "It still approves pulls until you remove it from pulls, under Passkeys for pulls.",
       "It is the only passkey this browser knows. Make sure you can use another one: without any, a new passkey takes 7 days.",
     ]);
@@ -208,6 +215,69 @@ describe("what the page says", () => {
       text: "One of your passkeys approves the change.",
       stops: null,
     });
+  });
+});
+
+describe("a passkey added less than 7 days ago (H-05)", () => {
+  const held = summary({
+    id: "id-h",
+    credentialId: "cred-h",
+    publicKey: KEY_C,
+    createdAt: "2026-11-27T12:00:00.000Z",
+    approvesFrom: "2026-12-04T12:00:00.000Z",
+  });
+
+  test("says from when it approves; one that approves says nothing of it", () => {
+    const part = signInPart(list({ passkeys: [A, held] }), [], null);
+    expect(part.rows.map((row) => rowHold(row, f))).toEqual([
+      null,
+      "Approves from day(2026-12-04)",
+    ]);
+    expect(rowHold(part.rows[1], localFormats)).toBe(
+      "Approves from Dec 4, 2026"
+    );
+  });
+
+  test("the last passkey that approves can't be removed while the others are held; a held one can", () => {
+    const part = signInPart(list({ passkeys: [A, held] }), [], null);
+    const [first, added] = part.rows;
+    expect(canRemoveRow(part, first)).toBe(false);
+    expect(removeBlocked(part, first)).toBe(
+      "Your other passkeys approve only 7 days after they were added: this one can't be removed until then"
+    );
+    expect(canRemoveRow(part, added)).toBe(true);
+    expect(removeBlocked(part, added)).toBeNull();
+    // With another that approves, either can go.
+    const three = signInPart(list({ passkeys: [A, B, held] }), [], null);
+    expect(three.rows.map((row) => canRemoveRow(three, row))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    // Never the last.
+    const only = signInPart(
+      list({ passkeys: [A], canRemove: false }),
+      [],
+      null
+    );
+    expect(canRemoveRow(only, only.rows[0])).toBe(false);
+    expect(removeBlocked(only, only.rows[0])).toBe(
+      "Your only passkey can't be removed"
+    );
+  });
+
+  test("Bench's refusals of a held passkey, in this page's words", () => {
+    const refused = (code: "passkey_held" | "last_approver") =>
+      passkeySettingsMessage(
+        new PasskeySettingsError(code, "Bench's words", 403, "send"),
+        "remove"
+      );
+    expect(refused("passkey_held")).toBe(
+      "That passkey was added less than 7 days ago and approves nothing yet: use one of your other passkeys. Nothing was changed."
+    );
+    expect(refused("last_approver")).toBe(
+      "Your other passkeys are new and approve nothing for 7 days after they were added, so this one can't be removed until then. Nothing was changed."
+    );
   });
 });
 

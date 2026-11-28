@@ -16,9 +16,11 @@ import {
   localFormats as f,
   passkeySettingsMessage,
   readListAgainAfter,
+  removeBlocked,
   removeText,
   replacementWarning,
   rowDates,
+  rowHold,
   rowMarks,
   signInPart,
   waitingDates,
@@ -247,7 +249,14 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
       (input, deps) =>
         startReplacement({ ...input, existing: existingPasskey(passkey) }, deps)
     );
-  const candidates = pulls?.candidates ?? [];
+  // A passkey added less than 7 days ago gets no approval from Bench for
+  // pulls yet: it isn't offered to replace them with.
+  const held = (passkey: SignInPasskey) =>
+    part?.rows.some((row) => row.id === passkey.id && row.approvesFrom) ??
+    false;
+  const candidates = (pulls?.candidates ?? []).filter(
+    (passkey) => !held(passkey)
+  );
   /** A passkey's own "Use for pulls": the first pull key is set up, a later one added. */
   const useForPulls = (passkey: SignInPasskey) =>
     (pulls?.kind === "set_up" ? addToPulls : setUp)(passkey);
@@ -268,7 +277,14 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
         promptable={promptable}
         network={me.network}
         hasWallet={wallet !== null}
-        pulls={pulls}
+        pulls={
+          pulls?.kind === "set_up"
+            ? {
+                ...pulls,
+                canReplace: pulls.canReplace && candidates.length > 0,
+              }
+            : pulls
+        }
         pullsFailed={chain.failed}
         pullsBusy={!chain.config}
         onAdd={() => (part?.replacement ? setAsking({ kind: "add" }) : add())}
@@ -545,6 +561,8 @@ function PasskeyListPanel({
             >
               {part.rows.map((row) => {
                 const marks = rowMarks(row);
+                const hold = rowHold(row, f);
+                const blocked = removeBlocked(part, row);
                 const pullRow = pullRowOf(row);
                 return (
                   <div key={row.id} className="st-row">
@@ -552,6 +570,7 @@ function PasskeyListPanel({
                       <b>{row.label}</b>
                       <small style={LINE}>{rowDates(row, f)}</small>
                       {marks && <small style={LINE}>{marks}</small>}
+                      {hold && <small style={LINE}>{hold}</small>}
                       {pullRow && (
                         <small style={LINE}>
                           <button
@@ -571,11 +590,15 @@ function PasskeyListPanel({
                         <button
                           type="button"
                           className="btn primary"
-                          disabled={pullBusy || !canUseForPulls}
+                          disabled={
+                            pullBusy || !canUseForPulls || hold !== null
+                          }
                           title={
-                            canUseForPulls
-                              ? undefined
-                              : "A wallet has at most 4 passkeys for pulls"
+                            hold
+                              ? "A new passkey approves pulls only 7 days after it was added"
+                              : canUseForPulls
+                                ? undefined
+                                : "A wallet has at most 4 passkeys for pulls"
                           }
                           onClick={() => onUseForPulls(row)}
                         >
@@ -585,12 +608,8 @@ function PasskeyListPanel({
                       <button
                         type="button"
                         className="btn"
-                        disabled={busy || !part.canRemove}
-                        title={
-                          part.canRemove
-                            ? undefined
-                            : "Your only passkey can't be removed"
-                        }
+                        disabled={busy || blocked !== null}
+                        title={blocked ?? undefined}
                         onClick={() => onRemove(row)}
                       >
                         Remove
@@ -684,7 +703,7 @@ function PasskeyListPanel({
                   role="status"
                 >
                   {pulls.replacement.signIn
-                    ? `${pulls.replacement.signIn.label} replaces the passkeys that approve pulls on ${when(pulls.replacement.takesEffectAt)}. Until then they keep working, and any of them can stop it.`
+                    ? `${pulls.replacement.signIn.label} replaces the passkeys that approve pulls on ${when(pulls.replacement.takesEffectAt)}. Until then they keep working, and any of them can stop it. If you didn't start this, stop it now.`
                     : `A replacement of the passkeys that approve pulls was started. On ${when(pulls.replacement.takesEffectAt)} a passkey that isn't one of yours becomes the only one that approves pulls. Until then the passkeys that approve pulls keep working, and any of them can stop it. If you didn't start it, stop it now.`}
                   <div className="st-acts">
                     <button

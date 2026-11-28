@@ -194,7 +194,6 @@ const preparedOne = fc.record({
   /** The seal the member's browser made, and the approval names. */
   seal: fc.uint8Array({ minLength: 32, maxLength: 32 }),
   blockhash: fc.uint8Array({ minLength: 32, maxLength: 32 }),
-  pageKnowsWallet: fc.boolean(),
   /** Whom a wrong Bench names as Bench's payer in the deposit: its fee payer, the member, or someone else. */
   benchPayerSlot: fc.oneof(
     { weight: 6, arbitrary: fc.constant("fee payer" as const) },
@@ -392,7 +391,8 @@ async function prepare(input: PreparedOne) {
     (m) =>
       setTransactionMessageConfig(
         {
-          computeUnitLimit: 100_000,
+          // The budgets Bench's prepare sets (../trusted-sale/budget.ts).
+          computeUnitLimit: input.action === "deposit" ? 100_000 : 40_000,
           loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
         },
         m
@@ -439,6 +439,11 @@ async function prepare(input: PreparedOne) {
   return { wire, asked, mint };
 }
 
+/**
+ * The check as the member's page asks it since the second review's H-38:
+ * for the member's own wallet, and Bench's payer as the program's settings
+ * name it, which this browser reads from the chain.
+ */
 const check = (wire: Uint8Array, input: PreparedOne, mint: Address) =>
   checkPrepared(
     getBase64Decoder().decode(wire),
@@ -448,13 +453,10 @@ const check = (wire: Uint8Array, input: PreparedOne, mint: Address) =>
           mint,
           lamports: input.lamports,
           seal: input.seal,
-          ...(input.pageKnowsWallet ? { wallet } : {}),
+          wallet,
+          benchPayer: payer,
         }
-      : {
-          action: "withdraw",
-          mint,
-          ...(input.pageKnowsWallet ? { wallet } : {}),
-        }
+      : { action: "withdraw", mint, wallet, benchPayer: payer }
   ).then(
     (signer) => ({ kind: "accepted" as const, signer }),
     (error: unknown) =>
@@ -506,7 +508,7 @@ describe("the browser's check of a prepared deposit or withdrawal, against a wro
                       ? "refused what Bench prepared"
                       : null;
             if (!wrong) return;
-            const report = `${wrong}: ${input.action} pageKnowsWallet=${input.pageKnowsWallet} ${describeChange(change)}`;
+            const report = `${wrong}: ${input.action} ${describeChange(change)}`;
             if (!SURVEY) throw new Error(report);
             survey.note(`${wrong} | ${change.kind}`, report);
           }),

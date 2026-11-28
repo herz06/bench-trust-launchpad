@@ -3,8 +3,6 @@ import {
   areV1ConfigsEqual,
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
-  getCompiledTransactionMessageDecoder,
-  getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   verifySignature,
@@ -18,6 +16,7 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
+  BENCH_ERROR__SALE_NOT_OPEN,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_SALE_DISCRIMINATOR,
   findGlobalPda,
@@ -46,8 +45,8 @@ import type { MessageSigner } from "./bench-payer";
 import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
 import { fillPreparationLamports } from "./launcher";
 import { effectivePhase } from "./launch-chain";
-import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
-import { EXPIRY_GRACE_MS, type PullSubmitter } from "./pull-submitter";
+import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
+import type { PullSubmitter } from "./pull-submitter";
 import {
   LAMPORTS_PER_SIGNATURE,
   type AccountReader,
@@ -78,12 +77,25 @@ import {
  * A signed close can land only while its blockhash is valid, about a minute
  * after prepare, so nothing is kept. A close that ran out ("expired") can
  * never land, and the owner's browser prepares a new one and signs it,
- * without asking the owner again. So "ran out" takes two looks at the
- * blockhash, CLOSE_EXPIRY_GRACE_MS apart: a node of a pooled RPC that hasn't
- * seen the block behind a fresh blockhash yet answers "not valid" too, and a
- * close it misjudged could still land beside the new one (afterRunOut). Until 2026-11-15 the close ran on a
- * durable nonce, which stays valid until it is used, and Bench had to keep
- * every signed close and send it until it could no longer land.
+ * without asking the owner again. So "ran out" is decided by block height
+ * (the second review's H-17): prepare answers the blockhash's last valid
+ * block height with the close, the browser hands it back with the signed
+ * close, and the close has run out once the chain is past it. A node that
+ * is behind answers a lower height, so it can only delay that verdict. A
+ * wrong height hurts only the owner's own close: too low, and it ends
+ * early; too high, and it is followed until the relay's time is up. Until
+ * 2026-11-15 the close ran on a durable nonce, which stays valid until it
+ * is used, and Bench had to keep every signed close and send it until it
+ * could no longer land.
+ *
+ * What became of a close that landed is read from its own signature's
+ * status (the second review's H-29), never from the token's phase alone,
+ * which a lagging node shows open after the close landed: landed, the sale
+ * is closed; landed refused with `SaleNotOpen`, another close closed it;
+ * landed refused otherwise, it failed (`close_failed`); unknown to the node,
+ * "pending". bench_payer's signature is the same for the same message, so
+ * the relay knows the signature of a close that landed (its simulation says
+ * `AlreadyProcessed`) without sending it again.
  *
  * Asking about the same signed close again is always safe: bench_payer signs
  * the same message the same way (Ed25519), so it is the very same
@@ -120,12 +132,14 @@ export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
 export const LAUNCH_WAIT_MS = 30_000;
 
 /**
- * Once a close's blockhash has run out without its landing being seen, the
- * token is read again this much later: a block may have taken the close just
- * before, and not every node of the RPC may have that block yet (as the
- * sender's own wait, pull-submitter.ts: EXPIRY_GRACE_MS).
+ * How long a relay request may take until the sender's answer: its route
+ * allows 180 seconds (app/api/close-sale/relay/route.ts); after the sender
+ * come one read of the token (RELAY_READ_TIMEOUT_MS, 10 s) and the launch
+ * wait (30 s at most), and the rest is a margin. The sender is handed what is
+ * left of it (pull-submitter.ts: `deadline`), and every RPC call has its own
+ * limit (the second review's H-33).
  */
-export const CLOSE_EXPIRY_GRACE_MS = EXPIRY_GRACE_MS;
+export const CLOSE_RELAY_BUDGET_MS = 130_000;
 
 /** The signed-in member, from Bench's session. */
 export type CloseSaleMember = { id: string };
@@ -157,8 +171,17 @@ export type CloseSaleRpc = {
     err: unknown;
     logs: readonly string[] | null;
   }>;
-  /** Whether a transaction with this blockhash can still land, at "confirmed". */
-  blockhashValid(blockhash: Blockhash): Promise<boolean>;
+  /** The chain's block height at "confirmed", and the slot it was read at. */
+  chainHeight(): Promise<{ blockHeight: bigint; slot: bigint }>;
+  /**
+   * A signature's status: null while the cluster doesn't know it.
+   * `searchHistory`: the node's history too. An answer from a node behind
+   * `minContextSlot` is no answer: it throws.
+   */
+  signatureStatus(
+    signature: Signature,
+    options?: { searchHistory?: boolean; minContextSlot?: bigint }
+  ): Promise<{ confirmed: boolean; err: unknown } | null>;
 };
 
 export type CloseSaleDependencies = {
@@ -170,10 +193,10 @@ export type CloseSaleDependencies = {
   /**
    * One relayed close per member at a time (close-sale-runtime.ts): `begin`
    * answers false while an earlier one of theirs hasn't ended, and `end`
-   * releases it. Asked before the rate limit: the owner's browser asks about
-   * its close again while an earlier request is still sending it, and those
-   * questions mustn't use the limit up. Two closes relayed at once could both
-   * pass the same simulation, and one would land refused at Bench's fee.
+   * releases it. Two closes relayed at once could both pass the same
+   * simulation, and one would land refused at Bench's fee. The route's rate
+   * limit comes before it and counts every request, the ones answered "close
+   * pending" included (the second review's H-14; close-sale-runtime.ts).
    */
   inFlight?: {
     begin(memberId: string): boolean;
@@ -202,11 +225,11 @@ export type CloseSaleDependencies = {
   /** Unix seconds; tests inject. */
   now?: () => bigint;
   programAddress?: Address;
-  /** Tests shorten the waits. */
+  /** Tests shorten the wait and set the clock. */
   timing?: {
     launchWaitMs?: number;
-    expiryGraceMs?: number;
-    sleep?(ms: number): Promise<void>;
+    /** Milliseconds, for the request's budget (CLOSE_RELAY_BUDGET_MS). */
+    nowMs?(): number;
   };
 };
 
@@ -279,9 +302,9 @@ export type CloseSaleResult =
   /**
    * What became of the close isn't known yet: it was sent and the RPC
    * stopped answering before it was seen to land (`signature` is this
-   * close's), or one look said its blockhash ran out and the next didn't. It
-   * may still land until its blockhash runs out. Asked again with the same
-   * close, the relay says what became of it.
+   * close's), or no node far enough on answered. It may still land until
+   * its blockhash runs out. Asked again with the same close, the relay says
+   * what became of it.
    */
   | { status: "pending"; signature?: Signature };
 
@@ -305,9 +328,6 @@ const nowSeconds = (deps: { now?: () => bigint }) =>
 
 const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
   a.length === b.length && a.every((byte, i) => byte === b[i]);
-
-const defaultSleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The error an RPC answers for a transaction whose blockhash it doesn't know (any more). */
 const BLOCKHASH_NOT_FOUND = "BlockhashNotFound";
@@ -521,25 +541,9 @@ async function checkCloseSaleTransaction(
   expected: { wallet: Address; benchPayer: Address; programAddress: Address }
 ): Promise<{ blockhash: Blockhash }> {
   const { wallet, benchPayer, programAddress } = expected;
-  let compiled;
-  try {
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-  } catch {
-    throw badTransaction("The transaction message can't be read");
-  }
-  if (
-    !sameBytes(
-      getCompiledTransactionMessageEncoder().encode(compiled),
-      transaction.messageBytes
-    )
-  )
-    throw badTransaction("The transaction message has unexpected bytes");
-  if (compiled.version !== 1)
-    throw badTransaction("Only version 1 transactions are relayed");
-  const malformed = malformedV1Message(compiled);
-  if (malformed) throw badTransaction(malformed);
+  // A version 1 message a cluster reads as kit does, or nothing
+  // (../chain/v1-message.ts: decodeV1Message).
+  const compiled = decodeV1Message(transaction, badTransaction);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -644,7 +648,7 @@ async function ownWallet(
 export async function prepareCloseSale(
   member: CloseSaleMember | null,
   deps: CloseSaleDependencies
-): Promise<{ transaction: string }> {
+): Promise<{ transaction: string; lastValidBlockHeight: bigint }> {
   const wallet = await ownWallet(member, deps);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const benchPayer = deps.benchPayer.address;
@@ -700,7 +704,9 @@ export async function prepareCloseSale(
       simulation.logs ?? undefined
     );
   }
-  return { transaction };
+  // The browser hands the height back with the signed close: the relay
+  // decides by it whether the close can still land (H-17).
+  return { transaction, lastValidBlockHeight: lifetime.lastValidBlockHeight };
 }
 
 // ---------------------------------------------------------------- the relay
@@ -749,39 +755,92 @@ async function closedResult(
   return { status: "closed", ...(signature ? { signature } : {}), launch };
 }
 
+/** Whether `err` is the program's refusal of a close because the sale isn't open (`SaleNotOpen`). */
+export function isSaleNotOpen(err: unknown): boolean {
+  if (typeof err !== "object" || err === null || !("InstructionError" in err))
+    return false;
+  const failure = (err as { InstructionError: unknown }).InstructionError;
+  if (!Array.isArray(failure) || failure.length !== 2) return false;
+  const [, reason] = failure as [unknown, unknown];
+  return (
+    typeof reason === "object" &&
+    reason !== null &&
+    "Custom" in reason &&
+    Number((reason as { Custom: unknown }).Custom) ===
+      BENCH_ERROR__SALE_NOT_OPEN
+  );
+}
+
 /**
- * The answer for a close whose blockhash one look said had run out, without
- * its landing being seen. One look isn't enough: a block may have taken the
- * close in the last moment, and a node of a pooled RPC that hasn't seen the
- * block behind a fresh blockhash yet answers "not valid" too. So
- * CLOSE_EXPIRY_GRACE_MS after the first look (`wait`, where nobody has waited
- * since it; the sender has), the token is read and the blockhash looked at
- * again:
- * - closed by then, by this close or another: "closed";
- * - the blockhash still not valid: `expired`, this close never landed and
- *   never will, and the owner's browser prepares a new one;
- * - valid after all, or no answer: "pending" (`signature` where it was sent),
- *   and the owner's browser asks again with the same close.
+ * What a landed close came to, by its own status (H-29): the sale closed by
+ * it (`closedResult`, with its signature); closed by another close of the
+ * owner's, which it found closed (`SaleNotOpen`: "closed", the launch
+ * follows); or refused, and the sale is still open (`close_failed`).
+ */
+async function landedResult(
+  token: OwnToken,
+  signature: Signature,
+  err: unknown,
+  deps: CloseSaleDependencies
+): Promise<CloseSaleResult> {
+  if (!err) return await closedResult(token, signature, deps);
+  if (isSaleNotOpen(err)) return await closedResult(token, undefined, deps);
+  throw closeFailed();
+}
+
+/**
+ * The close with bench_payer's signature, and the close's own signature:
+ * the same for the same message, so it is also the signature of this close
+ * where it landed already, whose status says what became of it.
+ */
+async function signatureOfClose(
+  decoded: Transaction,
+  deps: CloseSaleDependencies
+): Promise<{ signed: Transaction; signature: Signature }> {
+  const benchPayer = deps.benchPayer.address;
+  const payerSignature = await deps.benchPayer.sign(
+    new Uint8Array(decoded.messageBytes)
+  );
+  // Checked here, since no RPC verifies it before the send: a close with a
+  // bad signature would be sent until its blockhash ran out, for nothing.
+  if (
+    !(await verifySignature(
+      await getPublicKeyFromAddress(benchPayer),
+      payerSignature,
+      decoded.messageBytes
+    ))
+  )
+    throw new CloseSaleError("send_failed", "Bench's payer couldn't sign");
+  const signed: Transaction = {
+    ...decoded,
+    signatures: { ...decoded.signatures, [benchPayer]: payerSignature },
+  };
+  return { signed, signature: getSignatureFromTransaction(signed) };
+}
+
+/**
+ * The answer for a close whose blockhash has run out by block height (the
+ * chain past its last valid block height), before this request signed or
+ * sent it: it can never land. Closed all the same, by an earlier send of
+ * it or by another close of the owner's: "closed", and the launch follows.
+ * Otherwise `expired`, and the owner's browser prepares a new one. Where an
+ * earlier send of this very close did land and a lagging node still shows
+ * the sale open, the browser's next prepare finds the sale closed, and
+ * asked again the relay says so (close-sale/client.ts): nothing is signed
+ * here to ask for its status, so no RPC is handed a signature of Bench's
+ * for a close it didn't send.
  */
 async function afterRunOut(
   wallet: Address,
-  blockhash: Blockhash,
   deps: CloseSaleDependencies,
-  programAddress: Address,
-  { wait, signature }: { wait: boolean; signature?: Signature }
+  programAddress: Address
 ): Promise<CloseSaleResult> {
-  if (wait)
-    await (deps.timing?.sleep ?? defaultSleep)(
-      deps.timing?.expiryGraceMs ?? CLOSE_EXPIRY_GRACE_MS
-    );
-  const token = await readOwnTokenIfAnswered(deps, wallet, programAddress);
-  if (token === undefined)
+  const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
+  if (now === undefined)
     throw new CloseSaleError("send_failed", "The chain couldn't be read");
-  if (token && isClosed(token, deps))
-    return await closedResult(token, undefined, deps);
-  const valid = await deps.rpc.blockhashValid(blockhash).catch(() => null);
-  if (valid === false) throw expired();
-  return { status: "pending", ...(signature ? { signature } : {}) };
+  if (now && isClosed(now, deps))
+    return await closedResult(now, undefined, deps);
+  throw expired();
 }
 
 /**
@@ -793,7 +852,9 @@ async function afterRunOut(
  * - the member's signature valid, bench_payer's slot empty;
  * - the program's preconditions and bench_payer's balance.
  * Then it simulates, adds bench_payer's signature and sends until the close
- * lands or its blockhash runs out; then it asks for the launch.
+ * lands or the chain is past `lastValidBlockHeight` (the blockhash's last
+ * valid block height, from prepare by way of the owner's browser); then it
+ * asks for the launch.
  *
  * One relayed close per member at a time (`deps.inFlight`): one asked for
  * meanwhile is refused as "close_pending" before anything is read.
@@ -807,7 +868,8 @@ async function afterRunOut(
 export async function relayCloseSale(
   member: CloseSaleMember | null,
   transaction: string,
-  deps: CloseSaleDependencies
+  deps: CloseSaleDependencies,
+  lastValidBlockHeight: bigint
 ): Promise<CloseSaleResult> {
   if (!member) throw new CloseSaleError("signed_out", "Sign in first");
   if (deps.inFlight && !deps.inFlight.begin(member.id))
@@ -816,7 +878,7 @@ export async function relayCloseSale(
       "A close of yours is still on its way; ask again in a few seconds"
     );
   try {
-    return await relayOwnClose(member, transaction, deps);
+    return await relayOwnClose(member, transaction, deps, lastValidBlockHeight);
   } finally {
     deps.inFlight?.end(member.id);
   }
@@ -826,17 +888,12 @@ export async function relayCloseSale(
 async function relayOwnClose(
   member: CloseSaleMember,
   transaction: string,
-  deps: CloseSaleDependencies
+  deps: CloseSaleDependencies,
+  lastValidBlockHeight: bigint
 ): Promise<CloseSaleResult> {
+  const started = (deps.timing?.nowMs ?? Date.now)();
   const wallet = await ownWallet(member, deps);
-  let decoded: Transaction;
-  try {
-    decoded = decodeWireTransaction(transaction);
-  } catch (error) {
-    throw badTransaction(
-      error instanceof Error ? error.message : "The transaction can't be read"
-    );
-  }
+  const decoded = decodeWireTransaction(transaction, badTransaction);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const benchPayer = deps.benchPayer.address;
   const { blockhash } = await checkCloseSaleTransaction(decoded, {
@@ -851,14 +908,15 @@ async function relayOwnClose(
   // Closed already: by this close, asked about again, or by another one.
   // Nothing is signed; the launch follows.
   if (isClosed(token, deps)) return await closedResult(token, undefined, deps);
-  // A close whose blockhash has run out can never land: nothing is signed,
-  // and Bench says what became of it. An RPC that doesn't answer leaves it
-  // to the simulation below.
-  const valid = await deps.rpc.blockhashValid(blockhash).catch(() => null);
-  if (valid === false)
-    return await afterRunOut(wallet, blockhash, deps, programAddress, {
-      wait: true,
-    });
+  // A close past its blockhash's last block can never land: nothing is
+  // signed or sent (afterRunOut). A node that doesn't answer leaves it to
+  // the simulation below.
+  const pastLastBlock = async () => {
+    const height = await deps.rpc.chainHeight().catch(() => null);
+    return height && height.blockHeight > lastValidBlockHeight ? height : null;
+  };
+  if (await pastLastBlock())
+    return await afterRunOut(wallet, deps, programAddress);
 
   await checkClosePreconditions(wallet, token, deps, programAddress);
 
@@ -880,24 +938,25 @@ async function relayOwnClose(
     const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
     if (now && isClosed(now, deps))
       return await closedResult(now, undefined, deps);
-    // A look like any other: the simulation's node may be behind too.
-    if (simulation.err === BLOCKHASH_NOT_FOUND)
-      return await afterRunOut(wallet, blockhash, deps, programAddress, {
-        wait: true,
-      });
-    // This very close landed already, and the answer about it was lost: a
-    // close that landed refused leaves the sale open. A moment later the
-    // token says which, also where the RPC's node was behind.
+    // Its node may be behind, or the blockhash run out: the height says
+    // which. Behind, nothing was signed or sent, and the browser asks again.
+    if (simulation.err === BLOCKHASH_NOT_FOUND) {
+      if (await pastLastBlock())
+        return await afterRunOut(wallet, deps, programAddress);
+      return { status: "pending" };
+    }
+    // This very close landed already, and the answer about it was lost: its
+    // own status says what it came to, whatever a lagging node shows of the
+    // token (H-29).
     if (simulation.err === ALREADY_PROCESSED) {
-      await (deps.timing?.sleep ?? defaultSleep)(
-        deps.timing?.expiryGraceMs ?? CLOSE_EXPIRY_GRACE_MS
-      );
-      const later = await readOwnTokenIfAnswered(deps, wallet, programAddress);
-      if (later === undefined)
-        throw new CloseSaleError("send_failed", "The chain couldn't be read");
-      if (later && isClosed(later, deps))
-        return await closedResult(later, undefined, deps);
-      throw closeFailed();
+      const { signature } = await signatureOfClose(decoded, deps);
+      const status = await deps.rpc
+        .signatureStatus(signature, { searchHistory: true })
+        .catch(() => undefined);
+      if (status?.confirmed)
+        return await landedResult(token, signature, status.err, deps);
+      // Not known yet where the RPC answered: asked again, it will be.
+      return { status: "pending", signature };
     }
     throw new CloseSaleError(
       "simulation_failed",
@@ -906,46 +965,28 @@ async function relayOwnClose(
     );
   }
 
-  const payerSignature = await deps.benchPayer.sign(
-    new Uint8Array(decoded.messageBytes)
+  const { signed, signature } = await signatureOfClose(decoded, deps);
+  const outcome = await deps.sender.submit(
+    {
+      wire: getBase64EncodedWireTransaction(signed),
+      signature,
+      blockhash,
+      lastValidBlockHeight,
+    },
+    { deadline: started + CLOSE_RELAY_BUDGET_MS }
   );
-  // Checked here, since no RPC verifies it before the send: a close with a
-  // bad signature would be sent until its blockhash ran out, for nothing.
-  if (
-    !(await verifySignature(
-      await getPublicKeyFromAddress(benchPayer),
-      payerSignature,
-      decoded.messageBytes
-    ))
-  )
-    throw new CloseSaleError("send_failed", "Bench's payer couldn't sign");
-  const signed: Transaction = {
-    ...decoded,
-    signatures: { ...decoded.signatures, [benchPayer]: payerSignature },
-  };
-  const signature = getSignatureFromTransaction(signed);
-
-  const outcome = await deps.sender.submit({
-    wire: getBase64EncodedWireTransaction(signed),
-    signature,
-    blockhash,
-  });
   if (outcome.status === "landed")
     return await closedResult(token, signature, deps);
-  if (outcome.status === "expired")
-    // The sender looked at the blockhash and waited the grace already: the
-    // token and a second look say the rest.
-    return await afterRunOut(wallet, blockhash, deps, programAddress, {
-      wait: false,
-      signature,
-    });
-  // Landed and refused, or not seen to land while the RPC stopped answering:
-  // another close of the owner's may have got there first.
+  if (outcome.status === "landed-with-error")
+    return await landedResult(token, signature, outcome.err, deps);
+  // Expired by block height, its status unknown to a node past it: it never
+  // landed. Another close of the owner's may have closed the sale.
   const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
   if (now && isClosed(now, deps))
     return await closedResult(now, undefined, deps);
-  if (outcome.status === "landed-with-error") throw closeFailed();
-  // It may still land until its blockhash runs out. Asked again with the
-  // same close, the relay says what became of it.
+  if (outcome.status === "expired") throw expired();
+  // Not seen to land while the RPC stopped answering, or its time was up: it
+  // may still land until its blockhash runs out. Asked again with the same
+  // close, the relay says what became of it.
   return { status: "pending", signature };
 }

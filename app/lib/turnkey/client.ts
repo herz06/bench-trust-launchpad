@@ -29,6 +29,7 @@ import {
   fallbackMessage,
   fromX,
   parseSignInMemo,
+  RECOVERY_CODE_HINT,
   readReplacementRequested,
   readSignedIn,
   readSignInStep,
@@ -39,8 +40,8 @@ import {
   type SignInMemo,
 } from "../passkeys/sign-in-steps";
 import {
-  emailCodeSchema,
   PASSKEY_ROUTES,
+  recoveryCodeSchema,
   type AssertionOptionsJSON,
   type CreationOptionsJSON,
   type PendingReplacement,
@@ -411,9 +412,8 @@ export async function requestRecoveryCode(): Promise<SignInStep> {
 /** The code from the mail; answers the new passkey's step. */
 export async function confirmRecoveryCode(code: string): Promise<SignInStep> {
   openStep();
-  const checked = emailCodeSchema.safeParse(code);
-  if (!checked.success)
-    throw new SignInError("Enter the six digits from the mail.", "code_wrong");
+  const checked = recoveryCodeSchema.safeParse(code);
+  if (!checked.success) throw new SignInError(RECOVERY_CODE_HINT, "code_wrong");
   return askStep(
     PASSKEY_ROUTES.recoveryConfirm,
     { code: checked.data },

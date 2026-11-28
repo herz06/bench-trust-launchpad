@@ -43,6 +43,7 @@ export async function POST(request: Request) {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
     isNetworkMember: (member) => isNetworkMember(member),
+    allow: allowPullKeyRelay,
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     devMembers,
     relay: async () => ({
@@ -51,7 +52,6 @@ export async function POST(request: Request) {
       rpc: createRelayRpc(serverEnv.SOLANA_RPC_URL),
       approvalSigner: async () => (await approvalSigner()).address,
       chainTime: chainClock(serverEnv.SOLANA_RPC_URL),
-      allow: allowPullKeyRelay,
       inFlight: pullKeyRelayInFlight,
     }),
     replacementStarted: notice.landed,

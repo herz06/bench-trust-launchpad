@@ -45,8 +45,8 @@ import {
   decompileTransactionMessage,
   getBase64Decoder,
   getBase64Encoder,
-  getCompiledTransactionMessageDecoder,
-  getTransactionDecoder,
+  isSignerRole,
+  isWritableRole,
   type Address,
   type ReadonlyUint8Array,
 } from "@solana/kit";
@@ -54,7 +54,16 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   findAssociatedTokenPda,
 } from "@solana-program/token";
+import { readGlobalBenchPayer } from "../chain/global";
+import { readSaleRound } from "../chain/sale-round";
+import {
+  decodeV1Message,
+  decodeWireTransaction,
+  type Refuse,
+} from "../chain/v1-message";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
+import { createPullChainReader } from "../pull/chain";
+import { fetchTradeConfig } from "../trade/config";
 import type { AmountUnit } from "../trade/amounts";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -67,17 +76,80 @@ import {
 } from "../../generated/bench";
 import { approvalMessageOf, readApprovalMessage } from "./approval";
 import {
+  DEPOSIT_COMPUTE_UNIT_LIMIT,
+  TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  WITHDRAW_COMPUTE_UNIT_LIMIT,
+} from "./budget";
+import {
   isSealableLevel,
   NO_LIMIT,
   sealOf,
   secretFromSigned,
   secretTransaction,
   toHex,
+  type SecretKind,
 } from "./seal";
 import { findTicketAddress } from "./ticket";
 
 /** `fetch`, as far as these calls use it. */
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+/**
+ * What a trusted-sale action reads from the chain in the member's own
+ * browser, never from Bench's answers (the second review's H-38).
+ */
+export type TrustedSaleChain = {
+  /**
+   * Bench's payer as `programAddress`'s global settings name it; null
+   * where they can't be read or name none (../chain/global.ts).
+   */
+  benchPayer(programAddress: Address): Promise<Address | null>;
+  /**
+   * The round of `mint`'s trusted sale, which a new order's secret is made
+   * for (seal.ts: saleRoundOf; the second review's H-24); null where the
+   * token can't be read as Bench's (../chain/sale-round.ts).
+   */
+  saleRound(mint: Address, programAddress: Address): Promise<bigint | null>;
+};
+
+/** The chain as `reader` reads it (app/lib/pull/chain.ts: createPullChainReader). */
+export function createTrustedSaleChain(
+  reader: Parameters<typeof readGlobalBenchPayer>[0]
+): TrustedSaleChain {
+  return {
+    benchPayer: (programAddress) =>
+      readGlobalBenchPayer(reader, programAddress),
+    saleRound: (mint, programAddress) =>
+      readSaleRound(reader, mint, programAddress),
+  };
+}
+
+/**
+ * The chain through the browser's RPC, which the trade config names
+ * (app/lib/trade/config.ts): read once it is first needed.
+ */
+export function browserChain(
+  fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = (
+    input,
+    init
+  ) => fetch(input, init)
+): TrustedSaleChain {
+  let chain: Promise<TrustedSaleChain> | undefined;
+  const connected = () => {
+    chain ??= fetchTradeConfig({ fetch: fetchImpl }).then(({ rpcUrl }) =>
+      createTrustedSaleChain(createPullChainReader(rpcUrl))
+    );
+    // One that failed is tried again on the next action.
+    chain.catch(() => (chain = undefined));
+    return chain;
+  };
+  return {
+    benchPayer: async (programAddress) =>
+      (await connected()).benchPayer(programAddress),
+    saleRound: async (mint, programAddress) =>
+      (await connected()).saleRound(mint, programAddress),
+  };
+}
 
 /**
  * Where an action stands: Bench prepares it (for a deposit, after the
@@ -102,10 +174,19 @@ export type TrustedSaleClientDeps = {
   /** Told as each stage begins: a page shows it, and knows how far a failed action got. */
   onStage?: (stage: TrustedSaleStage) => void;
   /**
-   * The member's own wallet: the transaction must be theirs. A deposit needs
-   * it (its seal names the wallet); a take-back checks it where it is given.
+   * The member's own wallet: the transaction must be theirs. Every action
+   * needs it (a deposit's seal names the wallet, and since the second
+   * review's H-38 a take-back is held to it too): without it nothing is
+   * asked of Bench.
    */
   wallet?: string;
+  /**
+   * What this browser reads from the chain itself: Bench's payer as the
+   * program's settings name it, which is the only fee payer a prepared
+   * transaction may have. Default: the browser's RPC, as the trade config
+   * names it (`browserChain`).
+   */
+  chain?: TrustedSaleChain;
   /** Default: PREPARE_TIMEOUT_MS and RELAY_TIMEOUT_MS. */
   timeouts?: { prepareMs?: number; relayMs?: number };
 };
@@ -164,19 +245,12 @@ const unreadable = () =>
  * the member's session holds, so a transaction for another wallet fails there.
  */
 export function memberSigner(wire: string): Address {
-  let feePayer: Address;
-  let slots: Address[];
-  try {
-    const transaction = getTransactionDecoder().decode(
-      getBase64Encoder().encode(wire)
-    );
-    feePayer = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    ).staticAccounts[0];
-    slots = Object.keys(transaction.signatures) as Address[];
-  } catch {
-    throw unreadable();
-  }
+  // Read as every relay reads it (../chain/v1-message.ts): what a cluster
+  // may read otherwise is never signed.
+  const refuse: Refuse = () => unreadable();
+  const transaction = decodeWireTransaction(wire, refuse);
+  const feePayer = decodeV1Message(transaction, refuse).staticAccounts[0];
+  const slots = Object.keys(transaction.signatures) as Address[];
   const others = slots.filter((slot) => slot !== feePayer);
   if (others.length !== 1)
     throw new TrustedSaleRequestError(
@@ -204,8 +278,13 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
 const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
   a.length === b.length && a.every((byte, i) => byte === b[i]);
 
-/** What the member asked for, which the prepared transaction is held to. */
-export type AskedAction =
+/**
+ * What the member asked for, which the prepared transaction is held to:
+ * besides the action, the member's own wallet, which is to sign it, and
+ * Bench's payer as the program's settings name it, read by this browser
+ * from the chain (`TrustedSaleChain`), which is to pay it.
+ */
+export type AskedAction = (
   | {
       action: "deposit";
       mint: string;
@@ -213,15 +292,24 @@ export type AskedAction =
       lamports: bigint;
       /** The seal of the order's level, as this browser made it: the approval must name exactly it. */
       seal: ReadonlyUint8Array;
-      wallet?: string;
     }
-  | { action: "withdraw"; mint: string; wallet?: string };
+  | { action: "withdraw"; mint: string }
+) & { wallet: string; benchPayer: Address };
 
 /**
  * Holds what Bench prepared to what the member asked for (see the top of
  * this file); resolves with the wallet that is to sign. Rejects with
  * `wrong_transaction` for a transaction that is anything else, and with
  * `bad_transaction` for one that can't be read.
+ *
+ * It reads the transaction as every relay does first (../chain/v1-message.ts:
+ * a version 1 message a cluster reads as kit does, half a priority fee
+ * refused), and holds it to what the relay holds it to (the second
+ * review's H-38): the budget, Bench's payer as the fee payer, no account
+ * beside the instructions' own, exactly the wallet and the payer as
+ * signers, and nothing writable but what the deposit or the take-back
+ * writes. So no second reading of the same bytes has room to call another
+ * program with the member's signature.
  */
 export async function checkPrepared(
   wire: string,
@@ -229,36 +317,65 @@ export async function checkPrepared(
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<Address> {
   const what = asked.action === "deposit" ? "deposit" : "take-back";
+  const deposit = asked.action === "deposit";
   const wrong = (why: string) =>
     new TrustedSaleRequestError(
       "wrong_transaction",
       `Bench prepared a transaction that isn't this ${what}: ${why}`,
       0
     );
-  let compiled;
-  let instructions;
+  const refuse: Refuse = (message, kind) =>
+    kind === "not_version_1"
+      ? wrong("it isn't a version 1 transaction")
+      : kind === "malformed"
+        ? new TrustedSaleRequestError(
+            "bad_transaction",
+            `Bench sent a transaction that can't be read as it would run: ${message}`,
+            0
+          )
+        : unreadable();
+  const transaction = decodeWireTransaction(wire, refuse);
+  const compiled = decodeV1Message(transaction, refuse);
+  let message;
   try {
-    const transaction = getTransactionDecoder().decode(
-      getBase64Encoder().encode(wire)
-    );
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-    instructions = decompileTransactionMessage(compiled).instructions;
+    message = decompileTransactionMessage(compiled);
   } catch {
     throw unreadable();
   }
+  const instructions = message.instructions;
   // An index past the message's accounts decompiles to nothing: no cluster
   // takes such a message, and nothing below could read it.
   if (instructions.some((ix) => ix.accounts?.some((meta) => !meta)))
     throw unreadable();
-  if (compiled.version !== 1) throw wrong("it isn't a version 1 transaction");
-  // The fee payer is Bench's: memberSigner refuses a transaction without a
-  // signer beside it, so the member's wallet never pays.
+  // The fee payer is Bench's, as the program's settings name it: never
+  // whoever Bench's answer names. memberSigner refuses a transaction
+  // without a signer beside it, so the member's wallet never pays.
   const feePayer = compiled.staticAccounts[0];
+  if (feePayer !== asked.benchPayer)
+    throw wrong(
+      "it isn't paid by Bench's payer as the program's settings name it"
+    );
   const signer = memberSigner(wire);
-  if (asked.wallet !== undefined && signer !== asked.wallet)
-    throw wrong("another wallet would sign it");
+  if (signer !== asked.wallet) throw wrong("another wallet would sign it");
+
+  // The budget, as the relay takes it: both limits within the caps, no
+  // priority fee and no heap.
+  {
+    const config = message.config ?? {};
+    const cap = deposit
+      ? DEPOSIT_COMPUTE_UNIT_LIMIT
+      : WITHDRAW_COMPUTE_UNIT_LIMIT;
+    if (
+      !config.computeUnitLimit ||
+      config.computeUnitLimit > cap ||
+      !config.loadedAccountsDataSizeLimit ||
+      config.loadedAccountsDataSizeLimit >
+        TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT ||
+      config.priorityFeeLamports !== undefined ||
+      config.heapSize !== undefined
+    )
+      throw wrong("its budget isn't a trusted-sale transaction's");
+  }
 
   let mint: Address;
   try {
@@ -284,7 +401,7 @@ export async function checkPrepared(
   if (asked.action === "deposit") {
     if (instructions.length !== 3)
       throw wrong("it holds other instructions than the deposit");
-    const [creation, check, deposit] = instructions;
+    const [creation, check, depositIx] = instructions;
     // The member's own token account of this token, paid by their own
     // wallet: [payer, the account, owner, mint, System Program, SPL Token],
     // the idempotent creation (1), which does nothing where it is there.
@@ -296,12 +413,16 @@ export async function checkPrepared(
       SYSTEM_PROGRAM_ADDRESS,
       TOKEN_PROGRAM_ADDRESS,
     ];
-    const named = (creation.accounts ?? []).map((meta) => meta.address);
+    const metas = creation.accounts ?? [];
     if (
       creation.programAddress !== ASSOCIATED_TOKEN_PROGRAM_ADDRESS ||
       !sameBytes(creation.data ?? new Uint8Array(), CREATE_IDEMPOTENT) ||
-      named.length !== opens.length ||
-      named.some((account, index) => account !== opens[index])
+      metas.length !== opens.length ||
+      metas.some((meta, index) => meta.address !== opens[index]) ||
+      // Paid by the wallet, which signs and pays; the account written.
+      !isSignerRole(metas[0].role) ||
+      !isWritableRole(metas[0].role) ||
+      !isWritableRole(metas[1].role)
     )
       throw wrong(
         "it doesn't open your own token account of this token, paid by your wallet"
@@ -311,7 +432,7 @@ export async function checkPrepared(
       (check.accounts?.length ?? 0) !== 0
     )
       throw wrong("the approval's check isn't the program's own");
-    action = deposit;
+    action = depositIx;
   } else {
     if (instructions.length !== 1)
       throw wrong("it holds other instructions than the take-back");
@@ -346,41 +467,92 @@ export async function checkPrepared(
   // vault and the ticket are this mint's, which the program checks against
   // the token state's mint.
   const named = (action.accounts ?? []).map((meta) => meta.address);
-  const want: (Address | null)[] =
-    asked.action === "deposit"
-      ? [
-          signer,
-          feePayer,
-          global,
-          null, // the token state: at its owner's address, which this page doesn't know
-          saleVault,
-          ticket,
-          INSTRUCTIONS_SYSVAR_ADDRESS,
-          SYSTEM_PROGRAM_ADDRESS,
-        ]
-      : [
-          signer,
-          feePayer,
-          global,
-          null,
-          saleVault,
-          ticket,
-          SYSTEM_PROGRAM_ADDRESS,
-        ];
+  const want: (Address | null)[] = deposit
+    ? [
+        signer,
+        feePayer,
+        global,
+        null, // the token state: at its owner's address, which this page doesn't know
+        saleVault,
+        ticket,
+        INSTRUCTIONS_SYSVAR_ADDRESS,
+        SYSTEM_PROGRAM_ADDRESS,
+      ]
+    : [
+        signer,
+        feePayer,
+        global,
+        null,
+        saleVault,
+        ticket,
+        SYSTEM_PROGRAM_ADDRESS,
+      ];
   if (
     named.length !== want.length ||
     want.some((account, index) => account !== null && named[index] !== account)
   )
     throw wrong("it names other accounts than this sale's and yours");
 
+  // Nothing else named, signing or writable, as the relay holds it
+  // (trusted-sale-relay.ts): the instructions' accounts and programs; the
+  // fee payer and the wallet as the two signers; the wallet, the payer, the
+  // token state, the sale's vault, the ticket and a deposit's token account
+  // as all that may be written.
+  const tokenState = named[3];
+  const allowed = new Set<Address>([
+    ...named,
+    programAddress,
+    ...(deposit
+      ? [
+          ED25519_PROGRAM_ADDRESS,
+          ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+          TOKEN_PROGRAM_ADDRESS,
+          mint,
+          tokenAccount,
+        ]
+      : []),
+  ]);
+  const accounts = compiled.staticAccounts;
+  if (accounts.some((account) => !allowed.has(account)))
+    throw wrong("it names accounts this sale's transaction doesn't use");
+  const {
+    numSignerAccounts,
+    numReadonlySignerAccounts,
+    numReadonlyNonSignerAccounts,
+  } = compiled.header;
+  const signers = accounts.slice(0, numSignerAccounts);
+  if (
+    signers.length !== 2 ||
+    !signers.includes(feePayer) ||
+    !signers.includes(signer)
+  )
+    throw wrong("it has other signers than Bench's payer and your wallet");
+  const writableAllowed = new Set<Address>([
+    signer,
+    feePayer,
+    tokenState,
+    saleVault,
+    ticket,
+    ...(deposit ? [tokenAccount] : []),
+  ]);
+  const writable = accounts.filter((_, index) =>
+    index < numSignerAccounts
+      ? index < numSignerAccounts - numReadonlySignerAccounts
+      : index < accounts.length - numReadonlyNonSignerAccounts
+  );
+  if (writable.some((account) => !writableAllowed.has(account)))
+    throw wrong("it would write accounts the sale's transaction doesn't write");
+
   // The approval names this program, the member's wallet, this token and
   // exactly the seal this browser made: the order's level is the member's.
   // Its expiry and its key are the program's to check: a wrong one fails on
   // the chain, and moves nothing.
   if (asked.action === "deposit") {
-    const message = approvalMessageOf(instructions[1].data ?? new Uint8Array());
-    if (!message) throw wrong("its approval can't be read");
-    const terms = readApprovalMessage(message);
+    const approval = approvalMessageOf(
+      instructions[1].data ?? new Uint8Array()
+    );
+    if (!approval) throw wrong("its approval can't be read");
+    const terms = readApprovalMessage(approval);
     if (!terms || terms.programId !== programAddress)
       throw wrong("its approval isn't one of this program's deposit approvals");
     if (terms.wallet !== signer)
@@ -408,17 +580,44 @@ async function signWithTurnkeySession(
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
 /** What `prepareSignRelay` asks Bench to prepare, and what Bench's answer is held to. */
-type Request = { body: Record<string, unknown>; asked: AskedAction };
+type Request = {
+  body: Record<string, unknown>;
+  asked: Omit<AskedAction, "wallet" | "benchPayer">;
+};
+
+/** The sale couldn't be read from the chain: the order's secret is made for its round, so nothing is signed or asked of Bench (H-24). */
+const saleUnread = () =>
+  new TrustedSaleRequestError(
+    "sale_unread",
+    "The sale can't be read from the chain, so the order can't be sealed",
+    0
+  );
+
+/** Bench's settings couldn't be read from the chain: what Bench prepares can't be checked, so nothing is asked of it. */
+const settingsUnread = () =>
+  new TrustedSaleRequestError(
+    "settings_unread",
+    "Bench's settings can't be read from the chain, so what Bench prepares can't be checked",
+    0
+  );
 
 async function prepareSignRelay(
   deps: TrustedSaleClientDeps,
-  /** Worked out once "preparing" has begun. */
-  request: () => Promise<Request>
+  wallet: Address,
+  /** Worked out once "preparing" has begun and Bench's payer is read, with the chain it was read from. */
+  request: (chain: TrustedSaleChain) => Promise<Request>
 ): Promise<{ signature: string }> {
   const fetchImpl = deps.fetch ?? defaultFetch;
   const sign = deps.signTransaction ?? signWithTurnkeySession;
   deps.onStage?.("preparing");
-  const { body, asked } = await request();
+  // Bench's payer as the program's settings name it, from the chain, before
+  // anything is signed or asked of Bench (the second review's H-38).
+  const chain = deps.chain ?? browserChain();
+  const benchPayer = await chain
+    .benchPayer(BENCH_PROGRAM_ADDRESS)
+    .catch(() => null);
+  if (!benchPayer) throw settingsUnread();
+  const { body, asked } = await request(chain);
   const { transaction } = await post<{ transaction: string }>(
     fetchImpl,
     "/api/trusted-sale/prepare",
@@ -426,7 +625,11 @@ async function prepareSignRelay(
     deps.timeouts?.prepareMs ?? PREPARE_TIMEOUT_MS
   );
   // Held to what was asked before the wallet sees it.
-  await checkPrepared(transaction, { ...asked, wallet: deps.wallet });
+  await checkPrepared(transaction, {
+    ...asked,
+    wallet,
+    benchPayer,
+  } as AskedAction);
   deps.onStage?.("signing");
   const signed = await sign(transaction);
   // From here on Bench's relay may have sent it, whatever comes back.
@@ -474,16 +677,19 @@ const secretNotSigned = () =>
   );
 
 /**
- * The member's secret for `mint`'s sale: `wallet`'s signature of the
- * transaction that can never land, hashed (seal.ts). The same every time,
- * so a level kept keeps its seal.
+ * The member's `kind` of secret for `mint`'s sale: `wallet`'s signature of
+ * the transaction that can never land, hashed (seal.ts). The same every time
+ * for the same kind, so an order's seal can be made again.
  */
 async function orderSecret(
   mint: Address,
   wallet: Address,
-  sign: (wire: string) => Promise<string>
+  sign: (wire: string) => Promise<string>,
+  kind: SecretKind
 ): Promise<Uint8Array> {
-  const unsigned = getBase64Decoder().decode(secretTransaction(mint, wallet));
+  const unsigned = getBase64Decoder().decode(
+    secretTransaction(mint, wallet, kind)
+  );
   let signed: ReadonlyUint8Array;
   try {
     signed = getBase64Encoder().encode(await sign(unsigned));
@@ -491,7 +697,7 @@ async function orderSecret(
     throw secretNotSigned();
   }
   try {
-    return await secretFromSigned(mint, wallet, signed);
+    return await secretFromSigned(mint, wallet, signed, kind);
   } catch {
     throw secretNotSigned();
   }
@@ -538,19 +744,39 @@ export function depositIntoTrustedSale(
       badRequest("The token and the wallet must be addresses")
     );
   }
-  return prepareSignRelay(deps, async () => {
-    const secret = await orderSecret(
-      token,
-      wallet,
-      deps.signTransaction ?? ((wire) => signWithTurnkeySession(wire, wallet))
-    );
+  return prepareSignRelay(deps, wallet, async (chain) => {
+    const sign =
+      deps.signTransaction ?? ((wire) => signWithTurnkeySession(wire, wallet));
+    // The sale's round, from the chain: the order is sealed with this
+    // round's secret (H-24).
+    const round = await chain
+      .saleRound(token, BENCH_PROGRAM_ADDRESS)
+      .catch(() => null);
+    if (round === null) throw saleUnread();
+    const current: SecretKind = { version: 2, round };
+    const secret = await orderSecret(token, wallet, sign, current);
     const seal = await sealOf(token, wallet, level, secret);
-    if (keeps !== undefined && !sameBytes(seal, keeps))
-      throw new TrustedSaleRequestError(
-        "level_unconfirmed",
-        "The level to keep isn't the one the order is sealed with",
-        0
-      );
+    // The level kept must be the one the ticket's seal holds, with whichever
+    // secret it was made with: this round's, one from before rounds counted
+    // (v1), or the first round's. It is sealed with this round's either way.
+    if (keeps !== undefined) {
+      const others: SecretKind[] = [
+        { version: 1 },
+        ...(round !== 0n ? [{ version: 2, round: 0n } as const] : []),
+      ];
+      let kept = sameBytes(seal, keeps);
+      for (const kind of others) {
+        if (kept) break;
+        const earlier = await orderSecret(token, wallet, sign, kind);
+        kept = sameBytes(await sealOf(token, wallet, level, earlier), keeps);
+      }
+      if (!kept)
+        throw new TrustedSaleRequestError(
+          "level_unconfirmed",
+          "The level to keep isn't the one the order is sealed with",
+          0
+        );
+    }
     return {
       body: {
         action: "deposit",
@@ -565,12 +791,24 @@ export function depositIntoTrustedSale(
   });
 }
 
-/** Takes the member's whole deposit in `mint`'s trusted sale back. */
+/**
+ * Takes the member's whole deposit in `mint`'s trusted sale back, into
+ * their own wallet (`wallet`, required: the take-back is held to it).
+ */
 export function withdrawFromTrustedSale(
   mint: string,
   deps: TrustedSaleClientDeps = {}
 ): Promise<{ signature: string }> {
-  return prepareSignRelay(deps, async () => ({
+  let wallet: Address;
+  try {
+    address(mint);
+    wallet = address(deps.wallet ?? "");
+  } catch {
+    return Promise.reject(
+      badRequest("The token and the wallet must be addresses")
+    );
+  }
+  return prepareSignRelay(deps, wallet, async () => ({
     body: { action: "withdraw", mint },
     asked: { action: "withdraw", mint },
   }));

@@ -33,6 +33,9 @@ type World = Awaited<ReturnType<typeof setupDlmmClaim>>;
 let s: World;
 let member: SessionUser | null;
 let inNetwork: boolean;
+/** The route's limit (claim-fees-runtime.ts), and whom it was asked for. */
+let allowed: boolean;
+let counted: string[];
 /** What the handlers wrote to the error log. */
 let errors: string[];
 let spies: ReturnType<typeof spyOn>[];
@@ -45,6 +48,10 @@ function handlerDeps(
     sameOrigin: (request) => request.headers.get("origin") === ORIGIN,
     sessionUser: async () => member,
     isNetworkMember: async () => inNetwork,
+    allow: (memberId) => {
+      counted.push(memberId);
+      return allowed;
+    },
     dependencies,
     ...overrides,
   };
@@ -73,6 +80,8 @@ beforeEach(async () => {
   s = await setupDlmmClaim({ pending: FEES });
   member = { id: MEMBER, xUserId: "x_owner" };
   inNetwork = true;
+  allowed = true;
+  counted = [];
   errors = [];
   spies = [
     spyOn(console, "error").mockImplementation((...args: unknown[]) => {
@@ -178,7 +187,7 @@ describe("POST /api/claim-fees/prepare", () => {
   test("every refusal answers its code and status; the log carries the code only", async () => {
     const funded = () => hold(s.chain, s.member.address, RENT);
     const cases: Array<[() => void, number, string]> = [
-      [() => (s.state.allowed = false), 429, "rate_limited"],
+      [() => (allowed = false), 429, "rate_limited"],
       [() => s.chain.accounts.delete(s.bench.tokenState), 404, "no_token"],
       [() => s.chain.accounts.delete(s.bench.launchRecord), 409, "not_live"],
       [() => s.owe(0n), 409, "nothing_to_claim"],
@@ -207,6 +216,7 @@ describe("POST /api/claim-fees/prepare", () => {
     ];
     for (const [change, status, code] of cases) {
       s = await setupDlmmClaim({ pending: FEES });
+      allowed = true;
       errors.length = 0;
       change();
       const response = await handleClaimFeesPrepare(post({}), handlerDeps());
@@ -262,6 +272,77 @@ describe("POST /api/claim-fees/prepare", () => {
     expect(JSON.stringify(await response.json())).not.toContain("api-key");
     expect(errors.join("\n")).not.toContain("api-key");
     expect(errors.at(-1)).toBe("[claim-fees] prepare failed");
+  });
+});
+
+describe("the session before the body (the second review's H-14)", () => {
+  /** A request whose body notes whether it was read. */
+  function watched(body: unknown) {
+    let read = false;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const request = new Request(`${ORIGIN}/api/claim-fees/x`, {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            read = true;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      ),
+      duplex: "half",
+    } as RequestInit);
+    return { request, read: () => read };
+  }
+
+  test("signed out, over the limit or outside the network: the body is never read, nor anything of the chain", async () => {
+    let networkAsked = 0;
+    const deps = handlerDeps(undefined, {
+      isNetworkMember: async () => {
+        networkAsked += 1;
+        return inNetwork;
+      },
+    });
+    for (const [change, status] of [
+      [() => (member = null), 401],
+      [() => (allowed = false), 429],
+      [() => (inNetwork = false), 403],
+    ] as const) {
+      member = { id: MEMBER, xUserId: "x_owner" };
+      allowed = true;
+      inNetwork = true;
+      change();
+      for (const handler of [handleClaimFeesPrepare, handleClaimFeesRelay]) {
+        const { request, read } = watched({});
+        expect((await handler(request, deps)).status).toBe(status);
+        expect(read()).toBe(false);
+      }
+    }
+    // The limit comes first: over it, the network isn't asked.
+    expect(networkAsked).toBe(2);
+    expect(s.chain.reads).toEqual([]);
+  });
+
+  test("counted once, by the member: the relay's own limit isn't asked again", async () => {
+    s.state.allowed = false;
+    const response = await handleClaimFeesPrepare(post({}), handlerDeps());
+    expect(response.status).toBe(200);
+    expect(counted).toEqual([MEMBER]);
+  });
+
+  test("a body over 16 KiB: 413 too_large, and nothing of the chain read", async () => {
+    for (const handler of [handleClaimFeesPrepare, handleClaimFeesRelay]) {
+      const response = await handler(
+        post({ transaction: "A".repeat(17_000) }),
+        handlerDeps()
+      );
+      expect(response.status).toBe(413);
+      expect(await errorOf(response)).toBe("too_large");
+    }
+    expect(s.chain.reads).toEqual([]);
   });
 });
 
@@ -443,6 +524,8 @@ describe("the browser's helper against these handlers", () => {
     mint: s.mint,
     pool: s.accounts.pool,
     dlmm: s.accounts,
+    // Bench's payer as the chain's settings name it (the second review's H-37).
+    benchPayer: s.payer.address,
   });
 
   /** `fetch` as the member's browser on Bench's page: straight into the handlers. */

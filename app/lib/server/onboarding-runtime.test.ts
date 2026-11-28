@@ -138,11 +138,15 @@ describe("the routes' dependencies", () => {
     );
     expect(
       await refusal(
-        deps.startSignUp(member, {
-          benchHandle: "lena.k",
-          name: "Lena K.",
-          email: "nowhere",
-        })
+        deps.startSignUp(
+          member,
+          {
+            benchHandle: "lena.k",
+            name: "Lena K.",
+            email: "nowhere",
+          },
+          null
+        )
       )
     ).toBe("invalid_email");
     expect(await refusal(deps.confirmSignUp(member, "48291"))).toBe(

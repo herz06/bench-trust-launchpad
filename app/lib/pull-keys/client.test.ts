@@ -303,6 +303,8 @@ function world(
       latestBlockhash: async () => LIFETIME,
       estimateResourceLimits,
       chainTime: async () => CHAIN_TIME,
+      // The program's settings name the config's payer.
+      benchPayer: async () => PAYER,
     },
     now: () => NOW,
     onStage: (stage) => stages.push(stage),
@@ -1174,6 +1176,89 @@ describe("the page's config", () => {
         fetch: async () => {
           throw new TypeError("Failed to fetch");
         },
+      })
+    ).rejects.toMatchObject({ code: "request_failed" });
+  });
+});
+
+describe("the payer of a change is Bench's payer as the program's settings name it (the second review's H-37)", () => {
+  const changes = [
+    [
+      "the first passkey",
+      (w: ReturnType<typeof world>) =>
+        setUpPasskey(
+          {
+            ...input(null),
+            existing: {
+              credentialId: first.credentialId,
+              publicKey: first.passkey.publicKey,
+            },
+          },
+          w.deps
+        ),
+    ],
+    [
+      "another passkey",
+      (w: ReturnType<typeof world>) =>
+        addPasskey(input(state([first])), w.deps),
+    ],
+    [
+      "a removal",
+      (w: ReturnType<typeof world>) =>
+        removePasskey(
+          input(state([first, second])),
+          second.passkey.publicKey,
+          w.deps
+        ),
+    ],
+  ] as const;
+
+  test("a config naming another payer, or settings that can't be read: refused before any prompt, signature or request", async () => {
+    for (const [, change] of changes)
+      for (const [chainPayer, code] of [
+        [WALLET, "wrong_payer"],
+        [null, "settings_unread"],
+      ] as const) {
+        const w = world([first, second]);
+        w.deps.chain = {
+          ...w.deps.chain!,
+          benchPayer: async () => chainPayer,
+        };
+        await expect(change(w)).rejects.toMatchObject({ code });
+        expect(w.d.state.created).toEqual([]);
+        expect(w.d.state.approved).toEqual([]);
+        expect(w.signed).toEqual([]);
+        expect(w.r.calls).toEqual([]);
+      }
+  });
+
+  test("a read of the settings that fails is settings that can't be read", async () => {
+    const w = world([first]);
+    w.deps.chain = {
+      ...w.deps.chain!,
+      benchPayer: async () => {
+        throw new Error("no RPC");
+      },
+    };
+    await expect(
+      addPasskey(input(state([first])), w.deps)
+    ).rejects.toMatchObject({ code: "settings_unread" });
+    expect(w.d.state.approved).toEqual([]);
+  });
+
+  test("the config's payer, cast without a check before, is read as an address", async () => {
+    await expect(
+      fetchPasskeyConfig({
+        fetch: async () =>
+          new Response(
+            JSON.stringify({
+              rpcUrl: "https://rpc.example",
+              programId: BENCH_PROGRAM_ADDRESS,
+              benchPayer: "not an address",
+              rpId: "bench.example",
+              origin: "https://bench.example",
+            })
+          ),
       })
     ).rejects.toMatchObject({ code: "request_failed" });
   });

@@ -167,6 +167,8 @@ const check = (wire: Uint8Array) =>
   checkPreparedClaim(getBase64Decoder().decode(wire), {
     wallet,
     ...token,
+    // Bench's payer as the chain names it (the second review's H-37).
+    benchPayer: payer,
   }).then(
     (signer) => ({ kind: "accepted" as const, signer }),
     (error: unknown) =>

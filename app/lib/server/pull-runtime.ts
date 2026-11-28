@@ -13,6 +13,15 @@ import {
   type PullSubmitter,
 } from "./pull-submitter";
 import { createRateLimiter } from "./rate-limit";
+import {
+  inTime,
+  RELAY_READ_TIMEOUT_MS,
+  RELAY_SEND_TIMEOUT_MS,
+  RELAY_SIMULATE_TIMEOUT_MS,
+  RELAY_STATUS_TIMEOUT_MS,
+  RelayBehindError,
+  type RelayRpcOptions,
+} from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { VALIDATOR_BLOCKLIST } from "./validator-blocklist";
 import { memberWallet } from "./wallets";
@@ -44,29 +53,52 @@ export const PULL_PATHS: Record<Cluster, "plain" | "jito"> = {
  */
 export const allowPullRelay = createRateLimiter(5, 10 * 60_000);
 
-/** What the relay and both submitters ask an RPC URL (may carry an API key: never put its errors in a log or an answer). */
+/** How long the node gets to answer for the leader schedule: the Jito path's look before each offer. */
+export const LEADER_TIMEOUT_MS = 5_000;
+
+/** The pull's RPC limits, for tests to shorten (relay-rpc.ts's own defaults otherwise). */
+export type PullRpcOptions = Pick<
+  RelayRpcOptions,
+  "simulateTimeoutMs" | "sendTimeoutMs" | "statusTimeoutMs"
+> & { leaderTimeoutMs?: number };
+
+/**
+ * What the relay and both submitters ask an RPC URL (may carry an API key:
+ * never put its errors in a log or an answer). Every call has a time limit
+ * of its own (relay-rpc.ts: inTime; the second review's H-33): the
+ * simulation and the send 15 seconds, a look at a status or at the chain's
+ * height 10, the leader schedule 5. A status look can be held to a slot: a
+ * node behind it answers nothing (RelayBehindError).
+ */
 export function createPullRpc(
-  rpcUrl: string
+  rpcUrl: string,
+  options: PullRpcOptions = {}
 ): PullRelayRpc & PullRpc & LeaderRpc {
   const rpc = createSolanaRpc(rpcUrl);
+  const simulateMs = options.simulateTimeoutMs ?? RELAY_SIMULATE_TIMEOUT_MS;
+  const sendMs = options.sendTimeoutMs ?? RELAY_SEND_TIMEOUT_MS;
+  const statusMs = options.statusTimeoutMs ?? RELAY_STATUS_TIMEOUT_MS;
+  const leaderMs = options.leaderTimeoutMs ?? LEADER_TIMEOUT_MS;
   return {
     async simulate(transaction, benchPayer, watch = []) {
-      const { value } = await rpc
-        .simulateTransaction(transaction, {
-          encoding: "base64",
-          // Bench's signature isn't there yet, by design (pull-relay.ts);
-          // the relay checks the member's signature itself.
-          sigVerify: false,
-          commitment: "confirmed",
-          // bench_payer's account after the pull, for a node that gives no
-          // balances with a simulation (pull-relay.ts: payerMovement), and
-          // the accounts the relay watches besides.
-          accounts: {
-            addresses: [benchPayer, ...watch],
+      const { value } = await inTime(simulateMs, (abortSignal) =>
+        rpc
+          .simulateTransaction(transaction, {
             encoding: "base64",
-          },
-        })
-        .send();
+            // Bench's signature isn't there yet, by design (pull-relay.ts);
+            // the relay checks the member's signature itself.
+            sigVerify: false,
+            commitment: "confirmed",
+            // bench_payer's account after the pull, for a node that gives no
+            // balances with a simulation (pull-relay.ts: payerMovement), and
+            // the accounts the relay watches besides.
+            accounts: {
+              addresses: [benchPayer, ...watch],
+              encoding: "base64",
+            },
+          })
+          .send({ abortSignal })
+      );
       // A node before Agave 3.0 leaves the balances out altogether.
       const before = value.preBalances ?? null;
       const after = value.postBalances ?? null;
@@ -96,10 +128,15 @@ export function createPullRpc(
           : {}),
       };
     },
-    async signatureStatus(signature) {
+    async signatureStatus(signature, { minContextSlot } = {}) {
       const {
+        context,
         value: [status],
-      } = await rpc.getSignatureStatuses([signature]).send();
+      } = await inTime(statusMs, (abortSignal) =>
+        rpc.getSignatureStatuses([signature]).send({ abortSignal })
+      );
+      if (minContextSlot !== undefined && context.slot < minContextSlot)
+        throw new RelayBehindError();
       if (!status) return null;
       return {
         confirmed:
@@ -108,27 +145,33 @@ export function createPullRpc(
         err: status.err,
       };
     },
-    async blockhashValid(blockhash) {
-      const { value } = await rpc
-        .isBlockhashValid(blockhash, { commitment: "confirmed" })
-        .send();
-      return value;
+    async chainHeight() {
+      const info = await inTime(statusMs, (abortSignal) =>
+        rpc.getEpochInfo({ commitment: "confirmed" }).send({ abortSignal })
+      );
+      return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
     },
     async send(transaction) {
-      await rpc
-        .sendTransaction(transaction, {
-          encoding: "base64",
-          // Simulated just before; the submitter sends it again itself.
-          skipPreflight: true,
-          maxRetries: 0n,
-        })
-        .send();
+      await inTime(sendMs, (abortSignal) =>
+        rpc
+          .sendTransaction(transaction, {
+            encoding: "base64",
+            // Simulated just before; the submitter sends it again itself.
+            skipPreflight: true,
+            maxRetries: 0n,
+          })
+          .send({ abortSignal })
+      );
     },
     async slot() {
-      return await rpc.getSlot({ commitment: "processed" }).send();
+      return await inTime(leaderMs, (abortSignal) =>
+        rpc.getSlot({ commitment: "processed" }).send({ abortSignal })
+      );
     },
     async slotLeaders(start, limit) {
-      return await rpc.getSlotLeaders(start, limit).send();
+      return await inTime(leaderMs, (abortSignal) =>
+        rpc.getSlotLeaders(start, limit).send({ abortSignal })
+      );
     },
   };
 }
@@ -154,7 +197,10 @@ export async function createPullRelayDependencies(): Promise<PullRelayDependenci
   const path = PULL_PATHS[serverEnv.SOLANA_CLUSTER];
   const rpc = createPullRpc(serverEnv.SOLANA_RPC_URL);
   return {
-    accounts: createAccountReader(serverEnv.SOLANA_RPC_URL),
+    // Each read within its time limit (the second review's H-33).
+    accounts: createAccountReader(serverEnv.SOLANA_RPC_URL, {
+      timeoutMs: RELAY_READ_TIMEOUT_MS,
+    }),
     memberWallet: (id) => memberWallet(id),
     allow: allowPullRelay,
     benchPayer: await benchPayer(),

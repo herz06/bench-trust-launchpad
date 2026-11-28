@@ -13,7 +13,9 @@ import {
  * per organization; Turnkey can't change a profile afterwards, so a new
  * scope is a new profile, with a new TURNKEY_SESSION_PROFILE_ID, and a new
  * name, since Turnkey wants an organization's profile names unique. Bench's
- * server checks a session's profile id, not its name.
+ * server checks a session's profile id, and its name and scope as the
+ * session's token carries them (turnkey-session.ts; the second review's
+ * H-12).
  *
  * Checked on a real Turnkey organization (a test one, 2026-11-26): the first
  * scope refused STAMP_LOGIN, CREATE_API_KEYS, CREATE_AUTHENTICATORS and the
@@ -76,6 +78,46 @@ export const SESSION_PROFILE_SCOPE =
 
 /** A ceiling: a signing session lasts 30 days at most (session.ts: SESSION_DAYS). */
 export const SESSION_PROFILE_SECONDS = 30 * 24 * 60 * 60;
+
+/** A session profile as Turnkey's `getSessionProfiles` lists it. */
+export type ListedSessionProfile = {
+  sessionProfileId: string;
+  sessionProfileName: string;
+  scope: string;
+  expirationSeconds?: string | null;
+};
+
+/**
+ * What differs between the profile an organization holds under `id` and
+ * Bench's (its name, scope and 30 days): empty when it is Bench's. Run at
+ * go-live against the production organization's TURNKEY_SESSION_PROFILE_ID
+ * (scripts/turnkey-session-profile.ts --check; the second review's H-12):
+ * an id that names a profile made from an older checkout, or by hand, would
+ * give every session less protection than Bench's server believes.
+ */
+export function profileDifferences(
+  profiles: readonly ListedSessionProfile[],
+  id: string
+): string[] {
+  const found = profiles.find((profile) => profile.sessionProfileId === id);
+  if (!found) return ["no profile with that id in the organization"];
+  const differences: string[] = [];
+  if (found.sessionProfileName !== SESSION_PROFILE_NAME)
+    differences.push(
+      `its name is "${found.sessionProfileName}", Bench's "${SESSION_PROFILE_NAME}"`
+    );
+  if (found.scope !== SESSION_PROFILE_SCOPE)
+    differences.push(
+      `its scope is ${JSON.stringify(found.scope)}, Bench's ${JSON.stringify(SESSION_PROFILE_SCOPE)}`
+    );
+  if (String(found.expirationSeconds ?? "") !== String(SESSION_PROFILE_SECONDS))
+    differences.push(
+      found.expirationSeconds
+        ? `its sessions last ${found.expirationSeconds} seconds, Bench's ${SESSION_PROFILE_SECONDS}`
+        : `its sessions have no limit, Bench's last ${SESSION_PROFILE_SECONDS} seconds`
+    );
+  return differences;
+}
 
 /**
  * Whether the scope refuses to sign a transaction, as the fake organization

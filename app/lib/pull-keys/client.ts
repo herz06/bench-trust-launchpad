@@ -51,6 +51,7 @@
  * so tests and the end-to-end test pass their own. No server-only code.
  */
 import {
+  address,
   createSolanaRpc,
   estimateResourceLimitsFactory,
   getBase64Decoder,
@@ -59,6 +60,7 @@ import {
   type Blockhash,
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { readGlobalBenchPayer } from "../chain/global";
 import { createPullChainReader, readChainTime } from "../pull/chain";
 import {
   usablePullKeys,
@@ -169,7 +171,7 @@ export type PasskeyClientDeps = {
   device?: PasskeyDevice;
   /** Default: the member's Turnkey session. */
   signTransaction?: (wire: string, wallet: Address) => Promise<string>;
-  /** Default: the config's RPC: a recent blockhash, the budget measured by simulation, and the chain's clock. */
+  /** Default: the config's RPC: a recent blockhash, the budget measured by simulation, the chain's clock, and Bench's payer as the program's settings name it. */
   chain?: {
     latestBlockhash(): Promise<{
       blockhash: Blockhash;
@@ -182,6 +184,14 @@ export type PasskeyClientDeps = {
      * device's clock.
      */
     chainTime(): Promise<bigint>;
+    /**
+     * Bench's payer as `programId`'s global settings name it; null where
+     * they can't be read or name none (../chain/global.ts). The only key a
+     * change may be paid by, and a first key's rent lent by (the second
+     * review's H-37): never the one Bench's config names, where the two
+     * differ.
+     */
+    benchPayer(programId: Address): Promise<Address | null>;
   };
   /** Default: this browser's localStorage. */
   memory?: PasskeyMemory;
@@ -285,10 +295,20 @@ export async function fetchPasskeyConfig(
       "Bench named another program than this page's",
       response.status
     );
+  let payer: Address;
+  try {
+    payer = address(benchPayer);
+  } catch {
+    throw new PasskeyChangeError(
+      "request_failed",
+      "Bench's answer can't be read",
+      response.status
+    );
+  }
   return {
     rpcUrl,
     programId: programId as Address,
-    benchPayer: benchPayer as Address,
+    benchPayer: payer,
     rpId,
     origin,
   };
@@ -395,6 +415,7 @@ export function rpcChain(
       (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value,
     estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
     chainTime: () => readChainTime(reader),
+    benchPayer: (programId) => readGlobalBenchPayer(reader, programId),
   };
 }
 
@@ -414,10 +435,36 @@ async function working(
   };
 }
 
-async function contextOf(w: Working): Promise<PullKeyTransactionContext> {
+/**
+ * Bench's payer as the program's settings name it, read from the chain
+ * before any prompt (the second review's H-37). A config that names
+ * another, or settings that can't be read, stop the change here: nothing
+ * was asked of the passkey, the wallet or Bench.
+ */
+async function chainPayer(w: Working): Promise<Address> {
+  const payer = await w.chain
+    .benchPayer(w.input.config.programId)
+    .catch(() => null);
+  if (!payer)
+    throw new PasskeyChangeError(
+      "settings_unread",
+      "Bench's settings can't be read from the chain, so the change can't be built"
+    );
+  if (payer !== w.input.config.benchPayer)
+    throw new PasskeyChangeError(
+      "wrong_payer",
+      "Bench's config names another payer than the program's settings do, so nothing is changed"
+    );
+  return payer;
+}
+
+async function contextOf(
+  w: Working,
+  benchPayer: Address
+): Promise<PullKeyTransactionContext> {
   return {
     programId: w.input.config.programId,
-    benchPayer: w.input.config.benchPayer,
+    benchPayer,
     owner: w.input.wallet,
     lifetime: await w.chain.latestBlockhash(),
     estimateResourceLimits: w.chain.estimateResourceLimits,
@@ -744,6 +791,7 @@ export async function setUpPasskey(
   const passkey = signInPasskeyOf(input);
   const w = await working(input, deps);
   w.stage("preparing");
+  const benchPayer = await chainPayer(w);
   const proof = await proofOf(w, passkey);
   // Asked once the prompt is over: the approval's minutes are left for the
   // wallet's signature and the landing.
@@ -754,7 +802,7 @@ export async function setUpPasskey(
   );
   return send(
     w,
-    await buildRegisterPullKeyTransaction(await contextOf(w), {
+    await buildRegisterPullKeyTransaction(await contextOf(w, benchPayer), {
       key: passkey.publicKey,
       proof,
       benchApproval,
@@ -782,6 +830,7 @@ export async function addPasskey(
     );
   refuseRegistered(w);
   w.stage("preparing");
+  const benchPayer = await chainPayer(w);
   // The approval names the added key, so a new passkey comes first.
   const { created, passkey } = await keyToRegister(w);
   const approval = await approvalByRegisteredKey(
@@ -795,7 +844,7 @@ export async function addPasskey(
     created,
     send(
       w,
-      await buildAddPullKeyTransaction(await contextOf(w), {
+      await buildAddPullKeyTransaction(await contextOf(w, benchPayer), {
         newKey: passkey.publicKey,
         approval,
         proof,
@@ -824,6 +873,7 @@ export async function removePasskey(
       "The only passkey can't be removed"
     );
   w.stage("preparing");
+  const benchPayer = await chainPayer(w);
   const approval = await approvalByRegisteredKey(
     w,
     KeyChangeAction.Remove,
@@ -831,7 +881,10 @@ export async function removePasskey(
   );
   return send(
     w,
-    await buildRemovePullKeyTransaction(await contextOf(w), { key, approval }),
+    await buildRemovePullKeyTransaction(await contextOf(w, benchPayer), {
+      key,
+      approval,
+    }),
     true
   );
 }
@@ -852,6 +905,7 @@ export async function startReplacement(
   const w = await working(input, deps);
   refuseRegistered(w);
   w.stage("preparing");
+  const benchPayer = await chainPayer(w);
   const proof = await proofOf(w, passkey);
   const benchApproval = await benchApprovalOf(
     w,
@@ -860,7 +914,7 @@ export async function startReplacement(
   );
   return send(
     w,
-    await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
+    await buildStartPullKeyRecoveryTransaction(await contextOf(w, benchPayer), {
       newKey: passkey.publicKey,
       proof,
       benchApproval,
@@ -882,6 +936,7 @@ export async function cancelReplacement(
   if (replacementOf(state, w.now()) === null)
     throw new PasskeyChangeError("no_replacement", "No replacement is waiting");
   w.stage("preparing");
+  const benchPayer = await chainPayer(w);
   const approval = await approvalByRegisteredKey(
     w,
     KeyChangeAction.CancelRecovery,
@@ -889,9 +944,12 @@ export async function cancelReplacement(
   );
   return send(
     w,
-    await buildCancelPullKeyRecoveryTransaction(await contextOf(w), {
-      approval,
-    }),
+    await buildCancelPullKeyRecoveryTransaction(
+      await contextOf(w, benchPayer),
+      {
+        approval,
+      }
+    ),
     false
   );
 }

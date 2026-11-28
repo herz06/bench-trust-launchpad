@@ -7,7 +7,13 @@
  *                        | { status: "expired" }
  *                        | { status: "unknown", signature }
  *
- * 0. The program pays a pull's SOL only into a plain wallet
+ * 0. The pull's rent is lent by Bench's payer as the program's settings
+ *    name it, which the page read from the chain with the rest
+ *    (`input.benchPayer`, ../chain/global.ts; the second review's H-37),
+ *    never by whoever Bench's config names: where the two differ, or the
+ *    settings couldn't be read, the pull stops here (`wrong_payer`,
+ *    `settings_unread`).
+ *    The program pays a pull's SOL only into a plain wallet
  *    (../chain/plain-wallet.ts; the audit's finding S003, 2026-11-26): into
  *    any other it pays nothing, and the SOL stays in the token's SOL vault.
  *    Where the page's read found the owner's wallet isn't one any more, the
@@ -115,6 +121,14 @@ export type PullInput = {
   /** The rent minimum of a wallet on the cluster: the owner's must keep it. */
   walletMinimum: bigint;
   /**
+   * Bench's payer as the program's global settings name it, read from the
+   * chain with the rest (chain.ts: loadPullInput; ../chain/global.ts): the
+   * only key that may lend the pull's rent (the second review's H-37). Null
+   * or missing where the settings couldn't be read or name none: then
+   * nothing is pulled.
+   */
+  benchPayer?: Address | null;
+  /**
    * The pool's accounts as the token's DLMM Pro record names them
    * (`["dlmm_pool", mint]`), which its pull names.
    */
@@ -125,11 +139,12 @@ export type PullInput = {
 export type PullStage = "preparing" | "signing" | "confirming";
 
 /**
- * How long Bench's relay gets to answer: it submits the pull for up to
- * three minutes (pull-submitter.ts) before it answers. Past this the page
- * gives up waiting; the pull may still land.
+ * How long Bench's relay gets to answer: it answers within its route's
+ * 120 seconds (pull-relay.ts: PULL_RELAY_BUDGET_MS, 110 of them, since the
+ * second review's H-33), and this leaves a margin for the way there and
+ * back. Past this the page gives up waiting; the pull may still land.
  */
-export const PULL_RELAY_TIMEOUT_MS = 240_000;
+export const PULL_RELAY_TIMEOUT_MS = 130_000;
 
 export type PullClientDeps = {
   fetch?: FetchLike;
@@ -227,10 +242,15 @@ async function approveWithBrowserPasskey(request: {
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
-/** Relays the signed pull and reads Bench's answer. */
+/**
+ * Relays the signed pull and reads Bench's answer. With it, its blockhash's
+ * last valid block height as this page read it: the relay decides by it
+ * that the pull can't land any more (the second review's H-17).
+ */
 async function relay(
   fetchImpl: FetchLike,
   transaction: string,
+  lastValidBlockHeight: bigint,
   timeoutMs: number
 ): Promise<PullOutcome> {
   let response;
@@ -238,7 +258,10 @@ async function relay(
     response = await fetchImpl("/api/pull/relay", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ transaction }),
+      body: JSON.stringify({
+        transaction,
+        lastValidBlockHeight: lastValidBlockHeight.toString(),
+      }),
       cache: "no-store",
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -286,8 +309,24 @@ export async function pullLiquidity(
 ): Promise<PullOutcome> {
   const { config } = input;
 
-  // 0. A pull that would pay the owner nothing, or that their wallet can't
-  //    pay for: nothing is asked of anyone.
+  // 0. Bench's payer as the chain names it lends the rent, and none other:
+  //    a config that names another key is refused before the passkey.
+  const benchPayer = input.benchPayer ?? null;
+  if (!benchPayer)
+    throw new PullRequestError(
+      "settings_unread",
+      "Bench's settings can't be read from the chain, so the pull can't be built",
+      0
+    );
+  if (benchPayer !== config.benchPayer)
+    throw new PullRequestError(
+      "wrong_payer",
+      "Bench's config names another payer than the program's settings do, so nothing is pulled",
+      0
+    );
+
+  // A pull that would pay the owner nothing, or that their wallet can't pay
+  // for: nothing is asked of anyone.
   if (!input.walletPlain)
     throw new PullRequestError(
       "wallet_not_plain",
@@ -339,7 +378,8 @@ export async function pullLiquidity(
   const unsigned = await buildPullTransactionFor(
     {
       programId: config.programId,
-      benchPayer: config.benchPayer,
+      // As the chain names it (above), not as Bench's config does.
+      benchPayer,
       owner: input.owner,
       venue: { amm: "dlmm", mint: input.mint, pool: input.pool },
       dlmm: input.dlmm,
@@ -376,6 +416,7 @@ export async function pullLiquidity(
   return relay(
     deps.fetch ?? defaultFetch,
     signed,
+    input.lifetime.lastValidBlockHeight,
     deps.timeouts?.relayMs ?? PULL_RELAY_TIMEOUT_MS
   );
 }

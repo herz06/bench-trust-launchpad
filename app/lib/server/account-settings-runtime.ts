@@ -106,6 +106,8 @@ export function accountSettingsDependencies(
     } | null>;
     /** The id of the session the request came with; the cookie's by default. */
     sessionId?: () => Promise<string | null>;
+    /** Runs a notice after the answer; Next's `after` by default (passkey-runtime.ts). */
+    after?: (task: () => Promise<unknown>) => void;
   } = {}
 ): SettingsHandlerDependencies {
   const database = on.database ?? db;
@@ -128,7 +130,11 @@ export function accountSettingsDependencies(
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
     startEmailChange: async (memberId, email, approval) => {
-      const passkeys = { ...(await passkeyFlowDependencies()), database };
+      const passkeys = {
+        ...(await passkeyFlowDependencies()),
+        database,
+        ...(on.after ? { later: on.after } : {}),
+      };
       // A replacement the approval stopped: told of once the change is written.
       const approved: {
         outcome: Awaited<ReturnType<typeof checkEmailApproval>> | null;
@@ -153,11 +159,14 @@ export function accountSettingsDependencies(
               address
             );
           },
+          // Written: a stopped replacement is mailed whatever the code's mail does.
+          written: () => {
+            const told = approved.outcome;
+            if (told) notifyStopped(passkeys, told.email, told.stopped);
+          },
         },
         database
       );
-      const told = approved.outcome;
-      if (told) notifyStopped(passkeys, told.email, told.stopped);
     },
     confirmEmailChange: (memberId, code) =>
       confirmEmailChange(

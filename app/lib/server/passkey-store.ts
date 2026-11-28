@@ -2,6 +2,7 @@ import "server-only";
 import { passkeys, sessions } from "@bench-network/db";
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { PasskeyTransport } from "../passkeys/wire";
+import type { Database } from "./db";
 import type { Transaction } from "./onboarding";
 import { openPasskeyKey, sealPasskeyKey } from "./passkey-crypto";
 import {
@@ -211,9 +212,12 @@ export async function endPasskey(
     );
 }
 
-/** The passkey with this credential id, of any member and in any state; null if none. */
+/**
+ * The passkey with this credential id, of any member and in any state;
+ * null if none. Read in a transaction or plainly: nothing is locked.
+ */
 export async function passkeyByCredential(
-  tx: Transaction,
+  tx: Pick<Database, "select">,
   credentialId: string
 ): Promise<StoredPasskey | null> {
   const [row] = await tx

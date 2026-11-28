@@ -7,6 +7,7 @@ import {
   type ClaimFeesDependencies,
   type ClaimFeesMember,
 } from "./claim-fees-relay";
+import { readJsonBody } from "./read-body";
 
 /**
  * POST /api/claim-fees/prepare and POST /api/claim-fees/relay (the route
@@ -15,6 +16,9 @@ import {
  * - The member is the signed-in one (Bench's session) and must be a network
  *   member: Bench pays these transactions, and only network members have a
  *   token whose fees they could claim. Same-origin requests only.
+ * - The session, the route's limit per member (claim-fees-runtime.ts) and
+ *   then the network come before the body, which is read with a cap
+ *   (read-body.ts; the second review's H-14).
  * - prepare: `{}`. The fees are the member's own token's, so the request
  *   names nothing. Answers `{ transaction, payout: { owner, bench } }`: the
  *   unsigned v1 transaction for the member to sign with their Turnkey wallet,
@@ -31,7 +35,9 @@ export type ClaimFeesHandlerDependencies = {
   sameOrigin(request: Request): boolean;
   sessionUser(): Promise<{ id: string; xUserId: string } | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
-  /** prepare's or relay's dependencies (their rate limit included). */
+  /** The route's limit per member (claim-fees-runtime.ts), asked before the body. Asking counts. */
+  allow(memberId: string): boolean;
+  /** prepare's or relay's dependencies; a limit among them isn't asked again. */
   dependencies(): Promise<ClaimFeesDependencies>;
 };
 
@@ -70,15 +76,29 @@ async function handle(
       "forbidden",
       "Send claim requests from Bench's own page"
     );
-  const body = await request.json().catch(() => null);
   try {
     const member = await deps.sessionUser();
     if (!member) return errorResponse(401, "signed_out", "Sign in first");
+    if (!deps.allow(member.id)) {
+      console.error(`[claim-fees] ${what} refused: rate_limited`);
+      return errorResponse(
+        429,
+        "rate_limited",
+        "Too many requests; try again in a few minutes"
+      );
+    }
     if (!(await deps.isNetworkMember(member)))
       return errorResponse(
         403,
         "not_in_network",
         "Only network members have a token: you need an invitation first"
+      );
+    const body = await readJsonBody(request);
+    if (body.tooLarge)
+      return errorResponse(
+        413,
+        "too_large",
+        "That request is too large for Bench to take"
       );
     let dependencies: ClaimFeesDependencies;
     try {
@@ -91,7 +111,11 @@ async function handle(
         "Claiming fees isn't available right now"
       );
     }
-    return await run({ id: member.id }, body, dependencies);
+    // The member's limit was asked above, once.
+    return await run({ id: member.id }, body.value ?? null, {
+      ...dependencies,
+      allow: undefined,
+    });
   } catch (error) {
     if (error instanceof ClaimFeesError) {
       console.error(`[claim-fees] ${what} refused: ${error.code}`);

@@ -103,6 +103,10 @@ describe("how a failed change ended", () => {
       "no_replacement",
       // A first key or a replacement without a sign-in passkey.
       "not_sign_in_passkey",
+      // Bench's payer from the chain: unread, or another than the config's
+      // (the second review's H-37).
+      "settings_unread",
+      "wrong_payer",
     ]) {
       expect(passkeyFailureOf(failed(null, own(code)))).toEqual({
         kind: "own",
@@ -423,6 +427,18 @@ describe("what the member is told", () => {
     expect(told(answered("approval_unavailable", 503), "confirming")).toBe(
       "Bench couldn't check its approval of the passkey right now. Try again in a minute. Nothing was changed."
     );
+    // A passkey inside its 7-day hold: the approval route's refusal (the
+    // second review's H-05).
+    expect(told(notApproved("passkey_held", 409))).toBe(
+      "This passkey approves nothing until 7 days after it was added. Use one of your other passkeys. Nothing was changed."
+    );
+    // The relay's margin before a passkey approval runs out (H-15): a
+    // refusal before anything was sent, which another try gets past.
+    const soon = answered("passkey_approval_expired");
+    expect(told(soon, "confirming")).toBe(
+      "The passkey's approval would run out before the change could land. Approve it again. Nothing was changed."
+    );
+    expect(passkeyMayBeRetried(failed("confirming", soon))).toBe(true);
   });
 
   test("the program's refusals of Bench's approval, in plain words", () => {

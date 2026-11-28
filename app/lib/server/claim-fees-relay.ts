@@ -2,7 +2,6 @@ import "server-only";
 import {
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
-  getCompiledTransactionMessageDecoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   verifySignature,
@@ -34,8 +33,9 @@ import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
 import { readTokenState } from "./launch-chain";
+import { confirmTimeLeft } from "./relay-rpc";
 import { readTokenVenue } from "./token-venue";
-import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
+import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
 
 /**
@@ -102,10 +102,24 @@ export type ClaimFeesRpc = {
   send(transaction: Base64EncodedWireTransaction): Promise<void>;
   /**
    * Waits until the signature is confirmed and answers the error it landed
-   * with, if any. Throws if it isn't seen in time.
+   * with, if any. Throws if it isn't seen in time: its own limit, or
+   * `timeoutMs` where that is shorter.
    */
-  confirm(signature: Signature): Promise<{ err: unknown }>;
+  confirm(
+    signature: Signature,
+    options?: { timeoutMs?: number }
+  ): Promise<{ err: unknown }>;
 };
+
+/**
+ * How long a relayed claim may take until its confirmation ends: its route
+ * allows 90 seconds (app/api/claim-fees/relay/route.ts). The reads, the
+ * simulation and the send each have a limit of their own (relay-rpc.ts,
+ * token-chain.ts: createAccountReader), and the confirmation is given what
+ * is left (confirmTimeLeft), so the relay answers within the route's time
+ * (the second review's H-33).
+ */
+export const CLAIM_RELAY_BUDGET_MS = 80_000;
 
 export type ClaimFeesDependencies = {
   /** Reads the chain at "confirmed" (token-chain.ts: createAccountReader). */
@@ -128,6 +142,8 @@ export type ClaimFeesDependencies = {
   benchPayer: MessageSigner;
   rpc: ClaimFeesRpc;
   programAddress?: Address;
+  /** Milliseconds, for the relay's budget (CLAIM_RELAY_BUDGET_MS); tests inject. */
+  nowMs?: () => number;
 };
 
 export type ClaimFeesErrorCode =
@@ -592,20 +608,10 @@ async function checkClaimFeesTransaction(
   }
 ): Promise<void> {
   const { wallet, benchPayer, token, programAddress } = expected;
-  let compiled;
-  try {
-    compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-  } catch {
-    throw badTransaction("The transaction message can't be read");
-  }
-  if (compiled.version !== 1)
-    throw badTransaction("Only version 1 transactions are relayed");
-  // As every relay: nothing malformed reaches a check (the byte comparison
-  // below would refuse it too).
-  const malformed = malformedV1Message(compiled);
-  if (malformed) throw badTransaction(malformed);
+  // A version 1 message a cluster reads as kit does, or nothing
+  // (../chain/v1-message.ts: decodeV1Message); the claim built again
+  // below must then be the same, byte for byte.
+  const compiled = decodeV1Message(transaction, badTransaction);
   if (compiled.staticAccounts[0] !== benchPayer)
     throw badTransaction("The fee payer must be Bench's payer");
   if (claimsForAnotherWallet(compiled, wallet, programAddress))
@@ -709,14 +715,9 @@ async function relayOwnClaim(
   transaction: string,
   deps: ClaimFeesDependencies
 ): Promise<ClaimFeesResult> {
-  let decoded: Transaction;
-  try {
-    decoded = decodeWireTransaction(transaction);
-  } catch (error) {
-    throw badTransaction(
-      error instanceof Error ? error.message : "The transaction can't be read"
-    );
-  }
+  const nowMs = deps.nowMs ?? Date.now;
+  const started = nowMs();
+  const decoded = decodeWireTransaction(transaction, badTransaction);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const benchPayer = deps.benchPayer.address;
 
@@ -762,7 +763,10 @@ async function relayOwnClaim(
   }
   let confirmation;
   try {
-    confirmation = await deps.rpc.confirm(signature);
+    // What is left of the relay's time (H-33).
+    confirmation = await deps.rpc.confirm(signature, {
+      timeoutMs: confirmTimeLeft(started, CLAIM_RELAY_BUDGET_MS, nowMs()),
+    });
   } catch {
     throw new ClaimFeesError(
       "not_confirmed",
