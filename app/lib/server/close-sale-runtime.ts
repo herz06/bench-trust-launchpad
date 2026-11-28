@@ -147,11 +147,18 @@ export function createCloseFollowUp(
     const work = followUp
       .then(({ settled }) => settled)
       .then(({ launch, payout }) => {
+        // A reveal that didn't land, or a level store that can't be trusted,
+        // holds every order of the sale: a person looks at once (the go-live
+        // monitoring pages on lines marked "[alert]").
         if (launch.status === "failed")
           console.error(
             launch.kind === "read-back-failed"
               ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
-              : `[close-sale] launch failed: ${launch.kind}`
+              : launch.revealHeld
+                ? `[close-sale] [alert] a reveal didn't land (${launch.kind}): the launch waits for it`
+                : launch.kind === "levels-unreadable"
+                  ? "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits"
+                  : `[close-sale] launch failed: ${launch.kind}`
           );
         if (payout && payout.status !== "complete")
           console.error(

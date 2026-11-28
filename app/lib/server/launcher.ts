@@ -1,5 +1,5 @@
 import "server-only";
-import { type Address, type Instruction } from "@solana/kit";
+import { type Address, type Instruction, isAddress } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -438,6 +438,13 @@ export type LauncherDependencies = {
   now?: () => bigint;
   /** The sender's timing; tests inject a clock. */
   send?: SendOptions;
+  /**
+   * Mints whose fill may go on without a reveal of Bench's that didn't land,
+   * once the reveal deadline has passed: those orders are refunded in full.
+   * Set by a person only (the settle job's `--go-ahead`), for a reveal that
+   * can never land; nothing sets it on its own.
+   */
+  goAhead?: ReadonlySet<string>;
 };
 
 const nowSeconds = (deps: { now?: () => bigint }) =>
@@ -556,6 +563,14 @@ export type LaunchFailure = {
   kind: LaunchFailureKind;
   /** With `read-back-failed`: the checks that didn't hold. */
   checks?: LaunchCheck[];
+  /**
+   * A reveal of Bench's didn't land (`kind` says how its sending ended), so
+   * the fill waits for it, after the reveal deadline too: the next run sends
+   * it again, since every order Bench holds is filled (the owner,
+   * 2026-11-28). For a person to look at at once: callers log it as an
+   * alert. Only `goAhead` lets the fill go on without it.
+   */
+  revealHeld?: true;
   /** Tests and local dev tooling only: never logged, stored or sent. */
   cause?: unknown;
 };
@@ -853,7 +868,9 @@ async function keptLevelsOf(
  * Ready once every order is in, or once the reveal deadline has passed with
  * any and every batch sent landed; `reveal-pending` before that, where Bench
  * doesn't hold some levels; `levels-unreadable` where its level store can't
- * be trusted (`keptLevelsOf`).
+ * be trusted (`keptLevelsOf`). A batch that didn't land holds the fill,
+ * before the deadline and after it (`revealHeld`), unless a person named the
+ * token in `goAhead` and the deadline has passed.
  * Nothing that landed is sent again: the book and each batch's tickets are
  * read back.
  */
@@ -985,18 +1002,19 @@ async function prepareFill(
       if (!book) return launchFailed("chain-error");
     }
 
-    // 3. Ready, or waiting for the deadline. A batch that didn't land holds
-    // the fill, after the deadline too (the second review's H-18): its
-    // levels are held, and the next run sends it again; filling without it
-    // would refund its orders in full.
+    // 3. Ready, or waiting. A batch that didn't land holds the fill, after
+    // the deadline too (the second review's H-18; the owner, 2026-11-28:
+    // every order Bench holds is filled): its levels are held, and the next
+    // run sends it again; filling without it would refund its orders in
+    // full. Only a person lets the fill go on without it, once the deadline
+    // has passed (`goAhead`, for a reveal that can never land).
     if (book.phase !== FillPhase.Revealing || book.count === book.capacity)
       return { status: "ready", book };
-    if (failed) return sentFailure(failed);
-    if (
-      book.count > 0 &&
-      nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS
-    )
-      return { status: "ready", book };
+    const pastDeadline =
+      nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS;
+    if (failed && !(pastDeadline && deps.goAhead?.has(token.mint)))
+      return { ...sentFailure(failed), revealHeld: true };
+    if (book.count > 0 && pastDeadline) return { status: "ready", book };
     return launchFailed("reveal-pending");
   } catch (cause) {
     return launchFailed("chain-error", cause);
@@ -1978,7 +1996,17 @@ export type SettleDependencies = LauncherDependencies & {
 };
 
 export type SettleOptions =
-  { mode: "dry-run" } | { mode: "run"; maxLamports: bigint };
+  | { mode: "dry-run" }
+  | {
+      mode: "run";
+      maxLamports: bigint;
+      /**
+       * `--go-ahead`: the mints whose fill may go on without a reveal of
+       * Bench's that didn't land, once the deadline has passed
+       * (LauncherDependencies.goAhead). A person's choice, by hand.
+       */
+      goAhead?: readonly Address[];
+    };
 
 type Counts<Kind extends string> = Partial<Record<Kind, number>>;
 
@@ -1999,6 +2027,12 @@ export type SettleReport = {
   launched: number;
   alreadyLive: number;
   launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
+  /**
+   * Closed sales whose fill waits on a reveal of Bench's that didn't land
+   * (LaunchFailure.revealHeld): each is in `launchFailures` too, by how its
+   * sending ended. Said as an alert, for a person to look at at once.
+   */
+  revealsHeld: number;
   /** The read-back's checks that failed, over every launch. */
   failedChecks: Counts<LaunchCheck>;
   /**
@@ -2239,6 +2273,14 @@ export async function settleSales(
   const payer = deps.sender.benchPayer.address;
   const dryRun = options.mode === "dry-run";
   const maxLamports = options.mode === "run" ? options.maxLamports : 0n;
+  // The launches alone take a person's --go-ahead; nothing else reads it.
+  const goAhead =
+    options.mode === "run" && options.goAhead?.length
+      ? new Set<string>(options.goAhead)
+      : undefined;
+  const launchDeps: LauncherDependencies = goAhead
+    ? { ...deps, goAhead }
+    : deps;
   const report: SettleReport = {
     mode: options.mode,
     ok: false,
@@ -2247,6 +2289,7 @@ export async function settleSales(
     launched: 0,
     alreadyLive: 0,
     launchFailures: {},
+    revealsHeld: 0,
     failedChecks: {},
     unpaidTokens: 0,
     unpaidTickets: 0,
@@ -2420,7 +2463,7 @@ export async function settleSales(
       if (!(await affords(DLMM_LAUNCH_RESERVE_LAMPORTS + preparation))) break;
       let outcome: LaunchOutcome;
       try {
-        outcome = await launchToken(sale, deps);
+        outcome = await launchToken(sale, launchDeps);
       } catch {
         problems++;
         count(report.launchFailures, "unexpected-error");
@@ -2434,6 +2477,7 @@ export async function settleSales(
         // after the deadline fills with what was revealed.
         if (outcome.kind !== "reveal-pending") problems++;
         count(report.launchFailures, outcome.kind);
+        if (outcome.revealHeld) report.revealsHeld++;
         // Live all the same where only the read-back failed: its
         // depositors are paid out as any other's.
         if (outcome.kind === "read-back-failed")
@@ -2472,6 +2516,13 @@ export async function settleSales(
       say(`launch failed: ${listed(report.launchFailures)}`);
     if (total(report.failedChecks) > 0)
       say(`read-back failed: ${listed(report.failedChecks)}`);
+    // Every order Bench holds is filled, so a reveal that didn't land holds
+    // its sale: a person looks at once (the go-live monitoring pages on
+    // lines marked "[alert]").
+    if (report.revealsHeld > 0)
+      say(
+        `[alert] reveals that didn't land hold the fill of ${report.revealsHeld} closed ${report.revealsHeld === 1 ? "sale" : "sales"}: the next run sends them again`
+      );
   }
 
   /**
@@ -3219,9 +3270,18 @@ treasury once 0.05 SOL has collected.
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>
 
-  --dry-run        lists what a run would do and simulates each launch; sends nothing
-  --run            does it, in that order
-  --max-sol <SOL>  the most bench_payer may spend (required with --run)
+  npm run settle-sales -- --run --max-sol <SOL> --go-ahead <mint>
+
+  --dry-run          lists what a run would do and simulates each launch; sends nothing
+  --run              does it, in that order
+  --max-sol <SOL>    the most bench_payer may spend (required with --run)
+  --go-ahead <mint>  with --run: once the reveal deadline has passed, that sale is
+                     filled without the reveals of Bench's that didn't land, and
+                     their orders are refunded in full. For a reveal that can
+                     never land; may be given more than once
+
+A reveal of Bench's that didn't land holds its sale's fill, after the deadline
+too, and is said in a line marked [alert]: the next run sends it again.
 
 Output is counts only: no wallet, mint, member or signature.`;
 
@@ -3238,6 +3298,7 @@ export function parseSettleSalesArguments(
 ): { help: true } | { help: false; options: SettleOptions } {
   let mode: "dry-run" | "run" | undefined;
   let maxSol: string | undefined;
+  const goAhead: Address[] = [];
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s, 2) as [string, string?];
     switch (flag) {
@@ -3259,6 +3320,15 @@ export function parseSettleSalesArguments(
         maxSol = given;
         break;
       }
+      case "--go-ahead": {
+        const given = inline ?? args[++i];
+        if (given === undefined || given.startsWith("--"))
+          throw new SettleUsageError("--go-ahead needs a token's mint");
+        if (!isAddress(given))
+          throw new SettleUsageError(`Not a mint address: ${given}`);
+        if (!goAhead.includes(given)) goAhead.push(given);
+        break;
+      }
       default:
         throw new SettleUsageError(`Unknown argument: ${args[i]}`);
     }
@@ -3267,6 +3337,8 @@ export function parseSettleSalesArguments(
   if (mode === "dry-run") {
     if (maxSol !== undefined)
       throw new SettleUsageError("--max-sol goes with --run");
+    if (goAhead.length > 0)
+      throw new SettleUsageError("--go-ahead goes with --run");
     return { help: false, options: { mode } };
   }
   if (maxSol === undefined) throw new SettleUsageError("--run needs --max-sol");
@@ -3278,5 +3350,11 @@ export function parseSettleSalesArguments(
   }
   if (maxLamports <= 0n)
     throw new SettleUsageError("--max-sol must be more than 0");
-  return { help: false, options: { mode, maxLamports } };
+  return {
+    help: false,
+    options:
+      goAhead.length > 0
+        ? { mode, maxLamports, goAhead }
+        : { mode, maxLamports },
+  };
 }
