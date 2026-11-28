@@ -20,6 +20,7 @@ import {
   getBase58Decoder,
   getBase58Encoder,
   type Address,
+  type ReadonlyUint8Array,
   type Signature,
 } from "@solana/kit";
 import {
