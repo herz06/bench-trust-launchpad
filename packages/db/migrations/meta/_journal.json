@@ -127,6 +127,13 @@
       "when": 1795777255194,
       "tag": "0017_closing_soon",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795825162235,
+      "tag": "0018_member_rules",
+      "breakpoints": true
     }
   ]
 }

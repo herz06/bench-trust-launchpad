@@ -24,6 +24,13 @@ import { serverEnv } from "./env";
  * kept nowhere: each carries its own expiry and a MAC under a subkey of its
  * own, so handing one out writes nothing.
  *
+ * And it keys what the database keeps to recognise a secret it never holds
+ * (`keyedHash`; the second review's H-31): a session's id (the hash of its
+ * cookie's token) and a mailed code's hash, each an HMAC-SHA256 under a
+ * subkey of its own. A read of the database then doesn't give a code (six
+ * digits fall to a million plain hashes), and a row written into it without
+ * the key opens no session.
+ *
  * AES-256-GCM under subkeys of WALLET_ENCRYPTION_KEY, as wallet-crypto.ts
  * does (that file stays as phase 1 left it), each bound to its row: a sealed
  * value copied onto another row doesn't open. Losing the key would lose every
@@ -42,10 +49,16 @@ function masterKey(): Buffer {
   throw new Error("WALLET_ENCRYPTION_KEY is not set");
 }
 
+/** The keyed hashes' labels (`keyedHash`): one subkey each. */
+type HashLabel = "bench-session-id-v1" | "bench-code-hash-v1";
+
 /** Its own subkey per kind of value; none of them is wallet-crypto.ts's. */
 function subkey(
   label:
-    "bench-passkey-key-v1" | "bench-sign-in-oidc-v1" | "bench-stop-challenge-v1"
+    | "bench-passkey-key-v1"
+    | "bench-sign-in-oidc-v1"
+    | "bench-stop-challenge-v1"
+    | HashLabel
 ) {
   return Buffer.from(
     hkdfSync("sha256", masterKey(), Buffer.alloc(0), label, 32)
@@ -191,4 +204,32 @@ export function stopChallengeExpiry(challenge: Uint8Array): Date | null {
   const head = bytes.subarray(0, 16);
   if (!timingSafeEqual(bytes.subarray(16), stopChallengeMac(head))) return null;
   return new Date(head.readUInt32BE(0) * 1000);
+}
+
+// ---------------------------------------------------------------- keyed hashes
+
+/** What a keyed hash starts with: its form, so an older plain hash is told apart from it. */
+export const KEYED_HASH_PREFIX = "k1.";
+
+/**
+ * A keyed hash of `value` as the database keeps it: `k1.` and the
+ * HMAC-SHA256 of `value` under the label's own subkey, in base64url. The
+ * same value always gives the same hash, so a row is found by it; without
+ * the key, nobody can make one for a value of their choosing, nor find the
+ * value from it.
+ */
+export function keyedHash(label: HashLabel, value: string): string {
+  return (
+    KEYED_HASH_PREFIX +
+    createHmac("sha256", subkey(label))
+      .update(value, "utf8")
+      .digest("base64url")
+  );
+}
+
+/** Whether two stored texts are the same, in the same time whatever they hold. */
+export function sameText(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
 }

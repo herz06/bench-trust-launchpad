@@ -1,6 +1,11 @@
 import "server-only";
 import { z } from "zod";
 import { serverEnv } from "./env";
+import {
+  SESSION_PROFILE_NAME,
+  SESSION_PROFILE_SCOPE,
+  SESSION_PROFILE_SECONDS,
+} from "./session-profile";
 import type { TurnkeyServer } from "./turnkey-server";
 
 /**
@@ -15,7 +20,12 @@ import type { TurnkeyServer } from "./turnkey-server";
 /** One signing device per member: a new sign-in ends the others. */
 export const INVALIDATE_OTHER_SESSIONS = true;
 
-export const READ_WRITE_SESSION = "SESSION_TYPE_READ_WRITE";
+/**
+ * How far past the profile's 30 days a token's expiry may lie: Turnkey
+ * counts the 30 days from its own clock, which may be a little ahead of
+ * this server's.
+ */
+export const EXPIRY_SKEW_MS = 5 * 60_000;
 
 const claimsSchema = z.object({
   exp: z.number().int().positive(),
@@ -25,6 +35,8 @@ const claimsSchema = z.object({
   organization_id: z.string().min(1),
   /** Set when the session was made under a session profile (Turnkey's "scoped" sessions). */
   session_profile_id: z.string().min(1).optional(),
+  /** The profile's scope, as the session was made under it. */
+  scope: z.string().min(1).optional(),
 });
 export type SessionClaims = z.infer<typeof claimsSchema>;
 
@@ -48,15 +60,23 @@ function decodeClaims(token: string): SessionClaims {
   }
 }
 
-/** Checks the signature, organization, key, type and expiry of a session token. */
+/**
+ * Checks the signature, organization, key, profile and expiry of a session
+ * token. Only Bench's signing-only kind passes (the second review's H-12):
+ * made under Bench's profile by its id, and named and scoped as Bench's
+ * profile is (Turnkey sets `session_type` to the profile's name, and
+ * `scope` to its scope), so a production id that names a weaker profile is
+ * refused. No read-write session passes, wherever no profile is set. And it
+ * lasts at most the profile's 30 days (H-09).
+ */
 export async function verifyBrowserSession(
   turnkey: Pick<TurnkeyServer, "verifySessionSignature">,
   token: string,
   expected: {
     organizationId: string;
     publicKey: string;
-    /** The profile it must be made under: Bench's signing-only one, where one is set. */
-    sessionProfileId?: string;
+    /** The profile it must be made under: Bench's signing-only one. */
+    sessionProfileId: string;
   },
   now = Date.now()
 ): Promise<SessionClaims> {
@@ -73,21 +93,32 @@ export async function verifyBrowserSession(
     throw new SessionTokenError("The session is for another organization");
   if (claims.public_key !== expected.publicKey)
     throw new SessionTokenError("The session is for another key");
-  if (expected.sessionProfileId) {
-    // Bench's signing-only sessions: anything else could do more than sign.
-    if (claims.session_profile_id !== expected.sessionProfileId)
-      throw new SessionTokenError("The session isn't limited to signing");
-  } else if (claims.session_type !== READ_WRITE_SESSION) {
-    throw new SessionTokenError("The session can't sign");
-  }
+  // Bench's signing-only sessions: anything else could do more than sign.
+  if (
+    !expected.sessionProfileId ||
+    claims.session_profile_id !== expected.sessionProfileId
+  )
+    throw new SessionTokenError("The session isn't limited to signing");
+  if (
+    claims.session_type !== SESSION_PROFILE_NAME ||
+    claims.scope !== SESSION_PROFILE_SCOPE
+  )
+    throw new SessionTokenError(
+      "The session's profile isn't Bench's signing-only one"
+    );
   if (claims.exp * 1000 <= now)
     throw new SessionTokenError("The session has expired");
+  if (claims.exp * 1000 > now + SESSION_PROFILE_SECONDS * 1000 + EXPIRY_SKEW_MS)
+    throw new SessionTokenError("The session lasts longer than 30 days");
   return claims;
 }
 
 /**
  * Registers the browser's key as a signing session on the member's
- * sub-organization until `expiresAt`, and returns Turnkey's checked token.
+ * sub-organization until `expiresAt`, and returns Turnkey's checked token,
+ * with when it ends: the token's expiry, at most 30 days from now, which the
+ * Bench session gets too. Without Bench's profile it asks Turnkey for
+ * nothing: a session without it could export the wallet's key.
  */
 export async function createBrowserSession(
   turnkey: TurnkeyServer,
@@ -97,12 +128,17 @@ export async function createBrowserSession(
     publicKey: string;
     expiresAt: Date;
   },
-  now = Date.now()
+  now = Date.now(),
+  sessionProfileId: string = serverEnv.TURNKEY_SESSION_PROFILE_ID
 ): Promise<{ sessionJwt: string; expiresAt: Date }> {
-  const expirationSeconds = Math.floor((args.expiresAt.getTime() - now) / 1000);
+  const expirationSeconds = Math.min(
+    Math.floor((args.expiresAt.getTime() - now) / 1000),
+    SESSION_PROFILE_SECONDS
+  );
   if (expirationSeconds <= 0)
     throw new Error("The session would already have expired");
-  const sessionProfileId = serverEnv.TURNKEY_SESSION_PROFILE_ID || undefined;
+  if (!sessionProfileId)
+    throw new SessionTokenError("Bench's session profile isn't set");
   const result = await turnkey.api.oauthLogin({
     organizationId: args.organizationId,
     oidcToken: args.oidcToken,
@@ -111,7 +147,7 @@ export async function createBrowserSession(
     invalidateExisting: INVALIDATE_OTHER_SESSIONS,
     // Signing only (decided 2026-11-25): such a session can't mint
     // sessions, add keys or export the wallet's key.
-    ...(sessionProfileId ? { sessionProfileId } : {}),
+    sessionProfileId,
   });
   if (!result.session)
     throw new SessionTokenError("Turnkey returned no session");
@@ -125,5 +161,10 @@ export async function createBrowserSession(
     },
     now
   );
-  return { sessionJwt: result.session, expiresAt: new Date(claims.exp * 1000) };
+  return {
+    sessionJwt: result.session,
+    expiresAt: new Date(
+      Math.min(claims.exp * 1000, now + SESSION_PROFILE_SECONDS * 1000)
+    ),
+  };
 }

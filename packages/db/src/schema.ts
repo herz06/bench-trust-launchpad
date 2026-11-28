@@ -39,7 +39,13 @@ export const users = pgTable(
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
     /** Address a confirmation code was sent to, while onboarding is in progress. */
     pendingEmail: text("pending_email"),
-    /** SHA-256 of the current confirmation code; the code itself is never stored. */
+    /**
+     * The current confirmation code's keyed hash (HMAC-SHA256 under a key derived from
+     * WALLET_ENCRYPTION_KEY, bound to the member; app/lib/server/passkey-crypto.ts), so a read of the
+     * database doesn't give the code. A code mailed before keyed hashes (phase 1's, and phase 2's
+     * until 2026-11-28) is its plain SHA-256, and is still compared so for its 10 minutes. The code
+     * itself is never stored.
+     */
     emailCodeHash: text("email_code_hash"),
     emailCodeExpiresAt: timestamp("email_code_expires_at", { withTimezone: true }),
     emailCodeSentAt: timestamp("email_code_sent_at", { withTimezone: true }),
@@ -71,6 +77,11 @@ export const users = pgTable(
      * (migration 0011) refuses every later change of it, for every role.
      */
     profilePublishedAt: timestamp("profile_published_at", { withTimezone: true }),
+    /**
+     * Phase 2: when Bench barred the member (`scripts/bar-member.ts`, admin only); null while they
+     * aren't. A barred member can't sign in, and no session of theirs counts (migration 0018).
+     */
+    barredAt: timestamp("barred_at", { withTimezone: true }),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -96,7 +107,13 @@ export const walletClaims = pgTable("wallet_claims", {
 export const sessions = pgTable(
   "sessions",
   {
-    /** SHA-256 of the cookie value; the raw token is never stored. */
+    /**
+     * The cookie value's keyed hash (HMAC-SHA256 under a key derived from WALLET_ENCRYPTION_KEY,
+     * app/lib/server/session.ts), so a row written into the database without that key opens no
+     * session. Rows from before keyed ids hold the token's plain SHA-256: those are listed in
+     * `unkeyed_sessions`, and each is stored again keyed on its first use. The raw token is never
+     * stored.
+     */
     id: text().primaryKey(),
     userId: uuid("user_id")
       .notNull()
@@ -647,4 +664,18 @@ export const closingSoon = pgTable("closing_soon", {
     .references(() => users.id, { onDelete: "cascade" }),
   /** When they last said so. The signal lasts 3 days from then (app/lib/closing-soon/types.ts). */
   activatedAt: timestamp("activated_at", { withTimezone: true }).notNull(),
+});
+
+/**
+ * Phase 2 (migration 0018): the sessions that were stored by their token's plain SHA-256 when
+ * session ids became keyed, listed by the migration itself. Only these are still found by the old
+ * hash, and each is stored again under its keyed id the first time it is used
+ * (app/lib/server/session.ts). The app may read the list, never add to it: a session row written
+ * without the server's key can't make itself one of these. A row goes with its session (ON DELETE
+ * CASCADE), so the list only shrinks.
+ */
+export const unkeyedSessions = pgTable("unkeyed_sessions", {
+  id: text()
+    .primaryKey()
+    .references(() => sessions.id, { onDelete: "cascade" }),
 });

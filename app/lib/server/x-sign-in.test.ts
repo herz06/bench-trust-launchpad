@@ -43,7 +43,11 @@ import { signInWithX } from "./signup";
 import type { TurnkeyServer } from "./turnkey-server";
 import { WalletMismatchError } from "./turnkey-wallet";
 import { openWallet, sealWallet } from "./wallet-crypto";
-import { beginXSignIn, openSignInSession } from "./x-sign-in";
+import {
+  beginXSignIn,
+  MemberBarredError,
+  openSignInSession,
+} from "./x-sign-in";
 
 /**
  * X, then the session, in one go: what the passkey's step does around a
@@ -169,6 +173,63 @@ run("sign-in with X against Postgres and the fake Turnkey organization", () => {
     ).toBeLessThan(2000);
   });
 
+  test("a barred member is refused at X, and again right before Turnkey opens a session", async () => {
+    const first = await signInWithXAndTurnkey(
+      turnkey,
+      signInInput("lena").input,
+      { database }
+    );
+    // Barred between the X step and the passkey's.
+    const { input } = signInInput("lena");
+    const start = await beginXSignIn(turnkey, input, { database });
+    await database
+      .update(users)
+      .set({ barredAt: new Date() })
+      .where(eq(users.id, first.userId));
+    const asked: string[] = [];
+    const noting: TurnkeyServer = {
+      ...turnkey,
+      api: {
+        ...turnkey.api,
+        oauthLogin: async (args) => {
+          asked.push("oauthLogin");
+          return turnkey.api.oauthLogin(args);
+        },
+        getUsers: async (args) => {
+          asked.push("getUsers");
+          return turnkey.api.getUsers(args);
+        },
+      },
+    };
+    await expect(
+      openSignInSession(
+        noting,
+        {
+          userId: start.userId,
+          oidcToken: start.oidcToken,
+          publicKey: input.publicKey,
+        },
+        { database }
+      )
+    ).rejects.toBeInstanceOf(MemberBarredError);
+    // At X: before anything of Turnkey's record is read.
+    await expect(
+      beginXSignIn(noting, signInInput("lena").input, { database })
+    ).rejects.toBeInstanceOf(MemberBarredError);
+    expect(asked).toEqual([]);
+    // The bar lifted, the member signs in again.
+    await database
+      .update(users)
+      .set({ barredAt: null })
+      .where(eq(users.id, first.userId));
+    const again = await signInWithXAndTurnkey(
+      turnkey,
+      signInInput("lena").input,
+      { database }
+    );
+    expect(again.userId).toBe(first.userId);
+  });
+
   test("open sign-up: no invitation needed, and no access request is written", async () => {
     await signInWithXAndTurnkey(turnkey, signInInput("stranger").input, {
       database,
@@ -210,10 +271,15 @@ run("sign-in with X against Postgres and the fake Turnkey organization", () => {
     const row = await loadUser(userId);
     const saved = openWallet(row.xUserId, row.walletCiphertext!);
     const other = await fakeWalletAddress(fakeXUserId("mira"));
-    await database
-      .update(users)
-      .set(sealWallet(row.xUserId, { ...saved, walletAddress: other }))
-      .where(eq(users.id, userId));
+    // The database refuses to change a saved wallet (migration 0018): here
+    // as a database restored wrong, or changed past its triggers, holds it.
+    await database.transaction(async (tx) => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx
+        .update(users)
+        .set(sealWallet(row.xUserId, { ...saved, walletAddress: other }))
+        .where(eq(users.id, userId));
+    });
     await expect(
       signInWithXAndTurnkey(turnkey, signInInput("lena").input, { database })
     ).rejects.toBeInstanceOf(WalletMismatchError);

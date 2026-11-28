@@ -1,13 +1,17 @@
 import "./test-env";
 import { describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { openWallet, sealWallet } from "./wallet-crypto";
+import { createHash, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { openWallet, sealWallet, walletLookupHash } from "./wallet-crypto";
+import { TEST_WALLET_ENCRYPTION_KEY } from "./test-env";
 import {
+  KEYED_HASH_PREFIX,
+  keyedHash,
   makeStopChallenge,
   openPasskeyKey,
   openSignInToken,
   sealPasskeyKey,
   sealSignInToken,
+  sameText,
   STOP_CHALLENGE_BYTES,
   stopChallengeExpiry,
 } from "./passkey-crypto";
@@ -165,4 +169,60 @@ test("each kind of value has its own key: none opens as another, nor as a wallet
   expect(() =>
     openPasskeyKey(MEMBER, "credential-1", wallet.walletCiphertext)
   ).toThrow();
+});
+
+describe("keyed hashes (the second review's H-31)", () => {
+  /** The HMAC as the server must make it: HKDF-SHA256 of the key with the label, then HMAC-SHA256. */
+  const expected = (label: string, value: string) =>
+    `k1.${createHmac(
+      "sha256",
+      Buffer.from(
+        hkdfSync(
+          "sha256",
+          Buffer.from(TEST_WALLET_ENCRYPTION_KEY, "base64"),
+          Buffer.alloc(0),
+          label,
+          32
+        )
+      )
+    )
+      .update(value)
+      .digest("base64url")}`;
+
+  test("are k1. and the HMAC under the label's own subkey: the same value, the same hash", () => {
+    for (const label of [
+      "bench-session-id-v1",
+      "bench-code-hash-v1",
+    ] as const) {
+      expect(keyedHash(label, "value")).toBe(expected(label, "value"));
+      expect(keyedHash(label, "value")).toBe(keyedHash(label, "value"));
+      expect(keyedHash(label, "value")).toStartWith(KEYED_HASH_PREFIX);
+      // 32 bytes in base64url after the prefix: never a plain hash's 64 hex digits.
+      expect(keyedHash(label, "value")).toMatch(/^k1\.[A-Za-z0-9_-]{43}$/);
+    }
+  });
+
+  test("each label has its own subkey, none of them a wallet's, and none is a plain hash", () => {
+    const session = keyedHash("bench-session-id-v1", "value");
+    const code = keyedHash("bench-code-hash-v1", "value");
+    expect(session).not.toBe(code);
+    expect(session).not.toContain(walletLookupHash("value"));
+    expect(code).not.toContain(walletLookupHash("value"));
+    const plain = createHash("sha256").update("value").digest();
+    for (const hash of [session, code]) {
+      expect(hash).not.toContain(plain.toString("hex"));
+      expect(hash).not.toContain(plain.toString("base64url"));
+    }
+    expect(keyedHash("bench-code-hash-v1", "value")).not.toBe(
+      keyedHash("bench-code-hash-v1", "values")
+    );
+  });
+
+  test("two stored texts are compared whole", () => {
+    expect(sameText("k1.abc", "k1.abc")).toBe(true);
+    expect(sameText("k1.abc", "k1.abd")).toBe(false);
+    expect(sameText("k1.abc", "k1.ab")).toBe(false);
+    expect(sameText("k1.abc", "K1.ABC")).toBe(false);
+    expect(sameText("", "")).toBe(true);
+  });
 });

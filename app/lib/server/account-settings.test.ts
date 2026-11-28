@@ -11,6 +11,7 @@
  * it refuses before it asks the database anything) are tested first, and
  * run either way.
  */
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   afterAll,
@@ -1407,7 +1408,7 @@ run(
         expect((await rowOf(member)).email).toBe("new.stubborn@example.com");
       });
 
-      test("the stored hash counts as the bytes it stands for, and a stored text that is no hash is nobody's code", async () => {
+      test("a stored text that is no hash of the code is nobody's code, and a code mailed before keyed hashes still confirms", async () => {
         // Rows as nothing here writes them.
         const stored = (handle: string, hash: string) => ({
           benchHandle: null,
@@ -1421,7 +1422,8 @@ run(
         const hash = emailCodeHash("111111");
         for (const [handle, text] of [
           ["hash_text", "not-a-hash"],
-          ["hash_short", hash.slice(0, 62)],
+          ["hash_short", hash.slice(0, -2)],
+          ["hash_capitals", hash.toUpperCase()],
           // The code itself, as a writer that forgot to hash it would leave it.
           ["hash_plain", "111111"],
         ]) {
@@ -1435,15 +1437,17 @@ run(
             email: `${handle}@example.com`,
           });
         }
-        // The same hash in capitals is the same hash.
-        const capitals = await addMember(
-          "hash_capitals",
-          stored("hash_capitals", hash.toUpperCase())
+        // A code mailed before keyed hashes: its plain SHA-256 is stored. It
+        // still counts for its 10 minutes (the second review's H-31).
+        const before = await addMember(
+          "hash_before",
+          stored(
+            "hash_before",
+            createHash("sha256").update("111111").digest("hex")
+          )
         );
-        await confirm(capitals, "111111");
-        expect((await rowOf(capitals)).email).toBe(
-          "new.hash_capitals@example.com"
-        );
+        await confirm(before, "111111");
+        expect((await rowOf(before)).email).toBe("new.hash_before@example.com");
       });
 
       test("a member the database doesn't have confirms nothing", async () => {

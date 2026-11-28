@@ -8,7 +8,6 @@ import {
   useSyncExternalStore,
   type FormEvent,
 } from "react";
-import { emailCodeOf } from "@/app/lib/onboarding/rules";
 import { passkeysAvailable } from "@/app/lib/passkeys/browser";
 import {
   stopOptionsAhead,
@@ -16,6 +15,8 @@ import {
 } from "@/app/lib/passkeys/settings-client";
 import { passkeySettingsMessage } from "@/app/lib/passkeys/settings-panel";
 import {
+  RECOVERY_CODE_HINT,
+  recoveryCodeOf,
   refusalOf,
   refusalOutcome,
   SIGN_IN_START,
@@ -264,12 +265,12 @@ export function SignInStepsView() {
         );
         return;
       case "confirm_code": {
-        const digits = emailCodeOf(code);
+        const digits = recoveryCodeOf(code);
         if (digits === null) {
           dispatch({
             kind: "refused",
             code: "code_wrong",
-            message: "Enter the six digits from the mail.",
+            message: RECOVERY_CODE_HINT,
           });
           return;
         }
@@ -406,8 +407,8 @@ export function SignInCard({
               inputMode="numeric"
               autoComplete="one-time-code"
               autoFocus
-              maxLength={12}
-              placeholder="123456"
+              maxLength={16}
+              placeholder="12345678"
               value={code}
               disabled={codeDisabled}
               onChange={(event) => onCode(event.target.value)}

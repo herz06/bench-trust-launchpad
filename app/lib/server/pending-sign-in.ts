@@ -1,13 +1,18 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { pendingSignIns } from "@bench-network/db";
 import { and, asc, eq, gt, isNull, lt, ne, sql } from "drizzle-orm";
 import { base64url } from "../pull-keys/encoding";
-import { SIGN_IN_STEP_MS } from "../passkeys/wire";
+import { RECOVERY_CODE_DIGITS, SIGN_IN_STEP_MS } from "../passkeys/wire";
 import type { Database } from "./db";
 import { serverEnv } from "./env";
 import type { Transaction } from "./onboarding";
-import { openSignInToken, sealSignInToken } from "./passkey-crypto";
+import {
+  keyedHash,
+  openSignInToken,
+  sameText,
+  sealSignInToken,
+} from "./passkey-crypto";
 
 /**
  * The step between X and the passkey at sign-in (migration 0014,
@@ -65,6 +70,31 @@ const idOf = (token: string) =>
 /** A new 32-byte challenge, base64url. */
 export function newChallenge(): string {
   return base64url(randomBytes(32));
+}
+
+/** A lost passkey's new code: eight digits, each as likely as any other, leading zeros kept. */
+export function newRecoveryCode(): string {
+  return randomInt(0, 10 ** RECOVERY_CODE_DIGITS)
+    .toString()
+    .padStart(RECOVERY_CODE_DIGITS, "0");
+}
+
+/**
+ * What a step keeps of its code: the code's keyed hash, under the codes'
+ * subkey (passkey-crypto.ts: keyedHash), never the code. A read of the
+ * database doesn't give it.
+ */
+export function recoveryCodeHash(code: string): string {
+  return keyedHash("bench-code-hash-v1", `recovery:${code}`);
+}
+
+/**
+ * Whether `code` is the step's, in the same time whether or not it is. Only
+ * a keyed hash counts: a code mailed before keyed hashes had six digits,
+ * and is asked for again.
+ */
+export function recoveryCodeMatches(stored: string, code: string): boolean {
+  return sameText(stored, recoveryCodeHash(code));
 }
 
 /** At most this many live steps per member without a code; a step whose code was sent is never ended for room. */

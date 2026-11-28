@@ -3,6 +3,7 @@ import { verifySessionJwtSignature } from "@turnkey/crypto";
 import { Turnkey, type TurnkeyApiClient } from "@turnkey/sdk-server";
 import { z } from "zod";
 import { serverEnv } from "./env";
+import { serverTurnkeyThrottle, type TurnkeyLane } from "./turnkey-throttle";
 
 /**
  * Turnkey as Bench's server uses it: the X login through Turnkey's OAuth 2.0
@@ -22,6 +23,8 @@ export type TurnkeyApi = Pick<
   | "createWallet"
   | "getWalletAccounts"
   | "createWalletAccounts"
+  /** Only scripts/bar-member.ts: a barred member's sessions, where Turnkey lets the parent key. */
+  | "deleteApiKeys"
 >;
 
 /** The X account behind a sign-in, as X's API describes it. */
@@ -81,16 +84,26 @@ function realTurnkeyServer(): TurnkeyServer {
   return real;
 }
 
-/**
- * Turnkey for this server: the real organization, or in dev builds with
- * TURNKEY_FAKE=1 the fake one. Production builds replace NODE_ENV with
- * "production" and drop the fake's import (scripts/check-production-build.mjs
- * checks).
- */
-export async function turnkeyServer(): Promise<TurnkeyServer> {
+/** The organization itself, unthrottled. */
+async function organization(): Promise<TurnkeyServer> {
   if (process.env.NODE_ENV !== "production" && serverEnv.TURNKEY_FAKE) {
     const { fakeTurnkeyServer } = await import("./fake-turnkey.dev");
     return fakeTurnkeyServer();
   }
   return realTurnkeyServer();
+}
+
+/**
+ * Turnkey for this server: the real organization, or in dev builds with
+ * TURNKEY_FAKE=1 the fake one. Production builds replace NODE_ENV with
+ * "production" and drop the fake's import (scripts/check-production-build.mjs
+ * checks). Every call goes through the server's one throttle
+ * (turnkey-throttle.ts), in `lane`: "sign-in" for a member signing in,
+ * "job" (the default) for everything else, which waits for sign-ins.
+ */
+export async function turnkeyServer(
+  lane: TurnkeyLane = "job"
+): Promise<TurnkeyServer> {
+  const server = await organization();
+  return { ...server, api: serverTurnkeyThrottle.wrap(server.api, lane) };
 }

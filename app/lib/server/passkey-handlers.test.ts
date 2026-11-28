@@ -20,6 +20,8 @@ import {
   type PasskeyRouteDependencies,
 } from "./passkey-handlers";
 import { TEST_APP_ORIGIN } from "./test-env";
+import { TurnkeyBusyError } from "./turnkey-throttle";
+import { MemberBarredError } from "./x-sign-in";
 
 const MEMBER = "6f0c6a4e-1f7e-4c55-9a39-7c2a0c3f1b11";
 const KEY = `02${"ab".repeat(32)}`;
@@ -160,7 +162,7 @@ const POSTS: Array<
     { attestation: ATTESTATION, publicKey: KEY },
   ],
   ["/api/auth/recovery/code", handleRecoveryCode, {}],
-  ["/api/auth/recovery/confirm", handleRecoveryConfirm, { code: "123456" }],
+  ["/api/auth/recovery/confirm", handleRecoveryConfirm, { code: "12345678" }],
   [
     "/api/auth/recovery/passkey",
     handleRecoveryPasskey,
@@ -294,6 +296,56 @@ describe("sign-in", () => {
     );
     expect(response.status).toBe(400);
     expect(JSON.stringify(await response.json())).not.toContain("secret");
+  });
+
+  test("a barred member is told so, and nothing goes on", async () => {
+    const { deps, calls } = fakes({
+      beginXSignIn: async () => {
+        throw new MemberBarredError();
+      },
+    });
+    const response = await handleSignInX(
+      post("/api/auth/x", POSTS[0][2]),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toEqual({
+      code: "barred",
+      message: "This account is barred from signing in. Please contact Bench.",
+    });
+    expect(calls.some((c) => c.startsWith("startStep"))).toBe(false);
+    expect(calls.some((c) => c.startsWith("setStepToken"))).toBe(false);
+  });
+
+  test("Turnkey's requests taken for now: a 429 that says to wait, at X and at the passkey", async () => {
+    for (const thrown of [
+      new TurnkeyBusyError(),
+      Object.assign(
+        new Error(
+          "Turnkey error 8: Resource exhausted; please wait a minute and try again."
+        ),
+        { code: 8 }
+      ),
+    ]) {
+      const { deps } = fakes({
+        beginXSignIn: async () => {
+          throw thrown;
+        },
+        signIn: async () => {
+          throw thrown;
+        },
+      });
+      for (const response of [
+        await handleSignInX(post("/api/auth/x", POSTS[0][2]), deps),
+        await handleSignInPasskey(
+          post("/api/auth/passkey", { assertion: ASSERTION, publicKey: KEY }),
+          deps
+        ),
+      ]) {
+        expect(response.status).toBe(429);
+        expect((await response.json()).error.code).toBe("rate_limited");
+      }
+    }
   });
 
   test("the step again, from its cookie", async () => {

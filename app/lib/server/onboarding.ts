@@ -17,6 +17,7 @@ import type { OnboardingErrorCode, OnboardingState } from "../onboarding/types";
 import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
 import { MEMBER_ID } from "./member-sql";
+import { KEYED_HASH_PREFIX, keyedHash, sameText } from "./passkey-crypto";
 
 /**
  * Signing up after the first X sign-in, in Bench's database
@@ -41,9 +42,9 @@ import { MEMBER_ID } from "./member-sql";
  *   (migration 0011), so nothing here tries. Only the current version can
  *   be accepted.
  * - **A code is six digits, lasts 10 minutes and takes five wrong guesses.**
- *   Only its SHA-256 is stored. After the fifth wrong guess the right code
- *   no longer counts: a new one has to be asked for. One code a minute at
- *   the most.
+ *   Only its keyed hash is stored (`emailCodeHash`). After the fifth wrong
+ *   guess the right code no longer counts: a new one has to be asked for.
+ *   One code a minute at the most.
  * - **One member's sign-up goes one step at a time.** Every step locks the
  *   member's row for its transaction. So five wrong guesses are five,
  *   however many arrive at once; a right code is never counted as a wrong
@@ -210,20 +211,34 @@ export function newEmailCode(): string {
   return randomInt(0, 1_000_000).toString().padStart(6, "0");
 }
 
-/** What is stored of a code: its SHA-256, in hex. The code itself never is. */
+/**
+ * What is stored of an email code: its keyed hash, under a subkey of its own
+ * (passkey-crypto.ts: keyedHash; the second review's H-31), so a read of the
+ * database doesn't give the code. The code itself never is.
+ */
 export function emailCodeHash(code: string): string {
-  return createHash("sha256").update(code).digest("hex");
+  return keyedHash("bench-code-hash-v1", `email:${code}`);
 }
 
+/** How a code was stored before keyed hashes (phase 1's, and phase 2's until migration 0018): its SHA-256, in hex. */
+const PLAIN_HASH = /^[0-9a-f]{64}$/;
+
 /**
- * Whether the stored hash is the typed code's, in the same time whether or
- * not it is. What is stored is compared as the bytes its hex stands for; a
- * stored text that isn't a hash is nobody's code.
+ * Whether `code` is the one whose hash is stored, in the same time whether
+ * or not it is. A keyed hash is compared as such. A plain SHA-256, as codes
+ * were stored before keyed hashes, still counts for the code it was mailed
+ * with, so that a code phase 1 mailed a moment before phase 2 took over
+ * works for the rest of its 10 minutes. A stored text of any other form is
+ * nobody's code.
  */
-export function sameHash(stored: string, typed: string): boolean {
-  const a = Buffer.from(stored, "hex");
-  const b = Buffer.from(typed, "hex");
-  return a.length === b.length && timingSafeEqual(a, b);
+export function emailCodeMatches(stored: string, code: string): boolean {
+  if (stored.startsWith(KEYED_HASH_PREFIX))
+    return sameText(stored, emailCodeHash(code));
+  if (!PLAIN_HASH.test(stored)) return false;
+  return timingSafeEqual(
+    Buffer.from(stored, "hex"),
+    createHash("sha256").update(code).digest()
+  );
 }
 
 /** users.id is a uuid: anything else names no member, and never reaches Postgres as one. */
@@ -660,7 +675,6 @@ export async function confirmSignUp(
   if (digits === null) throw refusal.notACode();
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = deps.now();
-  const typedHash = emailCodeHash(digits);
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -672,7 +686,7 @@ export async function confirmSignUp(
       if (waiting.expiresAt <= now.getTime()) return "codeExpired";
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return "tooManyAttempts";
-      if (!sameHash(member.emailCodeHash, typedHash)) {
+      if (!emailCodeMatches(member.emailCodeHash, digits)) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })

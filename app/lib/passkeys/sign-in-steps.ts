@@ -23,6 +23,8 @@ import {
   challengeSchema,
   credentialIdSchema,
   PASSKEY_ERROR_CODES,
+  RECOVERY_CODE_DIGITS,
+  recoveryCodeSchema,
   REPLACEMENT_DELAY_MS,
   sessionPublicKeySchema,
   SIGN_IN_STEP_MS,
@@ -36,6 +38,20 @@ import {
 } from "./wire";
 
 export { SIGN_IN_PAGE_PATH } from "./page-paths";
+
+/**
+ * A lost passkey's code as it is sent: its eight digits, without the
+ * spaces someone typed or pasted between or around them; null for anything
+ * that isn't exactly eight digits.
+ */
+export function recoveryCodeOf(typed: string): string | null {
+  if (typeof typed !== "string") return null;
+  const code = typed.replace(/\s+/g, "");
+  return recoveryCodeSchema.safeParse(code).success ? code : null;
+}
+
+/** What the page says when the typed code isn't eight digits. */
+export const RECOVERY_CODE_HINT = `Enter the ${RECOVERY_CODE_DIGITS} digits from the mail.`;
 
 /** The days a lost passkey's replacement waits, as the pages say it. */
 export const REPLACEMENT_DAYS = Math.round(
@@ -98,6 +114,7 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   not_found: "Bench couldn't find that.",
   no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
+  barred: "This account is barred from signing in. Please contact Bench.",
   sign_in_failed: "Signing in failed. Sign in with X again.",
   request_failed: "Bench didn't answer. Check your connection and try again.",
   unreadable: "Bench's answer can't be read. Sign in with X again.",
@@ -992,7 +1009,7 @@ function stepView(
           ...shown,
           title: "Lost your passkey?",
           text: [
-            `We'll send a 6-digit code to ${step.recoveryEmail}. With it you create a new passkey on this device.`,
+            `We'll send an ${RECOVERY_CODE_DIGITS}-digit code to ${step.recoveryEmail}. With it you create a new passkey on this device.`,
             `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
             PHONE_HINT,
           ],
@@ -1056,7 +1073,9 @@ function stepView(
         ...BLANK,
         ...shown,
         title: "Enter the code",
-        text: [`We sent a 6-digit code to ${page.sentTo ?? step.sentTo}.`],
+        text: [
+          `We sent an ${RECOVERY_CODE_DIGITS}-digit code to ${page.sentTo ?? step.sentTo}.`,
+        ],
         codeField: true,
         primary: button(
           "confirm_code",

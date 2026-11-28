@@ -457,7 +457,7 @@ describe("a lost passkey", () => {
       });
     calls.length = 0;
     expect(await client.requestRecoveryCode()).toEqual(CODE_STEP);
-    expect(await client.confirmRecoveryCode("123456")).toEqual(
+    expect(await client.confirmRecoveryCode("12345678")).toEqual(
       NEW_PASSKEY_STEP
     );
     expect(cleared()).toEqual([]);
@@ -470,7 +470,7 @@ describe("a lost passkey", () => {
       {
         method: "POST",
         path: "/api/auth/recovery/confirm",
-        body: { code: "123456" },
+        body: { code: "12345678" },
       },
       {
         method: "POST",
@@ -483,12 +483,15 @@ describe("a lost passkey", () => {
     expect(cleared()).toHaveLength(1);
   });
 
-  test("what isn't six digits never reaches Bench", async () => {
+  test("what isn't eight digits never reaches Bench, six included", async () => {
     answers["/api/auth/x"] = () => json(PASSKEY_STEP);
     await client.openSignIn(backFromX());
     calls.length = 0;
-    const caught = await failure(client.confirmRecoveryCode("12345"));
-    expect(caught.code).toBe("code_wrong");
+    for (const typed of ["1234567", "123456", "123456789", "1234567a"]) {
+      const caught = await failure(client.confirmRecoveryCode(typed));
+      expect(caught.code).toBe("code_wrong");
+      expect(caught.message).toBe("Enter the 8 digits from the mail.");
+    }
     expect(calls).toEqual([]);
   });
 

@@ -20,8 +20,9 @@ import {
 } from "../passkeys/wire";
 import { PasskeyFlowError, type StartedStep } from "./passkey-flows";
 import type { SignedInMember } from "./passkey-flows";
+import { isTurnkeyRateLimited, TurnkeyBusyError } from "./turnkey-throttle";
 import { WalletMismatchError } from "./turnkey-wallet";
-import type { XSignInStart } from "./x-sign-in";
+import { MemberBarredError, type XSignInStart } from "./x-sign-in";
 import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
 
 /**
@@ -209,6 +210,23 @@ function failure(route: string, error: unknown): Response {
       "wallet_mismatch",
       "Your wallet couldn't be confirmed. Please contact Bench.",
       409
+    );
+  }
+  if (error instanceof MemberBarredError) {
+    console.error(`[passkeys] ${route} refused: barred`);
+    return refusal(
+      "barred",
+      "This account is barred from signing in. Please contact Bench.",
+      403
+    );
+  }
+  // Turnkey's requests, taken for now: the throttle has logged which.
+  if (error instanceof TurnkeyBusyError || isTurnkeyRateLimited(error)) {
+    console.error(`[passkeys] ${route} refused: Turnkey busy`);
+    return refusal(
+      "rate_limited",
+      "Too many sign-ins right now. Wait a minute, then sign in with X again.",
+      429
     );
   }
   console.error(

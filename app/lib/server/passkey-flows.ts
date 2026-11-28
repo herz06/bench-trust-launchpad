@@ -11,6 +11,7 @@ import {
   addApprovalChallenge,
   PASSKEY_HOLD_MS,
   PASSKEY_TIMEOUT_MS,
+  recoveryCodeSchema,
   REPLACEMENT_DELAY_MS,
   type AssertionJSON,
   type AssertionOptionsJSON,
@@ -42,8 +43,6 @@ import {
   EMAIL_CODE_MAX_ATTEMPTS,
   EMAIL_CODE_RESEND_MS,
   EMAIL_CODE_TTL_MS,
-  emailCodeHash,
-  sameHash,
   type Transaction,
 } from "./onboarding";
 import { makeStopChallenge, stopChallengeExpiry } from "./passkey-crypto";
@@ -80,6 +79,8 @@ import {
   deletePendingSignIn,
   lockedPendingSignIn,
   newChallenge,
+  recoveryCodeHash,
+  recoveryCodeMatches,
   toRecovery,
   tokenOf,
   withoutCode,
@@ -261,6 +262,7 @@ export type PasskeyFlowDependencies = {
   later(task: () => Promise<unknown>): void;
   /** Whether one more mail with a code may go to this address (code-mail-limit.ts). */
   allowCodeMail(address: string): boolean;
+  /** A lost passkey's new code: eight digits (pending-sign-in.ts: newRecoveryCode). */
   newCode(): string;
   now(): Date;
   rpId: string;
@@ -858,8 +860,11 @@ export async function requestRecoveryCode(
       if (!deps.allowCodeMail(member.email))
         return fail(refuse.mailUnavailable());
       const code = deps.newCode();
+      // A code that couldn't be typed in must never be mailed.
+      if (!recoveryCodeSchema.safeParse(code).success)
+        throw new Error("passkey flows: a lost passkey's code is eight digits");
       await toRecovery(tx, pending.id, {
-        hash: emailCodeHash(code),
+        hash: recoveryCodeHash(code),
         expiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
         sentAt: now,
       });
@@ -934,7 +939,7 @@ export async function confirmRecoveryCode(
       pending.codeAttempts >= EMAIL_CODE_MAX_ATTEMPTS
     )
       return fail(refuse.codeExpired());
-    if (!sameHash(pending.codeHash, emailCodeHash(code))) {
+    if (!recoveryCodeMatches(pending.codeHash, code)) {
       await countWrongCode(tx, pending.id);
       return fail(refuse.codeWrong());
     }

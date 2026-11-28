@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_SOLANA_ACCOUNTS } from "@turnkey/sdk-server";
 import { serverEnv } from "./env";
+import { SESSION_PROFILE_SECONDS } from "./session-profile";
 import type { TurnkeyApi } from "./turnkey-server";
 import {
   sealWallet,
@@ -12,10 +13,14 @@ import type { XIdentity } from "./x-oauth";
 
 /**
  * Each member's Solana wallet, in their own Turnkey sub-organization (phase
- * 1's wallet.ts). The X account is the sub-organization's root user, so the
- * member signs for the wallet by signing in with X. Names in Turnkey are
- * generic, so its dashboard doesn't show who owns a wallet, and Bench's copy
- * is encrypted.
+ * 1's wallet.ts). The X account is the sub-organization's root user: Turnkey
+ * opens a session for it (`oauthLogin`) when Bench's parent key brings it
+ * the member's X login, and Bench's server asks only after the member's
+ * passkey was checked (x-sign-in.ts). So whoever holds the parent key and a
+ * member's X login could open one without Bench, read-write, past the
+ * passkey (the second review's H-07): the parent key's custody is the
+ * wallets'. Names in Turnkey are generic, so its dashboard doesn't show who
+ * owns a wallet, and Bench's copy is encrypted.
  */
 
 const PAGE_SIZE = 100;
@@ -60,18 +65,51 @@ export class TurnkeyDriftError extends WalletMismatchError {
   }
 }
 
+/** An API key as Turnkey lists it: a login's session key, or any other. */
+type ApiKeyRecord = {
+  /** How long the key lasts from its creation, in seconds; none for a key that never expires. */
+  expirationSeconds?: string | null;
+  createdAt?: { seconds?: string | number | null } | null;
+  credential?: { type?: string | null } | null;
+  [field: string]: unknown;
+};
+
 /** Turnkey's user record: the fields the check reads by name, and the rest, which it looks through. */
 type UserRecord = {
+  userEmail?: string | null;
+  userPhoneNumber?: string | null;
   authenticators?: readonly unknown[];
   oauthProviders?: readonly unknown[];
-  apiKeys?: readonly {
-    expirationSeconds?: string | null;
-    [field: string]: unknown;
-  }[];
+  apiKeys?: readonly ApiKeyRecord[];
   mfaPolicies?: readonly unknown[];
   walletAuthenticators?: readonly unknown[];
   [field: string]: unknown;
 };
+
+/**
+ * Keys an email or a text message logs in with (an email's one-time code,
+ * an OTP, an email recovery): Bench makes none, and they would reach the
+ * wallet through a mailbox or a phone, past Bench's passkey.
+ */
+const EMAIL_OR_PHONE_KEYS: ReadonlySet<string> = new Set([
+  "CREDENTIAL_TYPE_EMAIL_AUTH_KEY_P256",
+  "CREDENTIAL_TYPE_OTP_AUTH_KEY_P256",
+  "CREDENTIAL_TYPE_RECOVER_USER_KEY_P256",
+]);
+
+/**
+ * When a key stops working, in ms: its creation plus its lifetime; null
+ * where Turnkey's listing doesn't say both. Turnkey keeps listing a key
+ * after it expired (and refuses it then), checked on the test organization
+ * 2026-11-27 (K1d).
+ */
+function keyEndsAt(key: ApiKeyRecord): number | null {
+  const lifetime = Number(key.expirationSeconds);
+  const created = Number(key.createdAt?.seconds);
+  if (!Number.isFinite(lifetime) || lifetime <= 0) return null;
+  if (!key.createdAt || !Number.isFinite(created) || created <= 0) return null;
+  return (created + lifetime) * 1000;
+}
 
 /**
  * The lists in Turnkey's user record that the check below knows. Any other
@@ -93,16 +131,28 @@ const KNOWN_USER_LISTS: ReadonlySet<string> = new Set([
 /**
  * Nothing in the member's Turnkey organization but what Bench puts there
  * (docs/connections-and-approvals.md, Wallet authority): one user, one X
- * login, no passkey or other authenticator in Turnkey, no login with an
- * outside wallet, no MFA policy, only API keys that expire, which are the
- * signing sessions, and no list the check doesn't know holding anything.
+ * login, no email or phone to log in with, no passkey or other
+ * authenticator in Turnkey, no login with an outside wallet, no MFA policy,
+ * and no list the check doesn't know holding anything. Its live API keys
+ * are the signing sessions: each expires, within the 30 days a session can
+ * last, and none is an email's or a phone's login (the second review's
+ * H-10: a read-write session of phase 1 can make keys of ten years, and
+ * those outlive the sign-ins that end sessions). A key past its expiry
+ * counts for nothing: Turnkey still lists it, and refuses it.
+ *
+ * `maxLiveKeys` (the X step, before a sign-in): each sign-in ends the
+ * member's other sessions at Turnkey (`invalidateExisting`), so at most one
+ * is live then; more means that didn't happen, or a key came another way,
+ * and the sign-in stops (H-09).
+ *
  * Anything else could act for the wallet without Bench's passkey check.
  * Bench's sessions are signing-only, so none can add such a thing; this
  * catches what came another way. The field names are those of a real
  * organization's `getUsers` (checked 2026-11-26 on a test organization).
  */
 export function assertOnlyBenchCredentials(
-  users: readonly UserRecord[] | undefined
+  users: readonly UserRecord[] | undefined,
+  { now = Date.now(), maxLiveKeys }: { now?: number; maxLiveKeys?: number } = {}
 ): void {
   const list = users ?? [];
   if (list.length !== 1)
@@ -133,11 +183,33 @@ export function assertOnlyBenchCredentials(
     throw new TurnkeyDriftError(
       "The sub-organization's user has an MFA policy"
     );
-  for (const key of user.apiKeys ?? [])
-    if (!key.expirationSeconds)
+  if (user.userEmail || user.userPhoneNumber)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has an email or phone login"
+    );
+  let live = 0;
+  for (const key of user.apiKeys ?? []) {
+    const endsAt = keyEndsAt(key);
+    if (endsAt !== null && endsAt <= now) continue;
+    const lifetime = Number(key.expirationSeconds);
+    if (!key.expirationSeconds || !Number.isFinite(lifetime) || lifetime <= 0)
       throw new TurnkeyDriftError(
         "The sub-organization's user has an API key that never expires"
       );
+    if (lifetime > SESSION_PROFILE_SECONDS)
+      throw new TurnkeyDriftError(
+        "The sub-organization's user has an API key that lasts longer than a session"
+      );
+    if (EMAIL_OR_PHONE_KEYS.has(key.credential?.type ?? ""))
+      throw new TurnkeyDriftError(
+        "The sub-organization's user has an email or phone login"
+      );
+    live++;
+  }
+  if (maxLiveKeys !== undefined && live > maxLiveKeys)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has more than one live session"
+    );
 }
 
 /**
@@ -297,7 +369,8 @@ export async function provisionWallet(
 export async function checkTurnkeyWallet(
   client: WalletClient,
   oidcToken: string,
-  saved: WalletDetails
+  saved: WalletDetails,
+  now = Date.now()
 ): Promise<void> {
   const organizations = await findSubOrganizations(
     client,
@@ -329,9 +402,11 @@ export async function checkTurnkeyWallet(
       "The Turnkey wallet's Solana account isn't the member's"
     );
   }
+  // Before a sign-in: at most the one session the last sign-in left.
   assertOnlyBenchCredentials(
     (await client.getUsers({ organizationId })).users as
-      UserRecord[] | undefined
+      UserRecord[] | undefined,
+    { now, maxLiveKeys: 1 }
   );
 }
 

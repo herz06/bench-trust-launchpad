@@ -551,8 +551,8 @@ const NEVER_ASKS =
   "Bench never asks for your X login or a code on that page, and never in a mail.";
 
 /**
- * The six-digit code that lets a member who lost every passkey ask for a new
- * one. Unlike the sign-up's code, the code isn't in the subject: an inbox
+ * The eight-digit code that lets a member who lost every passkey ask for a
+ * new one (the sign-up's and Settings' codes have six). Unlike the sign-up's code, the code isn't in the subject: an inbox
  * that shows subjects on a locked screen shows nothing. It says what the
  * code does, that it expires in 10 minutes, and that a new passkey made with
  * it works only 7 days later.

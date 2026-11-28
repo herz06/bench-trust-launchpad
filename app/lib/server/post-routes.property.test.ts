@@ -1902,9 +1902,12 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
       fields: {
         code: fc.oneof(
           fc
+            .integer({ min: 0, max: 99_999_999 })
+            .map((n) => String(n).padStart(8, "0")),
+          fc
             .integer({ min: 0, max: 999_999 })
             .map((n) => String(n).padStart(6, "0")),
-          fc.string({ maxLength: 8 })
+          fc.string({ maxLength: 10 })
         ),
       },
       documented: valid(recoveryConfirmRequestSchema),

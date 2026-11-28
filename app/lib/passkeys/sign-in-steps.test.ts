@@ -375,6 +375,7 @@ describe("what a refusal leaves of the step", () => {
       not_found: "restart",
       no_passkey: "restart",
       wallet_mismatch: "restart",
+      barred: "restart",
       sign_in_failed: "restart",
       request_failed: "stay",
       unreadable: "restart",
@@ -685,7 +686,7 @@ describe("a lost passkey", () => {
     const shown = view(after(opened(PASSKEY_STEP), { kind: "lost" }));
     expect(shown.title).toBe("Lost your passkey?");
     expect(shown.text).toEqual([
-      "We'll send a 6-digit code to l•••@example.com. With it you create a new passkey on this device.",
+      "We'll send an 8-digit code to l•••@example.com. With it you create a new passkey on this device.",
       `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
       "On a computer, a passkey on your phone works too: choose it in the prompt and scan the QR code.",
     ]);
@@ -767,7 +768,7 @@ describe("a lost passkey", () => {
       const shown = view(codePage);
       expect(shown.title).toBe("Enter the code");
       expect(shown.text).toEqual([
-        "We sent a 6-digit code to l•••@example.com.",
+        "We sent an 8-digit code to l•••@example.com.",
       ]);
       expect(shown.codeField).toBe(true);
       expect(shown.primary).toEqual({

@@ -18,9 +18,9 @@ import {
   EMAIL_CODE_RESEND_MS,
   EMAIL_CODE_TTL_MS,
   emailCodeHash,
+  emailCodeMatches,
   isMemberId,
   refusedOver,
-  sameHash,
   UNIQUE,
   withoutCode,
   type Transaction,
@@ -48,7 +48,7 @@ import {
  *   and no column is added.
  * - **A code is the sign-up's kind of code** (onboarding.ts, whose helpers
  *   and numbers these are): six digits, 10 minutes, five wrong guesses,
- *   only its SHA-256 stored. After the fifth wrong guess the right code no
+ *   only its keyed hash stored. After the fifth wrong guess the right code no
  *   longer counts: a new one has to be asked for.
  * - **One code a minute at the most, and cancelling is no way around
  *   that.** A cancelled change loses its address and its code's hash, so
@@ -515,7 +515,6 @@ export async function confirmEmailChange(
   if (digits === null) throw refusal.notACode();
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = deps.now();
-  const typedHash = emailCodeHash(digits);
   const keep = deps.keepSessionId ? await deps.keepSessionId() : undefined;
 
   const outcome = await inDatabase(() =>
@@ -528,7 +527,7 @@ export async function confirmEmailChange(
       if (waiting.expiresAt <= now.getTime()) return { ended: "codeExpired" };
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return { ended: "tooManyAttempts" };
-      if (!sameHash(member.emailCodeHash, typedHash)) {
+      if (!emailCodeMatches(member.emailCodeHash, digits)) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })

@@ -10,6 +10,7 @@
  * The few things the module does without a database (a new code, its hash,
  * a refusal) are tested first, and run either way.
  */
+import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -31,6 +32,7 @@ import {
   EMAIL_CODE_RESEND_MS,
   EMAIL_CODE_TTL_MS,
   emailCodeHash,
+  emailCodeMatches,
   hasAcceptedTerms,
   newEmailCode,
   OnboardingError,
@@ -57,7 +59,7 @@ import {
 } from "../pull-keys/software-passkey.dev";
 import { toAssertionJSON } from "../passkeys/wire";
 import { TokenFilesNotConfiguredError } from "./token-opening-runtime";
-import { TEST_APP_ORIGIN } from "./test-env";
+import { TEST_APP_ORIGIN, TEST_WALLET_ENCRYPTION_KEY } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_NAME = "bench_test_onboarding";
@@ -111,19 +113,59 @@ describe("a code, and a refusal, without a database", () => {
   });
 
   test("a typed code is held against the stored hash in constant time", () => {
-    // Not something a test can time: the comparison is node's own.
+    // Not something a test can time: the comparisons are node's own.
     expect(moduleCode()).toContain(
-      "a.length === b.length && timingSafeEqual(a, b)"
+      "return sameText(stored, emailCodeHash(code));"
     );
+    expect(moduleCode()).toContain("return timingSafeEqual(");
   });
 
-  test("what is stored of a code is its SHA-256, in hex", () => {
-    expect(emailCodeHash("123456")).toBe(
-      "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92"
-    );
-    expect(emailCodeHash("000000")).toBe(
-      "91b4d142823f7d20c5f08df69122de43f35f057a988d9619f6d3138485c9a203"
-    );
+  test("what is stored of a code is its keyed hash: an HMAC under the codes' own subkey, never its SHA-256", () => {
+    // Made here from the key as the server derives it (passkey-crypto.ts),
+    // so a changed label or form shows: codes in flight would stop working.
+    const keyed = (code: string) =>
+      `k1.${createHmac(
+        "sha256",
+        Buffer.from(
+          hkdfSync(
+            "sha256",
+            Buffer.from(TEST_WALLET_ENCRYPTION_KEY, "base64"),
+            Buffer.alloc(0),
+            "bench-code-hash-v1",
+            32
+          )
+        )
+      )
+        .update(`email:${code}`)
+        .digest("base64url")}`;
+    for (const code of ["123456", "000000"]) {
+      expect(emailCodeHash(code)).toBe(keyed(code));
+      expect(emailCodeHash(code)).not.toContain(
+        createHash("sha256").update(code).digest("hex")
+      );
+    }
+    expect(emailCodeHash("123456")).not.toBe(emailCodeHash("123457"));
+  });
+
+  test("a code mailed before keyed hashes still counts by its SHA-256, for the code it was mailed with only", () => {
+    const plain = (code: string) =>
+      createHash("sha256").update(code).digest("hex");
+    expect(emailCodeMatches(emailCodeHash("123456"), "123456")).toBe(true);
+    expect(emailCodeMatches(plain("123456"), "123456")).toBe(true);
+    expect(emailCodeMatches(emailCodeHash("123456"), "654321")).toBe(false);
+    expect(emailCodeMatches(plain("123456"), "654321")).toBe(false);
+    for (const stored of [
+      "",
+      "123456",
+      "k1.",
+      emailCodeHash("123456").slice(0, -1),
+      `${emailCodeHash("123456")}A`,
+      emailCodeHash("123456").toUpperCase(),
+      plain("123456").toUpperCase(),
+      plain("123456").slice(0, 62),
+      `${plain("123456")}00`,
+    ])
+      expect(emailCodeMatches(stored, "123456")).toBe(false);
   });
 
   test("a code lasts as long as its mail says, one goes out a minute, and five wrong guesses end it", () => {
@@ -1301,7 +1343,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       );
     });
 
-    test("the stored hash counts as the bytes it stands for, and a stored text that is no hash is nobody's code", async () => {
+    test("a stored text that is no hash of the code is nobody's code, and a code phase 1 mailed still confirms", async () => {
       // Rows as nothing here writes them.
       const stored = (emailCodeHash: string) => ({
         pendingEmail: "stored@example.com",
@@ -1310,13 +1352,17 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         emailCodeSentAt: T0,
       });
       const hash = emailCodeHash("111111");
+      const plain = createHash("sha256").update("111111").digest("hex");
       for (const [handle, text] of [
         ["hash_text", "not-a-hash"],
         ["hash_empty", ""],
-        ["hash_short", hash.slice(0, 62)],
+        ["hash_short", hash.slice(0, -2)],
         ["hash_long", `${hash}00`],
+        ["hash_capitals", hash.toUpperCase()],
         // The code itself, as a writer that forgot to hash it would leave it.
         ["hash_plain", "111111"],
+        // Another code's hash.
+        ["hash_other", emailCodeHash("222222")],
       ]) {
         const member = await ready(handle, stored(text));
         expect(await refusal(confirm(member, "111111"))).toEqual([
@@ -1328,10 +1374,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           onboardedAt: null,
         });
       }
-      // The same hash in capitals is the same hash.
-      const capitals = await ready("hash_capitals", stored(hash.toUpperCase()));
-      await confirm(capitals, "111111");
-      expect((await rowOf(capitals)).onboardedAt).toEqual(T0);
+      // A code mailed before keyed hashes, as phase 1 stores it: its SHA-256.
+      // It still counts for its 10 minutes (the second review's H-31).
+      const phase1 = await ready("hash_phase1", stored(plain));
+      await confirm(phase1, "111111");
+      expect((await rowOf(phase1)).onboardedAt).toEqual(T0);
     });
 
     test("a member who has finished can't confirm again, with any code", async () => {

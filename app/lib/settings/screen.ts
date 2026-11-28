@@ -118,3 +118,16 @@ export function nameChanged(
   const next = kept(typed);
   return next !== null && next !== current;
 }
+
+/**
+ * What the Settings page says ends a session (the second review's H-09):
+ * a sign-in on any device ends the others, signing key and all; signing
+ * out, removing a passkey or changing the email ends only Bench's sessions
+ * on the other devices, so a copy of a signing key someone took keeps
+ * working until the member's next sign-in or the 30 days are over
+ * (docs/connections-and-approvals.md, Wallet authority, item 1).
+ */
+export const SESSIONS_NOTE: readonly string[] = [
+  "You stay signed in on a device for up to 30 days. Signing in again, on any device, signs out every other one, its signing key included.",
+  "Signing out, removing a passkey or changing your email signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
+];

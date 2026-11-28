@@ -17,6 +17,7 @@ export {
   tokenFiles,
   tokenHolders,
   trustLevels,
+  unkeyedSessions,
   users,
   walletClaims,
   webauthnChallenges,

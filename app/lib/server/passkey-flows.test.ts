@@ -8,7 +8,7 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   passkeys,
@@ -77,7 +77,12 @@ import {
   type PasskeyFlowDependencies,
 } from "./passkey-flows";
 import { TEST_APP_ORIGIN } from "./test-env";
-import { LIVE_STEPS_PER_MEMBER } from "./pending-sign-in";
+import { emailCodeHash } from "./onboarding";
+import {
+  LIVE_STEPS_PER_MEMBER,
+  newRecoveryCode,
+  recoveryCodeHash,
+} from "./pending-sign-in";
 import { pkcePair, testSessionKey, type TestSessionKey } from "./test-turnkey";
 import { memberWalletDetails } from "./wallets";
 import { beginXSignIn } from "./x-sign-in";
@@ -89,8 +94,8 @@ const MIGRATIONS = fileURLToPath(
 );
 const run = ADMIN_URL ? describe : describe.skip;
 const ORIGIN = "http://localhost:3002";
-const CODE = "481516";
-const WRONG_CODE = "000000";
+const CODE = "48151623";
+const WRONG_CODE = "00000000";
 const DAY = 24 * 60 * 60_000;
 const WEEK = 7 * DAY;
 /** Past a passkey's hold: 7 days after it was added, which is at least a moment after the passkey before it. */
@@ -1044,6 +1049,54 @@ run(
             })
           ).userId
         ).toBe(step.start.userId);
+      });
+
+      test("the code is eight digits; the step keeps its keyed hash, never the code or its SHA-256", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        const step = await passkeyStep("lena");
+        await requestRecoveryCode(deps(), step.token);
+        const plain = createHash("sha256").update(CODE).digest("hex");
+        const [row] = await database
+          .select({ codeHash: pendingSignIns.codeHash })
+          .from(pendingSignIns)
+          .where(eq(pendingSignIns.userId, member.userId));
+        expect(row.codeHash).toBe(recoveryCodeHash(CODE));
+        expect(row.codeHash).toStartWith("k1.");
+        expect(row.codeHash).not.toContain(CODE);
+        expect(row.codeHash).not.toContain(plain);
+        // Not the hash an email code of the same digits would have.
+        expect(row.codeHash).not.toBe(emailCodeHash(CODE));
+        // A step whose hash is the code's plain SHA-256 isn't the code's.
+        await database
+          .update(pendingSignIns)
+          .set({ codeHash: plain })
+          .where(eq(pendingSignIns.userId, member.userId));
+        expect(
+          await refusal(confirmRecoveryCode(deps(), step.token, CODE))
+        ).toBe("code_wrong");
+        // A code that isn't eight digits is never kept or mailed.
+        later(61_000);
+        const sent = mails.length;
+        expect(
+          await refusal(
+            requestRecoveryCode(
+              { ...deps(), newCode: () => "481516" },
+              step.token
+            )
+          )
+        ).toContain("eight digits");
+        expect(mails).toHaveLength(sent);
+      });
+
+      test("new codes are eight digits, from the whole range, leading zeros kept", () => {
+        const codes = Array.from({ length: 2_000 }, () => newRecoveryCode());
+        for (const code of codes) expect(code).toMatch(/^[0-9]{8}$/);
+        expect(codes.some((code) => code.startsWith("0"))).toBe(true);
+        const numbers = codes.map(Number);
+        expect(Math.min(...numbers)).toBeLessThan(10_000_000);
+        expect(Math.max(...numbers)).toBeGreaterThan(90_000_000);
+        expect(new Set(codes).size).toBeGreaterThan(1_990);
       });
 
       test("once the code is confirmed, the step can't ask for another", async () => {

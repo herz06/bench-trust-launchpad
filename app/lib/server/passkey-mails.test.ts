@@ -13,10 +13,10 @@ const APP = "https://bench.markets";
 
 describe("the passkey mails", () => {
   test("a lost passkey's code is in the mail, never in its subject", () => {
-    const mail = recoveryCodeMail({ to: "lena@example.com", code: "481516" });
-    expect(mail.subject).not.toContain("481516");
-    expect(mail.text).toContain("481516");
-    expect(mail.html).toContain("481516");
+    const mail = recoveryCodeMail({ to: "lena@example.com", code: "48151623" });
+    expect(mail.subject).not.toContain("48151623");
+    expect(mail.text).toContain("48151623");
+    expect(mail.html).toContain("48151623");
     expect(mail.text).toContain("7 days later");
   });
 

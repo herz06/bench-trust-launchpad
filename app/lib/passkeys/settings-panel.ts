@@ -187,7 +187,7 @@ export function removeText(
 ): string[] {
   const here = part.rows.filter((candidate) => candidate.here);
   return [
-    "You can't sign in with it afterwards. One of your passkeys approves the removal, this one included. You stay signed in here, and Bench signs you out everywhere else.",
+    "You can't sign in with it afterwards. One of your passkeys approves the removal, this one included. You stay signed in here, and your other devices are signed out of Bench. A signing key copied from one of them still works until your next sign-in.",
     row.pullKey
       ? "It still approves pulls until you remove it from pulls, under Passkeys for pulls."
       : null,

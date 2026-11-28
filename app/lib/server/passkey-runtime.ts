@@ -5,7 +5,6 @@ import { after } from "next/server";
 import { allowCodeMail } from "./code-mail-limit";
 import { db } from "./db";
 import { serverEnv } from "./env";
-import { newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import {
   addPasskey,
@@ -29,6 +28,7 @@ import type {
   PasskeyRouteDependencies,
 } from "./passkey-handlers";
 import {
+  newRecoveryCode,
   signInCookieAttributes,
   signInCookieName,
   signInCookieOptions,
@@ -52,7 +52,8 @@ import { beginXSignIn } from "./x-sign-in";
  *
  * - `signInX`: 20 per browser in 10 minutes, and 60 a minute in all: each
  *   X sign-in asks Turnkey several times, and Turnkey's requests are shared
- *   by everyone (turnkey-throttle.ts).
+ *   by everyone. Those calls go through the server's Turnkey throttle,
+ *   sign-ins first (turnkey-throttle.ts).
  * - `step`: 60 per browser in 10 minutes (a step's answers and reloads).
  * - `recovery`: 20 per browser in 10 minutes.
  * - `stopPage`: 20 per browser in 10 minutes. No count of everyone's: a
@@ -174,7 +175,7 @@ export function clientOf(
 /** The flows' dependencies for this server. */
 export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies> {
   const [turnkey, mailer] = await Promise.all([
-    turnkeyServer(),
+    turnkeyServer("sign-in"),
     serverMailer(),
   ]);
   return {
@@ -186,7 +187,7 @@ export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies
         await task();
       }),
     allowCodeMail: (address) => allowCodeMail(address, "sign-in"),
-    newCode: newEmailCode,
+    newCode: newRecoveryCode,
     now: () => new Date(),
     rpId: serverEnv.PASSKEY_RP_ID,
     origin: serverEnv.PASSKEY_ORIGIN,
@@ -228,7 +229,7 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
       await createSession(userId, expiresAt, { endOthers: true });
     },
     async beginXSignIn(input) {
-      return beginXSignIn(await turnkeyServer(), input);
+      return beginXSignIn(await turnkeyServer("sign-in"), input);
     },
     startStep: async (start, publicKey, replaces) =>
       startSignInStep(await deps(), start, publicKey, replaces),

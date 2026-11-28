@@ -86,8 +86,16 @@ export const attestationSchema = z.object({
 });
 export type AttestationJSON = z.infer<typeof attestationSchema>;
 
-/** A one-time code from a mail: six digits. */
-export const emailCodeSchema = z.string().regex(/^[0-9]{6}$/);
+/**
+ * A lost passkey's code from its mail: eight digits (the second review's
+ * H-19). Wrong codes count per step, five a code, so whoever holds the X
+ * account gets at most 15 guesses a day: eight digits keep that far from a
+ * hit, where six would not. The sign-up's and Settings' codes stay six.
+ */
+export const RECOVERY_CODE_DIGITS = 8;
+export const recoveryCodeSchema = z
+  .string()
+  .regex(new RegExp(`^[0-9]{${RECOVERY_CODE_DIGITS}}$`));
 
 // ---------------------------------------------------------------- what the server asks the browser to do
 
@@ -180,7 +188,9 @@ export const signInCreateRequestSchema = z.object({
   attestation: attestationSchema,
   publicKey: sessionPublicKeySchema,
 });
-export const recoveryConfirmRequestSchema = z.object({ code: emailCodeSchema });
+export const recoveryConfirmRequestSchema = z.object({
+  code: recoveryCodeSchema,
+});
 export const recoveryPasskeyRequestSchema = z.object({
   attestation: attestationSchema,
 });
@@ -298,6 +308,8 @@ export const PASSKEY_ERROR_CODES = [
   /** Settings, for a member who never had a passkey: it is made at sign-in, after X. */
   "no_passkey",
   "wallet_mismatch",
+  /** A member Bench barred (scripts/bar-member.ts): no sign-in. */
+  "barred",
   "sign_in_failed",
 ] as const;
 export type PasskeyErrorCode = (typeof PASSKEY_ERROR_CODES)[number];

@@ -24,7 +24,6 @@ import {
 } from "./token-members";
 import type { OpeningDependencies } from "./token-opening";
 import { turnkeyServer } from "./turnkey-server";
-import { createTurnkeyThrottle } from "./turnkey-throttle";
 import {
   checkWalletWithTurnkey,
   type WalletCheckClient,
@@ -38,8 +37,8 @@ import type { WalletDetails } from "./wallet-crypto";
  *
  * - Members come from the database (token-members.ts), one row at a time.
  * - Turnkey's independent check runs on the parent organization's read-only
- *   API, throttled to 1 request per second for the whole process, under the
- *   plan's rate, which members' sign-ins share.
+ *   API, through the server's one Turnkey throttle as a job: at most 1
+ *   request a second, and only while no sign-in waits (turnkey-throttle.ts).
  * - Token files go to Arweave through Turbo, signed with the uploader key
  *   (METADATA_UPLOADER_KEYPAIR_PATH, never bench_payer's), or in dev builds
  *   with PERMANENT_STORAGE_FAKE=1 to the fake storage. Production builds
@@ -74,21 +73,9 @@ export const UPLOAD_READ_BACK: VerifyOptions = {
   intervalMs: 10_000,
 };
 
-let turnkeyClient: Promise<WalletCheckClient> | undefined;
-
-/** One throttled Turnkey client per process: every check shares its rate. */
-function throttledTurnkey(): Promise<WalletCheckClient> {
-  turnkeyClient ??= turnkeyServer()
-    .then((server) =>
-      createTurnkeyThrottle<WalletCheckClient>(server.api, {
-        requestsPerSecond: 1,
-      })
-    )
-    .catch((error: unknown) => {
-      turnkeyClient = undefined; // a fixed setting works on the next call
-      throw error;
-    });
-  return turnkeyClient;
+/** Turnkey as a job: the server's one throttle, after sign-ins (turnkey-server.ts). */
+async function throttledTurnkey(): Promise<WalletCheckClient> {
+  return (await turnkeyServer("job")).api;
 }
 
 /**
