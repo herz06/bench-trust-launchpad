@@ -23,6 +23,12 @@
  *   unknown version or a cut message. Anything signed there is a finding.
  * - K6 (H-24): a profile session signs Bench's order-secret transaction; can
  *   the parent read the signed transaction back from the activities?
+ * - K8 (the passkey review's open point 1): two profile logins with
+ *   `invalidateExisting` at the same moment (two devices at once): do both
+ *   keys stay live? Three rounds.
+ * - K9 (its open point 2): 75 s after a 60 s session, does the parent's
+ *   `getUsers` (what the X step's drift check reads) still list the key, and
+ *   with its creation time?
  *
  * Needs the profile Bench makes (`bench-signing-v3`) in the organization:
  * `scripts/turnkey-session-profile.ts --create` makes it. Exit code 0 when
@@ -561,6 +567,63 @@ async function main() {
       line(
         "K6",
         `the parent key can't read the sub-organization's activities: ${why(error)}`
+      );
+    }
+  }
+  if (want("k8")) {
+    // K8 (the passkey review's open point 1): two profile logins with
+    // invalidateExisting at the same moment, as two devices signing in at
+    // once. If both keys stay live, the X step's one-live-key rule refuses
+    // that member's every later sign-in until one key expires.
+    for (let round = 1; round <= 3; round++) {
+      const s = await subOrganization(`k8-${round}`);
+      const both = await Promise.all([
+        login(s, { profile: profileId, invalidate: true }),
+        login(s, { profile: profileId, invalidate: true }),
+      ]);
+      const live: string[] = [];
+      for (const [at, { session }] of both.entries()) {
+        try {
+          await session.getWhoami({ organizationId: s.id });
+          live.push(`login ${at + 1} live`);
+        } catch (error) {
+          live.push(`login ${at + 1} ${why(error)}`);
+        }
+      }
+      const { users } = await parent.getUsers({ organizationId: s.id });
+      const sessionKeys = (users[0]?.apiKeys ?? []).filter(
+        (key) => key.apiKeyName !== "review check root"
+      );
+      line(
+        "K8",
+        `round ${round}: two logins at once: ${live.join("; ")}; the parent's getUsers lists ${sessionKeys.length} session key(s)`
+      );
+    }
+  }
+  if (want("k9")) {
+    // K9 (the passkey review's open point 2): what getUsers, which the X
+    // step's drift check reads with the parent key, says of a session key
+    // after it expired: still listed, and with its creation time?
+    const s = await subOrganization("k9");
+    const { session } = await login(s, {
+      profile: profileId,
+      invalidate: true,
+      seconds: "60",
+    });
+    await pause(75_000);
+    let after: string;
+    try {
+      await session.getWhoami({ organizationId: s.id });
+      after = "still authenticates";
+    } catch (error) {
+      after = why(error);
+    }
+    const { users } = await parent.getUsers({ organizationId: s.id });
+    for (const key of users[0]?.apiKeys ?? []) {
+      if (key.apiKeyName === "review check root") continue;
+      line(
+        "K9",
+        `75 s after a 60 s session: the session key ${after}; getUsers lists it with createdAt.seconds ${key.createdAt?.seconds ?? "missing"}, expirationSeconds ${key.expirationSeconds ?? "missing"}, credential ${key.credential?.type ?? "missing"}`
       );
     }
   }
