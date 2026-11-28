@@ -129,14 +129,18 @@ async function xLoginToken(
     input: process.stdin,
     output: process.stdout,
   });
-  let pasted: string;
-  try {
-    pasted = (
-      await reader.question("Then paste the address X sent you back to: ")
-    ).trim();
-  } finally {
-    reader.close();
-  }
+  // The first line that isn't empty: a command pasted into the terminal
+  // often brings a blank line with it, which would otherwise be read as the
+  // answer. Every line is heard as it comes, so none is lost; when the input
+  // ends without one (no terminal), nothing was pasted.
+  process.stdout.write("Then paste the address X sent you back to: ");
+  const pasted = await new Promise<string>((resolve) => {
+    reader.on("line", (line) => {
+      if (line.trim()) resolve(line.trim());
+    });
+    reader.once("close", () => resolve(""));
+  });
+  reader.close();
   let code = pasted;
   if (pasted.includes("code=")) {
     const back = new URL(pasted);

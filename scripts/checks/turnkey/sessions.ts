@@ -20,12 +20,17 @@
  * - K5 and K7 (H-12, H-38): what a profile session signs of version 1
  *   transactions that start with AdvanceNonceAccount but carry a lone
  *   priority-fee bit (with 0, 4 and 8 value bytes), an unknown mask bit, an
- *   unknown version or a cut message. Anything signed there is a finding.
+ *   unknown version or a cut message, and (the verification round's
+ *   R-S001-V1) well-formed ones with masks 0b00100, 0b01000, 0b01100,
+ *   0b10000, 0b11100 and 0b11111. Anything signed there is a finding.
  * - K6 (H-24): a profile session signs Bench's order-secret transaction; can
  *   the parent read the signed transaction back from the activities?
  * - K8 (the passkey review's open point 1): two profile logins with
  *   `invalidateExisting` at the same moment (two devices at once): do both
  *   keys stay live? Three rounds.
+ * - K10 (the verification round's N-18): what getUsers lists of a session
+ *   key made with Bench's profile and of one made without it: whether its
+ *   credential names the profile, which the drift check now requires.
  * - K9 (its open point 2): 75 s after a 60 s session, does the parent's
  *   `getUsers` (what the X step's drift check reads) still list the key, and
  *   with its creation time?
@@ -233,21 +238,37 @@ async function keys(sub: { id: string; root: Client; userId: string }) {
 }
 
 /** A version 1 transaction that starts with AdvanceNonceAccount, with `mask` and value bytes as given. */
+/**
+ * Every value a mask names, well formed (the verification round's
+ * R-S001-V1): the priority fee's u64 for both its bits, then the compute
+ * unit limit, the loaded data's limit and the heap, a u32 each.
+ */
+function configFor(mask: number): V1["config"] {
+  return {
+    ...((mask & 0b11) === 0b11 ? { priorityFee: 1n } : {}),
+    ...(mask & 0b100 ? { computeUnitLimit: 200_000 } : {}),
+    ...(mask & 0b1000 ? { loadedAccountsDataSizeLimit: 64 * 1024 } : {}),
+    ...(mask & 0b10000 ? { heapSize: 32 * 1024 } : {}),
+  };
+}
+
 function nonceFirstV1(
   wallet: Address,
   mask: number,
-  values: "none" | "u32" | "u64"
+  values: "none" | "u32" | "u64" | "all"
 ) {
   const a = getAddressEncoder();
   const tx: V1 = {
     header: { signers: 1, readonlySigners: 0, readonlyNonSigners: 3 },
     configMask: mask,
     config:
-      values === "u32"
-        ? { computeUnitLimit: 200_000 }
-        : values === "u64"
-          ? { priorityFee: 1n }
-          : {},
+      values === "all"
+        ? configFor(mask)
+        : values === "u32"
+          ? { computeUnitLimit: 200_000 }
+          : values === "u64"
+            ? { priorityFee: 1n }
+            : {},
     lifetime: new Uint8Array(32).fill(7),
     accounts: [
       new Uint8Array(a.encode(wallet)),
@@ -513,6 +534,14 @@ async function main() {
         "an unknown mask bit (0b100000)",
         nonceFirstV1(k.wallet, 0b100000, "none"),
       ],
+      // The verification round's R-S001-V1: well-formed messages with the
+      // other settings a version 1 message can carry, each value present.
+      ...[0b00100, 0b01000, 0b01100, 0b10000, 0b11100, 0b11111].map(
+        (mask): [string, Uint8Array] => [
+          `well formed, mask 0b${mask.toString(2).padStart(5, "0")} with every value it names`,
+          nonceFirstV1(k.wallet, mask, "all"),
+        ]
+      ),
     ];
     const plain = nonceFirstV1(k.wallet, 0, "none");
     variants.push([
@@ -624,6 +653,34 @@ async function main() {
       line(
         "K9",
         `75 s after a 60 s session: the session key ${after}; getUsers lists it with createdAt.seconds ${key.createdAt?.seconds ?? "missing"}, expirationSeconds ${key.expirationSeconds ?? "missing"}, credential ${key.credential?.type ?? "missing"}`
+      );
+    }
+  }
+  if (want("k10")) {
+    // K10 (the verification round's N-18, its [VERIFY]): what getUsers lists
+    // of a session key made under Bench's profile, and of one made without
+    // it: its credential's fields, its type and the profile it names. Since
+    // round 3 the X step's drift check (turnkey-wallet.ts:
+    // assertOnlyBenchCredentials) counts a live key only as a login whose
+    // credential names Bench's profile: if Turnkey lists no profile here,
+    // that rule would refuse every returning member.
+    const s = await subOrganization("k10");
+    await login(s, { profile: profileId, invalidate: false, seconds: "300" });
+    await login(s, { invalidate: false, seconds: "300" });
+    const { users } = await parent.getUsers({ organizationId: s.id });
+    for (const key of users[0]?.apiKeys ?? []) {
+      if (key.apiKeyName === "review check root") continue;
+      const credential = (key.credential ?? {}) as Record<string, unknown>;
+      const profile =
+        credential.sessionProfileId === undefined ||
+        credential.sessionProfileId === ""
+          ? "none listed"
+          : credential.sessionProfileId === profileId
+            ? "Bench's profile"
+            : "another profile";
+      line(
+        "K10",
+        `a session key: credential fields ${JSON.stringify(Object.keys(credential).sort())}, type ${String(credential.type ?? "missing")}, profile ${profile}, expirationSeconds ${key.expirationSeconds ?? "missing"}`
       );
     }
   }
