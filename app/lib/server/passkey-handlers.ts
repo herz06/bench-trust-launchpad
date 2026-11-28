@@ -1,11 +1,10 @@
 import "server-only";
 import { z } from "zod";
 import {
-  addPasskeyRequestSchema,
+  botCheckTokenSchema,
   passkeyOptionsRequestSchema,
   recoveryConfirmRequestSchema,
   recoveryPasskeyRequestSchema,
-  removePasskeyRequestSchema,
   signInCreateRequestSchema,
   signInPasskeyRequestSchema,
   stopFromSettingsRequestSchema,
@@ -36,20 +35,20 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  * passkey-flows.ts; here: who may ask, what a body must be, and what the
  * answer says.
  *
- *   POST /api/auth/x                 { code, codeVerifier, publicKey }: X, then the step
+ *   POST /api/auth/x                 { code, codeVerifier, publicKey, turnstileToken }: X, then the step
  *   GET  /api/auth/pending           the step again (a reload)
  *   POST /api/auth/passkey           { assertion, publicKey }: sign in with a passkey
  *   POST /api/auth/passkey/create    { attestation, publicKey }: a first passkey
- *   POST /api/auth/recovery/code     {}: a code for a lost passkey
+ *   POST /api/auth/recovery/code     {}: a code to replace the passkey
  *   POST /api/auth/recovery/confirm  { code }
  *   POST /api/auth/recovery/passkey  { attestation }: the new passkey, waiting 7 days
  *   POST /api/passkey-stop/options   {}: the signed-out stop page's challenge
  *   POST /api/passkey-stop           { assertion }: stop a waiting replacement
- *   GET  /api/passkeys               the member's passkeys (Settings)
- *   POST /api/passkeys/options       { purpose, ... }: a challenge for a change
- *   POST /api/passkeys/add           { attestation, approval }
- *   POST /api/passkeys/remove        { passkeyId, approval }
+ *   GET  /api/passkeys               the member's passkey (Settings)
+ *   POST /api/passkeys/options       { purpose, ... }: a challenge for a stop or an email change
  *   POST /api/passkeys/stop          { approval }
+ *
+ * One passkey per member (decided 2026-11-28): no route adds or removes one.
  *
  * - **The POSTs come from Bench's own pages:** a request without Bench's
  *   origin is refused before anything is read.
@@ -60,8 +59,10 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  *   member must be able to stop a hostile replacement whatever else waits.
  * - **Each route has its limit,** per browser address for the steps and the
  *   stop page, per member in Settings, and in all for X sign-ins (Turnkey's
- *   requests are few), counted only for a request whose body is one. A
- *   refused request has counted. The stop page has no limit shared by
+ *   requests are few), counted only for a request whose body is one and
+ *   whose bot check passed (Cloudflare Turnstile, bot-check.ts; the
+ *   verification round's R-H-01), so junk can't fill it. A refused request
+ *   has counted. The count of everyone's sign-ins logs each refusal. The stop page has no limit shared by
  *   everyone (the second review's H-01): its challenge is made without a row
  *   (passkey-flows.ts: stopPageOptions), and a stop counts per passkey once
  *   its answer verified, which only the passkey's holder can make happen.
@@ -96,13 +97,17 @@ export type PasskeyRouteDependencies = {
   allow(key: string, route: PasskeyRoute): boolean;
   /** The browser's address as a limit's key (passkey-runtime.ts: clientOf); never "all". */
   clientOf(request: Request): string;
+  /**
+   * Whether the X step's bot-check token is good (bot-check.ts), for this
+   * request's client address. A dev build with dev mocks lets every one
+   * through. Never throws.
+   */
+  botCheck(token: string | undefined, request: Request): Promise<boolean>;
   stepToken(): Promise<string | undefined>;
   setStepToken(token: string, expires: Date): Promise<void>;
   clearStepToken(): Promise<void>;
   /** The signed-in member; null if nobody is signed in. */
   member(): Promise<{ id: string } | null>;
-  /** The hash of the Bench session the request came with, to keep it when others end. */
-  currentSessionId(): Promise<string | null>;
   /** A new Bench session (cookie) for the member; their other sessions end. */
   createSession(userId: string, expiresAt: Date): Promise<void>;
   beginXSignIn(input: {
@@ -142,16 +147,6 @@ export type PasskeyRouteDependencies = {
     userId: string,
     request: z.infer<typeof passkeyOptionsRequestSchema>
   ): Promise<PasskeyOptions>;
-  add(
-    userId: string,
-    input: z.infer<typeof addPasskeyRequestSchema>
-  ): Promise<PasskeyList>;
-  remove(
-    userId: string,
-    input: z.infer<typeof removePasskeyRequestSchema> & {
-      keepSessionId: string | null;
-    }
-  ): Promise<PasskeyList>;
   stop(
     userId: string,
     input: z.infer<typeof stopFromSettingsRequestSchema>
@@ -271,6 +266,8 @@ const signInXSchema = z.object({
   code: z.string().min(1).max(2048),
   codeVerifier: codeVerifierSchema,
   publicKey: sessionPublicKeySchema,
+  /** Cloudflare Turnstile's token from the sign-in page's widget (bot-check.ts). */
+  turnstileToken: botCheckTokenSchema.optional(),
 });
 
 /** POST /api/auth/x: X's code; answers the passkey's step and sets its cookie. No session yet. */
@@ -288,10 +285,21 @@ export async function handleSignInX(
   if (!deps.allow(deps.clientOf(request), "signInX")) return rateLimited();
   const body = await bodyOf(request, signInXSchema);
   if (!body.ok) return body.refusal;
+  // The bot check, before everyone's count: junk that passes no check counts nowhere.
+  if (!(await deps.botCheck(body.data.turnstileToken, request)))
+    return refusal(
+      "bot_check",
+      "Bench couldn't confirm that a person is signing in. Reload the page and sign in with X again.",
+      403
+    );
   // Everyone's X sign-ins, for Turnkey's sake: only those whose body is one count.
-  if (!deps.allow("all", "signInX")) return rateLimited();
+  if (!deps.allow("all", "signInX")) {
+    console.error("[passkeys] sign-in refused: everyone's count is full");
+    return rateLimited();
+  }
   try {
-    const start = await deps.beginXSignIn(body.data);
+    const { code, codeVerifier, publicKey } = body.data;
+    const start = await deps.beginXSignIn({ code, codeVerifier, publicKey });
     const started = await deps.startStep(
       start,
       body.data.publicKey,
@@ -329,6 +337,7 @@ async function signedIn(
     sessionJwt: result.sessionJwt,
     expiresAt: result.expiresAt,
     replacement: result.replacement,
+    replaced: result.replaced,
   });
 }
 
@@ -471,7 +480,7 @@ export async function handleStop(
 
 // ---------------------------------------------------------------- Settings
 
-/** GET /api/passkeys: the signed-in member's passkeys. */
+/** GET /api/passkeys: the signed-in member's passkey. */
 export async function handlePasskeyList(
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
@@ -505,7 +514,7 @@ async function settingsChange<T>(
   }
 }
 
-/** POST /api/passkeys/options: a challenge for an add, a remove, a stop or an email change. */
+/** POST /api/passkeys/options: a challenge for a stop or an email change. */
 export function handlePasskeyOptions(
   request: Request,
   deps: PasskeyRouteDependencies
@@ -516,38 +525,6 @@ export function handlePasskeyOptions(
     passkeyOptionsRequestSchema,
     "options",
     (memberId, body) => deps.options(memberId, body)
-  );
-}
-
-/** POST /api/passkeys/add: a new passkey, approved by a usable one. */
-export function handleAddPasskey(
-  request: Request,
-  deps: PasskeyRouteDependencies
-): Promise<Response> {
-  return settingsChange(
-    request,
-    deps,
-    addPasskeyRequestSchema,
-    "add",
-    (memberId, body) => deps.add(memberId, body)
-  );
-}
-
-/** POST /api/passkeys/remove: a usable passkey removed (never the last); other sessions end. */
-export function handleRemovePasskey(
-  request: Request,
-  deps: PasskeyRouteDependencies
-): Promise<Response> {
-  return settingsChange(
-    request,
-    deps,
-    removePasskeyRequestSchema,
-    "remove",
-    async (memberId, body) =>
-      deps.remove(memberId, {
-        ...body,
-        keepSessionId: await deps.currentSessionId(),
-      })
   );
 }
 

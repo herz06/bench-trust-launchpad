@@ -282,45 +282,52 @@ describe("POST /api/pull-keys/approval", () => {
     }
   });
 
-  test("a passkey added in Settings less than 6 days ago: 409 passkey_held, nothing mailed or signed; after them, approved (H-05)", async () => {
+  test("no hold: the member's passkey is approved however new, the one made at sign-up and a replacement that took effect alike (one passkey per member, 2026-11-28)", async () => {
+    for (const step of ["first_key", "replacement"] as const)
+      for (const made of [
+        row(SIGN_IN, "active", { createdAt: NOW }),
+        row(SIGN_IN, "active", {
+          createdAt: new Date(NOW.getTime() - 7 * DAY),
+          activatesAt: NOW,
+          announcedAt: new Date(NOW.getTime() - 7 * DAY),
+        }),
+      ]) {
+        const { deps, noted, rows } = world();
+        rows.splice(0, rows.length, made);
+        expect(
+          (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps))
+            .status
+        ).toBe(200);
+        expect(noted.signed).toHaveLength(1);
+      }
+  });
+
+  test("a replacement written down as active before its date is no sign-in passkey yet: 409, nothing mailed or signed (the verification round's N-04)", async () => {
     for (const step of ["first_key", "replacement"] as const) {
       const { deps, noted, rows } = world();
-      const added = keyOf(0x51);
-      rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
+      const early = keyOf(0x51);
+      // What a writer of the database can do: the passkey in use marked
+      // replaced, the announced replacement marked active, days early.
+      rows.splice(
+        0,
+        rows.length,
+        row(SIGN_IN, "replaced"),
+        row(early, "active", {
+          createdAt: new Date(NOW.getTime() - 2 * DAY),
+          activatesAt: new Date(NOW.getTime() + 5 * DAY),
+          announcedAt: new Date(NOW.getTime() - 2 * DAY),
+        })
       );
       const response = await handleKeyApprovalRequest(
-        post(body(step, added)),
+        post(body(step, early)),
         deps
       );
       expect([response.status, (await errorOf(response))?.code]).toEqual([
         409,
-        "passkey_held",
+        "not_sign_in_passkey",
       ]);
       expect([noted.signed, noted.mailed]).toEqual([[], []]);
-      // The member's older passkeys are approved as ever.
-      expect(
-        (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps)).status
-      ).toBe(200);
-      // Six days after it was added, it is too.
-      const later = world({ now: () => new Date(NOW.getTime() + DAY) });
-      later.rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
-      );
-      expect(
-        (await handleKeyApprovalRequest(post(body(step, added)), later.deps))
-          .status
-      ).toBe(200);
     }
-  });
-
-  test("the member's first passkey is never held, however new", async () => {
-    const { deps, rows } = world();
-    rows.splice(0, rows.length, row(SIGN_IN, "active", { createdAt: NOW }));
-    expect(
-      (await handleKeyApprovalRequest(post(body("first_key", SIGN_IN)), deps))
-        .status
-    ).toBe(200);
   });
 
   test("a replacement whose mail to the member doesn't go out: 503 unavailable, and nothing signed (H-06)", async () => {
@@ -596,8 +603,7 @@ describe("POST /api/pull-keys/approval", () => {
           409,
           {
             code: "not_sign_in_passkey",
-            message:
-              "Bench approves only one of your sign-in passkeys for pulls",
+            message: "Bench approves only your sign-in passkey for pulls",
           },
         ]);
       }
@@ -871,16 +877,6 @@ describe("every answer", () => {
         body("replacement", SIGN_IN),
       ],
       ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
-      [
-        "passkey_held",
-        {
-          passkeyRows: async () => [
-            row(SIGN_IN, "active"),
-            row(keyOf(0x61), "active", { createdAt: NOW }),
-          ],
-        },
-        body("first_key", keyOf(0x61)),
-      ],
       [
         "unavailable",
         {

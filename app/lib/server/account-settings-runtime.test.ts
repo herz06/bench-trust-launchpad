@@ -243,23 +243,63 @@ describe("the routes' dependencies", () => {
     expect(asked).toEqual(["lena@nomail.example"]);
   });
 
-  test("the address that was replaced is told through this server's mailer, with Bench's own address as the link", async () => {
+  test("the address that was replaced is told through this server's mailer, with Bench's own address as the link, and the undo link under it", async () => {
     const deps = accountSettingsDependencies({ database: untouchable });
     const to = "replaced@runtime.settings.example";
+    const undo = {
+      member: "11111111-1111-4111-8111-111111111111",
+      token: "T".repeat(43),
+      until: new Date("2026-12-05T10:00:00.000Z"),
+    };
     // The tests' settings name no Resend key: the mail is kept in the dev
     // outbox, and counts as sent.
-    expect(await deps.mailEmailChanged(to)).toBe(true);
+    expect(await deps.mailEmailChanged(to, undo)).toBe(true);
     expect(devMailOutbox.newest().filter((mail) => mail.to === to)).toEqual([
-      emailChangedMail({ to, appUrl: TEST_APP_ORIGIN }),
+      emailChangedMail({
+        to,
+        appUrl: TEST_APP_ORIGIN,
+        undo: {
+          url: `${TEST_APP_ORIGIN}/email/undo#${undo.member}.${undo.token}`,
+          until: undo.until,
+        },
+      }),
+    ]);
+    // Without one, the mail leads to Settings.
+    const plain = "replaced.plain@runtime.settings.example";
+    expect(await deps.mailEmailChanged(plain, null)).toBe(true);
+    expect(devMailOutbox.newest().filter((mail) => mail.to === plain)).toEqual([
+      emailChangedMail({ to: plain, appUrl: TEST_APP_ORIGIN, undo: null }),
     ]);
     expect(errors).toEqual([]);
+  });
+
+  test("an undo's notice goes to the address the change had put there, through the same mailer", async () => {
+    const deps = accountSettingsDependencies({ database: untouchable });
+    const to = "changed.back@runtime.settings.example";
+    expect(await deps.mailEmailChangedBack(to)).toBe(true);
+    expect(
+      devMailOutbox.newest().filter((mail) => mail.to === to)
+    ).toHaveLength(1);
+  });
+
+  test("the undo is limited per browser: its 21st request in 10 minutes from one address is refused", () => {
+    const deps = accountSettingsDependencies({ database: untouchable });
+    const from = (address: string) =>
+      new Request("http://localhost:3002/api/settings/email/undo", {
+        method: "POST",
+        headers: { "x-forwarded-for": address },
+      });
+    for (let tried = 0; tried < 20; tried++)
+      expect(deps.allowUndo(from("198.51.100.23"))).toBe(true);
+    expect(deps.allowUndo(from("198.51.100.23"))).toBe(false);
+    expect(deps.allowUndo(from("198.51.100.24"))).toBe(true);
   });
 
   test("a notice carries no code, and is not counted among the mails that do: a sixth to one address goes out like the first", async () => {
     const deps = accountSettingsDependencies({ database: untouchable });
     const to = "often.replaced@runtime.settings.example";
     for (let sent = 0; sent < 8; sent++)
-      expect(await deps.mailEmailChanged(to)).toBe(true);
+      expect(await deps.mailEmailChanged(to, null)).toBe(true);
     expect(
       devMailOutbox.newest().filter((mail) => mail.to === to)
     ).toHaveLength(8);
@@ -284,12 +324,13 @@ describe("the settings routes", () => {
       "POST",
       "handleCancelEmailChange",
     ],
+    ["app/api/settings/email/undo/route.ts", "POST", "handleUndoEmailChange"],
   ];
   /** A source without its comments: what it does, not what it says about itself. */
   const codeOf = (source: string) =>
     source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-  test("every file under /api/settings is one of these five", () => {
+  test("every file under /api/settings is one of these six", () => {
     const found: string[] = [];
     const walk = (directory: string) => {
       for (const name of readdirSync(directory)) {

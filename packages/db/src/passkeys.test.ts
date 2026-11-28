@@ -371,6 +371,8 @@ run("passkeys, sign-in steps, challenges and code counts", () => {
         "code_confirmed_at",
         "expires_at",
         "created_at",
+        // Migration 0019 (one-passkey.test.ts): the MAC over a confirmed code.
+        "confirmation_mac",
       ]);
     });
   });

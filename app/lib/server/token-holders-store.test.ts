@@ -232,7 +232,7 @@ function rules(store: () => TokenHoldersStore) {
       expect(found.get(token)!.holders).toEqual([
         holder(at + 1, BigInt(at + 1)),
       ]);
-  });
+  }, 20_000); // Thousands of rows: past the default 5 seconds when the whole suite shares the database.
 
   test("what the tables can't hold is refused, and what was stored stays as it was", async () => {
     const stored: StoredHolders = {

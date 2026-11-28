@@ -133,6 +133,7 @@ run("the preflight against real databases", () => {
       "0016_trust_levels",
       "0017_closing_soon",
       "0018_member_rules",
+      "0019_one_passkey",
       "0020_daily_budgets",
     ]);
     expect(report.counts).toEqual({ members: 0, membersWithoutWallet: 0, connections: 0, pendingInvites: 0 });

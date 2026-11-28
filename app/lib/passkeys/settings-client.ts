@@ -1,23 +1,19 @@
 /**
- * A member's sign-in passkeys on the Settings page, from their own browser
+ * A member's sign-in passkey on the Settings page, from their own browser
  * (the routes and their bodies are in wire.ts; Bench's server checks every
- * answer):
+ * answer). One passkey per member (decided 2026-11-28): a new one comes only
+ * as a replacement, which starts at sign-in, after X (sign-in-steps.ts).
  *
- *   fetchPasskeyList()          the member's passkeys (GET /api/passkeys)
- *   addSignInPasskey()          a new passkey on this device, approved by a
- *                               current one (none for a member without any)
- *   removeSignInPasskey(id)     approved by any current passkey, the one
- *                               removed included; never the last
+ *   fetchPasskeyList()          the member's passkey (GET /api/passkeys)
  *   stopWaitingReplacement()    stops a new passkey that waits to replace
- *                               the others, approved by a current passkey
- *   approveEmailChange(email)   a current passkey's approval of a new email
+ *                               the member's, approved by their passkey
+ *   approveEmailChange(email)   the passkey's approval of a new email
  *                               address, for app/lib/settings/client.ts
  *
  * Each change asks Bench for its options (a challenge that lasts 5 minutes),
- * has the device answer them, and sends the answer. Every change answers the
- * member's passkeys as they stand, so a page needs no second request. While
- * a replacement waits, Bench stops it with any change a passkey approved
- * here (the page says so before the member confirms).
+ * has the device answer them, and sends the answer. While a replacement
+ * waits, Bench stops it with any change the passkey approved here (the page
+ * says so before the member confirms).
  *
  * Whatever goes wrong throws `PasskeySettingsError`, with the stage it came
  * in: Bench's refusal with its code and sentence, "request_failed" where
@@ -29,14 +25,8 @@
  */
 import { z } from "zod";
 import type { FetchLike } from "../trusted-sale/client";
+import { approveChallenge, type PasskeyApproval } from "./browser";
 import {
-  approveChallenge,
-  createPasskeyFromOptions,
-  type CreatedPasskey,
-  type PasskeyApproval,
-} from "./browser";
-import {
-  addApprovalChallenge,
   base64url,
   challengeSchema,
   credentialIdSchema,
@@ -47,16 +37,14 @@ import {
   type ApprovalOptionsJSON,
   type AssertionJSON,
   type AssertionOptionsJSON,
-  type CreationOptionsJSON,
   type PasskeyErrorCode,
   type PasskeyList,
   type PasskeyOptionsRequest,
 } from "./wire";
 
-/** The device's passkeys, as far as Settings uses them (browser.ts by default). */
+/** The device's passkey, as far as Settings uses it (browser.ts by default). */
 export type PasskeySettingsDevice = {
-  create(options: CreationOptionsJSON): Promise<CreatedPasskey>;
-  /** Signs `challenge` with one of the passkeys `options` allow. */
+  /** Signs `challenge` with the passkey `options` allow. */
   approve(
     options: ApprovalOptionsJSON,
     challenge: Uint8Array
@@ -66,7 +54,8 @@ export type PasskeySettingsDevice = {
 /**
  * This browser's note of the sign-in passkeys it made or used (their
  * credential ids, nothing secret), so the page can say "on this device".
- * Without it everything still works; the page just can't say so.
+ * Without it everything still works; the page just can't say so. Cleared
+ * at sign-out (app/lib/session/member-notes.ts).
  */
 export type PasskeyNote = {
   known(): string[];
@@ -82,11 +71,10 @@ export type PasskeySettingsDeps = {
 };
 
 /**
- * Where it failed: reading the list, Bench's options, the device's prompt
- * (making a passkey, or approving), or sending the answer.
+ * Where it failed: reading the passkey, Bench's options, the device's
+ * prompt, or sending the answer.
  */
-export type PasskeySettingsStage =
-  "read" | "options" | "create" | "approve" | "send";
+export type PasskeySettingsStage = "read" | "options" | "approve" | "send";
 
 /** A change or a read that didn't go through (see the module's comment). */
 export class PasskeySettingsError extends Error {
@@ -106,7 +94,6 @@ export class PasskeySettingsError extends Error {
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
 const browserDevice: PasskeySettingsDevice = {
-  create: createPasskeyFromOptions,
   approve: approveChallenge,
 };
 
@@ -167,17 +154,14 @@ const summarySchema = z.object({
   createdAt: moment,
   lastUsedAt: moment.nullable(),
   activatesAt: moment.nullable(),
-  approvesFrom: moment.nullable(),
 });
 
-/** A member's passkeys: these fields, and nothing else an answer holds. */
+/** A member's passkey: these fields, and nothing else an answer holds. */
 const listSchema = z.object({
   passkeys: z.array(summarySchema).max(16),
   replacement: z
     .object({ requestedAt: moment, activatesAt: moment })
     .nullable(),
-  canAdd: z.boolean(),
-  canRemove: z.boolean(),
 });
 
 const descriptorSchema = z.object({
@@ -194,30 +178,8 @@ const approvalOptionsSchema = z.object({
 const assertionOptionsSchema = approvalOptionsSchema.extend({
   challenge: challengeSchema,
 });
-const creationOptionsSchema = z.object({
-  challenge: challengeSchema,
-  rpId: rpIdSchema,
-  rpName: z.string().min(1).max(64),
-  user: z.object({
-    // 1 to 64 bytes (WebAuthn's user handle).
-    id: z
-      .string()
-      .min(2)
-      .max(86)
-      .regex(/^[A-Za-z0-9_-]+$/),
-    name: z.string().min(1).max(256),
-    displayName: z.string().max(256),
-  }),
-  excludeCredentials: z.array(descriptorSchema).max(16),
-  timeoutMs: timeoutSchema,
-});
-const addOptionsSchema = z.object({
-  purpose: z.literal("add"),
-  creation: creationOptionsSchema,
-  approval: approvalOptionsSchema.nullable(),
-});
 const assertOptionsSchema = z.object({
-  purpose: z.enum(["remove", "stop", "email"]),
+  purpose: z.enum(["stop", "email"]),
   options: assertionOptionsSchema,
 });
 
@@ -279,17 +241,10 @@ async function ask<T>(
   return read.data;
 }
 
-/** Bench's options for an add: the new passkey's, and which passkeys may approve it. */
-function addOptions(deps: PasskeySettingsDeps) {
-  return ask(deps, "options", PASSKEY_ROUTES.options, addOptionsSchema, {
-    purpose: "add",
-  } satisfies PasskeyOptionsRequest);
-}
-
-/** Bench's options for a change a current passkey approves. */
+/** Bench's options for a change the member's passkey approves. */
 async function assertionOptions(
   deps: PasskeySettingsDeps,
-  request: Exclude<PasskeyOptionsRequest, { purpose: "add" }>
+  request: PasskeyOptionsRequest
 ): Promise<AssertionOptionsJSON> {
   const answer = await ask(
     deps,
@@ -311,7 +266,7 @@ async function assertionOptions(
 
 /** The device's prompt: its failure is the "device" stage's, with what it threw. */
 async function atDevice<T>(
-  stage: "create" | "approve",
+  stage: "approve",
   prompt: () => Promise<T>
 ): Promise<T> {
   try {
@@ -327,7 +282,7 @@ async function atDevice<T>(
   }
 }
 
-/** A current passkey's answer to `options`, noted as used in this browser. */
+/** The member's passkey's answer to `options`, noted as used in this browser. */
 async function approveWith(
   deps: PasskeySettingsDeps,
   options: AssertionOptionsJSON
@@ -342,68 +297,11 @@ async function approveWith(
 
 // ---------------------------------------------------------------- the reads and changes
 
-/** The signed-in member's passkeys: the usable ones, and one that waits after them. */
+/** The signed-in member's passkey, and one that waits to replace it after it. */
 export async function fetchPasskeyList(
   deps: PasskeySettingsDeps = {}
 ): Promise<PasskeyList> {
   return ask(deps, "read", PASSKEY_ROUTES.list, listSchema);
-}
-
-/**
- * A new passkey, made on this device. A current passkey approves exactly
- * that new one (wire.ts: addApprovalChallenge), so it takes two touches. A
- * member without any passkey makes their first at sign-in, not here: Bench
- * refuses it (`no_passkey`).
- */
-export async function addSignInPasskey(
-  deps: PasskeySettingsDeps = {}
-): Promise<PasskeyList> {
-  const { creation, approval: approvalOptions } = await addOptions(deps);
-  const device = deps.device ?? browserDevice;
-  const created = await atDevice("create", () => device.create(creation));
-  let approved: PasskeyApproval | null = null;
-  if (approvalOptions) {
-    const challenge = addApprovalChallenge({
-      creationChallenge: fromBase64url(creation.challenge),
-      credentialId: created.credentialId,
-      publicKey: created.publicKey,
-    });
-    approved = await atDevice("approve", () =>
-      device.approve(approvalOptions, challenge)
-    );
-    // The new passkey can't approve itself: Bench would refuse it.
-    if (base64url(approved.credentialId) === base64url(created.credentialId))
-      throw new PasskeySettingsError(
-        "wrong_passkey",
-        "Approve with one of the passkeys you have, not the new one",
-        0,
-        "approve"
-      );
-  }
-  const list = await ask(deps, "send", PASSKEY_ROUTES.add, listSchema, {
-    attestation: created.attestation,
-    approval: approved?.assertion ?? null,
-  });
-  const note = deps.note ?? browserPasskeyNote;
-  note.remember(created.credentialId);
-  if (approved) note.remember(approved.credentialId);
-  return list;
-}
-
-/** Removes one of the member's passkeys, approved by any current one (that one included). Never the last. */
-export async function removeSignInPasskey(
-  passkeyId: string,
-  deps: PasskeySettingsDeps = {}
-): Promise<PasskeyList> {
-  const options = await assertionOptions(deps, {
-    purpose: "remove",
-    passkeyId,
-  });
-  const approved = await approveWith(deps, options);
-  return ask(deps, "send", PASSKEY_ROUTES.remove, listSchema, {
-    passkeyId,
-    approval: approved.assertion,
-  });
 }
 
 /**
@@ -419,8 +317,8 @@ export function stopOptionsAhead(
 }
 
 /**
- * Stops a new passkey that waits to replace the member's passkeys, approved
- * by a current one: over `prepared` (`stopOptionsAhead`), or a challenge
+ * Stops a new passkey that waits to replace the member's passkey, approved
+ * by that passkey: over `prepared` (`stopOptionsAhead`), or a challenge
  * asked for now.
  */
 export async function stopWaitingReplacement(
@@ -436,7 +334,7 @@ export async function stopWaitingReplacement(
 }
 
 /**
- * A current passkey's approval of changing the email address to `email`:
+ * The member's passkey's approval of changing the email address to `email`:
  * what the email change's first request carries (app/lib/settings/client.ts:
  * startEmailChange). Bench binds it to that address.
  */

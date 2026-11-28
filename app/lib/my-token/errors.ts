@@ -229,7 +229,7 @@ export function myTokenFailureOf(error: unknown): MyTokenFailure {
     return {
       kind: "device",
       sentence:
-        "That passkey isn't one of yours: pick another one. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey isn't yours: use your own. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     };
   if (code === "request_failed") return { kind: "unreachable" };
   if (code !== null) return { kind: "refused", code };

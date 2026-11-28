@@ -52,18 +52,37 @@ const secondsOrNull = (value: unknown): value is number | null =>
 function settingsOf(json: unknown): AccountSettings | null {
   // Whatever else isn't an object has none of the fields.
   if (json === null) return null;
-  const { benchHandle, name, email, pendingEmail, codeExpiresAt, resendAt } =
-    json as Record<string, unknown>;
+  const {
+    benchHandle,
+    name,
+    email,
+    emailProven,
+    emailNewUntil,
+    pendingEmail,
+    codeExpiresAt,
+    resendAt,
+  } = json as Record<string, unknown>;
   if (
     !textOrNull(benchHandle) ||
     !textOrNull(name) ||
     !textOrNull(email) ||
+    typeof emailProven !== "boolean" ||
+    !secondsOrNull(emailNewUntil) ||
     !textOrNull(pendingEmail) ||
     !secondsOrNull(codeExpiresAt) ||
     !secondsOrNull(resendAt)
   )
     return null;
-  return { benchHandle, name, email, pendingEmail, codeExpiresAt, resendAt };
+  return {
+    benchHandle,
+    name,
+    email,
+    emailProven,
+    emailNewUntil,
+    pendingEmail,
+    codeExpiresAt,
+    resendAt,
+  };
 }
 
 /** One request: the member's settings as Bench answers them, or the refusal it gave. */

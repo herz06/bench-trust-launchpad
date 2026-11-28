@@ -33,6 +33,7 @@ import {
 } from "./member-bar";
 import { currentTurnkeyMember } from "./turnkey-alerts";
 import { findSessionUser, insertSession } from "./session";
+import { sessionEpochOf } from "./session-epochs";
 import { sealWallet } from "./wallet-crypto";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -178,6 +179,10 @@ run("barring a member", () => {
     });
     expect(await barredAt(lena)).toEqual(NOW);
     expect(await findSessionUser(theirs, appDb)).toBeNull();
+    // For good: the member's session epoch moved on, so no ended row put
+    // back opens again (the verification round's N-24); nobody else's.
+    expect(await sessionEpochOf(appDb, lena)).toBe(1);
+    expect(await sessionEpochOf(appDb, mira)).toBe(0);
     // Nobody else's.
     expect((await findSessionUser(others, appDb))?.id).toBe(mira);
     expect(

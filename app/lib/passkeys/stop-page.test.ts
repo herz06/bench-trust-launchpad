@@ -42,7 +42,7 @@ describe("the stop page", () => {
     const view = shown(STOP_START);
     expect(view.title).toBe("Stop a new passkey");
     expect(view.text).toEqual([
-      "This stops a new passkey that was requested for your Bench account. Any passkey you already have can stop it.",
+      "This stops a new passkey that was requested for your Bench account. Your passkey stops it.",
       "Bench never asks for your X login or a code on this page.",
     ]);
     expect(view.hint).toBe(

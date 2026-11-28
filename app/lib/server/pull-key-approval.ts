@@ -17,11 +17,7 @@ import {
 import { approvalInstruction, signKeyApproval } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 import type { Database } from "./db";
-import {
-  approvingPasskeys,
-  effectivePasskeys,
-  type PasskeyState,
-} from "./passkey-rules";
+import { effectivePasskeys, type PasskeyState } from "./passkey-rules";
 import { publicKeyOf, type StoredPasskey } from "./passkey-store";
 import { bodyTooLarge, readJsonBody } from "./read-body";
 import { RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
@@ -35,14 +31,12 @@ import { createAccountReader } from "./token-chain";
  * their keys (`start_pull_key_recovery`) need it on-chain: an Ed25519
  * signature by Bench's approval key over the 126-byte key approval
  * (app/lib/pull-keys/encoding.ts: keyApprovalMessage), directly before the
- * new key's proof. Bench signs one only for one of the member's usable
- * sign-in passkeys past its hold: a new sign-in passkey needs a current
- * one's approval and then waits 6 days before Bench approves it here
- * (passkey-rules.ts: heldUntil; the second review's H-05), or X, a code to
- * the member's email and 7 days (passkey-flows.ts). So the wallet's
- * signature alone, such as one a copied Turnkey session makes, gives nobody
- * a pull key, and starts no replacement with a key of its own; nor does
- * one tap that adds a passkey, for 6 days in which the member is mailed.
+ * new key's proof. Bench signs one only for the member's usable sign-in
+ * passkey: one per member since 2026-11-28, and a new one comes only with
+ * X, a code to the member's proven address and 7 days (passkey-flows.ts).
+ * So the wallet's signature alone, such as one a copied Turnkey session
+ * makes, gives nobody a pull key, and starts no replacement with a key of
+ * its own.
  *
  * POST /api/pull-keys/approval (app/api/pull-keys/approval/route.ts passes
  * the real dependencies; tests pass their own), guarded as the relay's
@@ -66,8 +60,8 @@ import { createAccountReader } from "./token-chain";
  *   ends the member's sessions, which passkey-store.ts's lockedPasskeys
  *   does. A replacement that still waits, or whose mail never went out,
  *   counts for nothing; one whose date has passed is the only one that
- *   counts, as at a sign-in. One added in Settings less than 6 days ago is
- *   refused (`passkey_held`);
+ *   counts, as at a sign-in; one written down as active before its date
+ *   counts for nothing either (the verification round's N-04);
  * - a replacement's approval is mailed to the member before it is signed
  *   (passkey-notice.ts: approving; the second review's H-06): every
  *   replacement needs one, so every one is told of, through Bench's relay
@@ -107,8 +101,6 @@ export type KeyApprovalErrorCode =
   | "no_address"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
-  /** One of them, but added less than 6 days ago: Bench approves it from then. */
-  | "passkey_held"
   /**
    * The approval key, the chain's clock or Bench's database can't be
    * reached, or a replacement's mail to the member didn't go out: nothing
@@ -127,7 +119,6 @@ export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
   no_token: 409,
   no_address: 409,
   not_sign_in_passkey: 409,
-  passkey_held: 409,
   unavailable: 503,
 };
 
@@ -258,7 +249,7 @@ export async function handleKeyApprovalRequest(
         "A passkey approves pulls once you have a token on Bench"
       );
 
-    // One of the member's usable sign-in passkeys, by its key, past its hold.
+    // One of the member's usable sign-in passkeys, by its key.
     const key = hexToBytes(parsed.data.key);
     const now = deps.now?.() ?? new Date();
     const rows = await deps.passkeyRows(user.id);
@@ -268,12 +259,7 @@ export async function handleKeyApprovalRequest(
     if (!named)
       return refused(
         "not_sign_in_passkey",
-        "Bench approves only one of your sign-in passkeys for pulls"
-      );
-    if (!approvingPasskeys(rows, now).includes(named))
-      return refused(
-        "passkey_held",
-        "That passkey was added less than 6 days ago: Bench approves it for pulls once those days are over"
+        "Bench approves only your sign-in passkey for pulls"
       );
 
     let approvalKey: MessageSigner;

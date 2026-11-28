@@ -1,6 +1,6 @@
 import "server-only";
-import { passkeys, sessions } from "@bench-network/db";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { passkeys } from "@bench-network/db";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PasskeyTransport } from "../passkeys/wire";
 import type { Database } from "./db";
 import type { Transaction } from "./onboarding";
@@ -11,14 +11,16 @@ import {
   type PasskeyRow,
   type PasskeyState,
 } from "./passkey-rules";
+import { endMemberSessions } from "./session";
 
 /**
- * A member's sign-in passkeys in Bench's database (migration 0014). Every
- * change goes through `lockedPasskeys`: one member's passkeys change one step
- * at a time, and a replacement whose date has passed is written down first,
- * so what is stored is what counts (passkey-rules.ts). Writing it down also
- * ends the member's Bench sessions: the passkeys that opened them are
- * replaced.
+ * A member's sign-in passkey in Bench's database (migration 0014; one per
+ * member since 0019). Every change goes through `lockedPasskeys`: one
+ * member's passkeys change one step at a time, and a replacement whose date
+ * has passed is written down first, so what is stored is what counts
+ * (passkey-rules.ts). Writing it down also ends the member's Bench
+ * sessions, for good (session.ts: endMemberSessions): the passkey that
+ * opened them is replaced.
  *
  * Rows are never deleted (the database refuses it); a passkey ends by its
  * state. Its key is stored sealed (passkey-crypto.ts) and opened here only
@@ -78,17 +80,18 @@ export async function lockedPasskeys(
   ).map(toStored);
   const settle = settlement(rows, now);
   if (!settle) return rows;
-  await tx
-    .update(passkeys)
-    .set({ state: "active" })
-    .where(eq(passkeys.id, settle.activate));
+  // The one before first: a member has one active passkey at a time.
   if (settle.replace.length > 0)
     await tx
       .update(passkeys)
       .set({ state: "replaced", endedAt: now })
       .where(inArray(passkeys.id, settle.replace));
-  // The passkeys that opened the member's sessions don't count any more.
-  await tx.delete(sessions).where(eq(sessions.userId, userId));
+  await tx
+    .update(passkeys)
+    .set({ state: "active" })
+    .where(eq(passkeys.id, settle.activate));
+  // The passkey that opened the member's sessions doesn't count any more.
+  await endMemberSessions(tx, userId);
   return rows.map((row) =>
     row.id === settle.activate
       ? { ...row, state: "active" as const }
@@ -194,22 +197,16 @@ export function pendingRow(
   return rows.find((row) => row.state === "pending") ?? null;
 }
 
-/** Ends a passkey in use (removed) or a waiting replacement (cancelled). */
-export async function endPasskey(
+/** Stops a waiting replacement: it ends as cancelled. */
+export async function cancelReplacement(
   tx: Transaction,
   id: string,
-  state: "removed" | "cancelled",
   now: Date
 ): Promise<void> {
   await tx
     .update(passkeys)
-    .set({ state, endedAt: now })
-    .where(
-      and(
-        eq(passkeys.id, id),
-        eq(passkeys.state, state === "removed" ? "active" : "pending")
-      )
-    );
+    .set({ state: "cancelled", endedAt: now })
+    .where(and(eq(passkeys.id, id), eq(passkeys.state, "pending")));
 }
 
 /**
@@ -226,19 +223,4 @@ export async function passkeyByCredential(
     .where(eq(passkeys.credentialId, credentialId))
     .limit(1);
   return row ? toStored(row) : null;
-}
-
-/** Ends the member's Bench sessions, but for the one with `keepSessionId` (a token's hash). */
-export async function endOtherSessions(
-  tx: Transaction,
-  userId: string,
-  keepSessionId: string | null
-): Promise<void> {
-  await tx
-    .delete(sessions)
-    .where(
-      keepSessionId
-        ? and(eq(sessions.userId, userId), ne(sessions.id, keepSessionId))
-        : eq(sessions.userId, userId)
-    );
 }

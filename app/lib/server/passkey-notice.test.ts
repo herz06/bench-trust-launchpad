@@ -21,6 +21,7 @@ import {
   test,
 } from "bun:test";
 import { users } from "@bench-network/db";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
@@ -33,6 +34,7 @@ import {
   passkeyReplacementNotice,
   replacementNoticeAddress,
 } from "./passkey-notice";
+import { confirmedAddress } from "./proven-email";
 import {
   FOLLOW_EXPIRY_GRACE_MS,
   followSentChange,
@@ -489,6 +491,14 @@ run("this server's notice, against Postgres", () => {
       unfinished: { email: "unfinished@notice.example" },
       // Signed up without an address.
       silent: { onboardedAt: new Date(now - 60 * MINUTE) },
+      // Signed up, with an address confirmed before addresses had a MAC (or
+      // one a writer of the database put there): not proven.
+      unproven: {
+        onboardedAt: new Date(now - 60 * MINUTE),
+        benchHandle: "unproven",
+        email: "unproven@notice.example",
+        emailVerifiedAt: new Date(now - 60 * MINUTE),
+      },
     };
     for (const [handle, row] of Object.entries(rows)) {
       const [inserted] = await database
@@ -497,6 +507,17 @@ run("this server's notice, against Postgres", () => {
         .returning({ id: users.id });
       ids[handle] = inserted.id;
     }
+    // The settled member's address, as Bench's own confirmation writes it.
+    await database
+      .update(users)
+      .set(
+        confirmedAddress(
+          ids.settled,
+          "settled@notice.example",
+          new Date(now - 60 * MINUTE)
+        )
+      )
+      .where(eq(users.id, ids.settled));
   }, 60_000);
 
   afterAll(async () => {
@@ -533,6 +554,40 @@ run("this server's notice, against Postgres", () => {
         database
       )
     ).toBeNull();
+  });
+
+  test("an address Bench didn't prove gets no notice: one without its MAC, and one a writer put in place of the proven one (the verification round's R-H-08, N-04)", async () => {
+    expect(await replacementNoticeAddress(ids.unproven, database)).toBeNull();
+    const [row] = await database
+      .select({ email: users.email, emailMac: users.emailMac })
+      .from(users)
+      .where(eq(users.id, ids.settled));
+    try {
+      await database
+        .update(users)
+        .set({ email: "writer@notice.example" })
+        .where(eq(users.id, ids.settled));
+      expect(await replacementNoticeAddress(ids.settled, database)).toBeNull();
+      // The settled member's MAC copied onto another member proves nothing there.
+      await database
+        .update(users)
+        .set({ email: row.email, emailMac: row.emailMac })
+        .where(eq(users.id, ids.unproven));
+      expect(await replacementNoticeAddress(ids.unproven, database)).toBeNull();
+    } finally {
+      // Addresses are unique: the copy goes first.
+      await database
+        .update(users)
+        .set({ email: "unproven@notice.example", emailMac: null })
+        .where(eq(users.id, ids.unproven));
+      await database
+        .update(users)
+        .set({ email: row.email })
+        .where(eq(users.id, ids.settled));
+    }
+    expect(await replacementNoticeAddress(ids.settled, database)).toBe(
+      "settled@notice.example"
+    );
   });
 
   test("a replacement that landed: the replacement mail, to the confirmed address, with Bench's own Settings page", async () => {

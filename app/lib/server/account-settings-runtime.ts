@@ -7,12 +7,14 @@ import {
   confirmEmailChange,
   SettingsError,
   startEmailChange,
+  undoEmailChange,
 } from "./account-settings";
 import type {
   SettingsAction,
   SettingsHandlerDependencies,
 } from "./account-settings-handlers";
 import { allowCodeMail } from "./code-mail-limit";
+import { databaseNow } from "./database-clock";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 import {
@@ -21,10 +23,10 @@ import {
   serverMailDomainCheck,
   type MailDomainVerdict,
 } from "./mail-domain";
-import { emailChangedMail } from "./mailer";
+import { emailChangedBackMail, emailChangedMail, emailUndoUrl } from "./mailer";
 import { checkEmailApproval, notifyStopped } from "./passkey-flows";
-import { passkeyFlowDependencies } from "./passkey-runtime";
-import { hasAcceptedTerms, newEmailCode } from "./onboarding";
+import { clientOf, passkeyFlowDependencies } from "./passkey-runtime";
+import { hasAcceptedTerms, isMemberId, newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
@@ -33,8 +35,9 @@ import { currentSessionId, getSessionUser } from "./session";
 /**
  * The settings routes' dependencies for this server: the member from their
  * session, Bench's database (account-settings.ts), the server's mailer
- * (outside-runtime.ts: Resend, or a dev build's outbox), the server's
- * clock, and each route's rate limit.
+ * (outside-runtime.ts: Resend, or a dev build's outbox), the database's
+ * clock (database-clock.ts: the verification round's N-19), and each
+ * route's rate limit.
  *
  * - **Who asks** is the session's member. They count as set up once they
  *   have finished signing up and accepted the terms as they stand now, as
@@ -45,8 +48,10 @@ import { currentSessionId, getSessionUser } from "./session";
  *   per address and in all, together with the sign-up's mails): one that is
  *   held back counts as one that couldn't be sent.
  * - **The notice to the address that was replaced** leads to Bench's own
- *   address, and is not counted: it carries no code, and goes only to an
- *   address the member had confirmed.
+ *   address, with the undo link where there is one, and is not counted: it
+ *   carries no code, and goes only to an address Bench proved.
+ * - **The undo** (POST /api/settings/email/undo) has no member's session:
+ *   20 per browser in 10 minutes (`UNDO_LIMIT`).
  */
 
 const MINUTE = 60_000;
@@ -96,7 +101,9 @@ export function allowSettings(memberId: string, what: SettingsAction): boolean {
   return limiters[what](memberId);
 }
 
-const now = () => new Date();
+/** Undo links per browser (its address, passkey-runtime.ts: clientOf), per server instance. */
+export const UNDO_LIMIT = { limit: 20, windowMs: 10 * MINUTE };
+const undoLimiter = createRateLimiter(UNDO_LIMIT.limit, UNDO_LIMIT.windowMs);
 
 /**
  * The settings routes' dependencies for this server (see above). The route
@@ -117,11 +124,15 @@ export function accountSettingsDependencies(
     after?: (task: () => Promise<unknown>) => void;
     /** Whether an address's domain takes mail (mail-domain.ts); DNS in production by default. */
     mailDomain?: (address: string) => Promise<MailDomainVerdict>;
+    /** The clock; the database's by default. */
+    now?: () => Date | Promise<Date>;
   } = {}
 ): SettingsHandlerDependencies {
   const database = on.database ?? db;
   const sessionUser = on.sessionUser ?? getSessionUser;
   const sessionId = on.sessionId ?? currentSessionId;
+  // The database's clock: every date written here is the database's (N-19).
+  const now = on.now ?? (() => databaseNow(database));
   return {
     sameOrigin: isSameOrigin,
     member: async () => {
@@ -135,7 +146,11 @@ export function accountSettingsDependencies(
       };
     },
     allow: allowSettings,
-    settings: (memberId) => accountSettings(memberId, now(), database),
+    // Nobody's settings are read for an id that can't be a member's: not even the clock.
+    settings: async (memberId) =>
+      isMemberId(memberId)
+        ? accountSettings(memberId, await now(), database)
+        : null,
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
     startEmailChange: async (memberId, email, approval) => {
@@ -148,6 +163,8 @@ export function accountSettingsDependencies(
       const passkeys = {
         ...(await passkeyFlowDependencies()),
         database,
+        // The approval reads the clock through the change's own transaction.
+        ...(on.now ? { now: on.now } : {}),
         ...(on.after ? { later: on.after } : {}),
       };
       // A replacement the approval stopped: told of once the change is written.
@@ -193,9 +210,26 @@ export function accountSettingsDependencies(
       ),
     cancelEmailChange: (memberId) =>
       cancelEmailChange(memberId, { now }, database),
-    mailEmailChanged: async (to) =>
+    mailEmailChanged: async (to, undo) =>
       (await serverMailer()).send(
-        emailChangedMail({ to, appUrl: serverEnv.APP_ORIGIN })
+        emailChangedMail({
+          to,
+          appUrl: serverEnv.APP_ORIGIN,
+          undo: undo && {
+            url: emailUndoUrl(
+              serverEnv.APP_ORIGIN,
+              `${undo.member}.${undo.token}`
+            ),
+            until: undo.until,
+          },
+        })
       ),
+    undoEmailChange: (member, token) =>
+      undoEmailChange(member, token, { now }, database),
+    mailEmailChangedBack: async (to) =>
+      (await serverMailer()).send(
+        emailChangedBackMail({ to, appUrl: serverEnv.APP_ORIGIN })
+      ),
+    allowUndo: (request) => undoLimiter(`undo:${clientOf(request)}`),
   };
 }

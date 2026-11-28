@@ -89,7 +89,7 @@ describe("which key a mail goes through", () => {
       caps: null,
     });
     const code = confirmationCodeMail({ to, code: "123456" });
-    const changed = emailChangedMail({ to, appUrl: APP });
+    const changed = emailChangedMail({ to, appUrl: APP, undo: null });
     const invitation = invitationMail({ to, appUrl: APP });
     expect(await mailer.send(code)).toBe(true);
     expect(await mailer.send(changed)).toBe(true);
@@ -133,7 +133,11 @@ describe("each kind's daily cap", () => {
       await mailer.send(invitationMail({ to: "c@x.example", appUrl: APP }))
     ).toBe(false);
     // Another kind has room of its own.
-    const changed = emailChangedMail({ to: "d@x.example", appUrl: APP });
+    const changed = emailChangedMail({
+      to: "d@x.example",
+      appUrl: APP,
+      undo: null,
+    });
     expect(await mailer.send(changed)).toBe(true);
     expect(security.sent).toEqual([first, changed]);
     expect(notices.sent).toEqual([]);

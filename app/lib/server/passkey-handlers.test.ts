@@ -1,17 +1,15 @@
 import "./test-env";
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { SignInStep } from "@/app/lib/passkeys/wire";
 import { PasskeyFlowError } from "./passkey-flows";
 import {
   NO_STEP,
-  handleAddPasskey,
   handlePasskeyList,
   handlePasskeyOptions,
   handlePendingStep,
   handleRecoveryCode,
   handleRecoveryConfirm,
   handleRecoveryPasskey,
-  handleRemovePasskey,
   handleSignInCreate,
   handleSignInPasskey,
   handleSignInX,
@@ -57,12 +55,15 @@ const STEP: SignInStep = {
 const LIST = {
   passkeys: [],
   replacement: null,
-  canAdd: true,
-  canRemove: false,
 };
 
+let fileErrors: ReturnType<typeof spyOn>;
 beforeAll(() => {
-  spyOn(console, "error").mockImplementation(() => {});
+  fileErrors = spyOn(console, "error").mockImplementation(() => {});
+});
+// Put back, so that the next file's console doesn't carry what this one logged.
+afterAll(() => {
+  fileErrors.mockRestore();
 });
 
 /** Fakes for every dependency, counting what was done. */
@@ -79,11 +80,14 @@ function fakes(overrides: Partial<PasskeyRouteDependencies> = {}) {
     configured: true,
     allow: () => true,
     clientOf: () => "203.0.113.7",
+    botCheck: async (token) => {
+      calls.push(`botCheck ${token ?? "none"}`);
+      return token === "turnstile-ok";
+    },
     stepToken: async () => "step-token",
     setStepToken: record("setStepToken", undefined),
     clearStepToken: record("clearStepToken", undefined),
     member: async () => ({ id: MEMBER }),
-    currentSessionId: async () => "this-session",
     createSession: record("createSession", undefined),
     beginXSignIn: record("beginXSignIn", {
       userId: MEMBER,
@@ -102,12 +106,14 @@ function fakes(overrides: Partial<PasskeyRouteDependencies> = {}) {
       sessionJwt: "jwt",
       expiresAt: new Date(0).toISOString(),
       replacement: null,
+      replaced: true,
     }),
     signInFirst: record("signInFirst", {
       userId: MEMBER,
       sessionJwt: "jwt",
       expiresAt: new Date(0).toISOString(),
       replacement: null,
+      replaced: false,
     }),
     requestCode: record("requestCode", STEP),
     confirmCode: record("confirmCode", STEP),
@@ -119,8 +125,6 @@ function fakes(overrides: Partial<PasskeyRouteDependencies> = {}) {
     stopFromPage: record("stopFromPage", { stopped: null }),
     list: record("list", LIST),
     options: record("options", { purpose: "stop" as const, options: OPTIONS }),
-    add: record("add", LIST),
-    remove: record("remove", LIST),
     stop: record("stop", LIST),
     ...overrides,
   };
@@ -151,7 +155,12 @@ const POSTS: Array<
   [
     "/api/auth/x",
     handleSignInX,
-    { code: "c", codeVerifier: "v".repeat(43), publicKey: KEY },
+    {
+      code: "c",
+      codeVerifier: "v".repeat(43),
+      publicKey: KEY,
+      turnstileToken: "turnstile-ok",
+    },
   ],
   [
     "/api/auth/passkey",
@@ -173,16 +182,6 @@ const POSTS: Array<
   ["/api/passkey-stop/options", handleStopOptions, {}],
   ["/api/passkey-stop", handleStop, { assertion: ASSERTION }],
   ["/api/passkeys/options", handlePasskeyOptions, { purpose: "stop" }],
-  [
-    "/api/passkeys/add",
-    handleAddPasskey,
-    { attestation: ATTESTATION, approval: null },
-  ],
-  [
-    "/api/passkeys/remove",
-    handleRemovePasskey,
-    { passkeyId: MEMBER, approval: ASSERTION },
-  ],
   ["/api/passkeys/stop", handleStopFromSettings, { approval: ASSERTION }],
 ];
 
@@ -250,6 +249,7 @@ describe("sign-in", () => {
       sessionJwt: "jwt",
       expiresAt: new Date(0).toISOString(),
       replacement: null,
+      replaced: true,
     });
     expect(calls.filter((c) => c.startsWith("createSession"))).toHaveLength(1);
     expect(calls.some((c) => c.startsWith("clearStepToken"))).toBe(true);
@@ -467,9 +467,9 @@ describe("bodies (the second review's H-14)", () => {
     }
   });
 
-  test("the largest body Bench's pages send fits: a new passkey's attestation with the approving passkey's answer, every field at its longest", async () => {
+  test("the largest body Bench's pages send fits: a new passkey's attestation, every field at its longest", async () => {
     const longest = (length: number) => "A".repeat(length);
-    const add = {
+    const created = {
       attestation: {
         credentialId: longest(1364),
         clientDataJSON: longest(2800),
@@ -484,17 +484,12 @@ describe("bodies (the second review's H-14)", () => {
           "usb",
         ],
       },
-      approval: {
-        credentialId: longest(1364),
-        authenticatorData: longest(1400),
-        clientDataJSON: longest(2800),
-        signature: longest(100),
-      },
+      publicKey: KEY,
     };
-    expect(JSON.stringify(add).length).toBeLessThan(MAX_PASSKEY_BODY_BYTES);
+    expect(JSON.stringify(created).length).toBeLessThan(MAX_PASSKEY_BODY_BYTES);
     const { deps } = fakes();
-    const response = await handleAddPasskey(
-      post("/api/passkeys/add", add),
+    const response = await handleSignInCreate(
+      post("/api/auth/passkey/create", created),
       deps
     );
     expect(response.status).toBe(200);
@@ -569,14 +564,70 @@ describe("X sign-in's count of everyone's", () => {
     ]);
   });
 
-  test("full, it refuses before X is asked", async () => {
+  test("full, it refuses before X is asked, and says so in the log (the verification round's R-H-01)", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    logged.mockClear();
     const { deps, calls } = fakes({ allow: (key) => key !== "all" });
     const response = await handleSignInX(
       post("/api/auth/x", POSTS[0][2]),
       deps
     );
     expect(response.status).toBe(429);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["botCheck turnstile-ok"]);
+    expect(logged.mock.calls.map((call) => call.join(" "))).toEqual([
+      "[passkeys] sign-in refused: everyone's count is full",
+    ]);
+  });
+});
+
+describe("X sign-in's bot check (Cloudflare Turnstile; the verification round's R-H-01)", () => {
+  test("after the browser's limit and the body, before everyone's count: junk that passes no check counts nowhere", async () => {
+    const asked: string[] = [];
+    const { deps, calls } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return true;
+      },
+    });
+    for (const token of [undefined, "turnstile-bad"]) {
+      asked.length = 0;
+      calls.length = 0;
+      const body = { ...(POSTS[0][2] as Record<string, unknown>) };
+      if (token) body.turnstileToken = token;
+      else delete body.turnstileToken;
+      const response = await handleSignInX(post("/api/auth/x", body), deps);
+      expect(response.status).toBe(403);
+      const answer = await response.json();
+      expect(answer.error.code).toBe("bot_check");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(asked).toEqual(["signInX 203.0.113.7"]);
+      expect(calls).toEqual([`botCheck ${token ?? "none"}`]);
+    }
+  });
+
+  test("a body that isn't one is refused before the check is asked; over the browser's limit, neither", async () => {
+    const { deps, calls } = fakes();
+    expect(
+      (await handleSignInX(post("/api/auth/x", { junk: true }), deps)).status
+    ).toBe(400);
+    const limited = fakes({ allow: () => false });
+    expect(
+      (await handleSignInX(post("/api/auth/x", POSTS[0][2]), limited.deps))
+        .status
+    ).toBe(429);
+    expect([...calls, ...limited.calls]).toEqual([]);
+  });
+
+  test("its token goes to the check, never to X", async () => {
+    const { deps, calls } = fakes();
+    const response = await handleSignInX(
+      post("/api/auth/x", POSTS[0][2]),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const asked = calls.find((call) => call.startsWith("beginXSignIn"));
+    expect(asked).toBeDefined();
+    expect(asked).not.toContain("turnstile");
   });
 
   test("the new step replaces the one this browser's cookie named", async () => {
@@ -592,17 +643,46 @@ describe("Settings", () => {
     const { deps, calls } = fakes({ member: async () => null });
     expect((await handlePasskeyList(deps)).status).toBe(401);
     expect(
-      (await handleAddPasskey(post("/api/passkeys/add", POSTS[9][2]), deps))
-        .status
+      (
+        await handleStopFromSettings(
+          post("/api/passkeys/stop", { approval: ASSERTION }),
+          deps
+        )
+      ).status
     ).toBe(401);
     expect(calls).toEqual([]);
   });
 
-  test("a removal keeps the session it came with: the member's others end", async () => {
+  test("one passkey per member: no option to add or remove one", async () => {
     const { deps, calls } = fakes();
-    await handleRemovePasskey(post("/api/passkeys/remove", POSTS[10][2]), deps);
-    const removal = calls.find((c) => c.startsWith("remove"));
-    expect(removal).toContain('"keepSessionId":"this-session"');
-    expect(removal).toContain(MEMBER);
+    for (const body of [
+      { purpose: "add" },
+      { purpose: "remove", passkeyId: MEMBER },
+    ]) {
+      const response = await handlePasskeyOptions(
+        post("/api/passkeys/options", body),
+        deps
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("the end of a sign-in", () => {
+  test("says whether the passkey replaced the one before, and nothing of the member", async () => {
+    const { deps } = fakes();
+    const answer = await (
+      await handleSignInPasskey(
+        post("/api/auth/passkey", { assertion: ASSERTION, publicKey: KEY }),
+        deps
+      )
+    ).json();
+    expect(answer).toEqual({
+      sessionJwt: "jwt",
+      expiresAt: new Date(0).toISOString(),
+      replacement: null,
+      replaced: true,
+    });
   });
 });

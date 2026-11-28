@@ -2,10 +2,10 @@
  * The stop page (/passkey/stop), as plain functions, so the page
  * (app/components/site/passkey-stop-view.tsx) only draws what they say.
  *
- * A new passkey requested after a lost one works only 7 days later
- * (sign-in-steps.ts). Until then any passkey the member already has stops
- * it here, signed out: the replacement mail links to this page, and it
- * works without the mail too. It never asks for X or for a code, so
+ * A new passkey (for a lost one, or a new device) works only 7 days later
+ * (sign-in-steps.ts). Until then the member's passkey stops it here,
+ * signed out: the replacement mail links to this page, and it works
+ * without the mail too. It never asks for X or for a code, so
  * whoever took the X account and the mailbox can't use it, and the mails
  * say so. Bench finds the member by the passkey that signs.
  *
@@ -117,7 +117,7 @@ export function stopView(
       error: null,
     };
   const intro = [
-    "This stops a new passkey that was requested for your Bench account. Any passkey you already have can stop it.",
+    "This stops a new passkey that was requested for your Bench account. Your passkey stops it.",
     "Bench never asks for your X login or a code on this page.",
   ];
   if (!context.supported)

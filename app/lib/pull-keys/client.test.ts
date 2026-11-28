@@ -746,8 +746,7 @@ describe("Bench's approval of a first key or a replacement", () => {
         body: {
           error: {
             code: "not_sign_in_passkey",
-            message:
-              "Bench approves only one of your sign-in passkeys for pulls",
+            message: "Bench approves only your sign-in passkey for pulls",
           },
         },
       }));

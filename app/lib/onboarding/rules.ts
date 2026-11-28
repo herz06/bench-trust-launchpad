@@ -108,9 +108,34 @@ export function benchHandleOf(typed: string): string | null {
   return BENCH_HANDLE.test(handle) ? handle : null;
 }
 
-/** Whether nobody can take this handle (as `benchHandleOf` keeps it): it is one of Bench's own words. */
+/**
+ * What a handle reads as (decided 2026-11-28): lowercase, without its dots
+ * and underscores, with "rn" read as "m", 0 as o, and 1 and i as l. Two
+ * handles that read the same pass for each other at a glance, so a new
+ * handle that reads as a held one, or as one of Bench's own words, is
+ * refused (app/lib/server/onboarding.ts). The database computes the same
+ * for every stored handle (migration 0019: `users.bench_handle_reads_as`,
+ * which packages/db/src/one-passkey.test.ts compares with this).
+ */
+export function handleReadsAs(handle: string): string {
+  return handle
+    .toLowerCase()
+    .replace(/[._]/g, "")
+    .replace(/rn/g, "m")
+    .replace(/0/g, "o")
+    .replace(/[1i]/g, "l");
+}
+
+const RESERVED_READS_AS: ReadonlySet<string> = new Set(
+  RESERVED_BENCH_HANDLES.map(handleReadsAs)
+);
+
+/**
+ * Whether nobody can take this handle (as `benchHandleOf` keeps it): it is,
+ * or reads as (`handleReadsAs`), one of Bench's own words.
+ */
 export function isReservedBenchHandle(handle: string): boolean {
-  return RESERVED_BENCH_HANDLES.includes(handle);
+  return RESERVED_READS_AS.has(handleReadsAs(handle));
 }
 
 /**

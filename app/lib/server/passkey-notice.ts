@@ -12,18 +12,19 @@ import {
 import { createRelayRpc } from "./relay-rpc";
 
 /**
- * The mail that tells a member that a replacement of their passkeys was
+ * The mail that tells a member that a replacement of their pull key was
  * started (docs/connections-and-approvals.md, Wallet authority 4: "Bench
  * emails the member when one starts").
  *
- * A replacement needs no registered passkey, which is its point: it is for
- * someone who lost every passkey. It needs the wallet and, since
- * 2026-11-26, Bench's approval of the new passkey, which Bench gives only
- * for one of the member's sign-in passkeys. That says which rows are on the
- * account, not who holds the passkey: whoever has the member's X login and
- * one of their sign-in passkeys (a synced one in a passkey manager taken
+ * A replacement needs no registered key, which is its point: it is for an
+ * owner whose sign-in passkey was replaced (one per member since
+ * 2026-11-28), so their pull key, the old passkey, follows it. It needs the
+ * wallet and, since 2026-11-26, Bench's approval of the new key, which
+ * Bench gives only for the member's sign-in passkey. That says which row is
+ * on the account, not who holds the passkey: whoever has the member's X
+ * login and their sign-in passkey (a synced one in a passkey manager taken
  * over, an unlocked second device) can be approved too (the second
- * review's H-06). It takes effect only after 7 days, and any passkey still
+ * review's H-06). It takes effect only after 7 days, and the pull key still
  * held can stop it: the mail is what lets the member know in time. So it
  * goes out twice:
  *
@@ -35,9 +36,11 @@ import { createRelayRpc } from "./relay-rpc";
  * - **Once it has landed through Bench's relay** (`landed`, `unconfirmed`),
  *   as before.
  *
- * - It goes to the member's confirmed address, never to one a change of
- *   address waits for. A member without one, or who hasn't finished
- *   signing up, gets none.
+ * - It goes to the member's proven address (proven-email.ts: one Bench's
+ *   own code confirmed, its MAC holding; the verification round's N-04),
+ *   never to one a change of address waits for. A member without one, or
+ *   who hasn't finished signing up, gets none, and Bench approves no
+ *   replacement for them (pull-key-approval.ts: `no_address`).
  * - Where the relay saw it land, the mail goes out after the answer
  *   (`landed`).
  * - Where the relay handed it to the RPC and didn't see it land in its time
@@ -138,20 +141,19 @@ export function createPasskeyReplacementNotice(parts: {
 }
 
 /**
- * Where the mail goes: the member's confirmed address (`email`), never one
- * a change of address waits for (`pendingEmail`). null for a member who has
- * none, who hasn't finished signing up (the address their row may hold is
- * the sign-up's to confirm), or who isn't there. A database that can't be
- * read throws.
+ * Where the mail goes: the member's proven address (`email`, with
+ * `emailProven`), never one a change of address waits for (`pendingEmail`).
+ * null for a member who has none, or none Bench proved, who hasn't finished
+ * signing up (the address their row may hold is the sign-up's to confirm),
+ * or who isn't there. A database that can't be read throws.
  */
 export async function replacementNoticeAddress(
   memberId: string,
   database: Database = db
 ): Promise<string | null> {
   try {
-    return (
-      (await accountSettings(memberId, new Date(), database))?.email ?? null
-    );
+    const settings = await accountSettings(memberId, new Date(), database);
+    return settings?.emailProven ? settings.email : null;
   } catch (error) {
     if (error instanceof SettingsError && error.code === "not_set_up")
       return null;

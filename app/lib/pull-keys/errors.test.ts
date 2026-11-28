@@ -434,11 +434,6 @@ describe("what the member is told", () => {
     expect(told(answered("approval_unavailable", 503), "confirming")).toBe(
       "Bench couldn't check its approval of the passkey right now. Try again in a minute. Nothing was changed."
     );
-    // A passkey inside its 6-day hold: the approval route's refusal (the
-    // second review's H-05).
-    expect(told(notApproved("passkey_held", 409))).toBe(
-      "This passkey approves nothing until 6 days after it was added. Use one of your other passkeys. Nothing was changed."
-    );
     // The relay's margin before a passkey approval runs out (H-15): a
     // refusal before anything was sent, which another try gets past.
     const soon = answered("passkey_approval_expired");

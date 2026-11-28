@@ -3,6 +3,7 @@ import { pendingSignIns, sessions, users } from "@bench-network/db";
 import { and, count, eq, isNotNull } from "drizzle-orm";
 import { db, type Database } from "./db";
 import { MEMBER_ID } from "./member-sql";
+import { endMemberSessions } from "./session-epochs";
 import { withTurnkeyMember } from "./turnkey-alerts";
 import type { TurnkeyApi } from "./turnkey-server";
 import { memberWalletDetails } from "./wallets";
@@ -237,10 +238,10 @@ export async function barMember(
     const barredAt = member.barredAt ?? now;
     if (member.barredAt === null)
       await tx.update(users).set({ barredAt }).where(eq(users.id, memberId));
-    const ended = await tx
-      .delete(sessions)
-      .where(eq(sessions.userId, memberId))
-      .returning({ id: sessions.id });
+    // Every session ends, and the member's session epoch moves on, so no
+    // copy of an ended row opens anything (session.ts; the verification
+    // round's N-24).
+    const ended = await endMemberSessions(tx, memberId);
     const steps = await tx
       .delete(pendingSignIns)
       .where(eq(pendingSignIns.userId, memberId))
@@ -248,7 +249,7 @@ export async function barMember(
     return {
       barredAt,
       alreadyBarred: member.barredAt !== null,
-      benchSessions: ended.length,
+      benchSessions: ended,
       steps: steps.length,
     };
   });
@@ -323,10 +324,10 @@ export async function liftBar(
       .update(users)
       .set({ barredAt: null })
       .where(eq(users.id, memberId));
-    const ended = await tx
-      .delete(sessions)
-      .where(eq(sessions.userId, memberId))
-      .returning({ id: sessions.id });
+    // Every session ends, and the member's session epoch moves on, so no
+    // copy of an ended row opens anything (session.ts; the verification
+    // round's N-24).
+    const ended = await endMemberSessions(tx, memberId);
     const steps = await tx
       .delete(pendingSignIns)
       .where(eq(pendingSignIns.userId, memberId))
@@ -334,7 +335,7 @@ export async function liftBar(
     return {
       memberId,
       wasBarred: true,
-      benchSessionsEnded: ended.length,
+      benchSessionsEnded: ended,
       signInStepsEnded: steps.length,
     };
   });

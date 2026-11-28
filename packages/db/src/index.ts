@@ -11,6 +11,8 @@ export {
   pullCheckOutflows,
   pullChecks,
   recoveryCodeEvents,
+  recoveryCodes,
+  sessionEpochs,
   sessions,
   termsAcceptances,
   tokenEventCursors,

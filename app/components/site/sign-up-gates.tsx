@@ -28,7 +28,11 @@ import {
   waitingCodeOf,
 } from "@/app/lib/onboarding/setup";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
-import { SIGN_IN_PAGE_PATH, STOP_PAGE } from "@/app/lib/passkeys/page-paths";
+import {
+  EMAIL_UNDO_PAGE,
+  SIGN_IN_PAGE_PATH,
+  STOP_PAGE,
+} from "@/app/lib/passkeys/page-paths";
 import {
   approveEmailChange,
   PasskeySettingsError,
@@ -509,15 +513,17 @@ export function SignUpGates() {
   if (!me) return null;
   // The terms' own page, which the welcome links to, and the privacy
   // policy and the docs, which the footer links to, can be read before the
-  // terms are accepted. So can the sign-in's own steps and the stop page
-  // for a new passkey: new terms must never keep a member from finishing a
-  // sign-in, or from stopping a passkey someone else asked for.
+  // terms are accepted. So can the sign-in's own steps, the stop page for
+  // a new passkey and the page that changes an address back: new terms must
+  // never keep a member from finishing a sign-in, from stopping a passkey
+  // someone else asked for, or from taking their address back.
   if (
     pathname === "/terms" ||
     pathname === "/privacy" ||
     pathname === "/docs" ||
     pathname === SIGN_IN_PAGE_PATH ||
-    pathname === STOP_PAGE
+    pathname === STOP_PAGE ||
+    pathname === EMAIL_UNDO_PAGE
   )
     return null;
   // A key per member: nothing typed for one stays for another.

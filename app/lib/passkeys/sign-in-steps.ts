@@ -5,11 +5,15 @@
  *
  * The rule (decided 2026-11-25): X, then the member's passkey, which
  * Bench's server checks before it opens the signing session. A member
- * without a passkey yet creates one right there. Whoever lost every passkey
- * gets a code at their confirmed email and creates a new passkey on this
- * device: it works only 7 days later and then replaces the old ones, and
- * X with the code never opens a session. Until then the old passkeys still
- * work, and any of them stops it on the stop page (stop-page.ts).
+ * without a passkey yet creates one right there. One passkey per member
+ * (decided 2026-11-28): whoever lost it, or wants it on a new device
+ * ("Replace my passkey" in Settings, which comes here after X), gets a code
+ * at their confirmed email and creates a new passkey on this device: it
+ * works only 7 days later and then replaces the old one, and X with the
+ * code never opens a session. Until then the old passkey still works, and
+ * stops it on the stop page (stop-page.ts). Once a new passkey has taken
+ * over, an owner's pull key may still be the old one: the end of the
+ * sign-in offers its replacement (pull-key-follow-up.ts).
  *
  * Here: the page's state and how each answer, refusal and press moves it
  * (`signInAfter`), what each state shows (`signInView`), reading Bench's
@@ -95,24 +99,21 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   signed_out: "You're signed out. Sign in with X again.",
   rate_limited: "Too many tries for now. Wait a minute and try again.",
   step_expired: "This sign-in ran out of time. Sign in with X again.",
-  wrong_passkey: "That passkey isn't one of yours on Bench. Try again.",
+  wrong_passkey: "That passkey isn't your passkey on Bench. Try again.",
   too_many_tries: "Too many tries. Sign in with X again.",
   passkey_refused: "Bench can't use that passkey. Try again.",
   has_passkey: "Your account already has a passkey.",
   no_email: "Your account has no confirmed email address.",
+  address_new:
+    "Your email address was confirmed less than 7 days ago, so it gets no code to replace your passkey yet.",
   code_wrong: "That code isn't right. Check the mail and try again.",
   code_expired: "That code has expired. Ask for a new one.",
   code_limit: "Too many codes for now. Try again tomorrow.",
   mail_unavailable:
     "The mail couldn't be sent, so nothing changed. Try again later.",
-  limit_reached: "Your account has as many passkeys as it can have.",
-  last_passkey: "That is your last passkey.",
-  last_approver:
-    "Your other passkeys are new: this one can't be removed until they approve.",
-  passkey_held:
-    "That passkey is new: it approves nothing for 6 days after it was added. Use another of your passkeys.",
-  not_found: "Bench couldn't find that.",
   no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
+  bot_check:
+    "Bench couldn't confirm that a person is signing in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
   barred: "This account is barred from signing in. Please contact Bench.",
   sign_in_failed: "Signing in failed. Sign in with X again.",
@@ -202,6 +203,7 @@ export function refusalOutcome(code: SignInErrorCode): RefusalOutcome {
     case "code_wrong":
     case "code_expired":
     case "mail_unavailable":
+    case "address_new":
     case "rate_limited":
     case "request_failed":
     case "prompt_failed":
@@ -348,6 +350,7 @@ const signedInSchema = z.object({
   sessionJwt: z.string().min(1).max(8192),
   expiresAt: isoDate,
   replacement: replacementSchema.nullable(),
+  replaced: z.boolean(),
 }) satisfies z.ZodType<SignedIn>;
 
 const replacementRequestedSchema = z.object({
@@ -488,6 +491,8 @@ export type StepScreen = {
   step: SignInStep;
   /** "Lost your passkey?" is open (from the passkey's step). */
   lost: boolean;
+  /** The member came from Settings' "Replace my passkey": the same path, said as a replacement. */
+  replacing: boolean;
   /** Bench said there is no confirmed email after all. */
   noEmail: boolean;
   busy: SignInBusy | null;
@@ -507,7 +512,9 @@ export type SignInScreen =
    * Signed in. With a replacement waiting, it is shown before the member
    * goes on, and stopped right here with a passkey, as Settings stops one
    * (the member is signed in by now): `stopping` while that runs,
-   * `stopped` once it did, `error` if it didn't.
+   * `stopped` once it did, `error` if it didn't. Signed in with a passkey
+   * that replaced the one before (`replaced`), the owner's pull key is
+   * looked at next (`pullKey`).
    */
   | {
       at: "signed_in";
@@ -515,9 +522,21 @@ export type SignInScreen =
       stopping: boolean;
       stopped: boolean;
       error: string | null;
+      replaced: boolean;
+      pullKey: PullKeyStage | null;
     }
   /** The sign-in can't go on. `retry`: Bench never answered, so it is asked again. */
   | { at: "failed"; message: string; retry: boolean };
+
+/**
+ * The pull key following the passkey, at the end of a sign-in with a new
+ * passkey (pull-key-follow-up.ts): being looked at, offered (with what the
+ * page says, and while it starts), or started.
+ */
+export type PullKeyStage =
+  | { at: "checking" }
+  | { at: "offer"; text: string; starting: boolean; error: string | null }
+  | { at: "started" };
 
 export type SignInPage = {
   screen: SignInScreen;
@@ -536,8 +555,12 @@ export const SIGN_IN_START: SignInPage = {
 export type SignInEvent =
   /** `passkeysAvailable()` is false. */
   | { kind: "unsupported" }
-  /** The step after X, or the one a reload picked up. */
-  | { kind: "opened"; step: SignInStep; returnTo: string }
+  /**
+   * The step after X, or the one a reload picked up. `replace`: the member
+   * came from Settings' "Replace my passkey", so the passkey's step opens on
+   * the replacement.
+   */
+  | { kind: "opened"; step: SignInStep; returnTo: string; replace?: boolean }
   /** A reload after the sign-in, with its waiting replacement still to show. */
   | {
       kind: "reopened_signed_in";
@@ -561,6 +584,14 @@ export type SignInEvent =
   | { kind: "stopping" }
   | { kind: "stopped" }
   | { kind: "stop_refused"; message: string }
+  /** The owner's pull key is being looked at, after a sign-in with a new passkey. */
+  | { kind: "pull_key_checking" }
+  /** It isn't their passkey: its replacement is offered, with what the page says. */
+  | { kind: "pull_key_offer"; text: string }
+  /** "Make it approve pulls": the replacement is on its way, in the transaction pop-up. */
+  | { kind: "pull_key_starting" }
+  | { kind: "pull_key_started" }
+  | { kind: "pull_key_refused"; message: string }
   /** A lost passkey's replacement is requested. */
   | { kind: "requested"; requested: ReplacementRequested }
   /** Bench refused, didn't answer, or the browser's prompt failed. */
@@ -571,10 +602,11 @@ export type SignInEvent =
       returnTo?: string | null;
     };
 
-const onStep = (step: SignInStep): StepScreen => ({
+const onStep = (step: SignInStep, replacing = false): StepScreen => ({
   at: "step",
   step,
-  lost: false,
+  lost: replacing && step.step === "passkey",
+  replacing,
   noEmail: false,
   busy: null,
   error: null,
@@ -585,13 +617,16 @@ const sentToOf = (step: SignInStep, before: string | null) =>
   step.step === "recovery_code" ? step.sentTo : before;
 
 const signedInScreen = (
-  replacement: PendingReplacement | null
+  replacement: PendingReplacement | null,
+  replaced = false
 ): SignInScreen => ({
   at: "signed_in",
   replacement,
   stopping: false,
   stopped: false,
   error: null,
+  replaced,
+  pullKey: null,
 });
 
 /** The page after `event`. */
@@ -604,7 +639,7 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
       return {
         returnTo: safeReturnTo(event.returnTo),
         sentTo: sentToOf(event.step, page.sentTo),
-        screen: onStep(event.step),
+        screen: onStep(event.step, event.replace === true),
       };
     case "reopened_signed_in":
       return {
@@ -618,11 +653,13 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
         screen.at === "step" &&
         screen.step.step === "recovery_code" &&
         event.step.step === "recovery_code";
+      const replacing = screen.at === "step" && screen.replacing;
       return {
         ...page,
         sentTo: sentToOf(event.step, page.sentTo),
         screen: {
           ...onStep(event.step),
+          replacing,
           note: again ? "A new code is on its way." : null,
         },
       };
@@ -633,6 +670,7 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
         sentTo: sentToOf(event.step, page.sentTo),
         screen: {
           ...onStep(event.step),
+          replacing: screen.at === "step" && screen.replacing,
           error: screen.at === "step" ? screen.error : null,
         },
       };
@@ -660,7 +698,10 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
       return {
         ...page,
         returnTo: safeReturnTo(event.returnTo),
-        screen: signedInScreen(event.signedIn.replacement),
+        screen: signedInScreen(
+          event.signedIn.replacement,
+          event.signedIn.replaced
+        ),
       };
     case "stopping":
       if (screen.at !== "signed_in" || !screen.replacement || screen.stopped)
@@ -680,6 +721,50 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
           ...screen,
           stopping: false,
           error: sentence(event.message) || FALLBACK.request_failed,
+        },
+      };
+    case "pull_key_checking":
+      if (screen.at !== "signed_in") return page;
+      return { ...page, screen: { ...screen, pullKey: { at: "checking" } } };
+    case "pull_key_offer":
+      if (screen.at !== "signed_in") return page;
+      return {
+        ...page,
+        screen: {
+          ...screen,
+          pullKey: {
+            at: "offer",
+            text: event.text,
+            starting: false,
+            error: null,
+          },
+        },
+      };
+    case "pull_key_starting":
+      if (screen.at !== "signed_in" || screen.pullKey?.at !== "offer")
+        return page;
+      return {
+        ...page,
+        screen: {
+          ...screen,
+          pullKey: { ...screen.pullKey, starting: true, error: null },
+        },
+      };
+    case "pull_key_started":
+      if (screen.at !== "signed_in") return page;
+      return { ...page, screen: { ...screen, pullKey: { at: "started" } } };
+    case "pull_key_refused":
+      if (screen.at !== "signed_in" || screen.pullKey?.at !== "offer")
+        return page;
+      return {
+        ...page,
+        screen: {
+          ...screen,
+          pullKey: {
+            ...screen.pullKey,
+            starting: false,
+            error: sentence(event.message) || FALLBACK.request_failed,
+          },
         },
       };
     case "requested":
@@ -716,7 +801,7 @@ function refusedPage(
       event.message.startsWith(DEVICE_HAS_PASSKEY)
     )
       return failed(
-        "This device already holds one of your passkeys, so it isn't lost. Sign in with X again and continue with it."
+        "This device already holds your passkey, so there is nothing to replace here. Sign in with X again and continue with it."
       );
     return {
       ...page,
@@ -787,6 +872,8 @@ export type SignInAction =
   | "stop"
   /** Signed in: on to where the member came from. */
   | "continue"
+  /** Signed in with a new passkey: its pull key's replacement starts, in the transaction pop-up. */
+  | "start_pull_key"
   /** Ask Bench again where the step stands. */
   | "retry"
   /** "Sign in with X again". */
@@ -918,11 +1005,11 @@ export function signInView(
         ...BLANK,
         title: "New passkey requested",
         text: [
-          `Your new passkey works from ${when(screen.activatesAt)}. ${
+          `Your new passkey works from ${when(screen.activatesAt)} and then replaces your passkey. ${
             page.sentTo
               ? `We sent a mail to ${page.sentTo}.`
               : "We sent you a mail about it."
-          } Until then your old passkeys still work.`,
+          } Until then your passkey still works.`,
           {
             before: "If this wasn't you, stop it at ",
             link: {
@@ -935,7 +1022,31 @@ export function signInView(
         primary: button("home", "Return home"),
       };
     case "signed_in":
-      if (!screen.replacement)
+      if (screen.pullKey?.at === "offer")
+        return {
+          ...BLANK,
+          title: "Your passkey approves no pulls yet",
+          text: [screen.pullKey.text],
+          error: screen.pullKey.error,
+          primary: button(
+            "start_pull_key",
+            screen.pullKey.starting
+              ? "Waiting for your passkey…"
+              : "Make it approve pulls",
+            screen.pullKey.starting
+          ),
+          secondary: [button("continue", "Not now", screen.pullKey.starting)],
+        };
+      if (screen.pullKey?.at === "started")
+        return {
+          ...BLANK,
+          title: "Your passkey approves pulls in 7 days",
+          text: [
+            "The replacement has started, and Bench mailed you about it. Until it takes effect, the passkey before yours approves pulls and can stop it.",
+          ],
+          primary: button("continue", "Continue"),
+        };
+      if (!screen.replacement || screen.pullKey?.at === "checking")
         return { ...BLANK, title: "Signing you in…", loading: true };
       if (screen.stopped)
         return {
@@ -992,14 +1103,17 @@ function stepView(
   const cancel = button("home", "Cancel", busy);
   switch (step.step) {
     case "passkey": {
+      const lostTitle = screen.replacing
+        ? "Replace your passkey"
+        : "Lost your passkey?";
       if (screen.lost && (screen.noEmail || step.recoveryEmail === null))
         return {
           ...BLANK,
           ...shown,
-          title: "Lost your passkey?",
+          title: lostTitle,
           text: [
-            "Your account has no confirmed email address, so a lost passkey can't be replaced, and without a passkey you can't sign in.",
-            `If you still have one on another device, use it. ${PHONE_HINT}`,
+            "Your account has no confirmed email address Bench can send a code to, so your passkey can't be replaced. Confirm your address in Settings, under Email, while you can still sign in.",
+            `If you still have your passkey on another device, use it. ${PHONE_HINT}`,
           ],
           primary: button("back", "Back", busy),
         };
@@ -1007,10 +1121,10 @@ function stepView(
         return {
           ...BLANK,
           ...shown,
-          title: "Lost your passkey?",
+          title: lostTitle,
           text: [
             `We'll send an ${RECOVERY_CODE_DIGITS}-digit code to ${step.recoveryEmail}. With it you create a new passkey on this device.`,
-            `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
+            `It works ${REPLACEMENT_DAYS} days later and then replaces your passkey: you can't sign in with it before then. Until then your passkey still works, and it can stop the new one.`,
             PHONE_HINT,
           ],
           notice: step.replacement
@@ -1046,7 +1160,14 @@ function stepView(
             : "Continue with your passkey",
           busy
         ),
-        secondary: [button("lost", "Lost your passkey?", busy), cancel],
+        secondary: [
+          button(
+            "lost",
+            screen.replacing ? "Replace your passkey" : "Lost your passkey?",
+            busy
+          ),
+          cancel,
+        ],
       };
     }
     case "create":
@@ -1101,7 +1222,7 @@ function stepView(
         title: "Create your new passkey",
         text: [
           "It stays on this device: Face ID, Touch ID or Windows Hello.",
-          `It works ${REPLACEMENT_DAYS} days from now and then replaces your old passkeys. Until then your old passkeys still work, and any of them can stop it.`,
+          `It works ${REPLACEMENT_DAYS} days from now and then replaces your passkey. Until then your passkey still works, and it can stop the new one.`,
         ],
         primary: button(
           "create_recovery",

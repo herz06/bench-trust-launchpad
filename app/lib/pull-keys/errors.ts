@@ -360,10 +360,6 @@ function refusalText(code: string): string {
       return "Bench's approval of the passkey ran out before the change was sent. Try again.";
     case "approval_unavailable":
       return "Bench couldn't check its approval of the passkey right now. Try again in a minute.";
-    // A sign-in passkey inside its 6-day hold (the second review's H-05):
-    // the approval route approves nothing with it.
-    case "passkey_held":
-      return "This passkey approves nothing until 6 days after it was added. Use one of your other passkeys.";
     // The relay's margin before an approval runs out (H-15).
     case "passkey_approval_expired":
       return "The passkey's approval would run out before the change could land. Approve it again.";

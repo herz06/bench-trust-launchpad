@@ -1,6 +1,6 @@
 {
   "id": "ae02c480-8cf4-416c-9d6d-8161438cf3b3",
-  "prevId": "f7058207-0211-4cbf-8441-3881af1ff8d4",
+  "prevId": "4a4ba679-6eea-4eb1-9be9-6f61239efbda",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -490,6 +490,22 @@
           "method": "btree",
           "with": {}
         },
+        "passkeys_one_active": {
+          "name": "passkeys_one_active",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"passkeys\".\"state\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "passkeys_user_id_index": {
           "name": "passkeys_user_id_index",
           "columns": [
@@ -687,6 +703,12 @@
         "code_confirmed_at": {
           "name": "code_confirmed_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmation_mac": {
+          "name": "confirmation_mac",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -997,6 +1019,109 @@
         "recovery_code_events_kind": {
           "name": "recovery_code_events_kind",
           "value": "\"recovery_code_events\".\"kind\" in ('sent', 'wrong')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.recovery_codes": {
+      "name": "recovery_codes",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "code_hash": {
+          "name": "code_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "recovery_codes_user_id_users_id_fk": {
+          "name": "recovery_codes_user_id_users_id_fk",
+          "tableFrom": "recovery_codes",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.session_epochs": {
+      "name": "session_epochs",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "epoch": {
+          "name": "epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "session_epochs_user_id_users_id_fk": {
+          "name": "session_epochs_user_id_users_id_fk",
+          "tableFrom": "session_epochs",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "session_epochs_epoch": {
+          "name": "session_epochs_epoch",
+          "value": "\"session_epochs\".\"epoch\" >= 0"
         }
       },
       "isRLSEnabled": false
@@ -1626,6 +1751,30 @@
           "primaryKey": false,
           "notNull": false
         },
+        "email_mac": {
+          "name": "email_mac",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email_undo_address": {
+          "name": "email_undo_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email_undo_hash": {
+          "name": "email_undo_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email_undo_until": {
+          "name": "email_undo_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "pending_email": {
           "name": "pending_email",
           "type": "text",
@@ -1662,6 +1811,22 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "bench_handle_at": {
+          "name": "bench_handle_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "bench_handle_reads_as": {
+          "name": "bench_handle_reads_as",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "as": "translate(replace(regexp_replace(lower(bench_handle), '[._]', '', 'g'), 'rn', 'm'), '01i', 'oll')",
+            "type": "stored"
+          }
         },
         "name": {
           "name": "name",
@@ -1789,6 +1954,21 @@
           "columns": [
             {
               "expression": "x_handle",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "users_bench_handle_reads_as_index": {
+          "name": "users_bench_handle_reads_as_index",
+          "columns": [
+            {
+              "expression": "bench_handle_reads_as",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

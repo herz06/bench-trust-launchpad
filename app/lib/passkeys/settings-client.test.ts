@@ -4,14 +4,12 @@ import {
   type SoftwarePasskey,
 } from "../pull-keys/software-passkey.dev";
 import type { FetchLike } from "../trusted-sale/client";
-import type { CreatedPasskey, PasskeyApproval } from "./browser";
+import type { PasskeyApproval } from "./browser";
 import {
-  addSignInPasskey,
   approveEmailChange,
   browserPasskeyNote,
   fetchPasskeyList,
   PasskeySettingsError,
-  removeSignInPasskey,
   stopOptionsAhead,
   stopWaitingReplacement,
   type PasskeyNote,
@@ -19,13 +17,11 @@ import {
   type PasskeySettingsDevice,
 } from "./settings-client";
 import {
-  addApprovalChallenge,
   base64url,
   fromBase64url,
   toAssertionJSON,
   type ApprovalOptionsJSON,
   type AssertionOptionsJSON,
-  type CreationOptionsJSON,
   type PasskeyList,
 } from "./wire";
 
@@ -44,7 +40,6 @@ const LIST: PasskeyList = {
       createdAt: "2026-11-19T10:00:00.000Z",
       lastUsedAt: "2026-11-25T08:30:00.000Z",
       activatesAt: null,
-      approvesFrom: null,
     },
     {
       id: "5c2b9e0a-1d3f-4b6a-8c7e-9f0a1b2c3d4e",
@@ -54,15 +49,12 @@ const LIST: PasskeyList = {
       createdAt: "2026-11-24T12:00:00.000Z",
       lastUsedAt: null,
       activatesAt: "2026-12-01T12:00:00.000Z",
-      approvesFrom: null,
     },
   ],
   replacement: {
     requestedAt: "2026-11-24T12:00:00.000Z",
     activatesAt: "2026-12-01T12:00:00.000Z",
   },
-  canAdd: true,
-  canRemove: false,
 };
 
 const APPROVAL: ApprovalOptionsJSON = {
@@ -73,14 +65,6 @@ const APPROVAL: ApprovalOptionsJSON = {
 const ASSERTION: AssertionOptionsJSON = {
   ...APPROVAL,
   challenge: challengeOf(7),
-};
-const CREATION: CreationOptionsJSON = {
-  challenge: challengeOf(9),
-  rpId: "localhost",
-  rpName: "Bench",
-  user: { id: idOf(5), name: "lena (Bench)", displayName: "lena (Bench)" },
-  excludeCredentials: [{ id: idOf(1) }],
-  timeoutMs: 120_000,
 };
 
 type Call = { path: string; init: RequestInit; body: unknown };
@@ -94,10 +78,7 @@ const json = (body: unknown, status = 200) =>
  * Bench's server, as far as Settings asks it: the options route answers by
  * purpose, every change answers the list. `answer` stands in for any route.
  */
-function bench(
-  answer: (call: Call) => Response | null = () => null,
-  approval: ApprovalOptionsJSON | null = APPROVAL
-) {
+function bench(answer: (call: Call) => Response | null = () => null) {
   const calls: Call[] = [];
   const fetch: FetchLike = async (path, init) => {
     const body =
@@ -108,11 +89,7 @@ function bench(
     if (own) return own;
     if (path === "/api/passkeys/options") {
       const purpose = (body as { purpose: string }).purpose;
-      return json(
-        purpose === "add"
-          ? { purpose, creation: CREATION, approval }
-          : { purpose, options: ASSERTION }
-      );
+      return json({ purpose, options: ASSERTION });
     }
     return json(LIST);
   };
@@ -133,7 +110,6 @@ async function hold(): Promise<Held> {
 function device(held: Held[]) {
   const state = {
     held,
-    created: [] as Array<{ options: CreationOptionsJSON; made: Held }>,
     approved: [] as Array<{
       options: ApprovalOptionsJSON;
       challenge: Uint8Array;
@@ -142,22 +118,6 @@ function device(held: Held[]) {
     choice: null as Held | null,
   };
   const impl: PasskeySettingsDevice = {
-    async create(options): Promise<CreatedPasskey> {
-      const made = await hold();
-      state.held.push(made);
-      state.created.push({ options, made });
-      return {
-        // Bench checks the attestation; the browser only carries it.
-        attestation: {
-          credentialId: base64url(made.credentialId),
-          clientDataJSON: "e30",
-          attestationObject: "o2NmbXRkbm9uZQ",
-          transports: ["internal"],
-        },
-        credentialId: made.credentialId,
-        publicKey: made.passkey.publicKey,
-      };
-    },
     async approve(options, challenge): Promise<PasskeyApproval> {
       const allowed = options.allowCredentials.map((entry) => entry.id);
       const by =
@@ -205,11 +165,8 @@ beforeEach(async () => {
   current.credentialId = fromBase64url(idOf(1));
 });
 
-function world(
-  answer?: Parameters<typeof bench>[0],
-  approval?: ApprovalOptionsJSON | null
-) {
-  const server = bench(answer, approval);
+function world(answer?: Parameters<typeof bench>[0]) {
+  const server = bench(answer);
   const d = device([current]);
   const n = note();
   const deps: PasskeySettingsDeps = {
@@ -220,7 +177,7 @@ function world(
   return { server, d, n, deps };
 }
 
-describe("the member's passkeys", () => {
+describe("the member's passkey", () => {
   test("one GET, never from a copy, and the answer's fields alone", async () => {
     const w = world(() =>
       json({
@@ -231,12 +188,7 @@ describe("the member's passkeys", () => {
     );
     const list = await fetchPasskeyList(w.deps);
     expect(list).toEqual(LIST);
-    expect(Object.keys(list)).toEqual([
-      "passkeys",
-      "replacement",
-      "canAdd",
-      "canRemove",
-    ]);
+    expect(Object.keys(list)).toEqual(["passkeys", "replacement"]);
     expect(Object.keys(list.passkeys[0])).not.toContain("userId");
     expect(w.server.calls.map(({ path, init }) => [path, init])).toEqual([
       ["/api/passkeys", { method: "GET", cache: "no-store" }],
@@ -249,7 +201,7 @@ describe("the member's passkeys", () => {
       null,
       {},
       [LIST],
-      { ...LIST, canAdd: "yes" },
+      { ...LIST, passkeys: "yes" },
       { ...LIST, replacement: { requestedAt: "soon" } },
       { ...LIST, passkeys: [{ ...first, state: "removed" }] },
       { ...LIST, passkeys: [{ ...first, publicKey: "04ab" }] },
@@ -309,130 +261,7 @@ describe("the member's passkeys", () => {
   });
 });
 
-describe("adding a passkey", () => {
-  test("the device makes it with Bench's options, a current passkey approves exactly that one, and both are sent", async () => {
-    const w = world();
-    expect(await addSignInPasskey(w.deps)).toEqual(LIST);
-    const [made] = w.d.state.created;
-    const [approved] = w.d.state.approved;
-    expect(made.options).toEqual(CREATION);
-    expect(approved.by).toBe(current);
-    expect(approved.options).toEqual(APPROVAL);
-    // The approval signs the add's own challenge with the new key and id.
-    expect(approved.challenge).toEqual(
-      addApprovalChallenge({
-        creationChallenge: fromBase64url(CREATION.challenge),
-        credentialId: made.made.credentialId,
-        publicKey: made.made.passkey.publicKey,
-      })
-    );
-    const [options, sent] = w.server.calls;
-    expect(options.body).toEqual({ purpose: "add" });
-    expect(sent.path).toBe("/api/passkeys/add");
-    const body = sent.body as {
-      attestation: { credentialId: string };
-      approval: { credentialId: string; clientDataJSON: string };
-    };
-    expect(body.attestation.credentialId).toBe(
-      base64url(made.made.credentialId)
-    );
-    expect(body.approval.credentialId).toBe(idOf(1));
-    const clientData = JSON.parse(
-      new TextDecoder().decode(fromBase64url(body.approval.clientDataJSON))
-    );
-    expect(clientData.challenge).toBe(base64url(approved.challenge));
-    expect(w.server.calls).toHaveLength(2);
-    // This browser now knows the new passkey and the one that approved.
-    expect(w.n.entries).toEqual([base64url(made.made.credentialId), idOf(1)]);
-  });
-
-  test("a member without any passkey makes their first with one touch: nothing approves it", async () => {
-    const w = world(undefined, null);
-    await addSignInPasskey(w.deps);
-    expect(w.d.state.created).toHaveLength(1);
-    expect(w.d.state.approved).toEqual([]);
-    expect((w.server.calls[1].body as { approval: unknown }).approval).toBe(
-      null
-    );
-  });
-
-  test("the new passkey can't approve itself: refused here, and nothing is sent", async () => {
-    const w = world();
-    const create = w.d.impl.create;
-    w.d.impl.create = async (options) => {
-      const made = await create(options);
-      w.d.state.choice = w.d.state.created[0].made;
-      return made;
-    };
-    const refused = await failure(addSignInPasskey(w.deps));
-    expect([refused.code, refused.stage]).toEqual(["wrong_passkey", "approve"]);
-    expect(w.server.calls.map((call) => call.path)).toEqual([
-      "/api/passkeys/options",
-    ]);
-    expect(w.n.entries).toEqual([]);
-  });
-
-  test("a prompt that ends without a passkey says at which step, with what the device threw", async () => {
-    const w = world();
-    const closed = new Error("The passkey prompt was cancelled or timed out");
-    w.d.impl.create = async () => {
-      throw closed;
-    };
-    const atCreate = await failure(addSignInPasskey(w.deps));
-    expect([atCreate.code, atCreate.stage, atCreate.cause]).toEqual([
-      "device",
-      "create",
-      closed,
-    ]);
-    const v = world();
-    v.d.state.held.length = 0;
-    const atApproval = await failure(addSignInPasskey(v.deps));
-    expect([atApproval.code, atApproval.stage]).toEqual(["device", "approve"]);
-    for (const each of [w, v]) {
-      expect(each.server.calls).toHaveLength(1);
-      expect(each.n.entries).toEqual([]);
-    }
-  });
-
-  test("Bench's refusal of the add: nothing is noted as this browser's", async () => {
-    const w = world((call) =>
-      call.path === "/api/passkeys/add"
-        ? json(
-            {
-              error: {
-                code: "limit_reached",
-                message: "A member has at most 4 passkeys",
-              },
-            },
-            409
-          )
-        : null
-    );
-    const refused = await failure(addSignInPasskey(w.deps));
-    expect([refused.code, refused.stage, refused.status]).toEqual([
-      "limit_reached",
-      "send",
-      409,
-    ]);
-    expect(w.n.entries).toEqual([]);
-  });
-});
-
-describe("removing, stopping, and approving an email change", () => {
-  test("a removal names the passkey; a current passkey signs Bench's challenge", async () => {
-    const w = world();
-    expect(await removeSignInPasskey(PASSKEY_ID, w.deps)).toEqual(LIST);
-    const [options, sent] = w.server.calls;
-    expect(options.body).toEqual({ purpose: "remove", passkeyId: PASSKEY_ID });
-    const [approved] = w.d.state.approved;
-    expect(approved.options).toEqual(ASSERTION);
-    expect(approved.challenge).toEqual(fromBase64url(ASSERTION.challenge));
-    expect(sent.path).toBe("/api/passkeys/remove");
-    expect(Object.keys(sent.body as object)).toEqual(["passkeyId", "approval"]);
-    expect((sent.body as { passkeyId: string }).passkeyId).toBe(PASSKEY_ID);
-    expect(w.n.entries).toEqual([idOf(1)]);
-  });
-
+describe("stopping, and approving an email change", () => {
   test("stopping a waiting replacement sends the approval alone", async () => {
     const w = world();
     await stopWaitingReplacement(w.deps);
@@ -475,16 +304,18 @@ describe("removing, stopping, and approving an email change", () => {
 
   test("options for another change, or that can't be read, open no prompt", async () => {
     for (const answer of [
-      { purpose: "stop", options: ASSERTION },
-      { purpose: "remove", options: { ...ASSERTION, challenge: "short" } },
-      { purpose: "remove", options: { ...ASSERTION, allowCredentials: null } },
-      { purpose: "remove" },
-      { purpose: "add", creation: CREATION, approval: APPROVAL },
+      { purpose: "email", options: ASSERTION },
+      { purpose: "stop", options: { ...ASSERTION, challenge: "short" } },
+      { purpose: "stop", options: { ...ASSERTION, allowCredentials: null } },
+      { purpose: "stop" },
+      // What an add's options were: none any more (one passkey per member).
+      { purpose: "add", creation: {}, approval: APPROVAL },
+      { purpose: "remove", options: ASSERTION },
     ]) {
       const w = world((call) =>
         call.path === "/api/passkeys/options" ? json(answer) : null
       );
-      const refused = await failure(removeSignInPasskey(PASSKEY_ID, w.deps));
+      const refused = await failure(stopWaitingReplacement(w.deps));
       expect([refused.code, refused.stage]).toEqual([
         "request_failed",
         "options",
@@ -492,14 +323,6 @@ describe("removing, stopping, and approving an email change", () => {
       expect(w.d.state.approved).toEqual([]);
       expect(w.server.calls).toHaveLength(1);
     }
-    // An add's options without the creation's are none either.
-    const w = world((call) =>
-      call.path === "/api/passkeys/options"
-        ? json({ purpose: "add", creation: { ...CREATION, user: null } })
-        : null
-    );
-    await failure(addSignInPasskey(w.deps));
-    expect(w.d.state.created).toEqual([]);
   });
 
   test("Bench's refusal of the options: nothing is prompted", async () => {

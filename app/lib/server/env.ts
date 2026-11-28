@@ -374,6 +374,14 @@ const runtimeEnvSchema = z
     /** Mails a day of each kind, for every server together (mail-kinds.ts): `code=2000,closing_soon=10000`; the defaults otherwise. */
     MAIL_DAILY_CAPS: optionalString,
     /**
+     * Cloudflare Turnstile, the bot check on X's sign-in (the verification
+     * round's R-H-01; bot-check.ts): the site key the page shows the widget
+     * with, and the secret the server checks its token with. Required in
+     * production; left empty in development, there is no check.
+     */
+    TURNSTILE_SITE_KEY: optionalString,
+    TURNSTILE_SECRET_KEY: optionalString,
+    /**
      * What Bench's payer may pay for members in a day, by kind
      * (payer-kinds.ts): `deposit=50/0.05`, the day's total and a member's
      * amount in SOL; the defaults otherwise.
@@ -626,6 +634,8 @@ const runtimeEnvSchema = z
         RESEND_API_KEY: env.RESEND_API_KEY,
         RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
+        TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
+        TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
         TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
         // Every visitor's RPC: Bench's provider, named (N-05).
         PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL,
@@ -752,6 +762,9 @@ const runtimeEnvSchema = z
       RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY ?? "",
       SECURITY_MAIL_FROM: env.SECURITY_MAIL_FROM ?? env.MAIL_FROM ?? "",
       MAIL_DAILY_CAPS: mailCaps ?? { ...DEFAULT_MAIL_DAILY_CAPS },
+      /** Empty without them: no bot check (development only; production requires both). */
+      TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY ?? "",
+      TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY ?? "",
       PAYER_BUDGET: budget ?? { ...DEFAULT_PAYER_BUDGET },
       /** Null outside production unless SETTLE_SALES_DAILY_MAX_SOL is set: no ceiling then. */
       SETTLE_SALES_DAILY_MAX_LAMPORTS:

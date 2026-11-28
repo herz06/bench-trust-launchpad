@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { displayNameOf } from "../onboarding/rules";
 import {
+  addressNote,
   codeNote,
   emailStep,
   expiredNote,
@@ -15,6 +16,8 @@ const settings = (over: Partial<AccountSettings> = {}): AccountSettings => ({
   benchHandle: "lena",
   name: "Lena",
   email: "lena@example.com",
+  emailProven: true,
+  emailNewUntil: null,
   pendingEmail: null,
   codeExpiresAt: null,
   resendAt: null,
@@ -22,6 +25,44 @@ const settings = (over: Partial<AccountSettings> = {}): AccountSettings => ({
 });
 
 const NOW = 1_762_900_000;
+
+describe("what the email panel says of the address (the verification round's R-H-08, R-H-08-V1)", () => {
+  const day = (iso: string) => `day(${iso})`;
+
+  test("a proven address: shown, nothing to do", () => {
+    expect(addressNote(settings(), day)).toEqual({
+      text: "Your address: lena@example.com. It is never shown to others.",
+      confirmAgain: false,
+    });
+  });
+
+  test("one Bench didn't prove (phase 1's, or confirmed before 2026-11-28): confirm it once more", () => {
+    expect(addressNote(settings({ emailProven: false }), day)).toEqual({
+      text: "Your address: lena@example.com. It is never shown to others. Confirm it once more with a code: until then Bench sends it no code to replace your passkey, and no security notice.",
+      confirmAgain: true,
+    });
+  });
+
+  test("one confirmed less than 7 days ago: from when it gets a lost passkey's code", () => {
+    expect(
+      addressNote(settings({ emailNewUntil: 1_765_000_000 }), day)
+    ).toEqual({
+      text: `Your address: lena@example.com. It is never shown to others. It was confirmed less than 7 days ago, so it gets a code to replace your passkey from day(${new Date(
+        1_765_000_000_000
+      ).toISOString()}).`,
+      confirmAgain: false,
+    });
+  });
+
+  test("none: a lost passkey can't be replaced", () => {
+    expect(
+      addressNote(settings({ email: null, emailProven: false }), day)
+    ).toEqual({
+      text: "No email address is confirmed for your account. Without one, your passkey can't be replaced if you lose it.",
+      confirmAgain: false,
+    });
+  });
+});
 
 describe("what the email panel shows", () => {
   test("the confirmed address, and the form once the member presses Change", () => {
@@ -163,7 +204,7 @@ describe("what the page says ends a session (the second review's H-09)", () => {
   test("a sign-in anywhere ends the others; the rest end only Bench's, not a copied signing key", () => {
     expect(SESSIONS_NOTE).toEqual([
       "You stay signed in on a device for up to 30 days. Signing in again, on any device, signs out every other one, its signing key included.",
-      "Signing out, removing a passkey or changing your email signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
+      "Signing out, changing your email, or a new passkey taking over from your old one signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
     ]);
     // Never the promise the page made before: that a removal signs out everywhere.
     expect(SESSIONS_NOTE.join(" ")).not.toContain("everywhere");

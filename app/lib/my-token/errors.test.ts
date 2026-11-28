@@ -88,7 +88,7 @@ describe("how a failed action ended", () => {
     ).toEqual({
       kind: "device",
       sentence:
-        "That passkey isn't one of yours: pick another one. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey isn't yours: use your own. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     });
     // A device's own words never come through.
     expect(

@@ -26,11 +26,17 @@ import { serverEnv } from "./env";
  *
  * And it keys what the database keeps to recognise a secret it never holds
  * (`keyedHash`; the second review's H-31): a session's id (the hash of its
- * cookie's token), the MAC that binds a session's row to its member and its
- * expiry, and a mailed code's hash, each an HMAC-SHA256 under a subkey of
- * its own. A read of the database then doesn't give a code (six digits fall
- * to a million plain hashes), and a row written into it without the key
- * opens no session.
+ * cookie's token), the MAC that binds a session's row to its member, its
+ * expiry and the member's session epoch, and a mailed code's hash, each an
+ * HMAC-SHA256 under a subkey of its own. A read of the database then
+ * doesn't give a code (six digits fall to a million plain hashes), and a row
+ * written into it without the key opens no session. Since migration 0019
+ * (the verification round's N-04) the same holds for a sign-in step: its id
+ * is its cookie token's keyed hash, and a confirmed code is a MAC over the
+ * step and its confirmation; and for the member's confirmed address, which
+ * codes and security notices go to: a MAC over the member, the address and
+ * when it was confirmed. A writer of the database without the key confirms
+ * no code and points no mail at an inbox of their own.
  *
  * AES-256-GCM under subkeys of WALLET_ENCRYPTION_KEY, as wallet-crypto.ts
  * does (that file stays as phase 1 left it), each bound to its row: a sealed
@@ -51,8 +57,19 @@ function masterKey(): Buffer {
 }
 
 /** The keyed hashes' labels (`keyedHash`): one subkey each. */
-type HashLabel =
-  "bench-session-id-v1" | "bench-session-row-v1" | "bench-code-hash-v1";
+export type HashLabel =
+  | "bench-session-id-v1"
+  /** A session row's MAC with the member's session epoch (since migration 0019; v1 had none). */
+  | "bench-session-row-v2"
+  | "bench-code-hash-v1"
+  /** A sign-in step's id: its cookie token's keyed hash (since migration 0019). */
+  | "bench-step-id-v1"
+  /** A step's confirmed code: a MAC over the step and its confirmation (N-04). */
+  | "bench-step-confirm-v1"
+  /** A member's confirmed address: a MAC over the member, the address and when it was confirmed (N-04, R-H-08). */
+  | "bench-email-v1"
+  /** The undo link of an address change, mailed to the address it replaced (R-H-08-V1). */
+  | "bench-email-undo-v1";
 
 /** Its own subkey per kind of value; none of them is wallet-crypto.ts's. */
 function subkey(

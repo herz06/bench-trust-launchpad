@@ -8,8 +8,10 @@
  *   POST /api/settings/email          { email } → AccountSettings
  *   POST /api/settings/email/confirm  { code }  → AccountSettings
  *   POST /api/settings/email/cancel   {}        → AccountSettings
+ *   POST /api/settings/email/undo     { member, token } → { undone: true }
  *
- * All five are the signed-in member's own: `private, no-store`, and never
+ * The first five are the signed-in member's own (the undo is the link's,
+ * mailed to the address a change replaced): `private, no-store`, and never
  * anyone else's. A POST that went through answers the member's settings as
  * they stand now, so a page needs no second request. Types only, so the
  * browser imports them. No server-only code.
@@ -38,7 +40,10 @@
  * - `wrong_code` (400);
  * - `email_taken` (409): the new address is another member's. Said only
  *   after the right code, so only to whoever reads that mailbox. The change
- *   is dropped, and the member keeps the address they had.
+ *   is dropped, and the member keeps the address they had. Also an undo
+ *   whose address another member has by now;
+ * - `undo_expired` (410): an undo link that changes nothing any more (ran
+ *   out after 7 days, used, or replaced).
  */
 export type SettingsErrorCode =
   | "forbidden"
@@ -59,10 +64,10 @@ export type SettingsErrorCode =
   | "email_taken"
   /** An email change needs a usable passkey's approval, for this address (it ran out, or none was sent). */
   | "passkey_needed"
-  /** The approval wasn't by one of the member's usable passkeys. */
+  /** The approval wasn't by the member's usable passkey. */
   | "wrong_passkey"
-  /** The approval was by a passkey added less than 6 days ago: it approves nothing yet. */
-  | "passkey_held";
+  /** An undo link that changes nothing any more (POST /api/settings/email/undo). */
+  | "undo_expired";
 
 export type SettingsErrorPayload = {
   error: {
@@ -80,6 +85,19 @@ export type AccountSettings = {
   name: string | null;
   /** The confirmed email address. It stays the member's until a new one is confirmed. */
   email: string | null;
+  /**
+   * Whether Bench's own code confirmed it (app/lib/server/proven-email.ts):
+   * only then do a lost passkey's codes and Bench's security notices go
+   * there. An address from phase 1, or confirmed before 2026-11-28, isn't,
+   * and is confirmed once more here (the same address can be sent).
+   */
+  emailProven: boolean;
+  /**
+   * Unix seconds: until when the address, confirmed less than 7 days ago,
+   * gets no code to replace the passkey while the member has it (the
+   * verification round's R-H-08-V1); null otherwise.
+   */
+  emailNewUntil: number | null;
   /** A new address a code was sent to and is still waited for; null if none, and after a cancel. */
   pendingEmail: string | null;
   /**

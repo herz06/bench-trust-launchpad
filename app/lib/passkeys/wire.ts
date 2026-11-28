@@ -1,33 +1,22 @@
 /**
  * What the browser and Bench's server send each other about sign-in
  * passkeys: the step after X, a lost passkey's replacement, the stop page and
- * the Settings list (docs/connections-and-approvals.md, Wallet authority).
+ * Settings (docs/connections-and-approvals.md, Wallet authority). One passkey
+ * per member (decided 2026-11-28): a new one, for a lost phone or a new
+ * device, comes only as a replacement, after X and a code to the member's
+ * address, and replaces the old one 7 days later.
  *
  * Shared by both sides, so nothing here is server-only. Bytes travel as
  * base64url without padding, as WebAuthn encodes them; public keys as the
  * 33-byte compressed P-256 key in lowercase hex, as pull keys are.
  */
-import { sha256 } from "@noble/hashes/sha2.js";
-import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { z } from "zod";
 import { base64url, fromBase64url } from "../pull-keys/encoding";
 
 // ---------------------------------------------------------------- rules
 
-/** At most this many passkeys a member can use, as on-chain (`pull_keys` holds 4). */
-export const MAX_PASSKEYS = 4;
-
-/** A new passkey made after losing every passkey works this long after the request. */
+/** A new passkey (a replacement) works this long after it was asked for, and then replaces the old one. */
 export const REPLACEMENT_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * A passkey added in Settings signs in at once, but approves nothing for
- * this long after it was added: no pull key, no change of the passkeys or
- * the email, no stop (the second review's H-05, decided 2026-11-27). Six
- * days since 2026-11-28, a day less than `REPLACEMENT_DELAY_MS`: a passkey
- * added when a replacement is asked for still has a day to stop it.
- */
-export const PASSKEY_HOLD_MS = 6 * 24 * 60 * 60 * 1000;
 
 /** How long the step between X and the passkey lasts at most. */
 export const SIGN_IN_STEP_MS = 10 * 60 * 1000;
@@ -174,6 +163,12 @@ export type SignedIn = {
   expiresAt: string;
   /** A replacement that waits: shown after sign-in, with a way to stop it. */
   replacement: PendingReplacement | null;
+  /**
+   * The passkey that signed in is a replacement that took over: an owner's
+   * pull key may still be the old passkey, and the page looks
+   * (app/lib/passkeys/pull-key-follow-up.ts).
+   */
+  replaced: boolean;
 };
 
 /** The end of a lost-passkey request: no session; the new passkey works from `activatesAt`. */
@@ -181,6 +176,9 @@ export type ReplacementRequested = {
   step: "recovery_requested";
   activatesAt: string;
 };
+
+/** Cloudflare Turnstile's answer, as its widget hands it to the page (at most 2,048 characters). */
+export const botCheckTokenSchema = z.string().min(1).max(2048);
 
 export const signInPasskeyRequestSchema = z.object({
   assertion: assertionSchema,
@@ -218,62 +216,37 @@ export type PasskeySummary = {
   lastUsedAt: string | null;
   /** Only for the pending one. */
   activatesAt: string | null;
-  /**
-   * A passkey added in Settings, in its first 6 days: when it starts to
-   * approve (it signs in already). null for one that approves now, and for
-   * the pending one.
-   */
-  approvesFrom: string | null;
 };
 
+/** The member's passkey for their Settings page (GET /api/passkeys). */
 export type PasskeyList = {
-  /** The usable passkeys, and a pending one after them. */
+  /** The member's passkey (one, or none yet), and a waiting replacement after it. */
   passkeys: PasskeySummary[];
   replacement: PendingReplacement | null;
-  canAdd: boolean;
-  canRemove: boolean;
 };
 
-export const passkeyPurposeSchema = z.enum(["add", "remove", "stop", "email"]);
+export const passkeyPurposeSchema = z.enum(["stop", "email"]);
 export type PasskeyPurpose = z.infer<typeof passkeyPurposeSchema>;
 
 /**
- * POST /api/passkeys/options. `add` answers creation options (the approval
- * then signs `addApprovalChallenge`); the others answer assertion options.
- * `remove` names the passkey; `email` names the new address the approval is for.
+ * POST /api/passkeys/options: a challenge the member's passkey answers, for
+ * a stop of a waiting replacement or for an email change (`email` names the
+ * new address the approval is for).
  */
 export const passkeyOptionsRequestSchema = z.discriminatedUnion("purpose", [
-  z.object({ purpose: z.literal("add") }),
-  z.object({ purpose: z.literal("remove"), passkeyId: z.uuid() }),
   z.object({ purpose: z.literal("stop") }),
   z.object({ purpose: z.literal("email"), email: z.string().min(3).max(254) }),
 ]);
 export type PasskeyOptionsRequest = z.infer<typeof passkeyOptionsRequestSchema>;
 
-/** The approval's options without a challenge: for an add, the browser computes it (`addApprovalChallenge`). */
+/** The approval's options without a challenge. */
 export type ApprovalOptionsJSON = Omit<AssertionOptionsJSON, "challenge">;
 
-export type PasskeyOptions =
-  | {
-      purpose: "add";
-      creation: CreationOptionsJSON;
-      /** Which passkeys may approve the add; null for a member without any. */
-      approval: ApprovalOptionsJSON | null;
-    }
-  | {
-      purpose: "remove" | "stop" | "email";
-      options: AssertionOptionsJSON;
-    };
+export type PasskeyOptions = {
+  purpose: "stop" | "email";
+  options: AssertionOptionsJSON;
+};
 
-export const addPasskeyRequestSchema = z.object({
-  attestation: attestationSchema,
-  /** A usable passkey's approval of exactly this new passkey; null only for a member without any. */
-  approval: assertionSchema.nullable(),
-});
-export const removePasskeyRequestSchema = z.object({
-  passkeyId: z.uuid(),
-  approval: assertionSchema,
-});
 export const stopFromSettingsRequestSchema = z.object({
   approval: assertionSchema,
 });
@@ -295,20 +268,22 @@ export const PASSKEY_ERROR_CODES = [
   "passkey_refused",
   /** A first passkey, but the member already has (or had) one. */
   "has_passkey",
+  /** No proven address: none, or one Bench's own code didn't confirm (it is confirmed in Settings). */
   "no_email",
+  /**
+   * The address was confirmed less than 7 days ago and the member has a
+   * passkey: it gets no lost-passkey code until then (the verification
+   * round's R-H-08-V1).
+   */
+  "address_new",
   "code_wrong",
   "code_expired",
   "code_limit",
   "mail_unavailable",
-  "limit_reached",
-  "last_passkey",
-  /** The last passkey that approves, while the member's others are in their first 6 days. */
-  "last_approver",
-  /** A passkey added in Settings, in its first 6 days: it signs in, but approves nothing yet. */
-  "passkey_held",
-  "not_found",
   /** Settings, for a member who never had a passkey: it is made at sign-in, after X. */
   "no_passkey",
+  /** X sign-in: the bot check (Cloudflare Turnstile) didn't pass. */
+  "bot_check",
   "wallet_mismatch",
   /** A member Bench barred (scripts/bar-member.ts): no sign-in. */
   "barred",
@@ -335,8 +310,6 @@ export const PASSKEY_ROUTES = {
   stop: "/api/passkey-stop",
   list: "/api/passkeys",
   options: "/api/passkeys/options",
-  add: "/api/passkeys/add",
-  remove: "/api/passkeys/remove",
   stopFromSettings: "/api/passkeys/stop",
 } as const;
 
@@ -379,37 +352,3 @@ export function toAttestationJSON(parts: {
 }
 
 export { base64url, fromBase64url };
-
-const ADD_APPROVAL_DOMAIN = "bench-passkey-add-v1";
-
-/**
- * What a usable passkey signs to approve adding a new one: the add's own
- * challenge, the new credential's id and its key, hashed. So the approval
- * holds for exactly that new passkey and nothing else (both sides compute it).
- */
-export function addApprovalChallenge(input: {
-  creationChallenge: Uint8Array;
-  credentialId: Uint8Array;
-  publicKey: Uint8Array;
-}): Uint8Array {
-  const { creationChallenge, credentialId, publicKey } = input;
-  if (creationChallenge.length !== 32)
-    throw new Error("the add's challenge is 32 bytes");
-  if (publicKey.length !== 33)
-    throw new Error("a passkey's key is 33 bytes, compressed");
-  if (credentialId.length < 1 || credentialId.length > 1023)
-    throw new Error("a credential id is 1 to 1023 bytes");
-  const idLength = Uint8Array.of(
-    credentialId.length >> 8,
-    credentialId.length & 0xff
-  );
-  return sha256(
-    concatBytes(
-      utf8ToBytes(ADD_APPROVAL_DOMAIN),
-      creationChallenge,
-      idLength,
-      credentialId,
-      publicKey
-    )
-  );
-}

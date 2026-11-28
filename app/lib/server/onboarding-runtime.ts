@@ -1,6 +1,7 @@
 import "server-only";
 import { after } from "next/server";
 import { allowCodeMail } from "./code-mail-limit";
+import { databaseNow } from "./database-clock";
 import { db, type Database } from "./db";
 import {
   NO_MAIL_SERVER,
@@ -11,6 +12,7 @@ import {
 import {
   acceptTerms,
   confirmSignUp,
+  isMemberId,
   newEmailCode,
   OnboardingError,
   onboardingState,
@@ -105,8 +107,6 @@ export function allowOnboarding(
   return limiters[what](memberId);
 }
 
-const now = () => new Date();
-
 /**
  * The sign-up routes' dependencies for this server (see above). The route
  * files pass nothing. A test passes its own database, and its own way to
@@ -122,9 +122,12 @@ export function onboardingDependencies(
     prepareTokenFile?: (memberId: string) => Promise<unknown>;
     /** Whether an address's domain takes mail (mail-domain.ts); DNS in production by default. */
     mailDomain?: (address: string) => Promise<MailDomainVerdict>;
+    /** The clock; the database's by default (database-clock.ts: the verification round's N-19). */
+    now?: () => Date | Promise<Date>;
   } = {}
 ): OnboardingHandlerDependencies {
   const database = on.database ?? db;
+  const now = on.now ?? (() => databaseNow(database));
   const sessionUser = on.sessionUser ?? getSessionUser;
   const later =
     on.after ??
@@ -145,7 +148,11 @@ export function onboardingDependencies(
     sameOrigin: isSameOrigin,
     memberId: async () => (await sessionUser())?.id ?? null,
     allow: allowOnboarding,
-    state: (memberId) => onboardingState(memberId, now(), database),
+    // Nobody's state is read for an id that can't be a member's: not even the clock.
+    state: async (memberId) =>
+      isMemberId(memberId)
+        ? onboardingState(memberId, await now(), database)
+        : null,
     acceptTerms: (memberId, version) =>
       acceptTerms(memberId, version, database),
     startSignUp: async (memberId, input, approval) => {
@@ -158,6 +165,8 @@ export function onboardingDependencies(
       const passkeys = {
         ...(await passkeyFlowDependencies()),
         database,
+        // The approval reads the clock through the change's own transaction.
+        ...(on.now ? { now: on.now } : {}),
         ...(on.after ? { later: on.after } : {}),
       };
       // A replacement the approval stopped: told of once the step is written.

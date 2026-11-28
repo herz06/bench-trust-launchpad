@@ -20,6 +20,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import "./test-env";
+import { handleReadsAs } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
 import type { OnboardingErrorCode } from "../onboarding/types";
 import type { Database } from "./db";
@@ -52,6 +53,7 @@ import { serverEnv } from "./env";
 import { checkEmailApproval, settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { insertPasskey } from "./passkey-store";
+import { emailMacOf } from "./proven-email";
 import { base64url, fromBase64url } from "../pull-keys/encoding";
 import {
   createSoftwareCredential,
@@ -73,6 +75,7 @@ const T0 = new Date("2026-11-11T12:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const SECOND = 1_000;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const unix = (date: Date) => date.getTime() / 1000;
 
 /** An older version of the terms: accepting it says nothing about the current one. */
@@ -552,6 +555,9 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(await rowOf(member)).toEqual({
         ...before,
         benchHandle: "lena.k",
+        // When it was saved, and what it reads as (migration 0019).
+        benchHandleAt: T0,
+        benchHandleReadsAs: "lenak",
         name: "Lena K.",
         pendingEmail: "Lena@Example.com",
         emailCodeHash: emailCodeHash(member.id, "048291"),
@@ -740,6 +746,206 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(outbox).toEqual([]);
     });
 
+    test("a handle that reads as a held one is refused, however its dots, underscores, 0, 1, i and rn are written (decided 2026-11-28)", async () => {
+      await finished("lena_o", "lena.o@example.com");
+      await finished("maxim", "maxim@example.com");
+      // One only on its way, within its 7 days.
+      await started("billy");
+      const member = await ready("looker");
+      const before = await rowOf(member);
+      outbox.length = 0;
+      for (const handle of [
+        "lena0",
+        "l.e.n.a.o",
+        "LENA_0",
+        "rnaxim",
+        "max1m",
+        "bi1ly",
+        "bllly",
+      ]) {
+        statements.length = 0;
+        const refused = await startSignUp(
+          member.id,
+          { ...typed("looker"), benchHandle: handle },
+          deps(T0),
+          appDb
+        ).then(
+          () => null,
+          (error: unknown) => error as OnboardingError
+        );
+        expect([handle, refused?.code, refused?.status]).toEqual([
+          handle,
+          "handle_taken",
+          409,
+        ]);
+        expect(refused?.message).toBe(
+          "That handle reads like one that is taken. Choose another."
+        );
+        expect(writes(statements)).toEqual([]);
+      }
+      expect(await rowOf(member)).toEqual(before);
+      expect(outbox).toEqual([]);
+      // One that reads otherwise is free.
+      await startSignUp(
+        member.id,
+        { ...typed("looker"), benchHandle: "lena_p" },
+        deps(T0),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("lena_p");
+    });
+
+    test("what a handle reads as is the same here and in the database (migration 0019's generated column)", async () => {
+      const member = await ready("reader");
+      const letters = "abcilmnor01._";
+      // Every handle the rule could meet in a short form, and some long ones.
+      const handles = [
+        "rnrn",
+        "rrnn",
+        "i1l",
+        "o0o",
+        "m.rn",
+        "_.rn_",
+        "lena",
+        "admin",
+        "supp0rt",
+      ];
+      for (let seed = 1; handles.length < 200; seed++) {
+        let handle = "";
+        for (
+          let n = 0, x = seed;
+          n < 3 + (seed % 15);
+          n++, x = (x * 1103515245 + 12345) % 2 ** 31
+        )
+          handle += letters[x % letters.length];
+        handles.push(handle);
+      }
+      for (const handle of handles) {
+        await ownerDb
+          .update(users)
+          .set({ benchHandle: handle })
+          .where(eq(users.id, member.id));
+        const { benchHandleReadsAs } = await rowOf(member);
+        expect([handle, benchHandleReadsAs]).toEqual([
+          handle,
+          handleReadsAs(handle),
+        ]);
+      }
+    });
+
+    test("one of Bench's own words is nobody's however it is written: refused before the database is asked", async () => {
+      const member = await ready("wordsmith");
+      for (const handle of [
+        "adm1n",
+        "supp0rt",
+        "s.u.p.p.o.r.t",
+        "be_nch",
+        "rne",
+      ]) {
+        statements.length = 0;
+        expect(
+          await refusal(
+            startSignUp(
+              member.id,
+              { ...typed("wordsmith"), benchHandle: handle },
+              deps(T0),
+              appDb
+            )
+          )
+        ).toEqual(["handle_taken", 409]);
+        expect(statements).toEqual([]);
+      }
+    });
+
+    test("members who already hold look-alike handles keep them, and send their own again", async () => {
+      // As phase 1 may have left them: two handles that read alike.
+      const one = await ready("pair_one", { benchHandle: "kate_o" });
+      const two = await ready("pair_two", { benchHandle: "kate0" });
+      for (const member of [one, two]) {
+        const own = (await rowOf(member)).benchHandle!;
+        await startSignUp(
+          member.id,
+          { ...typed(member.handle), benchHandle: own },
+          deps(T0),
+          appDb
+        );
+        expect((await rowOf(member)).benchHandle).toBe(own);
+      }
+    });
+
+    test("an unfinished sign-up holds its handle 7 days after it saved it; then the handle is free, and theirs goes", async () => {
+      const holder = await started("dawdler", T0);
+      const member = await ready("eager");
+      // Within the 7 days: taken.
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("eager"), benchHandle: "dawdler" },
+            deps(at(7 * DAY - 1)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      expect((await rowOf(holder)).benchHandle).toBe("dawdler");
+      // At the 7 days: freed, and the new member's.
+      await startSignUp(
+        member.id,
+        { ...typed("eager"), benchHandle: "dawdler" },
+        deps(at(7 * DAY)),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("dawdler");
+      expect((await rowOf(member)).benchHandleAt).toEqual(at(7 * DAY));
+      const freed = await rowOf(holder);
+      expect([freed.benchHandle, freed.benchHandleAt]).toEqual([null, null]);
+      // Its code stays: the member signing up picks another handle and goes on.
+      expect(freed.pendingEmail).toBe("dawdler@example.com");
+    });
+
+    test("a finished member's handle is never freed, however long ago it was saved", async () => {
+      const holder = await finished("settled_long", "settled.long@example.com");
+      const member = await ready("late_comer");
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("late_comer"), benchHandle: "settled_long" },
+            deps(at(400 * DAY)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      expect((await rowOf(holder)).benchHandle).toBe("settled_long");
+    });
+
+    test("a handle saved before migration 0019 dates from its row's last change", async () => {
+      // As an unfinished sign-up of phase 1 left it: no time of its own.
+      const holder = await ready("old_dawdler", {
+        benchHandle: "old_dawdler",
+        updatedAt: at(-DAY),
+      });
+      expect((await rowOf(holder)).benchHandleAt).toBeNull();
+      const member = await ready("old_eager");
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("old_eager"), benchHandle: "old_dawdler" },
+            deps(at(5 * DAY)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      await startSignUp(
+        member.id,
+        { ...typed("old_eager"), benchHandle: "old_dawdler" },
+        deps(at(6 * DAY)),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("old_dawdler");
+    });
+
     test("one's own saved handle, sent again, is fine: with another name and address once a minute has passed", async () => {
       const member = await started("again");
       outbox.length = 0;
@@ -923,6 +1129,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         expect(await rowOf(member)).toEqual({
           ...before,
           benchHandle: handle,
+          benchHandleAt: T0,
+          benchHandleReadsAs: handleReadsAs(handle),
           name: `The ${handle}`,
           // The five columns of a code, as they were before one was issued.
           pendingEmail: null,
@@ -1054,6 +1262,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         lastLoginAt: freeRow.lastLoginAt,
         createdAt: freeRow.createdAt,
         benchHandle: "asks_free",
+        benchHandleReadsAs: "asksfree",
         pendingEmail: "free@example.com",
         emailCodeHash: emailCodeHash(free.id, "111111"),
       };
@@ -1234,6 +1443,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         ...before,
         email: "Ines@Example.com",
         emailVerifiedAt: at(3 * MINUTE),
+        // Proven: Bench's own code confirmed it (proven-email.ts).
+        emailMac: emailMacOf(member.id, "Ines@Example.com", at(3 * MINUTE)),
         onboardedAt: at(3 * MINUTE),
         pendingEmail: null,
         emailCodeHash: null,
@@ -1731,7 +1942,10 @@ run("signing up: the terms, a handle and a confirmed email", () => {
     /**
      * Phase 1's four statements, as packages/db/src/permanence.test.ts
      * records them in `onboard`: the code, the profile, a wrong guess, the
-     * confirmation.
+     * confirmation. Since migration 0019 the profile's also writes when the
+     * handle was saved (it is freed 7 days later if the sign-up never
+     * finishes), and the confirmation the address's MAC (proven-email.ts):
+     * the same statements otherwise, and the same `where`.
      */
     const phase1 = () => ({
       code: ownerDb
@@ -1748,7 +1962,12 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .toSQL().sql,
       profile: ownerDb
         .update(users)
-        .set({ benchHandle: "member_b", name: "member", updatedAt: new Date() })
+        .set({
+          benchHandle: "member_b",
+          benchHandleAt: T0,
+          name: "member",
+          updatedAt: new Date(),
+        })
         .where(whereNotOnboarded)
         .toSQL().sql,
       wrongGuess: ownerDb
@@ -1761,6 +1980,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .set({
           email: "member@example.com",
           emailVerifiedAt: T0,
+          emailMac: "mac",
           onboardedAt: T0,
           pendingEmail: null,
           emailCodeHash: null,
@@ -1782,7 +2002,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       updatedAt: T0,
     };
 
-    test("the handle, the code, a wrong guess and the confirmation are phase 1's statements", async () => {
+    test("the handle, the code, a wrong guess and the confirmation are phase 1's statements, with the handle's time and the address's MAC", async () => {
       const member = await ready("by_the_book");
       statements.length = 0;
       await startSignUp(
@@ -2905,7 +3125,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
             settingsStep = settingsOptions(
               { ...flows, database: secondDb },
               member.id,
-              { purpose: "add" }
+              { purpose: "stop" }
             ).finally(() => {
               settingsDone = true;
             });

@@ -1,6 +1,6 @@
 import "server-only";
-import { sessions, users } from "@bench-network/db";
-import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { users } from "@bench-network/db";
+import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import {
   DISPLAY_NAME_RULE,
   displayNameOf,
@@ -25,6 +25,16 @@ import {
   withoutCode,
   type Transaction,
 } from "./onboarding";
+import { sameText } from "./passkey-crypto";
+import {
+  confirmedAddress,
+  emailUndoHash,
+  NEW_ADDRESS_WAIT_MS,
+  newAddressWaitsUntil,
+  newUndoToken,
+  provenEmail,
+} from "./proven-email";
+import { endMemberSessions, endOtherSessions } from "./session";
 
 /**
  * A member's email address and display name, changed on the Settings page,
@@ -57,8 +67,15 @@ import {
  *   entered right, leave nothing to wait for.
  * - **The confirmed address stays the member's until the new one is
  *   confirmed.** The new one waits in `pending_email`; with the right code
- *   it becomes `email`, in the statement that ends the code. The address it
- *   replaced is handed back, so the caller can tell that mailbox.
+ *   it becomes `email`, in the statement that ends the code, with the MAC
+ *   that makes it the member's proven address (proven-email.ts; the
+ *   verification round's N-04 and R-H-08). The address it replaced is handed
+ *   back, so the caller can tell that mailbox, and, where it was proven,
+ *   with a link that changes it back for 7 days (R-H-08-V1;
+ *   `undoEmailChange`), unless one sent for an earlier change still holds.
+ * - **An address without a MAC can be confirmed again,** the same one too:
+ *   phase 1's addresses, and every one confirmed before migration 0019, get
+ *   no lost-passkey code until the member confirms them once more here.
  * - **One member's change goes one step at a time.** Every step locks the
  *   member's row for its transaction, as each step of the sign-up does. So
  *   five wrong guesses are five, however many arrive at once; a right code
@@ -105,7 +122,6 @@ export class SettingsError extends Error {
 /** A passkey's refusal of an email change, as this module answers it. */
 function passkeyRefusal(error: PasskeyFlowError): SettingsError {
   if (error.code === "wrong_passkey") return refusal.wrongPasskey();
-  if (error.code === "passkey_held") return refusal.passkeyHeld();
   return refusal.passkeyNeeded();
 }
 
@@ -117,19 +133,19 @@ const refusal = {
     new SettingsError(
       "passkey_needed",
       403,
-      "Approve the new address with one of your passkeys, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
+      "Approve the new address with your passkey, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
     ),
   wrongPasskey: () =>
     new SettingsError(
       "wrong_passkey",
       401,
-      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+      "That passkey isn't yours on Bench, or it didn't sign. Try again with your passkey."
     ),
-  passkeyHeld: () =>
+  undoExpired: () =>
     new SettingsError(
-      "passkey_held",
-      403,
-      "That passkey was added less than 6 days ago, so it can't approve this yet. Use one of your other passkeys."
+      "undo_expired",
+      410,
+      "This link doesn't change anything any more: it ran out, was used, or a later change replaced it. Sign in to Bench and look at your settings."
     ),
   notSetUp: () =>
     new SettingsError("not_set_up", 403, "Finish signing up first"),
@@ -233,6 +249,8 @@ export async function accountSettings(
         benchHandle: users.benchHandle,
         name: users.name,
         email: users.email,
+        emailVerifiedAt: users.emailVerifiedAt,
+        emailMac: users.emailMac,
         pendingEmail: users.pendingEmail,
         // Whether there is a hash, not the hash: this answer is for a page.
         hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
@@ -249,10 +267,13 @@ export async function accountSettings(
 
   const code = codeOf(row, row.hasCodeHash === true);
   const waiting = code !== null && code.expiresAt > now.getTime() ? code : null;
+  const newUntil = newAddressWaitsUntil(memberId, row, now);
   return {
     benchHandle: row.benchHandle,
     name: row.name,
     email: row.email,
+    emailProven: provenEmail(memberId, row) !== null,
+    emailNewUntil: newUntil ? Math.ceil(newUntil.getTime() / 1000) : null,
     pendingEmail: waiting ? waiting.email : null,
     // Rounded to the safe side: a page stops taking the code no later than
     // Bench does, and offers another no earlier than Bench sends one.
@@ -271,6 +292,11 @@ async function lockedMember(tx: Transaction, memberId: string) {
     .select({
       onboardedAt: users.onboardedAt,
       email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
+      emailMac: users.emailMac,
+      emailUndoAddress: users.emailUndoAddress,
+      emailUndoHash: users.emailUndoHash,
+      emailUndoUntil: users.emailUndoUntil,
       pendingEmail: users.pendingEmail,
       emailCodeHash: users.emailCodeHash,
       emailCodeExpiresAt: users.emailCodeExpiresAt,
@@ -302,14 +328,14 @@ const setUpMember = (memberId: string) =>
 export async function changeDisplayName(
   memberId: string,
   name: string,
-  deps: { now(): Date },
+  deps: { now(): Date | Promise<Date> },
   database: Database = db
 ): Promise<void> {
   // The caller has checked it: checked again, and kept as the rule gives it.
   const kept = displayNameOf(name);
   if (kept === null) throw refusal.invalidName();
   if (!isMemberId(memberId)) throw refusal.signedOut();
-  const now = deps.now();
+  const now = await deps.now();
 
   await inDatabase(() =>
     database.transaction(async (tx) => {
@@ -331,15 +357,16 @@ export async function changeDisplayName(
  *
  * Rejects with a `SettingsError`, and then nothing was written: for an
  * address that isn't one (`invalid_email`), a member who hasn't finished
- * signing up (`not_set_up`), the address the member has confirmed already,
+ * signing up (`not_set_up`), the address the member has proven already,
  * however it is capitalized (`same_email`: waiting wouldn't make it another
- * one, so it is said first), and a code that went out less than a minute
+ * one, so it is said first; one without a MAC can be confirmed again), and
+ * a code that went out less than a minute
  * ago and hasn't run out (`code_just_sent`, with the seconds left), whether
  * it still waits or its change was cancelled. If the mail doesn't go out
  * the code is taken back and the refusal is `mail_unavailable`: another
  * code can be asked for at once.
  *
- * A passkey's refusal (`wrong_passkey`, `passkey_held`, `passkey_needed`)
+ * A passkey's refusal (`wrong_passkey`, `passkey_needed`)
  * comes after the approval's challenge was taken, and that stays taken:
  * the change's transaction is committed with nothing else in it, so the
  * same answer can't be tried again (the second review's H-30).
@@ -350,7 +377,7 @@ export async function startEmailChange(
   memberId: string,
   email: string,
   deps: {
-    now(): Date;
+    now(): Date | Promise<Date>;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
     /**
@@ -374,7 +401,7 @@ export async function startEmailChange(
   if (address === null) throw refusal.invalidEmail();
   if (!isMemberId(memberId)) throw refusal.signedOut();
 
-  const now = deps.now();
+  const now = await deps.now();
   const code = deps.newCode();
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
@@ -387,11 +414,10 @@ export async function startEmailChange(
       if (!member) throw refusal.signedOut();
       if (!member.onboardedAt) throw refusal.notSetUp();
       // Compared without their case: the unique index, too, takes addresses
-      // that differ only in it for one.
-      if (
-        member.email !== null &&
-        member.email.toLowerCase() === address.toLowerCase()
-      )
+      // that differ only in it for one. One Bench's code never confirmed (no
+      // MAC: phase 1's, or one from before migration 0019) is confirmed again.
+      const proven = provenEmail(memberId, member);
+      if (proven !== null && proven.toLowerCase() === address.toLowerCase())
         throw refusal.sameEmail();
 
       // The times of the last code, which a cancelled change keeps: only
@@ -470,9 +496,16 @@ export async function startEmailChange(
   }
 }
 
+/** The link that changes a confirmed change back, for the address it replaced: its token, mailed and never stored, and until when it holds. */
+export type EmailUndo = { member: string; token: string; until: Date };
+
 /** How a confirmation ended, as its transaction hands it out: only then is a refusal thrown, so a wrong guess stays counted. */
 type Confirmation =
-  | { ended: "confirmed"; previousEmail: string | null }
+  | {
+      ended: "confirmed";
+      previousEmail: string | null;
+      undo: EmailUndo | null;
+    }
   | {
       ended:
         | "signedOut"
@@ -487,8 +520,13 @@ type Confirmation =
 /**
  * Confirms the member's new email address with the code from the mail: the
  * address that was waited for is theirs from now on, confirmed at this
- * moment, and no code is left. Answers the address it replaced (null if
- * the member had none), so the caller can tell that mailbox.
+ * moment and proven (proven-email.ts), and no code is left. Answers the
+ * proven address it replaced (null if the member had none, or none Bench
+ * proved), so the caller can tell that mailbox, with the undo link to put in
+ * that mail: kept for 7 days (R-H-08-V1), unless the link of an earlier
+ * change still holds, which then stays the one (null). A new address gets no
+ * lost-passkey code for those 7 days while the member has a passkey
+ * (passkey-flows.ts: requestRecoveryCode).
  *
  * Rejects with a `SettingsError`: for text that can't be a code
  * (`bad_request`, not counted), a member who hasn't finished signing up
@@ -501,20 +539,24 @@ type Confirmation =
  * the address they had, and another can be entered at once).
  *
  * With `keepSessionId`, a confirmed change also ends the member's other
- * Bench sessions in the same transaction, keeping the one it came with
- * (decided 2026-11-25): the address is the way back to a lost passkey, so
- * whoever else was signed in is signed out once it changes.
+ * Bench sessions in the same transaction, for good (session.ts:
+ * endOtherSessions), keeping the one it came with (decided 2026-11-25): the
+ * address is the way back to a lost passkey, so whoever else was signed in
+ * is signed out once it changes.
  */
 export async function confirmEmailChange(
   memberId: string,
   code: string,
-  deps: { now(): Date; keepSessionId?: () => Promise<string | null> },
+  deps: {
+    now(): Date | Promise<Date>;
+    keepSessionId?: () => Promise<string | null>;
+  },
   database: Database = db
-): Promise<{ previousEmail: string | null }> {
+): Promise<{ previousEmail: string | null; undo: EmailUndo | null }> {
   const digits = emailCodeOf(code);
   if (digits === null) throw refusal.notACode();
   if (!isMemberId(memberId)) throw refusal.signedOut();
-  const now = deps.now();
+  const now = await deps.now();
   const keep = deps.keepSessionId ? await deps.keepSessionId() : undefined;
 
   const outcome = await inDatabase(() =>
@@ -535,6 +577,25 @@ export async function confirmEmailChange(
         return { ended: "wrongCode" };
       }
 
+      // The address it replaces, if Bench proved it, and whether a link of
+      // an earlier change still holds: that one stays the way back.
+      const previous = provenEmail(memberId, member);
+      const replaced =
+        previous !== null &&
+        previous.toLowerCase() !== waiting.email.toLowerCase()
+          ? previous
+          : null;
+      const earlierUndo =
+        member.emailUndoUntil !== null &&
+        member.emailUndoUntil.getTime() > now.getTime();
+      const undo: EmailUndo | null =
+        replaced && !earlierUndo
+          ? {
+              member: memberId,
+              token: newUndoToken(),
+              until: new Date(now.getTime() + NEW_ADDRESS_WAIT_MS),
+            }
+          : null;
       try {
         // In a transaction of its own inside this one (a savepoint): if the
         // unique index refuses the address, this one goes on and ends the
@@ -543,8 +604,19 @@ export async function confirmEmailChange(
           attempt
             .update(users)
             .set({
-              email: waiting.email,
-              emailVerifiedAt: now,
+              ...confirmedAddress(memberId, waiting.email, now),
+              ...(undo && replaced
+                ? {
+                    emailUndoAddress: replaced,
+                    emailUndoUntil: undo.until,
+                    emailUndoHash: emailUndoHash(
+                      memberId,
+                      replaced,
+                      undo.until,
+                      undo.token
+                    ),
+                  }
+                : {}),
               ...withoutCode(now),
             })
             .where(setUpMember(memberId))
@@ -553,15 +625,8 @@ export async function confirmEmailChange(
         // No row: there is no such member who has finished signing up, and
         // no address was replaced.
         if (confirmed.length !== 1) return { ended: "notSetUp" };
-        if (keep !== undefined)
-          await tx
-            .delete(sessions)
-            .where(
-              keep
-                ? and(eq(sessions.userId, memberId), ne(sessions.id, keep))
-                : eq(sessions.userId, memberId)
-            );
-        return { ended: "confirmed", previousEmail: member.email };
+        if (keep !== undefined) await endOtherSessions(tx, memberId, keep);
+        return { ended: "confirmed", previousEmail: replaced, undo };
       } catch (error) {
         if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
           throw error;
@@ -574,7 +639,94 @@ export async function confirmEmailChange(
     })
   );
   if (outcome.ended !== "confirmed") throw refusal[outcome.ended]();
-  return { previousEmail: outcome.previousEmail };
+  return { previousEmail: outcome.previousEmail, undo: outcome.undo };
+}
+
+/** How an undo ended: the address it gave back, and the proven one it replaced (for its notice). */
+type Undone =
+  | { ended: "undone"; replaced: string | null }
+  | { ended: "undoExpired" | "emailTaken" };
+
+/**
+ * Changes a confirmed change back, with the link mailed to the address it
+ * replaced (R-H-08-V1): signed out too, from the mail. The member's address
+ * is that one again, confirmed and proven now, so it too gets no
+ * lost-passkey code for 7 days while the member has a passkey; every Bench
+ * session of theirs ends, for good; and a change of address waiting for its
+ * code is dropped. The link works once, until its deadline, and only for
+ * the latest change it was made for: its keyed hash binds the member, the
+ * address and the deadline, so a stored address or deadline written
+ * without the server's key makes it worthless. Answers the proven address
+ * it replaced, for that mailbox's notice.
+ *
+ * Rejects with `undo_expired` (410) for a link that doesn't hold (ran out,
+ * used, or never was), and `email_taken` (409) where another member has
+ * that address by now. Nothing was changed then.
+ */
+export async function undoEmailChange(
+  memberId: string,
+  token: string,
+  deps: { now(): Date | Promise<Date> },
+  database: Database = db
+): Promise<{ replaced: string | null }> {
+  if (!isMemberId(memberId) || !/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw refusal.undoExpired();
+  const now = await deps.now();
+  const outcome = await inDatabase(() =>
+    database.transaction(async (tx): Promise<Undone> => {
+      const member = await lockedMember(tx, memberId);
+      if (
+        !member?.onboardedAt ||
+        !member.emailUndoAddress ||
+        !member.emailUndoHash ||
+        !member.emailUndoUntil ||
+        member.emailUndoUntil.getTime() <= now.getTime()
+      )
+        return { ended: "undoExpired" };
+      if (
+        !sameText(
+          member.emailUndoHash,
+          emailUndoHash(
+            memberId,
+            member.emailUndoAddress,
+            member.emailUndoUntil,
+            token
+          )
+        )
+      )
+        return { ended: "undoExpired" };
+      const replaced = provenEmail(memberId, member);
+      const address = member.emailUndoAddress;
+      try {
+        await tx.transaction((attempt) =>
+          attempt
+            .update(users)
+            .set({
+              ...confirmedAddress(memberId, address, now),
+              emailUndoAddress: null,
+              emailUndoHash: null,
+              emailUndoUntil: null,
+              ...withoutCode(now),
+            })
+            .where(setUpMember(memberId))
+        );
+      } catch (error) {
+        if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
+          throw error;
+        return { ended: "emailTaken" };
+      }
+      await endMemberSessions(tx, memberId);
+      return {
+        ended: "undone",
+        replaced:
+          replaced !== null && replaced.toLowerCase() !== address.toLowerCase()
+            ? replaced
+            : null,
+      };
+    })
+  );
+  if (outcome.ended !== "undone") throw refusal[outcome.ended]();
+  return { replaced: outcome.replaced };
 }
 
 /**
@@ -592,11 +744,11 @@ export async function confirmEmailChange(
  */
 export async function cancelEmailChange(
   memberId: string,
-  deps: { now(): Date },
+  deps: { now(): Date | Promise<Date> },
   database: Database = db
 ): Promise<void> {
   if (!isMemberId(memberId)) throw refusal.signedOut();
-  const now = deps.now();
+  const now = await deps.now();
 
   await inDatabase(() =>
     database.transaction(async (tx) => {
