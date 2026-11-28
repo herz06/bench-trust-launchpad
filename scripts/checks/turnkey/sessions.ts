@@ -137,13 +137,14 @@ async function login(
   options: { profile?: string; invalidate: boolean; seconds?: string }
 ) {
   const key = generateP256KeyPair();
-  await sub.root.stampLogin({
+  const made = await sub.root.stampLogin({
     organizationId: sub.id,
     publicKey: key.publicKey,
     expirationSeconds: options.seconds ?? "900",
     invalidateExisting: options.invalidate,
     ...(options.profile ? { sessionProfileId: options.profile } : {}),
   });
+  const token = (made as { session?: string }).session ?? "";
   const session = client(sub.id, key);
   // Turnkey knows a new session's key a moment later.
   for (let tries = 0; tries < 20; tries++) {
@@ -154,7 +155,19 @@ async function login(
       await pause(500);
     }
   }
-  return { key, session };
+  return { key, session, token };
+}
+
+/** A session token's claims, from its middle part (a JWT); the token itself is never printed. */
+function claims(token: string): Record<string, unknown> {
+  const middle = token.split(".")[1] ?? "";
+  try {
+    return JSON.parse(
+      Buffer.from(middle, "base64url").toString("utf8")
+    ) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
 }
 
 /** An ordinary memo transaction from the wallet (version 0), unsigned, in hex. */
@@ -370,6 +383,33 @@ async function main() {
     line(
       "K1d",
       `70 s after a 60 s session began, its key is listed: ${listedD.includes(short.key.publicKey)}; it ${await signs(short.session, d.id, d.wallet, memoTransaction(d.wallet))}`
+    );
+  }
+
+  if (want("token")) {
+    // What a profile session's token carries, for the server's check of it
+    // (H-12): its session_type and scope must be Bench's profile name and scope.
+    const t = await subOrganization("token");
+    const profiled = await login(t, { profile: profileId, invalidate: true });
+    const seen = claims(profiled.token);
+    line(
+      "TOK",
+      `the token's claims: ${Object.keys(seen).sort().join(", ") || "none read"}`
+    );
+    line(
+      "TOK",
+      `session_type ${JSON.stringify(seen.session_type)}: ${seen.session_type === SESSION_PROFILE_NAME ? "= Bench's profile name" : "NOT Bench's profile name"}`
+    );
+    line(
+      "TOK",
+      `scope ${seen.scope === SESSION_PROFILE_SCOPE ? "= Bench's SESSION_PROFILE_SCOPE" : `NOT Bench's: ${JSON.stringify(seen.scope)}`}`
+    );
+    const own = (await keys(t)).find(
+      (k) => k.credential.publicKey === profiled.key.publicKey
+    );
+    line(
+      "TOK",
+      `the session key's credential type: ${own?.credential.type ?? "not listed"}`
     );
   }
 
