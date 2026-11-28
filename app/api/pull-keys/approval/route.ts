@@ -10,6 +10,7 @@ import {
   chainClock,
   handleKeyApprovalRequest,
   passkeyRowsOf,
+  tokenStateReader,
 } from "@/app/lib/server/pull-key-approval";
 import { allowPullKeyApproval } from "@/app/lib/server/rate-limit";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     allow: allowPullKeyApproval,
     memberWallet: (memberId) => memberWallet(memberId),
+    ownsToken: tokenStateReader(serverEnv.SOLANA_RPC_URL),
     passkeyRows: (memberId) => passkeyRowsOf(db, memberId),
     approvalKey: approvalSigner,
     chainTime: chainClock(serverEnv.SOLANA_RPC_URL),

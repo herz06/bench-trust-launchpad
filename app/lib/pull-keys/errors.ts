@@ -28,7 +28,7 @@ import {
   TransactionTooLargeError,
 } from "./transactions";
 
-export type PasskeyAction = "set_up" | "add" | "remove" | "replace" | "cancel";
+export type PasskeyAction = "set_up" | "replace" | "cancel";
 
 /** A change of the passkeys that failed, with the stage it had reached. */
 export class PasskeyActionError extends Error {
@@ -121,10 +121,7 @@ const PROGRAM_REFUSALS: Readonly<Record<string, string>> = {
     "Your passkeys changed since this page last read them, so the approval no longer fits.",
   ApprovalExpired: "The passkey's approval ran out before it could be used.",
   UnknownPasskey: "That passkey doesn't approve pulls for this wallet.",
-  PullKeyNotRegistered: "That passkey doesn't approve pulls for this wallet.",
   PullKeyAlreadyRegistered: "That passkey approves pulls already.",
-  TooManyPullKeys: "A wallet has at most 4 passkeys.",
-  LastPullKey: "The only passkey can't be removed.",
   NoRecoveryPending: "No replacement is waiting.",
   PasskeyNotVerified:
     "The device didn't confirm that it was you, with a PIN, a fingerprint or a face.",
@@ -220,11 +217,11 @@ const OWN: ReadonlySet<string> = new Set([
   "already_set_up",
   "already_registered",
   "not_set_up",
-  "too_many",
-  "last_passkey",
-  "not_registered",
   "no_replacement",
   "not_sign_in_passkey",
+  // The chain's clock, as this browser's RPC answers it, is ahead of the
+  // device's by more than the approvals allow (the verification round's N-20).
+  "clock_behind",
   // Bench's payer as the program's settings name it couldn't be read, or
   // Bench's config names another (the second review's H-37).
   "settings_unread",
@@ -233,7 +230,7 @@ const OWN: ReadonlySet<string> = new Set([
 
 /** What the device's answer was where it signed with a passkey this wallet doesn't have. */
 const UNKNOWN_PASSKEY =
-  "That passkey doesn't approve pulls for this wallet: pick one that does, as listed under Passkeys for pulls. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.";
+  "That passkey doesn't approve pulls for this wallet: pick the one you sign in with. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.";
 
 /** What a failure was, from the error and the stage it came in. */
 export function passkeyFailureOf(error: unknown): PasskeyFailure {
@@ -294,7 +291,7 @@ const NOTHING = "Nothing was changed.";
 
 /** Why Bench approves no other passkey for a first key or a replacement, in the words a member reads. */
 const SIGN_IN_PASSKEYS_ONLY =
-  "Bench approves only one of your sign-in passkeys for pulls.";
+  "Bench approves only your sign-in passkey for pulls.";
 
 function ownText(code: string): string {
   switch (code) {
@@ -304,10 +301,8 @@ function ownText(code: string): string {
       return "That passkey approves pulls already.";
     case "not_set_up":
       return "No passkey is set up for pulls yet.";
-    case "too_many":
-      return "A wallet has at most 4 passkeys.";
-    case "last_passkey":
-      return "The only passkey can't be removed.";
+    case "clock_behind":
+      return "This device's clock is behind the network's, so the passkey's approval would run out before the change lands. Set the clock to the right time, then try again.";
     case "no_replacement":
       return "No replacement is waiting.";
     case "not_sign_in_passkey":
@@ -343,6 +338,12 @@ function refusalText(code: string): string {
     // relay's check of it.
     case "not_sign_in_passkey":
       return SIGN_IN_PASSKEYS_ONLY;
+    // A first key only for an owner (the verification round's N-07), and a
+    // replacement only where Bench can mail it (N-22).
+    case "no_token":
+      return "A passkey approves pulls once you have a token on Bench.";
+    case "no_address":
+      return "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first.";
     case "unavailable":
       return "Bench can't approve passkeys for pulls right now. Try again in a minute.";
     case "wrong_approval":
@@ -396,13 +397,12 @@ export function passkeyErrorMessage(error: unknown): string {
 /**
  * Whether the pop-up may offer to try the same change again.
  * - Never one that may have been sent: it may still land, and a second try
- *   would set up another passkey beside it.
+ *   would start it again.
  * - Not after a refusal that another try can't get past.
  * - After a closed prompt, a passkey that isn't this wallet's, a wallet
  *   that didn't sign, a network that couldn't be reached, an approval that
  *   no longer fitted, and a refusal that changed nothing and may pass on a
- *   fresh read: yes. A try that makes a new passkey makes another one on
- *   the device each time.
+ *   fresh read: yes.
  */
 export function passkeyMayBeRetried(error: unknown): boolean {
   const failure = passkeyFailureOf(error);

@@ -329,6 +329,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
     case "too_slow":
       return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
+    case "clock_behind":
+      return "This device's clock is behind the network's, so the passkey's approval would run out before the pull lands. Set the clock to the right time, then press Pull again.";
     case "wallet_not_plain":
       return "Your wallet can't receive SOL from Bench any more, so a pull's SOL would stay in your token's vault.";
     case "wallet_short":

@@ -45,7 +45,9 @@
 //!   must come from. `set_bench_payer` (admin) names the payer `create_token`
 //!   and deposits require, and `accept_bench_payer` (that payer) confirms it.
 //!   `set_approval_signer` (admin): the key whose Ed25519 approvals deposits,
-//!   an owner's first pull key and a replacement of their keys require.
+//!   an owner's first pull key and a replacement of their key require. The
+//!   payer and the approval key are never the same key, and neither is a
+//!   published test key.
 //! - `presale_deposit`: a connection deposits SOL into an open trusted sale,
 //!   with a Bench approval for their wallet and this token directly before
 //!   (an Ed25519 check), signed by them and Bench's payer, which pays the
@@ -59,28 +61,28 @@
 //!   unchangeable Metaplex metadata (`TT <n>`), mints the full supply into the
 //!   program's vault and revokes the mint authority, then opens the trusted
 //!   sale: the token state, one-token-per-number record and SOL vault.
-//! - `register_pull_key`: the owner's first passkey. Needs the wallet's
-//!   signature, Bench's approval of that passkey (an Ed25519 check) and a
-//!   proof signed by the new passkey.
-//! - `add_pull_key` / `remove_pull_key`: need the wallet's signature and an
-//!   approval by one of the registered passkeys (adding also needs the new
-//!   passkey's proof). At most 4 keys; the last one can't be removed.
-//! - `start_pull_key_recovery`: every passkey lost. The wallet, with Bench's
-//!   approval of the replacement and the replacement's proof, sets a
-//!   replacement that takes effect after 7 days; the old keys keep working
-//!   until then, and a new start restarts the clock.
-//! - `cancel_pull_key_recovery`: any registered passkey stops a pending
+//! - One pull key per owner (since 2026-11-28: adding and removing keys were
+//!   removed, as each member has one sign-in passkey). `register_pull_key`:
+//!   the owner's first passkey. Needs the wallet's signature, Bench's
+//!   approval of that passkey (an Ed25519 check) and a proof signed by the
+//!   new passkey.
+//! - `start_pull_key_recovery`: a new pull key, for a lost passkey or a new
+//!   device. The wallet, with Bench's approval of the replacement and the
+//!   replacement's proof, sets a replacement that takes effect after 7 days;
+//!   the old key keeps working until then, and a new start restarts the
+//!   clock.
+//! - `cancel_pull_key_recovery`: the registered passkey stops a pending
 //!   recovery, without the wallet, so an owner who lost their X account can
 //!   still stop a hostile one.
 //!
-//! Bench's approval key co-signs two key changes: an owner's first key and a
-//! replacement (since 2026-11-26, the audit's findings H003 and H002). Bench's
-//! backend signs that approval only for one of the member's sign-in passkeys,
-//! so a wallet signature alone, such as one from a copied signing session,
-//! can't give anyone a pull key. Bench can therefore refuse those two, and
-//! with a first key the owner's close, which needs one. Adding, removing and
-//! cancelling never need Bench: a registered key approves them, and Bench
-//! pays their fees by policy but can't block them.
+//! Bench's approval key co-signs both changes that give a key: an owner's
+//! first key and a replacement (since 2026-11-26, the audit's findings H003
+//! and H002). Bench's backend signs that approval only for the member's
+//! sign-in passkey, so a wallet signature alone, such as one from a copied
+//! signing session, can't give anyone a pull key. Bench can therefore refuse
+//! those two, and with a first key the owner's close, which needs one.
+//! Cancelling never needs Bench: a registered key approves it, and Bench pays
+//! its fee by policy but can't block it.
 //!
 //! Signatures that can't be kept for later, and SOL only to plain wallets
 //! (the audit's findings S001 and S003, 2026-11-26): `close_sale`, the pull
@@ -144,11 +146,9 @@ pub const PULL_KEY_DOMAIN: &[u8] = b"bench-pullkey-v1";
 /// Domain of a registered key's approval of a key change (see `passkey::key_change_challenge`).
 #[constant]
 pub const KEY_CHANGE_DOMAIN: &[u8] = b"bench-keychange-v1";
-/// Key-change actions, as signed in the approval's challenge.
-#[constant]
-pub const KEY_CHANGE_ADD: u8 = 1;
-#[constant]
-pub const KEY_CHANGE_REMOVE: u8 = 2;
+/// The one key change a registered key approves, as signed in the approval's
+/// challenge: cancelling a pending recovery. (Actions 1 and 2 were adding and
+/// removing a key, removed on 2026-11-28; an approval of either can't cancel.)
 #[constant]
 pub const KEY_CHANGE_CANCEL_RECOVERY: u8 = 3;
 /// A passkey approval may be valid for at most this long (seconds).
@@ -160,8 +160,16 @@ pub const MAX_APPROVAL_LIFETIME: i64 = 300;
 pub const RECOVERY_DELAY: i64 = 604800;
 const _: () = assert!(RECOVERY_DELAY == 7 * 24 * 60 * 60);
 
-/// Maximum number of pull keys per owner.
+/// Room for pull keys in an owner's account. An owner has one key since
+/// 2026-11-28 (adding keys was removed); the account keeps room for 4 so its
+/// layout stays as it was, and an account that holds more from before keeps
+/// them until a replacement takes over.
 pub const MAX_PULL_KEYS: usize = 4;
+/// The published test keys: the golden vectors' approval key, whose seed is in
+/// the repository (`tests/vectors.rs`). `set_approval_signer` and
+/// `set_bench_payer` refuse them, since anyone can sign with them.
+pub const PUBLISHED_TEST_KEYS: [Pubkey; 1] =
+    [pubkey!("4dDBCqVaMzpkbdqsrF4Jb4hq3FGBAP5ezGm96VBK3RC2")];
 /// A compressed P-256 public key.
 pub const PASSKEY_LEN: usize = 33;
 /// Maximum length of the passkey origin.
@@ -364,7 +372,8 @@ pub mod bench {
     /// token can't appear any other way). It takes over once its own key
     /// confirms with `accept_bench_payer`, so only a key someone holds can
     /// become the payer: the admin can't name an address that withdrawals and
-    /// payouts couldn't refund rent to. Refuses this program's own address.
+    /// payouts couldn't refund rent to. Refuses this program's own address,
+    /// the approval signer and the published test keys.
     pub fn set_bench_payer(ctx: Context<SetBenchPayer>, bench_payer: Pubkey) -> Result<()> {
         instructions::handle_set_bench_payer(ctx, bench_payer)
     }
@@ -392,8 +401,11 @@ pub mod bench {
     /// `presale_deposit` requires (Bench's backend signs one per deposit, for
     /// a connection's own wallet and one token), and `register_pull_key` and
     /// `start_pull_key_recovery` too (one per key, which Bench's backend signs
-    /// only for one of the member's sign-in passkeys). The admin can rotate
-    /// it.
+    /// only for the member's sign-in passkey). The admin can rotate it.
+    /// Refuses the all-zero key, this program's own address, Bench's payer
+    /// (the current one and one named but not confirmed yet) and the
+    /// published test keys: the payer signs every transaction it pays for,
+    /// so an approval key it shared would make each approval its own.
     pub fn set_approval_signer(
         ctx: Context<SetApprovalSigner>,
         approval_signer: Pubkey,
@@ -462,7 +474,8 @@ pub mod bench {
 
     /// Pays depositors after the launch, for anyone who pays the fee.
     /// Remaining accounts come in threes: a ticket, its depositor's wallet and
-    /// the depositor's associated token account. A revealed order gets
+    /// the depositor's associated token account; the wallet needs to be
+    /// writable only when its refund goes into it. A revealed order gets
     /// `floor(weight * tokens_bought / total weight)` tokens and the part of
     /// it the fill didn't take back in SOL; an order nobody revealed gets all
     /// of it back. The ticket closes, refunding its rent to Bench's payer. A
@@ -490,38 +503,16 @@ pub mod bench {
         instructions::handle_register_pull_key(ctx, key, proof)
     }
 
-    /// Adds a pull key. The two secp256r1 instructions directly before are an
-    /// approval by a registered key (action `KEY_CHANGE_ADD`), then the new
-    /// key's proof. Not in a durable-nonce transaction.
-    pub fn add_pull_key(
-        ctx: Context<ChangePullKeys>,
-        new_key: [u8; PASSKEY_LEN],
-        approval: PasskeyApproval,
-        proof: PasskeyApproval,
-    ) -> Result<()> {
-        instructions::handle_add_pull_key(ctx, new_key, approval, proof)
-    }
-
-    /// Removes a pull key. The secp256r1 instruction directly before is an
-    /// approval by a registered key (any of them, the removed one included).
-    /// Not in a durable-nonce transaction.
-    pub fn remove_pull_key(
-        ctx: Context<ChangePullKeys>,
-        key: [u8; PASSKEY_LEN],
-        approval: PasskeyApproval,
-    ) -> Result<()> {
-        instructions::handle_remove_pull_key(ctx, key, approval)
-    }
-
-    /// Every passkey lost: sets a replacement, with the wallet and Bench's
-    /// approval. It takes effect `RECOVERY_DELAY` (7 days) later; the old keys
-    /// keep working until then, and any of them can cancel it. A new start
-    /// replaces a pending one and restarts the clock. Directly before come
-    /// Bench's approval of the replacement (an Ed25519 instruction, step
+    /// A new pull key, for a lost passkey or a new device: sets a
+    /// replacement, with the wallet and Bench's approval. It takes effect
+    /// `RECOVERY_DELAY` (7 days) later, at the keys' next use; the old key
+    /// keeps working until then, and can cancel it. A new start replaces a
+    /// pending one and restarts the clock. Directly before come Bench's
+    /// approval of the replacement (an Ed25519 instruction, step
     /// `KEY_APPROVAL_REPLACEMENT`) and the replacement's proof (a secp256r1
     /// instruction). Not in a durable-nonce transaction.
     pub fn start_pull_key_recovery(
-        ctx: Context<ChangePullKeys>,
+        ctx: Context<StartPullKeyRecovery>,
         new_key: [u8; PASSKEY_LEN],
         proof: PasskeyApproval,
     ) -> Result<()> {

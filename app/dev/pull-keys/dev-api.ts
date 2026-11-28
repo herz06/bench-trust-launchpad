@@ -20,8 +20,6 @@ import {
   getBase64Encoder,
   type Address,
 } from "@solana/kit";
-import { base64url, bytesToHex } from "../../lib/pull-keys/encoding";
-import type { NewPasskey } from "../../lib/pull-keys/webauthn";
 import { signWithTurnkey } from "../../lib/turnkey/client";
 
 export type PullKeysConfig = {
@@ -158,47 +156,4 @@ export async function relay(
     error?.message ?? `The relay answered ${response.status}`,
     Array.isArray(error?.logs) ? error.logs.map(String) : []
   );
-}
-
-// ---------------------------------------------------------------- passkeys this browser created
-
-export type StoredPasskey = {
-  /** base64url */
-  credentialId: string;
-  /** compressed P-256 key, hex */
-  publicKey: string;
-  createdAt: string;
-};
-
-const storageKey = (memberId: string) => `bench-dev-pull-keys:${memberId}`;
-
-export function loadPasskeys(memberId: string): StoredPasskey[] {
-  try {
-    const raw = window.localStorage.getItem(storageKey(memberId));
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (entry): entry is StoredPasskey =>
-            typeof entry?.credentialId === "string" &&
-            typeof entry?.publicKey === "string"
-        )
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-export function savePasskey(memberId: string, passkey: NewPasskey): void {
-  try {
-    const entries = loadPasskeys(memberId);
-    entries.push({
-      credentialId: base64url(passkey.credentialId),
-      publicKey: bytesToHex(passkey.publicKey),
-      createdAt: new Date().toISOString(),
-    });
-    window.localStorage.setItem(storageKey(memberId), JSON.stringify(entries));
-  } catch {
-    // Storage blocked (private window, site data cleared): the page still works,
-    // it just can't narrow passkey prompts to this member's passkeys.
-  }
 }

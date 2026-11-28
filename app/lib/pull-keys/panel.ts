@@ -1,25 +1,17 @@
 /**
- * What the Settings page shows of a member's pull keys, worked out from
+ * What the Settings page shows of a member's pull key, worked out from
  * their keys as the chain has them (app/lib/pull/chain.ts:
- * readPullKeysState), from their sign-in passkeys (Bench's list,
- * app/lib/passkeys/settings-client.ts) and from this browser's note of the
- * passkeys it created (client.ts). Pure, so the page only draws it.
+ * readPullKeysState) and from their sign-in passkey (Bench's list,
+ * app/lib/passkeys/settings-client.ts). Pure, so the page only draws it.
  *
- * A pull key is one of the member's sign-in passkeys, registered on-chain
- * as it is (client.ts: `existing`): the page tells which of them are by
- * their public keys. A key the chain holds that is none of them (one made
- * for pulls alone before, or a sign-in passkey removed since) is shown
- * apart, and can be removed from pulls.
+ * The pull key is the member's sign-in passkey, registered on-chain as it
+ * is (client.ts: `existing`): the page tells which it is by its public key.
+ * One key per owner since 2026-11-28. A key the chain holds that is none of
+ * the member's (one from before, or one a replacement put there that the
+ * member didn't start) is shown apart; only a replacement changes it.
  */
 import { usablePullKeys, type PullKeysState } from "../pull/client";
-import {
-  isRemembered,
-  MAX_PASSKEYS,
-  replacementOf,
-  type ExistingPasskey,
-  type PasskeyMemory,
-  type RememberedPasskey,
-} from "./client";
+import { replacementOf, type ExistingPasskey } from "./client";
 import {
   bytesToHex,
   fromBase64url,
@@ -34,8 +26,6 @@ export type PasskeyRow = {
   label: string;
   /** The key's first and last characters, in hex: what tells two apart. */
   mark: string;
-  /** This browser created it, so this device holds it. */
-  here: boolean;
 };
 
 export type PasskeysPanel =
@@ -44,10 +34,6 @@ export type PasskeysPanel =
   | {
       kind: "set_up";
       rows: PasskeyRow[];
-      /** Fewer than the four a wallet can have. */
-      canAdd: boolean;
-      /** More than one: the only passkey can't be removed. */
-      canRemove: boolean;
       /** A replacement that waits, and when it takes effect (Unix seconds). */
       replacement: { takesEffectAt: number } | null;
       /**
@@ -58,22 +44,6 @@ export type PasskeysPanel =
       replacedAt: number | null;
     };
 
-/**
- * What the removal's pop-up warns of, if anything: `row` is the only one of
- * the rows on this device (made or used in this browser), so the device
- * may hold none of the others. A member whose other passkey is the lost
- * one would then have nothing to pull with until a replacement takes
- * effect.
- */
-export function removalWarning(
-  panel: { rows: readonly PasskeyRow[] },
-  row: PasskeyRow
-): string | null {
-  const here = panel.rows.filter((candidate) => candidate.here);
-  if (!row.here || here.length !== 1) return null;
-  return "It is the only one of these passkeys on this device. If you can't use any of the others, you can't pull until a replacement takes effect, 7 days after you start one.";
-}
-
 /** A key's mark: its first eight and last six hex characters. */
 export function passkeyMark(key: Uint8Array): string {
   const hex = bytesToHex(key);
@@ -82,7 +52,6 @@ export function passkeyMark(key: Uint8Array): string {
 
 export function passkeysPanel(
   state: PullKeysState | null,
-  remembered: readonly RememberedPasskey[],
   nowMs: number
 ): PasskeysPanel {
   if (!state) return { kind: "none" };
@@ -96,10 +65,7 @@ export function passkeysPanel(
       key,
       label: `Passkey ${index + 1}`,
       mark: passkeyMark(key),
-      here: isRemembered(remembered, key),
     })),
-    canAdd: keys.length < MAX_PASSKEYS,
-    canRemove: keys.length > 1,
     replacement: replacement
       ? { takesEffectAt: replacement.takesEffectAt }
       : null,
@@ -133,14 +99,14 @@ export type PullKeysPart =
   | { kind: "none"; candidates: SignInPasskey[] }
   | {
       kind: "set_up";
-      /** The keys a pull takes now, in the chain's order, each with the sign-in passkey it is. */
+      /**
+       * The keys a pull takes now, in the chain's order, each with the
+       * sign-in passkey it is: one, or several in an account from before
+       * one key per owner.
+       */
       rows: PullKeyRow[];
-      /** More than one: the only pull key can't be removed. */
-      canRemove: boolean;
-      /** The sign-in passkeys that aren't pull keys: each can be added, or replace the keys. */
+      /** The sign-in passkeys that aren't the pull key: each can replace it. */
       candidates: SignInPasskey[];
-      /** Fewer than the four a wallet can have. */
-      canAdd: boolean;
       /** None of the sign-in passkeys is a pull key: until one is, the member can't pull. */
       noneOfYours: boolean;
       /**
@@ -172,10 +138,9 @@ const keyHex = (key: Uint8Array) => bytesToHex(key).toLowerCase();
 export function pullKeysPart(
   state: PullKeysState | null,
   signIn: readonly SignInPasskey[],
-  remembered: readonly RememberedPasskey[],
   nowMs: number
 ): PullKeysPart {
-  const panel = passkeysPanel(state, remembered, nowMs);
+  const panel = passkeysPanel(state, nowMs);
   if (panel.kind === "none" || !state)
     return { kind: "none", candidates: [...signIn] };
   const find = (key: Uint8Array) =>
@@ -186,7 +151,6 @@ export function pullKeysPart(
     return {
       ...row,
       label: match?.label ?? "Other passkey",
-      here: match ? match.here : row.here,
       signIn: match,
     };
   });
@@ -200,9 +164,7 @@ export function pullKeysPart(
   return {
     kind: "set_up",
     rows,
-    canRemove: panel.canRemove,
     candidates,
-    canAdd: panel.canAdd,
     noneOfYours: rows.every((row) => row.signIn === null),
     replacement,
     canReplace: candidates.length > 0 && !replacement?.signIn,
@@ -219,28 +181,21 @@ export function existingPasskey(passkey: SignInPasskey): ExistingPasskey {
 }
 
 /**
- * The browser's note of the passkeys it made, with the member's sign-in
- * passkeys beside it: a registered key's approval (client.ts) then offers
- * the sign-in passkeys that are pull keys by name, and knows which of them
- * signed. Only the browser's own note is written to.
+ * The member's sign-in passkeys as client.ts takes them (`knownPasskeys`):
+ * the prompt for the pull key's approval then offers the one that is the
+ * pull key by name. One whose credential id or key can't be read is left
+ * out: the prompt then offers every passkey the device has for Bench.
  */
-export function withSignInPasskeys(
-  memory: PasskeyMemory,
+export function knownPasskeysOf(
   signIn: readonly SignInPasskey[]
-): PasskeyMemory {
-  return {
-    known(wallet) {
-      const entries = memory.known(wallet);
-      for (const passkey of signIn)
-        if (
-          !entries.some((entry) => entry.credentialId === passkey.credentialId)
-        )
-          entries.push({
-            credentialId: passkey.credentialId,
-            publicKey: passkey.publicKey,
-          });
-      return entries;
-    },
-    remember: (wallet, passkey) => memory.remember(wallet, passkey),
-  };
+): ExistingPasskey[] {
+  const known: ExistingPasskey[] = [];
+  for (const passkey of signIn) {
+    try {
+      known.push(existingPasskey(passkey));
+    } catch {
+      // Not one client.ts can name.
+    }
+  }
+  return known;
 }

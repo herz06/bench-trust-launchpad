@@ -1,14 +1,14 @@
 /**
- * A member's passkeys, from their own browser (docs/README__Bench.md,
+ * A member's pull key, from their own browser (docs/README__Bench.md,
  * Settings; docs/connections-and-approvals.md, Wallet authority 2 to 4).
- * The program keeps up to four passkeys per wallet as "pull keys": a pull
- * asks for one of them, and nothing else on Bench does.
+ * The program keeps the owner's pull key: a pull asks for it, and nothing
+ * else on Bench does. It is the member's sign-in passkey: one per member
+ * since 2026-11-28, so adding and removing keys were removed.
  *
- *   setUpPasskey(input)        the first passkey (register_pull_key)
- *   addPasskey(input)          another one (add_pull_key)
- *   removePasskey(input, key)  remove_pull_key; never the last
- *   startReplacement(input)    every passkey lost: one that takes effect
- *                              after 7 days (start_pull_key_recovery)
+ *   setUpPasskey(input)        the first key (register_pull_key)
+ *   startReplacement(input)    a new key, for a lost passkey or a new
+ *                              device: it takes effect after 7 days
+ *                              (start_pull_key_recovery)
  *   cancelReplacement(input)   stops a replacement (cancel_pull_key_recovery)
  *
  * Each builds one transaction here, has a passkey approve it, has the
@@ -17,35 +17,29 @@
  * (POST /api/pull-keys/relay). Resolves with the transaction's signature
  * once it is confirmed.
  *
- * - **A new passkey proves itself:** the device signs the new key's own
- *   challenge right after creating it, so a key that can't sign is never
- *   registered and can't lock the owner out.
- * - **Or a passkey the member already has:** with `existing` (one of their
- *   sign-in passkeys, app/lib/passkeys/wire.ts), setting up, adding and a
- *   replacement create nothing. That passkey signs the proof, in a prompt
- *   that offers it alone, and becomes the pull key as it is.
- * - **The first key and a replacement are a sign-in passkey, with Bench's
- *   approval** (since 2026-11-26, the audit's findings H003 and H002): the
- *   program takes them only with Bench's approval of the key, which Bench
- *   gives only for one of the member's sign-in passkeys, so the wallet's
- *   signature alone gives nobody a pull key. Both need `existing`. Once the
- *   passkey has proved itself, Bench is asked (POST /api/pull-keys/approval,
+ * - **The key is the member's sign-in passkey, with Bench's approval**
+ *   (since 2026-11-26, the audit's findings H003 and H002): the first key
+ *   and a replacement are `existing`, a passkey the member already has,
+ *   which nothing here creates. It signs its own proof, in a prompt that
+ *   offers it alone. The program takes the key only with Bench's approval,
+ *   which Bench gives only for the member's sign-in passkey, so the
+ *   wallet's signature alone gives nobody a pull key. Once the passkey has
+ *   proved itself, Bench is asked (POST /api/pull-keys/approval,
  *   `fetchKeyApproval`), and its approval is held to its terms before the
  *   wallet signs: it must name this program, this wallet, this key and this
  *   step, and be valid now by the chain's clock. It goes first in the
  *   transaction.
- * - **A change of existing keys is approved by one of them:** adding and
- *   removing need the wallet too; cancelling a replacement needs a passkey
- *   alone, so a member who has lost their X account can still stop a
- *   hostile replacement.
- * - **A replacement needs no passkey of the old ones:** that is its point.
- *   It waits 7 days, during which every passkey still held keeps working
- *   and can cancel it.
- * - **What the browser remembers** is which passkeys it created for which
- *   wallet (a credential's id and its public key, no secret), so a prompt
- *   offers the right ones. Without that note everything still works: the
- *   device then offers every passkey it has for Bench, and which key signed
- *   is worked out from the signature.
+ * - **A replacement needs nothing of the old key:** that is its point. It
+ *   waits 7 days, during which the old key still works and can cancel it.
+ *   Cancelling needs the old key alone, not the wallet, so a member who has
+ *   lost their X account can still stop a hostile replacement.
+ * - **Which key signed is always worked out from the signature** (the
+ *   verification round's N-28): the prompt for the old key's approval is
+ *   narrowed to the member's passkeys as Bench lists them
+ *   (`knownPasskeys`), never to a note in the browser.
+ * - **An approval's expiry counts from the earlier of the chain's clock and
+ *   this device's** (encoding.ts: approvalStart; N-20), so a browser RPC
+ *   that answers a clock ahead can't make an approval last longer.
  *
  * The device, the wallet's signature, the chain and `fetch` are parameters,
  * so tests and the end-to-end test pass their own. No server-only code.
@@ -70,12 +64,10 @@ import {
 import { approvalMessageOf } from "../trusted-sale/approval";
 import {
   approvalExpiry,
-  base64url,
+  approvalStart,
   bytesToHex,
   derToLowS,
   findSigningKey,
-  fromBase64url,
-  hexToBytes,
   KeyApprovalStep,
   KeyChangeAction,
   keyChangeChallenge,
@@ -89,19 +81,14 @@ import {
   type SignedPasskeyApproval,
 } from "./encoding";
 import {
-  buildAddPullKeyTransaction,
   buildCancelPullKeyRecoveryTransaction,
   buildRegisterPullKeyTransaction,
-  buildRemovePullKeyTransaction,
   buildStartPullKeyRecoveryTransaction,
   type BenchKeyApproval,
   type EstimateResourceLimits,
   type PullKeyTransactionContext,
 } from "./transactions";
-import type { NewPasskey, PasskeyAssertion } from "./webauthn";
-
-/** The most passkeys a wallet can have (the program's MAX_PULL_KEYS). */
-export const MAX_PASSKEYS = 4;
+import type { PasskeyAssertion } from "./webauthn";
 
 /** What `GET /api/pull-keys/config` answers: where the chain is reached and what the passkeys sign for. */
 export type PasskeyConfig = {
@@ -117,23 +104,8 @@ export type PasskeyConfig = {
 /** Where a change stands: the passkey and the transaction, the wallet's signature, Bench's relay. */
 export type PasskeyStage = "preparing" | "signing" | "confirming";
 
-/** A passkey this browser created: nothing secret. */
-export type RememberedPasskey = {
-  /** base64url */
-  credentialId: string;
-  /** The compressed P-256 key, hex. */
-  publicKey: string;
-};
-
-/** This browser's note of the passkeys it created, per wallet. */
-export type PasskeyMemory = {
-  known(wallet: string): RememberedPasskey[];
-  remember(wallet: string, passkey: NewPasskey): void;
-};
-
-/** The device's passkeys (WebAuthn), as far as a change uses them. */
+/** The device's passkeys (WebAuthn), as far as a change uses them: nothing here creates one. */
 export type PasskeyDevice = {
-  create(options: { rpId: string; userName: string }): Promise<NewPasskey>;
   approve(options: {
     rpId: string;
     challenge: Uint8Array;
@@ -154,15 +126,19 @@ export type PasskeyChangeInput = {
   wallet: Address;
   /** Their keys as the chain has them now (app/lib/pull/chain.ts: readPullKeysState); null if none is set up. */
   state: PullKeysState | null;
-  /** What the passkey is called in the device's own list. */
-  userName: string;
   /**
-   * For setting up, adding and a replacement: the passkey to register, one
-   * the member already has (one of their sign-in passkeys). Nothing is
-   * created then; it proves itself. Setting up and a replacement need it:
-   * Bench approves no other key for them.
+   * For setting up and a replacement: the passkey to register, the member's
+   * sign-in passkey. Nothing is created; it proves itself. Both need it:
+   * Bench approves no other key.
    */
   existing?: ExistingPasskey;
+  /**
+   * The member's passkeys as Bench lists them (Settings): the prompt for the
+   * old key's approval offers those of them that are registered, where every
+   * registered key is among them; else every passkey the device has for
+   * Bench. Which key signed is worked out from the signature either way.
+   */
+  knownPasskeys?: readonly ExistingPasskey[];
 };
 
 export type PasskeyClientDeps = {
@@ -193,9 +169,11 @@ export type PasskeyClientDeps = {
      */
     benchPayer(programId: Address): Promise<Address | null>;
   };
-  /** Default: this browser's localStorage. */
-  memory?: PasskeyMemory;
-  /** Milliseconds; tests inject. */
+  /**
+   * Milliseconds: this device's clock, which the chain's is held to
+   * (encoding.ts: approvalStart), and which decides whether a replacement
+   * still waits. Tests inject.
+   */
   now?: () => number;
   /** Told as each stage begins. */
   onStage?: (stage: PasskeyStage) => void;
@@ -205,14 +183,13 @@ export type PasskeyClientDeps = {
  * A change that wasn't made: Bench's refusal with its code, or one of this
  * module's own:
  * - `already_set_up`: a first passkey is asked for where there is one;
- * - `already_registered`: the existing passkey to add, or to replace the
- *   keys with, is one of the wallet's already;
+ * - `already_registered`: the passkey to replace the key with is the
+ *   wallet's key already;
  * - `not_set_up`: a change of keys where none is set up;
- * - `too_many`: a fifth passkey;
- * - `last_passkey`: removing the only one;
- * - `not_registered`: the key to remove isn't one of the wallet's, or the
- *   passkey that approved isn't;
  * - `no_replacement`: nothing to cancel;
+ * - `unknown_passkey`: the passkey that approved isn't the wallet's key;
+ * - `clock_behind`: the chain's clock, as the browser's RPC answers it, is
+ *   more than CLOCK_TOLERANCE seconds ahead of this device's (N-20);
  * - `not_sign_in_passkey`: a first key or a replacement without one of the
  *   member's sign-in passkeys (`existing`): Bench approves no other;
  * - `wrong_program`: the config names another program than this page's;
@@ -314,54 +291,6 @@ export async function fetchPasskeyConfig(
   };
 }
 
-const storageKey = (wallet: string) => `bench-passkeys:${wallet}`;
-
-/** The note in this browser's localStorage. A browser without storage simply remembers nothing. */
-export const browserPasskeyMemory: PasskeyMemory = {
-  known(wallet) {
-    try {
-      const parsed: unknown = JSON.parse(
-        window.localStorage.getItem(storageKey(wallet)) ?? "[]"
-      );
-      return Array.isArray(parsed)
-        ? parsed.filter(
-            (entry): entry is RememberedPasskey =>
-              typeof entry?.credentialId === "string" &&
-              typeof entry?.publicKey === "string"
-          )
-        : [];
-    } catch {
-      return [];
-    }
-  },
-  remember(wallet, passkey) {
-    try {
-      const entries = browserPasskeyMemory.known(wallet);
-      entries.push({
-        credentialId: base64url(passkey.credentialId),
-        publicKey: bytesToHex(passkey.publicKey),
-      });
-      window.localStorage.setItem(storageKey(wallet), JSON.stringify(entries));
-    } catch {
-      // Storage blocked: the prompts just can't be narrowed.
-    }
-  },
-};
-
-/** Whether this browser created `key`: the page says so beside it. */
-export function isRemembered(
-  remembered: readonly RememberedPasskey[],
-  key: Uint8Array
-): boolean {
-  return remembered.some((entry) => {
-    try {
-      return sameKey(hexToBytes(entry.publicKey), key);
-    } catch {
-      return false;
-    }
-  });
-}
-
 /**
  * A replacement that is waiting at `nowMs`: its key, and when it takes
  * effect (Unix seconds). null if none was started, or its 7 days have
@@ -384,7 +313,6 @@ type Working = {
   device: PasskeyDevice;
   sign: (wire: string, wallet: Address) => Promise<string>;
   chain: NonNullable<PasskeyClientDeps["chain"]>;
-  memory: PasskeyMemory;
   now: () => number;
   stage: (stage: PasskeyStage) => void;
 };
@@ -400,8 +328,8 @@ async function signWithTurnkeySession(
 }
 
 async function browserDevice(): Promise<PasskeyDevice> {
-  const { createPasskey, approveWithPasskey } = await import("./webauthn");
-  return { create: createPasskey, approve: approveWithPasskey };
+  const { approveWithPasskey } = await import("./webauthn");
+  return { approve: approveWithPasskey };
 }
 
 /** What a change asks the chain, through the config's RPC: the default of `deps.chain`. */
@@ -429,7 +357,6 @@ async function working(
     device: deps.device ?? (await browserDevice()),
     sign: deps.signTransaction ?? signWithTurnkeySession,
     chain: deps.chain ?? rpcChain(input.config.rpcUrl),
-    memory: deps.memory ?? browserPasskeyMemory,
     now: deps.now ?? Date.now,
     stage: deps.onStage ?? (() => {}),
   };
@@ -479,29 +406,31 @@ function registeredKeys(w: Working): readonly Uint8Array[] {
 }
 
 /**
- * The key a change registers: a new passkey on this device, or the member's
- * `existing` one, which nothing creates. A new one is remembered
- * (`rememberOnceLanded`) only once the change that registers it has
- * landed: one that registers nothing isn't kept in the browser's note.
+ * The chain's clock now (Unix seconds), as the browser's RPC answers it,
+ * held to this device's (N-20): more than CLOCK_TOLERANCE seconds ahead of
+ * it, nothing is approved or signed.
  */
-async function keyToRegister(
-  w: Working
-): Promise<{ created: NewPasskey | null; passkey: ExistingPasskey }> {
-  const { config, userName, existing } = w.input;
-  if (existing) return { created: null, passkey: existing };
-  const created = await w.device.create({ rpId: config.rpId, userName });
-  return { created, passkey: created };
+async function chainClock(w: Working): Promise<bigint> {
+  const chain = await w.chain.chainTime();
+  if (approvalStart(chain, deviceSeconds(w)) === null) throw clockBehind();
+  return chain;
 }
 
-/** Sends a change that registers a passkey, and remembers one this device `created` once Bench says it has landed. */
-async function rememberOnceLanded(
-  w: Working,
-  created: NewPasskey | null,
-  sent: Promise<{ signature: string }>
-): Promise<{ signature: string }> {
-  const result = await sent;
-  if (created) w.memory.remember(w.input.wallet, created);
-  return result;
+/** What an approval's expiry counts from: the earlier of the chain's clock and this device's (encoding.ts: approvalStart), each read once. */
+async function expiryStart(w: Working): Promise<bigint> {
+  const start = approvalStart(await w.chain.chainTime(), deviceSeconds(w));
+  if (start === null) throw clockBehind();
+  return start;
+}
+
+const clockBehind = () =>
+  new PasskeyChangeError(
+    "clock_behind",
+    "This device's clock is behind the network's: set it to the right time, then try again"
+  );
+
+function deviceSeconds(w: Working): bigint {
+  return BigInt(Math.floor(w.now() / 1000));
 }
 
 /** The key to register, signing its own challenge: the prompt offers that passkey alone. */
@@ -510,8 +439,8 @@ async function proofOf(
   passkey: ExistingPasskey
 ): Promise<SignedPasskeyApproval> {
   const { config, wallet } = w.input;
-  // From the chain's clock, read just before the prompt opens.
-  const expiresAt = approvalExpiry(await w.chain.chainTime());
+  // From the clocks, read just before the prompt opens.
+  const expiresAt = approvalExpiry(await expiryStart(w));
   const challenge = pullKeyChallenge(
     config.programId,
     wallet,
@@ -632,26 +561,25 @@ function benchApprovalOf(
       key: passkey.publicKey,
       step,
     },
-    { fetch: w.fetch, chainTime: () => w.chain.chainTime() }
+    { fetch: w.fetch, chainTime: () => chainClock(w) }
   );
 }
 
 /**
- * The passkey a first key or a replacement registers: one of the member's
- * sign-in passkeys, which nothing creates. Bench approves no other key for
- * those two, so a passkey made here for pulls alone is refused before the
- * device is asked anything.
+ * The passkey a first key or a replacement registers: the member's sign-in
+ * passkey, which nothing creates. Bench approves no other key, so a change
+ * without it is refused before the device is asked anything.
  */
 function signInPasskeyOf(input: PasskeyChangeInput): ExistingPasskey {
   if (!input.existing)
     throw new PasskeyChangeError(
       "not_sign_in_passkey",
-      "Bench approves only one of your sign-in passkeys for pulls"
+      "Bench approves only your sign-in passkey for pulls"
     );
   return input.existing;
 }
 
-/** An existing passkey that is one of the wallet's keys already is neither added nor a replacement. */
+/** A passkey that is the wallet's key already is no replacement. */
 function refuseRegistered(w: Working): void {
   const { existing } = w.input;
   if (
@@ -662,27 +590,29 @@ function refuseRegistered(w: Working): void {
   )
     throw new PasskeyChangeError(
       "already_registered",
-      "That passkey is one of this wallet's already"
+      "That passkey is this wallet's key already"
     );
 }
 
 /**
- * A registered passkey's approval of one change of the keys. The prompt
- * offers the registered passkeys this browser remembers, or every passkey
- * the device has for Bench. Which key signed is the remembered one, or is
- * worked out from the signature (a passkey that was synced here).
+ * A registered passkey's approval of one change of the keys (since
+ * 2026-11-28 only a replacement's cancel). The prompt offers the member's
+ * passkeys as Bench lists them (`knownPasskeys`) where every registered key
+ * is among them, or else every passkey the device has for Bench. Which key
+ * signed is always worked out from the signature (the verification round's
+ * N-28: no note in the browser decides it).
  */
 async function approvalByRegisteredKey(
   w: Working,
   action: KeyChangeAction,
   key: Uint8Array
 ): Promise<SignedPasskeyApproval> {
-  const { config, wallet, state } = w.input;
+  const { config, wallet, state, knownPasskeys = [] } = w.input;
   const registered = registeredKeys(w);
   if (!state || registered.length === 0)
     throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
-  // From the chain's clock, read just before the prompt opens.
-  const expiresAt = approvalExpiry(await w.chain.chainTime());
+  // From the clocks, read just before the prompt opens.
+  const expiresAt = approvalExpiry(await expiryStart(w));
   const challenge = keyChangeChallenge(
     config.programId,
     wallet,
@@ -691,44 +621,33 @@ async function approvalByRegisteredKey(
     state.counter,
     expiresAt
   );
-  const remembered = w.memory.known(wallet);
-  const offered = remembered.filter((entry) =>
-    registered.some((candidate) => isRemembered([entry], candidate))
+  const offered = knownPasskeys.filter((known) =>
+    registered.some((candidate) => sameKey(candidate, known.publicKey))
   );
-  // The prompt names passkeys only where this browser remembers every
-  // registered one. Where it remembers some, one of those may be lost (a
-  // phone that is gone) while another, synced here, isn't remembered:
-  // naming the remembered ones alone would leave the member no passkey to
-  // pick in this browser.
-  const everyOneRemembered = registered.every((candidate) =>
-    isRemembered(offered, candidate)
+  // The prompt names passkeys only where Bench's list has every registered
+  // one: a key it doesn't list (one from before a member's single passkey)
+  // may be the one this device holds.
+  const everyOneKnown = registered.every((candidate) =>
+    offered.some((known) => sameKey(known.publicKey, candidate))
   );
   const assertion = await w.device.approve({
     rpId: config.rpId,
     challenge,
-    allowCredentialIds: everyOneRemembered
-      ? offered.map((entry) => fromBase64url(entry.credentialId))
+    allowCredentialIds: everyOneKnown
+      ? offered.map((known) => known.credentialId)
       : undefined,
   });
-  const used = remembered.find(
-    (entry) => entry.credentialId === base64url(assertion.credentialId)
+  const publicKey = await findSigningKey(
+    registered,
+    derToLowS(assertion.signatureDer),
+    signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
   );
-  let publicKey: Uint8Array | null = used ? hexToBytes(used.publicKey) : null;
-  if (
-    !publicKey ||
-    !registered.some((candidate) => sameKey(candidate, publicKey!))
-  )
-    publicKey = await findSigningKey(
-      registered,
-      derToLowS(assertion.signatureDer),
-      signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
-    );
   // The device answered with a passkey this wallet doesn't have (one the
   // prompt offered among the device's own): another can be picked.
   if (!publicKey)
     throw new PasskeyChangeError(
       "unknown_passkey",
-      "That passkey isn't one of this wallet's"
+      "That passkey isn't this wallet's key"
     );
   return toSignedApproval({
     publicKey,
@@ -812,88 +731,11 @@ export async function setUpPasskey(
 }
 
 /**
- * Another passkey, new or the member's `existing` one: a registered one
- * approves it, and it proves itself.
- */
-export async function addPasskey(
-  input: PasskeyChangeInput,
-  deps: PasskeyClientDeps = {}
-): Promise<{ signature: string }> {
-  const w = await working(input, deps);
-  const registered = registeredKeys(w);
-  if (registered.length === 0)
-    throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
-  if (registered.length >= MAX_PASSKEYS)
-    throw new PasskeyChangeError(
-      "too_many",
-      `A wallet has at most ${MAX_PASSKEYS} passkeys`
-    );
-  refuseRegistered(w);
-  w.stage("preparing");
-  const benchPayer = await chainPayer(w);
-  // The approval names the added key, so a new passkey comes first.
-  const { created, passkey } = await keyToRegister(w);
-  const approval = await approvalByRegisteredKey(
-    w,
-    KeyChangeAction.Add,
-    passkey.publicKey
-  );
-  const proof = await proofOf(w, passkey);
-  return rememberOnceLanded(
-    w,
-    created,
-    send(
-      w,
-      await buildAddPullKeyTransaction(await contextOf(w, benchPayer), {
-        newKey: passkey.publicKey,
-        approval,
-        proof,
-      }),
-      true
-    )
-  );
-}
-
-/** Removes `key`, approved by any registered passkey (the removed one included). Never the last. */
-export async function removePasskey(
-  input: PasskeyChangeInput,
-  key: Uint8Array,
-  deps: PasskeyClientDeps = {}
-): Promise<{ signature: string }> {
-  const w = await working(input, deps);
-  const registered = registeredKeys(w);
-  if (!registered.some((candidate) => sameKey(candidate, key)))
-    throw new PasskeyChangeError(
-      "not_registered",
-      "That passkey isn't one of this wallet's"
-    );
-  if (registered.length <= 1)
-    throw new PasskeyChangeError(
-      "last_passkey",
-      "The only passkey can't be removed"
-    );
-  w.stage("preparing");
-  const benchPayer = await chainPayer(w);
-  const approval = await approvalByRegisteredKey(
-    w,
-    KeyChangeAction.Remove,
-    key
-  );
-  return send(
-    w,
-    await buildRemovePullKeyTransaction(await contextOf(w, benchPayer), {
-      key,
-      approval,
-    }),
-    true
-  );
-}
-
-/**
- * Every passkey lost: the member's `existing` one, a sign-in passkey, set
- * with the wallet and Bench's approval and no passkey of the old ones, that
- * becomes the only passkey 7 days from now. Starting again replaces a
- * pending replacement and restarts the 7 days.
+ * A new pull key, for a lost passkey or a new device: the member's
+ * `existing` one, their sign-in passkey, set with the wallet and Bench's
+ * approval and nothing of the old key, that becomes the only key 7 days
+ * from now. Starting again replaces a pending replacement and restarts the
+ * 7 days.
  */
 export async function startReplacement(
   input: PasskeyChangeInput,
@@ -923,7 +765,7 @@ export async function startReplacement(
   );
 }
 
-/** Stops a pending replacement with any passkey still held. The wallet doesn't sign. */
+/** Stops a pending replacement with the key still held. The wallet doesn't sign. */
 export async function cancelReplacement(
   input: PasskeyChangeInput,
   deps: PasskeyClientDeps = {}

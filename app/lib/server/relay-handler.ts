@@ -24,14 +24,14 @@ import {
  * - A first passkey only for a member who has finished signing up and
  *   accepted the terms as they stand now (decided 2026-11-12): Bench pays the
  *   rent of its account. The relay asks once it knows the change, before
- *   anything is signed or sent (pull-key-relay.ts: `isSetUp`). Adding or
- *   removing a passkey, and starting or stopping a replacement, ask for
- *   neither: they protect a pull, and Bench must not stand in their way.
+ *   anything is signed or sent (pull-key-relay.ts: `isSetUp`). Starting or
+ *   stopping a replacement asks for neither: it protects a pull, and Bench
+ *   must not stand in its way.
  * - Dev builds with dev mocks also take a dev member's id instead, and sign
  *   for that dev wallet on the server. Nothing more is asked of them, and
  *   nobody is mailed about their keys. Only there is the body read before
  *   the session: it may name the dev member.
- * - A replacement of a signed-in member's passkeys is mailed to them once it
+ * - A replacement of a signed-in member's pull key is mailed to them once it
  *   has landed: after the answer where the relay saw it land, and otherwise,
  *   where it was handed to the RPC and may still land (`send_failed` after
  *   the send, `not_confirmed`), once a watch after the answer has seen it

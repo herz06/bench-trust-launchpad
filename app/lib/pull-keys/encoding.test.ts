@@ -19,8 +19,10 @@ import {
 import {
   APPROVAL_LIFETIME,
   approvalExpiry,
+  approvalStart,
   base64url,
   bytesToHex,
+  CLOCK_TOLERANCE,
   clientDataFormat,
   compressPoint,
   compressSpki,
@@ -181,7 +183,7 @@ describe("signatures", () => {
     expect(await verifyPasskeySignature(passkey, signature, message)).toBe(
       true
     );
-    const other = hexToBytes(vectors.keyChange.add.keyHex);
+    const other = hexToBytes(vectors.keyChange.cancelRecovery.keyHex);
     expect(await verifyPasskeySignature(other, signature, message)).toBe(false);
     expect(await findSigningKey([other, passkey], signature, message)).toEqual(
       passkey
@@ -232,39 +234,39 @@ describe("challenges", () => {
     expect(base64url(challenge)).toBe(proof.challengeBase64url);
   });
 
-  test.each([
-    ["add", KeyChangeAction.Add],
-    ["remove", KeyChangeAction.Remove],
-    ["cancelRecovery", KeyChangeAction.CancelRecovery],
-  ] as const)("a key change: %s", (name, action) => {
-    const vector = vectors.keyChange[name];
-    expect(vector.action).toBe(action);
-    const key = hexToBytes(vector.keyHex);
-    const counter = BigInt(vector.counter);
-    const expiresAt = BigInt(vector.expiresAt);
-    expect(
-      bytesToHex(
-        keyChangeChallengePreimage(
-          programId,
-          owner,
-          action,
-          key,
-          counter,
-          expiresAt
+  // The one key change a registered key approves since 2026-11-28.
+  test.each([["cancelRecovery", KeyChangeAction.CancelRecovery]] as const)(
+    "a key change: %s",
+    (name, action) => {
+      const vector = vectors.keyChange[name];
+      expect(vector.action).toBe(action);
+      const key = hexToBytes(vector.keyHex);
+      const counter = BigInt(vector.counter);
+      const expiresAt = BigInt(vector.expiresAt);
+      expect(
+        bytesToHex(
+          keyChangeChallengePreimage(
+            programId,
+            owner,
+            action,
+            key,
+            counter,
+            expiresAt
+          )
         )
-      )
-    ).toBe(vector.preimageHex);
-    const challenge = keyChangeChallenge(
-      programId,
-      owner,
-      action,
-      key,
-      counter,
-      expiresAt
-    );
-    expect(bytesToHex(challenge)).toBe(vector.challengeHex);
-    expect(base64url(challenge)).toBe(vector.challengeBase64url);
-  });
+      ).toBe(vector.preimageHex);
+      const challenge = keyChangeChallenge(
+        programId,
+        owner,
+        action,
+        key,
+        counter,
+        expiresAt
+      );
+      expect(bytesToHex(challenge)).toBe(vector.challengeHex);
+      expect(base64url(challenge)).toBe(vector.challengeBase64url);
+    }
+  );
 
   test("a pull", () => {
     const vector = vectors.pull;
@@ -458,6 +460,23 @@ describe("an approval's expiry", () => {
     const expiry = approvalExpiry();
     const after = BigInt(Math.floor(Date.now() / 1000));
     expect(expiry >= before + 240n && expiry <= after + 240n).toBe(true);
+  });
+
+  // The verification round's N-20: a browser RPC that answers the chain's
+  // clock ahead must not make an approval that lands minutes later.
+  test("it counts from the earlier of the chain's clock and the device's, and from neither when the chain's is far ahead", () => {
+    const device = 1_800_000_000n;
+    expect(CLOCK_TOLERANCE).toBe(90);
+    // The chain behind the device, or level: the chain's.
+    expect(approvalStart(device - 500n, device)).toBe(device - 500n);
+    expect(approvalStart(device, device)).toBe(device);
+    // Ahead within the tolerance: the device's, so the approval lasts no
+    // longer than four minutes from now.
+    expect(approvalStart(device + 1n, device)).toBe(device);
+    expect(approvalStart(device + 90n, device)).toBe(device);
+    // Further ahead: no approval (the device is behind, or the RPC lies).
+    expect(approvalStart(device + 91n, device)).toBeNull();
+    expect(approvalStart(device + 86_400n, device)).toBeNull();
   });
 });
 

@@ -8,7 +8,6 @@
 
 export * from "./acceptAdmin";
 export * from "./acceptBenchPayer";
-export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
 export * from "./claimRefund";
 export * from "./claimTokens";
@@ -30,7 +29,6 @@ export * from "./payout";
 export * from "./presaleDeposit";
 export * from "./presaleWithdraw";
 export * from "./registerPullKey";
-export * from "./removePullKey";
 export * from "./revealOrders";
 export * from "./setAdmin";
 export * from "./setApprovalSigner";

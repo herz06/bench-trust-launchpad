@@ -15,7 +15,10 @@ import {
   getBase64Encoder,
   signBytes,
 } from "@solana/kit";
-import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findTokenStatePda,
+} from "../../generated/bench";
 import {
   bytesToHex,
   KEY_APPROVAL_LIFETIME,
@@ -35,6 +38,7 @@ import {
   handleKeyApprovalRequest,
   KEY_APPROVAL_STATUS,
   storedPasskeyOf,
+  tokenStateReader,
   type KeyApprovalHandlerDependencies,
 } from "./pull-key-approval";
 import { createRateLimiter } from "./rate-limit";
@@ -106,6 +110,8 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     rowsRead: [] as string[],
     termsRead: [] as string[],
     walletsRead: [] as string[],
+    /** The wallets whose token was looked for (a first key only). */
+    tokensRead: [] as string[],
     allowed: [] as string[],
     /** Mails of a replacement's approval, and what was signed before each. */
     mailed: [] as { memberId: string; signedBefore: number }[],
@@ -133,6 +139,10 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     memberWallet: async (memberId) => {
       noted.walletsRead.push(memberId);
       return memberId === MEMBER ? WALLET : null;
+    },
+    ownsToken: async (wallet) => {
+      noted.tokensRead.push(wallet);
+      return true;
     },
     passkeyRows: async (memberId) => {
       noted.rowsRead.push(memberId);
@@ -332,15 +342,68 @@ describe("POST /api/pull-keys/approval", () => {
       expect(noted.signed).toEqual([]);
       expect(JSON.stringify(errors)).not.toContain("own words");
     }
-    // A member without a confirmed address has none to be told at: approved.
+    // A member without a confirmed address can't be told of it: nothing is
+    // approved (the verification round's N-22).
     const { deps, noted } = world({
       mailReplacement: async () => "no_address",
     });
+    const response = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      deps
+    );
+    expect([response.status, (await errorOf(response))?.code]).toEqual([
+      409,
+      "no_address",
+    ]);
+    expect(noted.signed).toEqual([]);
+  });
+
+  // The verification round's N-07: Bench pays a first key's account, which
+  // only an owner needs.
+  test("a first key for a member whose wallet owns no token: 409 no_token, nothing signed; a replacement doesn't ask", async () => {
+    const none = world({ ownsToken: async () => false });
+    const refused = await handleKeyApprovalRequest(
+      post(body("first_key", SIGN_IN)),
+      none.deps
+    );
+    expect([refused.status, (await errorOf(refused))?.code]).toEqual([
+      409,
+      "no_token",
+    ]);
+    expect(none.noted.signed).toEqual([]);
+    // Asked of the member's own wallet, and never for a replacement.
+    const asked = world();
     expect(
-      (await handleKeyApprovalRequest(post(body("replacement", SIGN_IN)), deps))
-        .status
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          asked.deps
+        )
+      ).status
     ).toBe(200);
-    expect(noted.signed).toHaveLength(1);
+    expect(asked.noted.tokensRead).toEqual([WALLET]);
+    const replacing = world({ ownsToken: async () => false });
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("replacement", SIGN_IN)),
+          replacing.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(replacing.noted.tokensRead).toEqual([]);
+    // A read that fails is no refusal: 503, nothing signed.
+    const failing = world({
+      ownsToken: async () => {
+        throw new Error("no RPC");
+      },
+    });
+    const unavailable = await handleKeyApprovalRequest(
+      post(body("first_key", SIGN_IN)),
+      failing.deps
+    );
+    expect(unavailable.status).toBe(503);
+    expect(failing.noted.signed).toEqual([]);
   });
 
   test("a replacement is mailed only once everything else held up: no mail for a refused key, an unreadable clock or no approval key", async () => {
@@ -385,6 +448,7 @@ describe("POST /api/pull-keys/approval", () => {
       rowsRead: [],
       termsRead: [],
       walletsRead: [],
+      tokensRead: [],
       allowed: [],
       mailed: [],
     });
@@ -796,6 +860,16 @@ describe("every answer", () => {
         { memberWallet: async () => null },
         body("first_key", SIGN_IN),
       ],
+      [
+        "no_token",
+        { ownsToken: async () => false },
+        body("first_key", SIGN_IN),
+      ],
+      [
+        "no_address",
+        { mailReplacement: async () => "no_address" },
+        body("replacement", SIGN_IN),
+      ],
       ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
       [
         "passkey_held",
@@ -888,6 +962,48 @@ describe("the rows the route reads", () => {
     ])
       expect(source).toContain(wiring);
     expect(source).not.toContain("lockedPasskeys(");
+  });
+});
+
+// The verification round's N-07: a first key only for an owner.
+describe("whether a wallet owns a token, on the server's RPC", () => {
+  test("its token state is on the chain and the program's own: anything else is no token", async () => {
+    const asked: unknown[] = [];
+    let value: unknown = null;
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      asked.push(request.params[0]);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { context: { slot: 1 }, value },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    const account = (owner: string) => ({
+      owner,
+      lamports: 2_000_000,
+      data: ["", "base64"],
+      executable: false,
+      rentEpoch: 0,
+      space: 0,
+    });
+    try {
+      const owns = tokenStateReader("http://127.0.0.1:8899");
+      value = account(BENCH_PROGRAM_ADDRESS);
+      expect(await owns(WALLET)).toBe(true);
+      value = account("11111111111111111111111111111111");
+      expect(await owns(WALLET)).toBe(false);
+      value = null;
+      expect(await owns(WALLET)).toBe(false);
+    } finally {
+      globalThis.fetch = real;
+    }
+    const [state] = await findTokenStatePda({ owner: WALLET });
+    expect(asked).toEqual([state, state, state]);
   });
 });
 

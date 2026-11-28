@@ -18,18 +18,14 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
-  ADD_PULL_KEY_DISCRIMINATOR,
   BENCH_PROGRAM_ADDRESS,
   CANCEL_PULL_KEY_RECOVERY_DISCRIMINATOR,
   REGISTER_PULL_KEY_DISCRIMINATOR,
-  REMOVE_PULL_KEY_DISCRIMINATOR,
   START_PULL_KEY_RECOVERY_DISCRIMINATOR,
   findGlobalPda,
   findPullKeysPda,
-  getAddPullKeyInstructionDataDecoder,
   getCancelPullKeyRecoveryInstructionDataDecoder,
   getRegisterPullKeyInstructionDataDecoder,
-  getRemovePullKeyInstructionDataDecoder,
   getStartPullKeyRecoveryInstructionDataDecoder,
 } from "@/app/generated/bench";
 import {
@@ -56,15 +52,18 @@ import type { MessageSigner } from "./bench-payer";
  * pull-key change for the member's own wallet, simulates it as the member
  * signed it, and only then adds bench_payer's signature, sends and confirms
  * it. Bench pays the fee and rent, so the check is strict: nothing else can
- * ride along on Bench's payer. One change per member goes through at a time.
+ * ride along on Bench's payer. The changes are three: an owner's first key,
+ * a replacement of it, and a replacement's cancel (one pull key per owner
+ * since 2026-11-28; adding and removing keys were removed from the program).
+ * One change per member goes through at a time.
  * A change it handed on without seeing it land can be followed afterwards
  * (`followSentChange`).
  *
  * The first key and a replacement carry Bench's approval of the new key
  * (since 2026-11-26, the audit's findings H003 and H002): an Ed25519
  * instruction by Bench's approval key directly before the key's proof,
- * which POST /api/pull-keys/approval gives only for one of the member's
- * sign-in passkeys (pull-key-approval.ts). The relay holds it to what the
+ * which POST /api/pull-keys/approval gives only for the member's sign-in
+ * passkey (pull-key-approval.ts). The relay holds it to what the
  * program checks, as the trusted-sale relay holds a deposit's
  * (trusted-sale-relay.ts): Bench's key, this program, the member's wallet,
  * this key and this step, current by the chain's clock, and signed.
@@ -113,11 +112,7 @@ export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 2 * 1024 * 1024;
 export const PASSKEY_EXPIRY_MARGIN = 30n;
 
 export type PullKeyAction =
-  | "registerPullKey"
-  | "addPullKey"
-  | "removePullKey"
-  | "startPullKeyRecovery"
-  | "cancelPullKeyRecovery";
+  "registerPullKey" | "startPullKeyRecovery" | "cancelPullKeyRecovery";
 
 /**
  * Why a pull-key change didn't go through. Once a transaction is signed and
@@ -259,7 +254,7 @@ type Shape = {
   /**
    * The first key and a replacement: Bench's approval, first in the
    * transaction, must name this step and the key the instruction's data
-   * registers. Null for the changes a registered key approves.
+   * registers. Null for the cancel, which a registered key approves.
    */
   benchApproval: {
     step: KeyApprovalStep;
@@ -268,7 +263,7 @@ type Shape = {
   data: () => Decoder<unknown>;
   /**
    * The expiries of the passkey approvals the instruction's data carries:
-   * a registered key's approval, a new key's proof, or both. Each must stay
+   * a new key's proof, or a registered key's approval. Each must stay
    * current at least PASSKEY_EXPIRY_MARGIN seconds past the chain's clock
    * (the second review's H-15).
    */
@@ -276,13 +271,6 @@ type Shape = {
   /** The instruction's accounts, in order. */
   accounts: (expected: ExpectedAccounts) => readonly Address[];
 };
-
-const keyChangeAccounts = (e: ExpectedAccounts) => [
-  e.wallet,
-  e.global,
-  e.pullKeys,
-  INSTRUCTIONS_SYSVAR_ADDRESS,
-];
 
 const SHAPES: readonly Shape[] = [
   {
@@ -309,32 +297,6 @@ const SHAPES: readonly Shape[] = [
     ],
   },
   {
-    action: "addPullKey",
-    discriminator: ADD_PULL_KEY_DISCRIMINATOR,
-    passkeySignatures: 2,
-    ownerSigns: true,
-    benchApproval: null,
-    data: getAddPullKeyInstructionDataDecoder,
-    passkeyExpiries: (data) => {
-      const { approval, proof } =
-        getAddPullKeyInstructionDataDecoder().decode(data);
-      return [approval.expiresAt, proof.expiresAt];
-    },
-    accounts: keyChangeAccounts,
-  },
-  {
-    action: "removePullKey",
-    discriminator: REMOVE_PULL_KEY_DISCRIMINATOR,
-    passkeySignatures: 1,
-    ownerSigns: true,
-    benchApproval: null,
-    data: getRemovePullKeyInstructionDataDecoder,
-    passkeyExpiries: (data) => [
-      getRemovePullKeyInstructionDataDecoder().decode(data).approval.expiresAt,
-    ],
-    accounts: keyChangeAccounts,
-  },
-  {
     action: "startPullKeyRecovery",
     discriminator: START_PULL_KEY_RECOVERY_DISCRIMINATOR,
     passkeySignatures: 1,
@@ -349,7 +311,12 @@ const SHAPES: readonly Shape[] = [
       getStartPullKeyRecoveryInstructionDataDecoder().decode(data).proof
         .expiresAt,
     ],
-    accounts: keyChangeAccounts,
+    accounts: (e) => [
+      e.wallet,
+      e.global,
+      e.pullKeys,
+      INSTRUCTIONS_SYSVAR_ADDRESS,
+    ],
   },
   {
     action: "cancelPullKeyRecovery",
@@ -689,7 +656,7 @@ export type RelayDependencies = {
    * The address of Bench's approval key (approval-signer.ts:
    * approvalSigner), which must have signed the approval a first key and a
    * replacement carry. Asked only for those two, once the transaction is
-   * checked: adding, removing and cancelling never wait on it.
+   * checked: a cancel never waits on it.
    */
   approvalSigner(): Promise<Address>;
   /**
@@ -737,9 +704,9 @@ export type RelayDependencies = {
    * they stand now: Bench pays the rent of a first passkey's account, so it
    * sets one up only after both steps (decided 2026-11-12). Asked before a
    * first passkey only (`registerPullKey`), once the transaction is checked
-   * and before anything is signed, simulated or sent. Adding or removing a
-   * passkey, and starting or stopping a replacement, protect a pull: nothing
-   * is asked for them. A database that can't be read throws, which is no
+   * and before anything is signed, simulated or sent. Starting or stopping a
+   * replacement protects a pull: nothing is asked for it. A database that
+   * can't be read throws, which is no
    * refusal. The route passes this for signed-in members; without it nothing
    * is asked (dev members).
    */

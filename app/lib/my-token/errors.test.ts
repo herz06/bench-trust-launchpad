@@ -447,6 +447,19 @@ describe("whether the pop-up offers to try again", () => {
     }
   });
 
+  // The verification round's N-20: the chain's clock, as the browser's RPC
+  // answers it, far ahead of the device's.
+  test("a device clock behind the network's: refused while preparing, nothing pulled", () => {
+    const error = failed("pull", "preparing", pull("clock_behind", 0));
+    expect(myTokenFailureOf(error)).toEqual({
+      kind: "refused",
+      code: "clock_behind",
+    });
+    expect(myTokenErrorMessage(error)).toBe(
+      "This device's clock is behind the network's, so the passkey's approval would run out before the pull lands. Set the clock to the right time, then press Pull again. Nothing was pulled."
+    );
+  });
+
   test("after a wallet that didn't sign, or Bench out of reach before anything was sent", () => {
     expect(may("claim", "signing", new Error(SECRET))).toBe(true);
     expect(may("close", "preparing", close("request_failed", 0))).toBe(true);

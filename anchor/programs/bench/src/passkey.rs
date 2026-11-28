@@ -103,8 +103,7 @@ const ADVANCE_NONCE_ACCOUNT: [u8; 4] = [4, 0, 0, 0];
 /// time later, so a step the owner's wallet authorizes could land long after
 /// the signing session that signed it has ended. `close_sale`, the pull
 /// (`dlmm_withdraw_all`) and every key step the wallet signs
-/// (`register_pull_key`, `add_pull_key`, `remove_pull_key`,
-/// `start_pull_key_recovery`) refuse it.
+/// (`register_pull_key`, `start_pull_key_recovery`) refuse it.
 ///
 /// The runtime treats a transaction as a durable-nonce one only when its
 /// first instruction is the System Program's `AdvanceNonceAccount`, whose
@@ -249,7 +248,8 @@ pub fn pull_key_challenge(
 
 /// A registered key's approval of one key change:
 /// `SHA-256("bench-keychange-v1" ‖ program id ‖ owner ‖ action ‖ key ‖ counter ‖ expires_at)`.
-/// `key` is the key added or removed, or the pending recovery key being cancelled.
+/// `key` is the pending recovery key being cancelled (the only key change a
+/// registered key approves since 2026-11-28).
 pub fn key_change_challenge(
     program_id: &Pubkey,
     owner: &Pubkey,

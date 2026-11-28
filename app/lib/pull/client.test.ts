@@ -258,15 +258,37 @@ describe("pulling in the browser", () => {
     );
   });
 
-  test("the expiry follows the chain's clock, whatever the device's says", async () => {
-    for (const deviceMs of [NOW_MS, Number(NOW) * 1000 - 600_000, 0]) {
+  // The verification round's N-20: the chain's clock is the browser's RPC's
+  // answer, so it is held to the device's.
+  test("the expiry counts from the earlier of the chain's clock and the device's; a chain clock far ahead of the device's is refused", async () => {
+    const expiryOf = (b: ReturnType<typeof browser>) => {
+      const { instructions } = decode(b.posted[0].transaction);
+      return parseDlmmWithdrawAllInstruction(
+        instructions[1] as Parameters<typeof parseDlmmWithdrawAllInstruction>[0]
+      ).data.approval.expiresAt;
+    };
+    // The device ahead of the chain (the fixtures' 5 minutes), or level: the chain's.
+    for (const deviceMs of [NOW_MS, Number(NOW) * 1000]) {
       const b = browser();
       await pullLiquidity(b.input, { ...b.deps, now: () => deviceMs });
-      const { instructions } = decode(b.posted[0].transaction);
-      const parsed = parseDlmmWithdrawAllInstruction(
-        instructions[1] as Parameters<typeof parseDlmmWithdrawAllInstruction>[0]
-      );
-      expect(parsed.data.approval.expiresAt).toBe(NOW + 240n);
+      expect(expiryOf(b)).toBe(NOW + 240n);
+    }
+    // The chain a minute ahead of the device: the device's, so the approval
+    // lasts four minutes from now and no longer.
+    const ahead = browser();
+    await pullLiquidity(ahead.input, {
+      ...ahead.deps,
+      now: () => Number(NOW) * 1000 - 60_000,
+    });
+    expect(expiryOf(ahead)).toBe(NOW - 60n + 240n);
+    // Further ahead: refused before the passkey is asked.
+    for (const deviceMs of [Number(NOW) * 1000 - 600_000, 0]) {
+      const b = browser();
+      await expect(
+        pullLiquidity(b.input, { ...b.deps, now: () => deviceMs })
+      ).rejects.toMatchObject({ code: "clock_behind" });
+      expect(b.approvals).toEqual([]);
+      expect(b.posted).toEqual([]);
     }
     // A later read of the chain, a later expiry.
     const later = browser();

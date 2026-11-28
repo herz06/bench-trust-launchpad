@@ -67,7 +67,6 @@ import {
 import {
   getAcceptAdminInstructionAsync,
   getAcceptBenchPayerInstructionAsync,
-  getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
   getClaimRefundInstructionAsync,
   getClaimTokensInstructionAsync,
@@ -89,7 +88,6 @@ import {
   getPresaleDepositInstructionAsync,
   getPresaleWithdrawInstructionAsync,
   getRegisterPullKeyInstructionAsync,
-  getRemovePullKeyInstructionAsync,
   getRevealOrdersInstruction,
   getSetAdminInstructionAsync,
   getSetApprovalSignerInstructionAsync,
@@ -101,7 +99,6 @@ import {
   getSweepTreasuryInstructionAsync,
   parseAcceptAdminInstruction,
   parseAcceptBenchPayerInstruction,
-  parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
   parseClaimRefundInstruction,
   parseClaimTokensInstruction,
@@ -123,7 +120,6 @@ import {
   parsePresaleDepositInstruction,
   parsePresaleWithdrawInstruction,
   parseRegisterPullKeyInstruction,
-  parseRemovePullKeyInstruction,
   parseRevealOrdersInstruction,
   parseSetAdminInstruction,
   parseSetApprovalSignerInstruction,
@@ -135,7 +131,6 @@ import {
   parseSweepTreasuryInstruction,
   type AcceptAdminAsyncInput,
   type AcceptBenchPayerAsyncInput,
-  type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
   type ClaimRefundAsyncInput,
   type ClaimTokensAsyncInput,
@@ -155,7 +150,6 @@ import {
   type OpenLaunchesAsyncInput,
   type ParsedAcceptAdminInstruction,
   type ParsedAcceptBenchPayerInstruction,
-  type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
   type ParsedClaimRefundInstruction,
   type ParsedClaimTokensInstruction,
@@ -177,7 +171,6 @@ import {
   type ParsedPresaleDepositInstruction,
   type ParsedPresaleWithdrawInstruction,
   type ParsedRegisterPullKeyInstruction,
-  type ParsedRemovePullKeyInstruction,
   type ParsedRevealOrdersInstruction,
   type ParsedSetAdminInstruction,
   type ParsedSetApprovalSignerInstruction,
@@ -191,7 +184,6 @@ import {
   type PresaleDepositAsyncInput,
   type PresaleWithdrawAsyncInput,
   type RegisterPullKeyAsyncInput,
-  type RemovePullKeyAsyncInput,
   type RevealOrdersInput,
   type SetAdminAsyncInput,
   type SetApprovalSignerAsyncInput,
@@ -356,12 +348,10 @@ export enum BenchEvent {
   PaidOut,
   PasskeyOriginSet,
   PayoutCompleted,
-  PullKeyAdded,
   PullKeyRecoveryCancelled,
   PullKeyRecoveryCompleted,
   PullKeyRecoveryStarted,
   PullKeyRegistered,
-  PullKeyRemoved,
   Pulled,
   RefundPaid,
   RefundWaiting,
@@ -573,17 +563,6 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([142, 106, 7, 220, 29, 247, 220, 124])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.PullKeyAdded;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([107, 152, 85, 34, 233, 4, 151, 15])
       ),
       0
@@ -623,17 +602,6 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.PullKeyRegistered;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([220, 52, 223, 187, 221, 254, 224, 235])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.PullKeyRemoved;
   }
   if (
     containsBytes(
@@ -797,7 +765,6 @@ export function identifyBenchEvent(
 export enum BenchInstruction {
   AcceptAdmin,
   AcceptBenchPayer,
-  AddPullKey,
   CancelPullKeyRecovery,
   ClaimRefund,
   ClaimTokens,
@@ -819,7 +786,6 @@ export enum BenchInstruction {
   PresaleDeposit,
   PresaleWithdraw,
   RegisterPullKey,
-  RemovePullKey,
   RevealOrders,
   SetAdmin,
   SetApprovalSigner,
@@ -856,17 +822,6 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.AcceptBenchPayer;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([5, 50, 116, 85, 246, 206, 180, 138])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.AddPullKey;
   }
   if (
     containsBytes(
@@ -1103,17 +1058,6 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([173, 191, 128, 223, 75, 95, 63, 149])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.RemovePullKey;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([114, 97, 154, 93, 17, 192, 32, 3])
       ),
       0
@@ -1225,9 +1169,6 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.AcceptBenchPayer;
     } & ParsedAcceptBenchPayerInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.AddPullKey;
-    } & ParsedAddPullKeyInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
@@ -1291,9 +1232,6 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.RegisterPullKey;
     } & ParsedRegisterPullKeyInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.RemovePullKey;
-    } & ParsedRemovePullKeyInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.RevealOrders;
     } & ParsedRevealOrdersInstruction<TProgram>)
   | ({
@@ -1338,13 +1276,6 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.AcceptBenchPayer,
         ...parseAcceptBenchPayerInstruction(instruction),
-      };
-    }
-    case BenchInstruction.AddPullKey: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.AddPullKey,
-        ...parseAddPullKeyInstruction(instruction),
       };
     }
     case BenchInstruction.CancelPullKeyRecovery: {
@@ -1494,13 +1425,6 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseRegisterPullKeyInstruction(instruction),
       };
     }
-    case BenchInstruction.RemovePullKey: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.RemovePullKey,
-        ...parseRemovePullKeyInstruction(instruction),
-      };
-    }
     case BenchInstruction.RevealOrders: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1613,11 +1537,6 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getAcceptBenchPayerInstructionAsync> &
     SelfPlanAndSendFunctions;
-  addPullKey: (
-    input: AddPullKeyAsyncInput,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getAddPullKeyInstructionAsync> &
-    SelfPlanAndSendFunctions;
   cancelPullKeyRecovery: (
     input: CancelPullKeyRecoveryAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1719,11 +1638,6 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getRegisterPullKeyInstructionAsync> &
     SelfPlanAndSendFunctions;
-  removePullKey: (
-    input: RemovePullKeyAsyncInput,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
-    SelfPlanAndSendFunctions;
   revealOrders: (
     input: RevealOrdersInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1772,8 +1686,8 @@ export type BenchPluginInstructions = {
 
 export type BenchPluginPdas = {
   global: typeof findGlobalPda;
-  pullKeys: typeof findPullKeysPda;
   tokenState: typeof findTokenStatePda;
+  pullKeys: typeof findPullKeysPda;
   tokenNumber: typeof findTokenNumberPda;
   tokenVault: typeof findTokenVaultPda;
   saleVault: typeof findSaleVaultPda;
@@ -1821,14 +1735,6 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getAcceptBenchPayerInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              })
-            ),
-          addPullKey: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getAddPullKeyInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
@@ -2022,14 +1928,6 @@ export function benchProgram(
                 }
               )
             ),
-          removePullKey: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getRemovePullKeyInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              })
-            ),
           revealOrders: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -2109,13 +2007,13 @@ export function benchProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          pullKeys: (seeds, pdaConfig) =>
-            findPullKeysPda(seeds, {
+          tokenState: (seeds, pdaConfig) =>
+            findTokenStatePda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          tokenState: (seeds, pdaConfig) =>
-            findTokenStatePda(seeds, {
+          pullKeys: (seeds, pdaConfig) =>
+            findPullKeysPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

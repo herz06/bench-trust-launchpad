@@ -31,10 +31,7 @@ import {
 import type { PasskeyList } from "@/app/lib/passkeys/wire";
 import { usablePullKeys } from "@/app/lib/pull/client";
 import {
-  addPasskey,
-  browserPasskeyMemory,
   cancelReplacement,
-  removePasskey,
   setUpPasskey,
   startReplacement,
   type PasskeyChangeInput,
@@ -49,10 +46,8 @@ import {
 } from "@/app/lib/pull-keys/errors";
 import {
   existingPasskey,
+  knownPasskeysOf,
   pullKeysPart,
-  removalWarning,
-  withSignInPasskeys,
-  type PullKeyRow,
   type PullKeysPart,
   type SignInPasskey,
 } from "@/app/lib/pull-keys/panel";
@@ -72,9 +67,8 @@ type Asking =
   /** Adding a sign-in passkey, asked only while a new one waits (the add stops it). */
   | { kind: "add" }
   | { kind: "remove"; row: SignInRow }
-  /** Replacing the pull keys: with which sign-in passkey, and whether at all. */
+  /** Replacing the pull key: with which sign-in passkey, and whether at all. */
   | { kind: "replace" }
-  | { kind: "remove_pull"; row: PullKeyRow }
   | null;
 
 /**
@@ -85,13 +79,13 @@ type Asking =
  *   Adding one is approved by a current one, removing one too (never the
  *   last), and a new passkey that waits after every passkey was lost can be
  *   stopped here. Bench's server keeps them (app/lib/passkeys/).
- * - **Passkeys for pulls**, for a member of the network: which of those
- *   passkeys approve a pull. A sign-in passkey is registered on-chain as it
- *   is (a "pull key"): set up, added, removed from pulls, a replacement of
- *   the pull keys that takes 7 days, and stopping one. The keys are read by
- *   the member's own browser from the chain; each change is made in this
- *   browser and relayed by Bench, which pays for it
- *   (app/lib/pull-keys/client.ts).
+ * - **Passkeys for pulls**, for a member of the network: which passkey
+ *   approves a pull. The sign-in passkey is registered on-chain as it is (a
+ *   "pull key"): set up, a replacement of it that takes 7 days, and stopping
+ *   one (one pull key per owner since 2026-11-28: adding and removing keys
+ *   were removed). The keys are read by the member's own browser from the
+ *   chain; each change is made in this browser and relayed by Bench, which
+ *   pays for it (app/lib/pull-keys/client.ts).
  *
  * What the panels show is worked out in app/lib/passkeys/settings-panel.ts
  * and app/lib/pull-keys/panel.ts.
@@ -133,12 +127,7 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
     : null;
   const pulls =
     now !== null && wallet && part && chain.state !== undefined
-      ? pullKeysPart(
-          chain.state,
-          part.rows,
-          browserPasskeyMemory.known(wallet),
-          now
-        )
+      ? pullKeysPart(chain.state, part.rows, now)
       : null;
   // A browser that can't use passkeys at all (an app's own browser, often)
   // is told so, instead of being offered changes that can only fail.
@@ -190,9 +179,9 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
   ) {
     const config = chain.config;
     if (!config || !wallet || !part) return;
-    // The sign-in passkeys beside this browser's note: an approval's prompt
-    // then offers those that are pull keys by name.
-    const memory = withSignInPasskeys(browserPasskeyMemory, part.rows);
+    // The sign-in passkeys as Bench lists them: an approval's prompt then
+    // offers the one that is the pull key by name.
+    const knownPasskeys = knownPasskeysOf(part.rows);
     popup
       .run({
         label,
@@ -207,9 +196,9 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
                   // The keys as the chain has them this moment: an approval
                   // names their counter, and fits no other.
                   state: await chain.readNow(),
-                  userName: `${me.handle} (Bench)`,
+                  knownPasskeys,
                 },
-                { onStage, memory }
+                { onStage }
               ),
             reached
           ),
@@ -233,18 +222,10 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
       (input, deps) =>
         setUpPasskey({ ...input, existing: existingPasskey(passkey) }, deps)
     );
-  const addToPulls = (passkey: SignInPasskey) =>
-    pullChange(
-      "add",
-      `Add ${passkey.label} to pulls`,
-      `${passkey.label} approves pulls now.`,
-      (input, deps) =>
-        addPasskey({ ...input, existing: existingPasskey(passkey) }, deps)
-    );
   const replaceWith = (passkey: SignInPasskey) =>
     pullChange(
       "replace",
-      "Replace the passkeys for pulls",
+      "Replace the passkey for pulls",
       "The replacement has started. It takes effect in 7 days.",
       (input, deps) =>
         startReplacement({ ...input, existing: existingPasskey(passkey) }, deps)
@@ -257,9 +238,8 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
   const candidates = (pulls?.candidates ?? []).filter(
     (passkey) => !held(passkey)
   );
-  /** A passkey's own "Use for pulls": the first pull key is set up, a later one added. */
-  const useForPulls = (passkey: SignInPasskey) =>
-    (pulls?.kind === "set_up" ? addToPulls : setUp)(passkey);
+  /** A passkey's own "Use for pulls": the first pull key. */
+  const useForPulls = (passkey: SignInPasskey) => setUp(passkey);
   const closeAsking = () => setAsking(null);
 
   return (
@@ -291,7 +271,6 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
         onRemove={(row) => setAsking({ kind: "remove", row })}
         onStop={stop}
         onUseForPulls={useForPulls}
-        onRemoveFromPulls={(row) => setAsking({ kind: "remove_pull", row })}
         onReplace={() => setAsking({ kind: "replace" })}
         onStopReplacement={() =>
           pullChange(
@@ -364,19 +343,18 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
         onClose={closeAsking}
         title={
           candidates.length === 1
-            ? `Replace them with ${candidates[0].label}?`
-            : "Replace the passkeys for pulls?"
+            ? `Replace it with ${candidates[0].label}?`
+            : "Replace the passkey for pulls?"
         }
       >
         <p>
-          This is for when you can&apos;t use any of the passkeys that approve
-          pulls now. In 7 days{" "}
+          In 7 days{" "}
           {candidates.length === 1
             ? candidates[0].label
             : "the passkey you pick"}{" "}
-          becomes the only one that does. Until then those passkeys keep
-          working, and any of them can stop the replacement. Bench mails your
-          confirmed address that it has started.
+          becomes the one that approves pulls. Until then the passkey that
+          approves pulls now keeps working, and can stop the replacement. Bench
+          mails your confirmed address that it has started.
         </p>
         {candidates.length > 1 && (
           <CandidateRows
@@ -404,53 +382,6 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
               Start the replacement
             </button>
           )}
-        </div>
-      </Modal>
-      <Modal
-        open={asking?.kind === "remove_pull"}
-        onClose={closeAsking}
-        title={
-          asking?.kind === "remove_pull"
-            ? `Remove ${asking.row.label} from pulls?`
-            : "Remove from pulls?"
-        }
-      >
-        <p>
-          It can no longer approve a pull afterwards
-          {asking?.kind === "remove_pull" && asking.row.signIn
-            ? ", though you can still sign in with it"
-            : ""}
-          . One of the passkeys that approve pulls approves the removal, this
-          one included.
-        </p>
-        {asking?.kind === "remove_pull" &&
-          pulls?.kind === "set_up" &&
-          removalWarning(pulls, asking.row) && (
-            <p className="callout bad" role="note">
-              {removalWarning(pulls, asking.row)}
-            </p>
-          )}
-        <div className="modal-acts">
-          <button type="button" className="btn rd" onClick={closeAsking}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn primary rd"
-            onClick={() => {
-              if (asking?.kind !== "remove_pull") return;
-              const { row } = asking;
-              closeAsking();
-              pullChange(
-                "remove",
-                `Remove ${row.label} from pulls`,
-                `${row.label} no longer approves pulls.`,
-                (input, deps) => removePasskey(input, row.key, deps)
-              );
-            }}
-          >
-            Remove
-          </button>
         </div>
       </Modal>
     </>
@@ -481,7 +412,6 @@ function PasskeyListPanel({
   onRemove,
   onStop,
   onUseForPulls,
-  onRemoveFromPulls,
   onReplace,
   onStopReplacement,
 }: {
@@ -506,7 +436,6 @@ function PasskeyListPanel({
   onRemove(row: SignInRow): void;
   onStop(): void;
   onUseForPulls(passkey: SignInPasskey): void;
-  onRemoveFromPulls(row: PullKeyRow): void;
   onReplace(): void;
   onStopReplacement(): void;
 }) {
@@ -516,11 +445,10 @@ function PasskeyListPanel({
   const pullRowOf = (row: SignInRow) =>
     pullRows.find((pullRow) => pullRow.signIn?.id === row.id) ?? null;
   const others = pullRows.filter((pullRow) => pullRow.signIn === null);
-  const canRemoveFromPulls =
-    shown && pulls.kind === "set_up" && pulls.canRemove;
-  const canUseForPulls = shown && (pulls.kind === "none" || pulls.canAdd);
+  // Only a first pull key is set up here; a later one comes only through a
+  // replacement.
+  const canUseForPulls = shown && pulls.kind === "none";
   const pullBusy = busy || pullsBusy;
-  const onlyOne = "The only passkey for pulls can't be removed";
 
   return (
     <div className="panel" id="passkeys">
@@ -571,34 +499,18 @@ function PasskeyListPanel({
                       <small style={LINE}>{rowDates(row, f)}</small>
                       {marks && <small style={LINE}>{marks}</small>}
                       {hold && <small style={LINE}>{hold}</small>}
-                      {pullRow && (
-                        <small style={LINE}>
-                          <button
-                            type="button"
-                            className="st-link"
-                            disabled={pullBusy || !canRemoveFromPulls}
-                            title={canRemoveFromPulls ? undefined : onlyOne}
-                            onClick={() => onRemoveFromPulls(pullRow)}
-                          >
-                            Remove from pulls
-                          </button>
-                        </small>
-                      )}
+                      {pullRow && <small style={LINE}>Approves pulls</small>}
                     </div>
                     <span className="st-row-acts">
-                      {shown && !pullRow && (
+                      {canUseForPulls && !pullRow && (
                         <button
                           type="button"
                           className="btn primary"
-                          disabled={
-                            pullBusy || !canUseForPulls || hold !== null
-                          }
+                          disabled={pullBusy || hold !== null}
                           title={
                             hold
                               ? "A new passkey approves pulls only 6 days after it was added"
-                              : canUseForPulls
-                                ? undefined
-                                : "A wallet has at most 4 passkeys for pulls"
+                              : undefined
                           }
                           onClick={() => onUseForPulls(row)}
                         >
@@ -624,23 +536,12 @@ function PasskeyListPanel({
                     <b>{pullRow.label}</b>
                     <small className="mono" style={LINE}>
                       {pullRow.mark}
-                      {pullRow.here ? " · on this device" : ""}
                     </small>
                     <small style={LINE}>
-                      Approves pulls only: you don&apos;t sign in with it
+                      Approves pulls: you don&apos;t sign in with it. Only a
+                      replacement takes it away.
                     </small>
                   </div>
-                  <span className="st-row-acts">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={pullBusy || !canRemoveFromPulls}
-                      title={canRemoveFromPulls ? undefined : onlyOne}
-                      onClick={() => onRemoveFromPulls(pullRow)}
-                    >
-                      Remove from pulls
-                    </button>
-                  </span>
                 </div>
               ))}
               {part.waiting && (
@@ -693,8 +594,8 @@ function PasskeyListPanel({
               {pulls.replacedAt !== null && (
                 <div className="callout" role="status">
                   A replacement took effect on {when(pulls.replacedAt)}.{" "}
-                  {pulls.rows[0]?.label ?? "One passkey"} is the only passkey
-                  that approves pulls now.
+                  {pulls.rows[0]?.label ?? "One passkey"} is the passkey that
+                  approves pulls now.
                 </div>
               )}
               {pulls.replacement && (
@@ -703,8 +604,8 @@ function PasskeyListPanel({
                   role="status"
                 >
                   {pulls.replacement.signIn
-                    ? `${pulls.replacement.signIn.label} replaces the passkeys that approve pulls on ${when(pulls.replacement.takesEffectAt)}. Until then they keep working, and any of them can stop it. If you didn't start this, stop it now.`
-                    : `A replacement of the passkeys that approve pulls was started. On ${when(pulls.replacement.takesEffectAt)} a passkey that isn't one of yours becomes the only one that approves pulls. Until then the passkeys that approve pulls keep working, and any of them can stop it. If you didn't start it, stop it now.`}
+                    ? `${pulls.replacement.signIn.label} replaces the passkey that approves pulls on ${when(pulls.replacement.takesEffectAt)}. Until then the old one keeps working, and can stop it. If you didn't start this, stop it now.`
+                    : `A replacement of the passkey that approves pulls was started. On ${when(pulls.replacement.takesEffectAt)} a passkey that isn't yours becomes the one that approves pulls. Until then the passkey that approves pulls keeps working, and can stop it. If you didn't start it, stop it now.`}
                   <div className="st-acts">
                     <button
                       type="button"
@@ -720,8 +621,8 @@ function PasskeyListPanel({
               {pulls.noneOfYours && !pulls.replacement?.signIn && (
                 <div className="callout bad" role="status">
                   {pulls.candidates.length === 0
-                    ? "None of your passkeys approves pulls, so you can't pull. Your passkey is made when you sign in: sign out, then sign in with X again."
-                    : "None of your passkeys approves pulls, so you can't pull. If you still have a passkey that approves pulls, use it to add one of yours. If you don't, replace them with one of yours: that takes 7 days."}
+                    ? "Your passkey doesn't approve pulls, so you can't pull. Your passkey is made when you sign in: sign out, then sign in with X again."
+                    : "Your passkey doesn't approve pulls, so you can't pull. Replace the passkey that does with yours: that takes 7 days."}
                   {pulls.canReplace && (
                     <div className="st-acts">
                       <button
@@ -730,26 +631,23 @@ function PasskeyListPanel({
                         disabled={pullBusy}
                         onClick={onReplace}
                       >
-                        Replace them
+                        Replace it
                       </button>
                     </div>
                   )}
                 </div>
               )}
-              {!pulls.noneOfYours && pulls.candidates.length > 0 && (
-                <Note text="Using another passkey for pulls asks for one that approves pulls first, then for the one you add." />
-              )}
               {!pulls.noneOfYours && pulls.canReplace && (
                 <p className="note" style={{ margin: 0 }}>
-                  Lost every passkey that approves pulls? Replace them with one
-                  of yours: it takes 7 days.{" "}
+                  Lost the passkey that approves pulls? Replace it with yours:
+                  it takes 7 days.{" "}
                   <button
                     type="button"
                     className="st-link"
                     disabled={pullBusy}
                     onClick={onReplace}
                   >
-                    Replace them
+                    Replace it
                   </button>
                 </p>
               )}

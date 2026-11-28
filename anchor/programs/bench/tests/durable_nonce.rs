@@ -4,8 +4,9 @@
 //! signature on one and use it after the session has ended. The steps the
 //! owner's wallet authorizes refuse it: `close_sale`, the pull
 //! (`dlmm_withdraw_all`, since the independent review of 2026-11-27) and
-//! every key step the wallet signs: `register_pull_key`, `add_pull_key`,
-//! `remove_pull_key` and `start_pull_key_recovery`. The runtime treats a
+//! every key step the wallet signs: `register_pull_key` and
+//! `start_pull_key_recovery` (adding and removing keys were removed on
+//! 2026-11-28). The runtime treats a
 //! transaction as a durable-nonce one only when its first instruction is the
 //! System Program's `AdvanceNonceAccount` (with a writable nonce account),
 //! and any such first instruction is what they refuse.
@@ -88,42 +89,6 @@ fn a_first_key_signed_on_a_nonce_is_refused() {
     );
     assert!(env.pull_keys(&owner.pubkey()).is_none());
     ok(env.register(&owner, &passkey));
-}
-
-/// Adding and removing need a registered key's approval, current for at
-/// most 300 s, but the wallet signs them too (since the independent review
-/// of 2026-11-27).
-#[test]
-fn an_added_or_removed_key_signed_on_a_nonce_is_refused() {
-    let mut env = Env::new();
-    let owner = Keypair::new();
-    let o = owner.pubkey();
-    let k1 = SoftPasskey::from_seed("k1");
-    ok(env.register(&owner, &k1));
-    let k2 = SoftPasskey::from_seed("k2");
-    let nonce = nonce_account(&mut env);
-
-    let (approval_ix, approval) = env.approval(&k1, &o, ADD, &k2.key(), &Opts::default());
-    let (proof_ix, proof) = env.proof(&k2, &o, &k2.key(), &Opts::default());
-    let add = add_ix(&o, k2.key(), approval, proof);
-    fails_bench(
-        send_on_nonce(&mut env, &nonce, &[approval_ix, proof_ix, add], &[&owner]),
-        3,
-        BenchError::DurableNonceRefused,
-    );
-    assert_eq!(env.pull_keys(&o).unwrap().key_count, 1);
-    ok(env.add(&owner, &k1, &k2));
-
-    let (approval_ix, approval) = env.approval(&k2, &o, REMOVE, &k1.key(), &Opts::default());
-    let remove = remove_ix(&o, k1.key(), approval);
-    fails_bench(
-        send_on_nonce(&mut env, &nonce, &[approval_ix, remove], &[&owner]),
-        2,
-        BenchError::DurableNonceRefused,
-    );
-    assert_eq!(env.pull_keys(&o).unwrap().key_count, 2);
-    ok(env.remove(&owner, &k2, &k1.key()));
-    assert_eq!(env.pull_keys(&o).unwrap().key_count, 1);
 }
 
 /// The pull, whose passkey approval the owner's device could be made to

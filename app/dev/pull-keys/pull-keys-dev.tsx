@@ -20,7 +20,6 @@ import {
 } from "../../lib/pull-keys/client";
 import {
   approvalExpiry,
-  base64url,
   bytesToHex,
   derToLowS,
   findSigningKey,
@@ -38,18 +37,13 @@ import {
 } from "../../lib/pull-keys/encoding";
 import { createPullChainReader, readChainTime } from "../../lib/pull/chain";
 import {
-  buildAddPullKeyTransaction,
   buildCancelPullKeyRecoveryTransaction,
   buildRegisterPullKeyTransaction,
-  buildRemovePullKeyTransaction,
   buildStartPullKeyRecoveryTransaction,
   TransactionSimulationError,
   type PullKeyTransactionContext,
 } from "../../lib/pull-keys/transactions";
-import {
-  approveWithPasskey,
-  createPasskey,
-} from "../../lib/pull-keys/webauthn";
+import { approveWithPasskey } from "../../lib/pull-keys/webauthn";
 import {
   signingSession,
   signOut,
@@ -60,10 +54,8 @@ import {
   fetchConfig,
   fetchDevMembers,
   fetchSignedInMember,
-  loadPasskeys,
   relay,
   RelayError,
-  savePasskey,
   type PageMember,
   type PullKeysConfig,
 } from "./dev-api";
@@ -167,7 +159,6 @@ export function PullKeysDev() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
-  const [storedVersion, setStoredVersion] = useState(0);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   const memberId = selectedId || members[0]?.id || "";
@@ -209,12 +200,6 @@ export function PullKeysDev() {
     return () => clearInterval(timer);
   }, []);
 
-  const stored = useMemo(
-    () => (member ? loadPasskeys(member.id) : []),
-    // storedVersion changes whenever this page saves a passkey.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [member, storedVersion]
-  );
   const state = account ? effectiveState(account, now) : null;
   const originMismatch =
     config &&
@@ -319,7 +304,12 @@ export function PullKeysDev() {
     return { key, proof, benchApproval };
   }
 
-  /** A registered passkey's approval of one key change; works out which registered key signed. */
+  /**
+   * A registered passkey's approval of one key change (only a recovery's
+   * cancel since 2026-11-28); the prompt offers the signed-in member's
+   * sign-in passkeys where every registered key is one, and which key signed
+   * is always worked out from the signature.
+   */
   async function approvalByRegisteredKey(
     action: KeyChangeAction,
     key: Uint8Array
@@ -338,36 +328,24 @@ export function PullKeysDev() {
       account.counter,
       expiresAt
     );
-    const known = stored.filter((entry) =>
+    const known = signInPasskeys.filter((passkey) =>
       registered.some((candidate) =>
-        sameKey(candidate, hexToBytes(entry.publicKey))
+        sameKey(candidate, hexToBytes(passkey.publicKey))
       )
     );
     const assertion = await approveWithPasskey({
       rpId: config.rpId,
       challenge,
-      allowCredentialIds: known.length
-        ? known.map((entry) => fromBase64url(entry.credentialId))
-        : undefined,
+      allowCredentialIds:
+        known.length === registered.length
+          ? known.map((passkey) => fromBase64url(passkey.credentialId))
+          : undefined,
     });
-    const entry = stored.find(
-      (candidate) =>
-        candidate.credentialId === base64url(assertion.credentialId)
+    const publicKey = await findSigningKey(
+      registered,
+      derToLowS(assertion.signatureDer),
+      signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
     );
-    let publicKey: Uint8Array | null = entry
-      ? hexToBytes(entry.publicKey)
-      : null;
-    if (
-      !publicKey ||
-      !registered.some((candidate) => sameKey(candidate, publicKey!))
-    ) {
-      // A passkey this browser didn't create (e.g. synced): find which registered key signed.
-      publicKey = await findSigningKey(
-        registered,
-        derToLowS(assertion.signatureDer),
-        signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
-      );
-    }
     if (!publicKey)
       throw new Error(
         "That passkey isn't one of this member's registered pull keys"
@@ -394,66 +372,6 @@ export function PullKeysDev() {
           proof,
           benchApproval,
         }),
-        { ownerSigns: true }
-      );
-    });
-
-  const add = () =>
-    run("Add passkey", async () => {
-      // The approval names the new key, so the new passkey comes first; the
-      // transaction still carries the approval before the new key's proof.
-      if (!config || !member) throw new Error("Pick a member first");
-      const created = await createPasskey({
-        rpId: config.rpId,
-        userName: `${member.handle} (Bench pull key, dev)`,
-      });
-      savePasskey(member.id, created);
-      setStoredVersion((version) => version + 1);
-      const approval = await approvalByRegisteredKey(
-        KeyChangeAction.Add,
-        created.publicKey
-      );
-      const expiresAt = approvalExpiry(
-        await readChainTime(createPullChainReader(config.rpcUrl))
-      );
-      const challenge = pullKeyChallenge(
-        config.programId,
-        member.wallet,
-        created.publicKey,
-        expiresAt
-      );
-      const assertion = await approveWithPasskey({
-        rpId: config.rpId,
-        challenge,
-        allowCredentialIds: [created.credentialId],
-      });
-      const proof = toSignedApproval({
-        publicKey: created.publicKey,
-        assertion,
-        challenge,
-        origin: config.origin,
-        expiresAt,
-      });
-      return relay(
-        member,
-        await buildAddPullKeyTransaction(await context(), {
-          newKey: created.publicKey,
-          approval,
-          proof,
-        }),
-        { ownerSigns: true }
-      );
-    });
-
-  const remove = (key: Uint8Array) =>
-    run(`Remove ${short(bytesToHex(key))}`, async () => {
-      const approval = await approvalByRegisteredKey(
-        KeyChangeAction.Remove,
-        key
-      );
-      return relay(
-        member!,
-        await buildRemovePullKeyTransaction(await context(), { key, approval }),
         { ownerSigns: true }
       );
     });
@@ -492,8 +410,10 @@ export function PullKeysDev() {
       );
     });
 
-  const isStoredHere = (key: Uint8Array) =>
-    stored.some((entry) => sameKey(hexToBytes(entry.publicKey), key));
+  const isSignInPasskey = (key: Uint8Array) =>
+    signInPasskeys.some((passkey) =>
+      sameKey(hexToBytes(passkey.publicKey), key)
+    );
   const disabled = busy !== null || !member || !config;
   /** The sign-in passkeys a replacement can be: those that aren't one of the keys already. */
   const replacementCandidates = signInPasskeys.filter(
@@ -518,13 +438,13 @@ export function PullKeysDev() {
         </p>
         <h1 className="text-2xl font-semibold">Pull keys</h1>
         <p className="text-sm text-muted">
-          Register and change pull keys, the passkeys Bench&apos;s program
-          checks before a pull. Sign in with X to act as yourself: your browser
-          signs with your Turnkey wallet, then the relay adds{" "}
+          Register the pull key, the passkey Bench&apos;s program checks before
+          a pull, and replace it. Sign in with X to act as yourself: your
+          browser signs with your Turnkey wallet, then the relay adds{" "}
           <code>bench_payer</code>&apos;s signature. Dev members are signed by
-          the dev signer instead. The first key and a replacement are one of
-          your sign-in passkeys, which Bench approves for you alone; a passkey
-          added here is for pulls only. This page exists only in dev builds.
+          the dev signer instead. The first key and a replacement are your
+          sign-in passkey, which Bench approves for you alone (one pull key per
+          owner since 2026-11-28). This page exists only in dev builds.
         </p>
       </header>
 
@@ -705,30 +625,18 @@ export function PullKeysDev() {
                         {short(hex)}
                       </p>
                       <p className="text-xs text-muted">
-                        {isStoredHere(key)
-                          ? "Created in this browser"
-                          : "Created elsewhere"}
+                        {isSignInPasskey(key)
+                          ? "Your sign-in passkey"
+                          : "Not one of your sign-in passkeys"}
                       </p>
                     </div>
-                    <button
-                      className="rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"
-                      onClick={() => remove(key)}
-                      disabled={disabled || state.keys.length <= 1}
-                      title={
-                        state.keys.length <= 1
-                          ? "The last key can't be removed"
-                          : undefined
-                      }
-                    >
-                      Remove
-                    </button>
                   </li>
                 );
               })}
             </ul>
             <p className="text-sm text-muted">
-              {state.keys.length} of 4 keys · counter{" "}
-              {account.counter.toString()}
+              {state.keys.length === 1 ? "1 key" : `${state.keys.length} keys`}{" "}
+              · counter {account.counter.toString()}
               {state.maturedRecovery &&
                 " · a recovery's 7 days have passed: it replaces the keys at the next change"}
             </p>
@@ -759,16 +667,6 @@ export function PullKeysDev() {
             )}
 
             <div className="flex flex-wrap gap-3">
-              <button
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-                onClick={add}
-                disabled={disabled || state.keys.length >= 4}
-                title="A new passkey for pulls alone, approved by a registered one"
-              >
-                {busy === "Add passkey"
-                  ? "Waiting for the passkeys…"
-                  : "Add passkey"}
-              </button>
               {member?.kind === "session" &&
                 replacementCandidates.map((passkey) => (
                   <button
@@ -776,7 +674,7 @@ export function PullKeysDev() {
                     className="rounded-lg border border-border px-4 py-2 text-sm disabled:opacity-50"
                     onClick={() => startRecovery(passkey)}
                     disabled={disabled}
-                    title="Every passkey lost: the wallet, with Bench's approval of this sign-in passkey, sets a replacement that takes effect after 7 days"
+                    title="A new pull key: the wallet, with Bench's approval of this sign-in passkey, sets a replacement that takes effect after 7 days"
                   >
                     {busy === "Start recovery"
                       ? "Waiting for the passkey…"

@@ -59,7 +59,7 @@ export const BENCH_ERROR__NO_RECOVERY_PENDING = 0x1783; // 6019
 export const BENCH_ERROR__WRONG_OWNER = 0x1784; // 6020
 /** Overflow: Arithmetic overflow */
 export const BENCH_ERROR__OVERFLOW = 0x1785; // 6021
-/** InvalidBenchPayer: Bench's payer can't be the all-zero key or this program */
+/** InvalidBenchPayer: Bench's payer can't be the all-zero key, this program, the approval signer or a published test key */
 export const BENCH_ERROR__INVALID_BENCH_PAYER = 0x1786; // 6022
 /** BenchPayerNotSet: The admin hasn't set Bench's payer yet */
 export const BENCH_ERROR__BENCH_PAYER_NOT_SET = 0x1787; // 6023
@@ -79,7 +79,7 @@ export const BENCH_ERROR__OWNER_HAS_DATA = 0x178d; // 6029
 export const BENCH_ERROR__OWNER_IS_BENCH_PAYER = 0x178e; // 6030
 /** OwnerNotWalletKey: The owner must be a wallet key, not a program address */
 export const BENCH_ERROR__OWNER_NOT_WALLET_KEY = 0x178f; // 6031
-/** InvalidApprovalSigner: The approval signer can't be the all-zero key */
+/** InvalidApprovalSigner: The approval signer can't be the all-zero key, this program, Bench's payer or a published test key */
 export const BENCH_ERROR__INVALID_APPROVAL_SIGNER = 0x1790; // 6032
 /** ApprovalSignerNotSet: The admin hasn't set the approval signer yet */
 export const BENCH_ERROR__APPROVAL_SIGNER_NOT_SET = 0x1791; // 6033
@@ -403,8 +403,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__FILL_BOOK_FULL]: `The fill book is at its full size already`,
     [BENCH_ERROR__FILL_BOOK_IN_USE]: `This fill book belongs to the token's current close`,
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
-    [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
-    [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
+    [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key, this program, Bench's payer or a published test key`,
+    [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key, this program, the approval signer or a published test key`,
     [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the template for this starting market cap`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,

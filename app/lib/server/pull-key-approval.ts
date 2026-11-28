@@ -3,7 +3,10 @@ import { passkeys } from "@bench-network/db";
 import { getBase64Decoder, type Address } from "@solana/kit";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findTokenStatePda,
+} from "../../generated/bench";
 import { readChainTime } from "../pull/chain";
 import {
   hexToBytes,
@@ -52,8 +55,11 @@ import { createAccountReader } from "./token-chain";
  *   before the body, which is read with a cap (read-body.ts; the second
  *   review's H-14);
  * - a first key only for a member who finished signing up and accepted the
- *   terms as they stand now, as the relay asks before relaying one. A
- *   replacement asks neither, as in the relay: it protects a pull;
+ *   terms as they stand now, as the relay asks before relaying one, and
+ *   whose wallet owns a token on Bench (its token state is on the chain):
+ *   Bench pays the rent of the key's account, which only an owner needs (the
+ *   verification round's N-07). A replacement asks none of these, as in the
+ *   relay: it protects a pull;
  * - the key must be one of the member's usable sign-in passkeys now
  *   (passkey-rules.ts: effectivePasskeys), over their rows read plainly:
  *   nothing is written, so asking never settles a matured replacement or
@@ -65,8 +71,9 @@ import { createAccountReader } from "./token-chain";
  * - a replacement's approval is mailed to the member before it is signed
  *   (passkey-notice.ts: approving; the second review's H-06): every
  *   replacement needs one, so every one is told of, through Bench's relay
- *   or not. A member with a confirmed address gets no approval unless that
- *   mail went out; one without gets it unmailed;
+ *   or not. A member gets no approval unless that mail went out, and none
+ *   without a confirmed address (`no_address`; the verification round's
+ *   N-22);
  * - the approval's expiry counts from the chain's clock, or from the
  *   server's where the RPC says the chain is ahead of it (H-35): an RPC
  *   that answers a clock hours ahead gets no approval that lives longer.
@@ -94,6 +101,10 @@ export type KeyApprovalErrorCode =
   | "not_set_up"
   /** No wallet for the member. */
   | "unknown_member"
+  /** A first key, for a member whose wallet owns no token: only an owner needs one. */
+  | "no_token"
+  /** A replacement, for a member with no confirmed address to mail it to. */
+  | "no_address"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
   /** One of them, but added less than 6 days ago: Bench approves it from then. */
@@ -113,6 +124,8 @@ export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
   rate_limited: 429,
   not_set_up: 403,
   unknown_member: 404,
+  no_token: 409,
+  no_address: 409,
   not_sign_in_passkey: 409,
   passkey_held: 409,
   unavailable: 503,
@@ -143,6 +156,12 @@ export type KeyApprovalHandlerDependencies = {
   allow(memberId: string): boolean;
   /** The member's wallet from the database (wallets.ts): the owner the approval names. */
   memberWallet(memberId: string): Promise<Address | null>;
+  /**
+   * Whether `wallet` owns a token on Bench: its token state is on the chain
+   * (`tokenStateReader`). Asked for a first key only, once the wallet is
+   * known; a read that fails throws, which is no refusal.
+   */
+  ownsToken(wallet: Address): Promise<boolean>;
   /** Every one of the member's sign-in passkey rows, read plainly (`passkeyRowsOf`). */
   passkeyRows(memberId: string): Promise<readonly StoredPasskey[]>;
   /** Bench's approval key (approval-signer.ts: approvalSigner), the one deposits use. */
@@ -232,6 +251,12 @@ export async function handleKeyApprovalRequest(
       return refused("not_set_up", "Finish signing up first");
     const wallet = await deps.memberWallet(user.id);
     if (!wallet) return refused("unknown_member", "No member with a wallet");
+    // Bench pays a first key's account: only an owner needs one.
+    if (step === KeyApprovalStep.FirstKey && !(await deps.ownsToken(wallet)))
+      return refused(
+        "no_token",
+        "A passkey approves pulls once you have a token on Bench"
+      );
 
     // One of the member's usable sign-in passkeys, by its key, past its hold.
     const key = hexToBytes(parsed.data.key);
@@ -284,6 +309,12 @@ export async function handleKeyApprovalRequest(
         return refused(
           "unavailable",
           "The mail that tells you of a replacement couldn't be sent, so Bench approved nothing. Try again in a while."
+        );
+      // Nobody could be told of it: none is approved (N-22).
+      if (mailed === "no_address")
+        return refused(
+          "no_address",
+          "Bench mails every replacement to your confirmed address, and you have none: confirm one in Settings first"
         );
     }
     const approval = await signKeyApproval(
@@ -369,4 +400,27 @@ export function chainClock(rpcUrl: string): () => Promise<bigint> {
   });
   return () =>
     readChainTime({ account: (address) => reader.getAccount(address) });
+}
+
+/**
+ * Whether a wallet owns a token on Bench, on the server's RPC
+ * (SOLANA_RPC_URL; its errors are never logged): its token state, the
+ * account at `["token_state", wallet]`, is on the chain and the program's
+ * own. Each read within RELAY_READ_TIMEOUT_MS.
+ */
+export function tokenStateReader(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): (wallet: Address) => Promise<boolean> {
+  const reader = createAccountReader(rpcUrl, {
+    timeoutMs: RELAY_READ_TIMEOUT_MS,
+  });
+  return async (wallet) => {
+    const [state] = await findTokenStatePda(
+      { owner: wallet },
+      { programAddress }
+    );
+    const account = await reader.getAccount(state);
+    return account !== null && account.owner === programAddress;
+  };
 }

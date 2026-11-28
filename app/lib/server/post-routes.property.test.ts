@@ -1366,6 +1366,7 @@ describe("POST /api/pull-keys/approval", () => {
       acceptedTerms: async () => true,
       allow: () => true,
       memberWallet: async () => wallet.address,
+      ownsToken: async () => true,
       passkeyRows: async () => [
         {
           id: "00000000-0000-4000-8000-000000000001",

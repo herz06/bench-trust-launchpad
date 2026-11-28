@@ -63,16 +63,12 @@ export const KEY_APPROVAL_FIRST_KEY: number = 1;
 
 export const KEY_APPROVAL_REPLACEMENT: number = 2;
 
-export const KEY_CHANGE_ADD: number = 1;
-
 export const KEY_CHANGE_CANCEL_RECOVERY: number = 3;
 
 export const KEY_CHANGE_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 107, 101, 121, 99, 104, 97, 110, 103, 101, 45, 118,
   49,
 ]);
-
-export const KEY_CHANGE_REMOVE: number = 2;
 
 export const LAUNCH_PAYER_SEED: ReadonlyUint8Array = new Uint8Array([
   108, 97, 117, 110, 99, 104, 95, 112, 97, 121, 101, 114,

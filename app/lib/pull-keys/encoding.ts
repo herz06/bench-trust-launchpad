@@ -41,10 +41,12 @@ export const PULL_KEY_DOMAIN = "bench-pullkey-v1";
 export const KEY_CHANGE_DOMAIN = "bench-keychange-v1";
 /** Domain of a registered key's approval of a pull (program: `PULL_DOMAIN`). */
 export const PULL_DOMAIN = "bench-pull-v1";
-/** Key-change actions, as signed in the approval's challenge (program: `KEY_CHANGE_*`). */
+/**
+ * The one key change a registered key approves, as signed in the approval's
+ * challenge (program: `KEY_CHANGE_CANCEL_RECOVERY`). Actions 1 and 2 were
+ * adding and removing a key, removed on 2026-11-28.
+ */
 export const KeyChangeAction = {
-  Add: 1,
-  Remove: 2,
   CancelRecovery: 3,
 } as const;
 export type KeyChangeAction =
@@ -626,7 +628,7 @@ export function pullKeyChallenge(
 /**
  * `"bench-keychange-v1" ‖ program id ‖ owner ‖ action ‖ key ‖ counter ‖ expires_at`:
  * a registered key's approval of one key change, before hashing. `key` is the
- * key added or removed, or the pending recovery key being cancelled.
+ * pending recovery key being cancelled.
  */
 export function keyChangeChallengePreimage(
   programId: Address,
@@ -716,6 +718,33 @@ export function approvalExpiry(
   now: bigint = BigInt(Math.floor(Date.now() / 1000))
 ): bigint {
   return now + BigInt(APPROVAL_LIFETIME);
+}
+
+/**
+ * How far the chain's clock, as the browser's RPC answers it, may be ahead
+ * of this device's for a passkey approval to be made, in seconds (the
+ * verification round's N-20).
+ */
+export const CLOCK_TOLERANCE = 90;
+
+/**
+ * What a passkey approval's expiry counts from (`approvalExpiry`), given the
+ * chain's clock as the browser's RPC answers it and this device's, both Unix
+ * seconds: the earlier of the two. The program holds the expiry to the
+ * chain's clock, so a device ahead of it changes nothing, and a clock the
+ * RPC answers ahead can't make an approval last past its four minutes,
+ * which could otherwise land minutes later (N-20). null when the chain's
+ * clock is more than CLOCK_TOLERANCE ahead of the device's: then this
+ * device's clock is behind, and an approval counted from it would run out
+ * before it lands, or the RPC answers a clock ahead. No approval should be
+ * made then.
+ */
+export function approvalStart(
+  chainTime: bigint,
+  deviceTime: bigint
+): bigint | null {
+  if (chainTime > deviceTime + BigInt(CLOCK_TOLERANCE)) return null;
+  return chainTime < deviceTime ? chainTime : deviceTime;
 }
 
 // ---------------------------------------------------------------- secp256r1 instruction

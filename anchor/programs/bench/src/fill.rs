@@ -268,13 +268,15 @@ impl<'a> Orders<'a> {
 
     /// Adds the order of the ticket at `key` as entry `count` (the orders
     /// revealed so far), into the three sorted arrays. Returns false, and
-    /// changes nothing, for a ticket that is already in.
+    /// changes nothing, for a ticket that is already in: looked for before
+    /// the book's capacity, so a batch naming one goes through even once
+    /// every order is in (the first review's H073).
     pub fn insert(&mut self, count: usize, key: &Pubkey, amount: u64, level: u64) -> Result<bool> {
-        require!(count < self.capacity, BenchError::TooManyOrders);
         let (found, key_at) = self.key_position(count, key);
         if found {
             return Ok(false);
         }
+        require!(count < self.capacity, BenchError::TooManyOrders);
         let entry = Self::entry_at(count);
         self.data[entry..entry + ENTRY_LEN].fill(0);
         self.data[entry + KEY_AT..entry + KEY_AT + 32].copy_from_slice(key.as_ref());
