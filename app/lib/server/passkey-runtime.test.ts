@@ -1,5 +1,12 @@
 import "./test-env";
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { parseServerEnv } from "./env";
 import {
   allowPasskeyRoute,
@@ -8,6 +15,7 @@ import {
   PASSKEY_LIMITS,
   SIGN_INS_PER_MINUTE,
 } from "./passkey-runtime";
+import { limitersFollowSystemTime } from "./test-clock";
 
 /**
  * The passkey routes' limits and who counts as one browser
@@ -17,7 +25,14 @@ import {
 
 const MINUTE = 60_000;
 
+// The limiters run on the monotonic clock (rate-limit.ts): it follows the
+// test's clock while these tests move it (test-clock.ts).
+let undoClock: () => void;
+beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
+});
 afterEach(() => {
+  undoClock();
   setSystemTime();
 });
 

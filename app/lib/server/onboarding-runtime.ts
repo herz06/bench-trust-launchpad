@@ -3,9 +3,16 @@ import { after } from "next/server";
 import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import {
+  NO_MAIL_SERVER,
+  refuseUnmailableAddress,
+  serverMailDomainCheck,
+  type MailDomainVerdict,
+} from "./mail-domain";
+import {
   acceptTerms,
   confirmSignUp,
   newEmailCode,
+  OnboardingError,
   onboardingState,
   passkeyApprovalRefusal,
   startSignUp,
@@ -113,6 +120,8 @@ export function onboardingDependencies(
     sessionUser?: () => Promise<{ id: string } | null>;
     after?: (task: () => Promise<void>) => void;
     prepareTokenFile?: (memberId: string) => Promise<unknown>;
+    /** Whether an address's domain takes mail (mail-domain.ts); DNS in production by default. */
+    mailDomain?: (address: string) => Promise<MailDomainVerdict>;
   } = {}
 ): OnboardingHandlerDependencies {
   const database = on.database ?? db;
@@ -140,6 +149,12 @@ export function onboardingDependencies(
     acceptTerms: (memberId, version) =>
       acceptTerms(memberId, version, database),
     startSignUp: async (memberId, input, approval) => {
+      // An address whose domain has no mail server gets no code (N-06).
+      await refuseUnmailableAddress(
+        input.email,
+        on.mailDomain ?? serverMailDomainCheck(),
+        () => new OnboardingError("invalid_email", 400, NO_MAIL_SERVER)
+      );
       const passkeys = {
         ...(await passkeyFlowDependencies()),
         database,

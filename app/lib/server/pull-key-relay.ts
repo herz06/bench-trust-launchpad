@@ -45,6 +45,8 @@ import {
   readApprovalInstruction,
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
+import type { PayerBudget } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 
 /**
  * Relays a member's pull-key transaction (docs/connections-and-approvals.md,
@@ -165,6 +167,7 @@ export type RelayErrorCode =
   | "passkey_approval_expired"
   | "simulation_failed"
   | "simulation_unavailable"
+  | "over_budget"
   | "send_failed"
   | "not_confirmed"
   | "failed_on_chain";
@@ -187,6 +190,7 @@ export const STATUS: Record<RelayErrorCode, number> = {
   passkey_approval_expired: 400,
   simulation_failed: 422,
   simulation_unavailable: 503,
+  over_budget: 503,
   send_failed: 502,
   not_confirmed: 504,
   failed_on_chain: 422,
@@ -711,6 +715,14 @@ export type RelayDependencies = {
    * is asked (dev members).
    */
   isSetUp?: (memberId: string) => Promise<boolean>;
+  /**
+   * Bench's payer budget (the verification round's N-07; payer-budget.ts):
+   * asked once the change passed its simulation and before Bench's payer
+   * signs, for a first key (its account's rent and fees) and a replacement
+   * (its fees). Never for a cancel, which protects a pull. Without it
+   * nothing is asked (tests that don't need it).
+   */
+  payerBudget?: Pick<PayerBudget, "reserve">;
   programAddress?: Address;
 };
 
@@ -804,6 +816,39 @@ async function chainNowOf(
 }
 
 /** The relay itself, for the member's own `wallet` (relayPullKeyTransaction). */
+/**
+ * Asks Bench's payer budget for what this change costs Bench's payer
+ * (N-07): `over_budget` where the day's total or the member's own amount
+ * leaves no room, or the budget can't be read. A cancel isn't asked.
+ */
+async function payForChange(
+  action: PullKeyAction,
+  memberId: string,
+  budget: Pick<PayerBudget, "reserve">
+): Promise<void> {
+  const ask =
+    action === "registerPullKey"
+      ? { kind: "first_pull_key" as const, lamports: PAYER_COSTS.firstPullKey }
+      : action === "startPullKeyRecovery"
+        ? {
+            kind: "pull_key_change" as const,
+            lamports: PAYER_COSTS.pullKeyChange,
+          }
+        : null;
+  if (!ask) return;
+  let verdict: string;
+  try {
+    verdict = await budget.reserve(ask.kind, memberId, ask.lamports);
+  } catch {
+    verdict = "unreadable";
+  }
+  if (verdict !== "ok")
+    throw new RelayError(
+      "over_budget",
+      "Bench has paid for as many pull-key changes as it can today; nothing was signed"
+    );
+}
+
 async function relayOwnChange(
   request: { memberId: string; transaction: string },
   wallet: Address,
@@ -889,6 +934,9 @@ async function relayOwnChange(
       simulation.logs ?? undefined
     );
   }
+
+  if (deps.payerBudget)
+    await payForChange(action, request.memberId, deps.payerBudget);
 
   const payerSignature = await deps.benchPayer.sign(
     new Uint8Array(transaction.messageBytes)

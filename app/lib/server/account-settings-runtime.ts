@@ -5,6 +5,7 @@ import {
   cancelEmailChange,
   changeDisplayName,
   confirmEmailChange,
+  SettingsError,
   startEmailChange,
 } from "./account-settings";
 import type {
@@ -14,6 +15,12 @@ import type {
 import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
+import {
+  NO_MAIL_SERVER,
+  refuseUnmailableAddress,
+  serverMailDomainCheck,
+  type MailDomainVerdict,
+} from "./mail-domain";
 import { emailChangedMail } from "./mailer";
 import { checkEmailApproval, notifyStopped } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
@@ -108,6 +115,8 @@ export function accountSettingsDependencies(
     sessionId?: () => Promise<string | null>;
     /** Runs a notice after the answer; Next's `after` by default (passkey-runtime.ts). */
     after?: (task: () => Promise<unknown>) => void;
+    /** Whether an address's domain takes mail (mail-domain.ts); DNS in production by default. */
+    mailDomain?: (address: string) => Promise<MailDomainVerdict>;
   } = {}
 ): SettingsHandlerDependencies {
   const database = on.database ?? db;
@@ -130,6 +139,12 @@ export function accountSettingsDependencies(
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
     startEmailChange: async (memberId, email, approval) => {
+      // An address whose domain has no mail server gets no code (N-06).
+      await refuseUnmailableAddress(
+        email,
+        on.mailDomain ?? serverMailDomainCheck(),
+        () => new SettingsError("invalid_email", 400, NO_MAIL_SERVER)
+      );
       const passkeys = {
         ...(await passkeyFlowDependencies()),
         database,

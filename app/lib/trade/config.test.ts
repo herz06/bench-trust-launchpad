@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { fetchTradeConfig, TradeConfigError } from "./config";
 
@@ -17,10 +18,14 @@ function route(body: unknown, status = 200) {
   };
 }
 
+/** Bench's devnet treasury, as the route pins it (app/lib/server/treasury-pins.ts). */
+const DEVNET_TREASURY = address("EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR");
+
 const GOOD = {
   cluster: "devnet",
   rpcUrl: "https://api.devnet.solana.com",
   programId: BENCH_PROGRAM_ADDRESS,
+  treasury: DEVNET_TREASURY,
   protection: null,
 };
 /** Some other program: the System Program. */
@@ -35,10 +40,35 @@ describe("what a browser needs to trade", () => {
 
   test("nothing else of the answer is passed on", async () => {
     expect(
-      await fetchTradeConfig(
-        route({ ...GOOD, treasury: ANOTHER_PROGRAM, referralAccount: "x" })
-      )
+      await fetchTradeConfig(route({ ...GOOD, referralAccount: "x", more: 1 }))
     ).toEqual(GOOD);
+  });
+
+  test("the treasury is the route's pin, never the chain's word; a local chain alone reads its own (N-05)", async () => {
+    expect((await fetchTradeConfig(route(GOOD))).treasury).toBe(
+      DEVNET_TREASURY
+    );
+    expect(
+      (
+        await fetchTradeConfig(
+          route({ ...GOOD, cluster: "localnet", treasury: "chain" })
+        )
+      ).treasury
+    ).toBe("chain");
+    for (const answer of [
+      { ...GOOD, treasury: "chain" },
+      { ...GOOD, cluster: "mainnet", treasury: "chain" },
+      { ...GOOD, treasury: undefined },
+      { ...GOOD, treasury: null },
+      { ...GOOD, treasury: "not an address" },
+      { ...GOOD, treasury: 7 },
+      { ...GOOD, treasury: [DEVNET_TREASURY] },
+    ]) {
+      const refused = await fetchTradeConfig(route(answer)).catch(
+        (error: unknown) => error
+      );
+      expect(refused).toBeInstanceOf(TradeConfigError);
+    }
   });
 
   test("an answer that names another program is refused: a trade believes the records of the program this page was built with", async () => {

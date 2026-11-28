@@ -328,6 +328,7 @@ describe("what a claim costs Bench, and what it answers", () => {
       below_minimum: 409,
       claims_ended: 409,
       payer_low: 503,
+      over_budget: 503,
       bad_transaction: 400,
       not_own_wallet: 403,
       simulation_failed: 422,
@@ -1291,6 +1292,45 @@ describe("relay", () => {
     s.state.simulateThrows = true;
     await refused(s.relay(wire), "send_failed", "simulation");
     untouched(s);
+  });
+
+  test("Bench's payer budget (N-07): the claim's fee is asked once the simulation passed; past it, or unreadable, refused before Bench's payer signs", async () => {
+    const s = await dlmmWorld();
+    const wire = await s.claim();
+    const asked: Array<[string, string, bigint]> = [];
+    const budget = (verdict: "ok" | "over_day" | "over_member" | Error) => ({
+      async reserve(kind: string, memberId: string, lamports: bigint) {
+        asked.push([kind, memberId, lamports]);
+        if (verdict instanceof Error) throw verdict;
+        return verdict;
+      },
+    });
+    for (const verdict of [
+      "over_day",
+      "over_member",
+      new Error("connect ECONNREFUSED"),
+    ] as const) {
+      const error = await refused(
+        relayClaimFees({ id: MEMBER }, wire, {
+          ...s.deps,
+          payerBudget: budget(verdict) as never,
+        }),
+        "over_budget"
+      );
+      expect(error.status).toBe(503);
+      expect(error.message).toContain("Your fees stay where they are");
+    }
+    expect(s.payer.signed).toHaveLength(0);
+    expect(s.sent).toHaveLength(0);
+    expect(asked).toEqual(
+      new Array(3).fill(["fee_claim", MEMBER, CLAIM_FEES_FEE_LAMPORTS])
+    );
+    // Within it: claimed.
+    const claimed = await relayClaimFees({ id: MEMBER }, wire, {
+      ...s.deps,
+      payerBudget: budget("ok") as never,
+    });
+    expect(claimed.status).toBe("claimed");
   });
 
   test("refuses to send what Bench's payer didn't sign properly", async () => {

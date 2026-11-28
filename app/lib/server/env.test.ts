@@ -25,8 +25,10 @@ const production = {
   TURNKEY_SESSION_PROFILE_ID: "profile-id",
   BIRDEYE_API_KEY: "birdeye-secret-key",
   RESEND_API_KEY: "resend-secret-key",
+  RESEND_SECURITY_API_KEY: "resend-security-secret-key",
   MAIL_FROM: "Bench <hello@bench.markets>",
   TWITTERAPI_IO_KEY: "twitterapi-secret-key",
+  PUBLIC_SOLANA_RPC_URL: "https://browser-rpc.example.org",
 };
 
 describe("which environment this is (the second review's H-34)", () => {
@@ -293,8 +295,10 @@ describe("server settings", () => {
       "TURNKEY_SESSION_PROFILE_ID",
       "BIRDEYE_API_KEY",
       "RESEND_API_KEY",
+      "RESEND_SECURITY_API_KEY",
       "MAIL_FROM",
       "TWITTERAPI_IO_KEY",
+      "PUBLIC_SOLANA_RPC_URL",
     ] as const) {
       expect(() => parseServerEnv({ ...production, [key]: "" })).toThrow(
         new RegExp(key)
@@ -599,5 +603,188 @@ describe("server settings", () => {
         .FOUNDER_X_USER_IDS
     ).toEqual(["123", "456"]);
     expect(parseServerEnv(base).FOUNDER_X_USER_IDS).toEqual([]);
+  });
+});
+
+describe("the browser's RPC, Bench's provider (the verification round's N-05)", () => {
+  const problem = (source: Record<string, string>) => {
+    try {
+      parseServerEnv(source);
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+
+  test("production names it, over https", () => {
+    expect(parseServerEnv(production).PUBLIC_SOLANA_RPC_URL).toBe(
+      "https://browser-rpc.example.org"
+    );
+    expect(problem({ ...production, PUBLIC_SOLANA_RPC_URL: "" })).toContain(
+      "PUBLIC_SOLANA_RPC_URL: is required"
+    );
+    for (const rpc of [
+      "http://browser-rpc.example.org",
+      "http://localhost:8899",
+      "http://127.0.0.1:8899",
+    ])
+      expect(problem({ ...production, PUBLIC_SOLANA_RPC_URL: rpc })).toContain(
+        "PUBLIC_SOLANA_RPC_URL: must be https in production"
+      );
+  });
+
+  test("outside production: https, or http on this machine", () => {
+    for (const rpc of [
+      "https://browser-rpc.example.org",
+      "http://localhost:8899",
+      "http://[::1]:8899",
+    ])
+      expect(
+        parseServerEnv({ ...base, PUBLIC_SOLANA_RPC_URL: rpc })
+          .PUBLIC_SOLANA_RPC_URL
+      ).toBe(rpc);
+    expect(
+      problem({ ...base, PUBLIC_SOLANA_RPC_URL: "http://rpc.example.org" })
+    ).toContain(
+      "PUBLIC_SOLANA_RPC_URL: must be https (http only for an RPC on this machine)"
+    );
+    // Without one, the cluster's public endpoint, as before.
+    expect(parseServerEnv(base).PUBLIC_SOLANA_RPC_URL).toBe(
+      "http://localhost:8899"
+    );
+  });
+});
+
+describe("Bench's two mail keys and their daily caps (the verification round's N-06)", () => {
+  const problem = (source: Record<string, string>) => {
+    try {
+      parseServerEnv(source);
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+
+  test("security mail has a key of its own, never the other key, and its sender is MAIL_FROM unless named", () => {
+    const env = parseServerEnv(production);
+    expect(env.RESEND_SECURITY_API_KEY).toBe("resend-security-secret-key");
+    expect(env.SECURITY_MAIL_FROM).toBe("Bench <hello@bench.markets>");
+    expect(
+      parseServerEnv({
+        ...production,
+        SECURITY_MAIL_FROM: "Bench <security@mail.bench.markets>",
+      }).SECURITY_MAIL_FROM
+    ).toBe("Bench <security@mail.bench.markets>");
+    const same = problem({
+      ...production,
+      RESEND_SECURITY_API_KEY: production.RESEND_API_KEY,
+    });
+    expect(same).toContain(
+      "RESEND_SECURITY_API_KEY: must be another key than RESEND_API_KEY"
+    );
+    expect(same).not.toContain("resend-secret-key");
+    expect(
+      problem({
+        ...base,
+        RESEND_API_KEY: "re_dev",
+        RESEND_SECURITY_API_KEY: "re_dev",
+      })
+    ).toContain("RESEND_SECURITY_API_KEY: must be another key");
+    // A dev machine with one key: security mail then takes it (outside-runtime.ts).
+    expect(
+      parseServerEnv({ ...base, RESEND_API_KEY: "re_dev" })
+        .RESEND_SECURITY_API_KEY
+    ).toBe("");
+  });
+
+  test("the daily caps: the defaults, any of them named in their place, and a list that isn't one refused", () => {
+    expect(parseServerEnv(base).MAIL_DAILY_CAPS).toEqual({
+      code: 2_000,
+      recovery_code: 200,
+      replacement: 200,
+      notice: 2_000,
+      invitation: 5_000,
+      closing_soon: 10_000,
+      level_public: 5_000,
+    });
+    expect(
+      parseServerEnv({ ...base, MAIL_DAILY_CAPS: "code=500, closing_soon=0" })
+        .MAIL_DAILY_CAPS
+    ).toMatchObject({ code: 500, closing_soon: 0, notice: 2_000 });
+    for (const bad of [
+      "code",
+      "code=many",
+      "code=-1",
+      "code=1.5",
+      "code=2000000",
+      "codes=5",
+      "code=5,code=6",
+      "code=5;notice=6",
+    ])
+      expect(problem({ ...base, MAIL_DAILY_CAPS: bad })).toContain(
+        "MAIL_DAILY_CAPS: kind=count pairs"
+      );
+  });
+});
+
+describe("what Bench's payer may pay in a day (the verification round's N-07)", () => {
+  const problem = (source: Record<string, string>) => {
+    try {
+      parseServerEnv(source);
+      return "";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  const SOL = 1_000_000_000n;
+
+  test("the defaults, and any kind named in their place, the day's total and a member's amount in SOL", () => {
+    const { PAYER_BUDGET, SETTLE_SALES_DAILY_MAX_LAMPORTS } =
+      parseServerEnv(base);
+    expect(PAYER_BUDGET.deposit).toEqual({ day: 50n * SOL, member: SOL / 20n });
+    expect(PAYER_BUDGET.token_opening).toEqual({
+      day: 20n * SOL,
+      member: SOL / 25n,
+    });
+    // The settle job's ceiling: 40 SOL a day in production; none outside
+    // production unless it is set.
+    expect(SETTLE_SALES_DAILY_MAX_LAMPORTS).toBeNull();
+    expect(parseServerEnv(production).SETTLE_SALES_DAILY_MAX_LAMPORTS).toBe(
+      40n * SOL
+    );
+    const named = parseServerEnv({
+      ...base,
+      PAYER_BUDGET_SOL: "deposit=50/0.1,fee_claim=0.5/0.001",
+      SETTLE_SALES_DAILY_MAX_SOL: "7.5",
+    });
+    expect(named.PAYER_BUDGET.deposit).toEqual({
+      day: 50n * SOL,
+      member: SOL / 10n,
+    });
+    expect(named.PAYER_BUDGET.fee_claim).toEqual({
+      day: SOL / 2n,
+      member: SOL / 1_000n,
+    });
+    expect(named.PAYER_BUDGET.first_pull_key.day).toBe(4n * SOL);
+    expect(named.SETTLE_SALES_DAILY_MAX_LAMPORTS).toBe(7_500_000_000n);
+  });
+
+  test("a list that isn't one is refused, and so is a member's amount above the day's, and a ceiling of nothing", () => {
+    for (const bad of [
+      "deposit=50",
+      "deposit=50/0.1/1",
+      "deposit=0.1/50",
+      "withdraw=1/1",
+      "close=1/1",
+      "deposit=-1/0",
+      "deposit=1/0.0000000001",
+    ])
+      expect(problem({ ...base, PAYER_BUDGET_SOL: bad })).toContain(
+        "PAYER_BUDGET_SOL: kind=day/member pairs"
+      );
+    for (const bad of ["0", "-1", "lots", "1.0000000001"])
+      expect(problem({ ...base, SETTLE_SALES_DAILY_MAX_SOL: bad })).toContain(
+        "SETTLE_SALES_DAILY_MAX_SOL: an amount of SOL above 0"
+      );
   });
 });

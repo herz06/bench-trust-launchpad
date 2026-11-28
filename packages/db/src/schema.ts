@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -693,3 +694,46 @@ export const unkeyedSessions = pgTable("unkeyed_sessions", {
     .primaryKey()
     .references(() => sessions.id, { onDelete: "cascade" }),
 });
+
+/**
+ * Phase 2, round 3 (migration 0020; the verification round's N-06): how many of Bench's mails of each
+ * kind went out on a day, UTC by the database's clock, for every server together. A mail is counted
+ * before it goes, and only while its kind's cap for the day leaves room (app/lib/server/mail-caps.ts;
+ * the kinds and caps: app/lib/server/mail-kinds.ts). A day and a kind: no address, nothing of a mail.
+ */
+export const mailDayCounts = pgTable(
+  "mail_day_counts",
+  {
+    day: date({ mode: "string" }).notNull(),
+    /** The mail's kind (mail-kinds.ts). */
+    kind: text().notNull(),
+    sent: integer().default(0).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.day, table.kind] }),
+    check("mail_day_counts_sent", sql`${table.sent} >= 0`),
+  ],
+);
+
+/**
+ * Phase 2, round 3 (migration 0020; the verification round's N-07): what Bench's payer paid on a day,
+ * UTC by the database's clock, by kind: for everyone (`scope` "all"), per member (`scope` their id),
+ * and the settle job's day (kind "settle_job", scope "job"). Counted before the payer signs, and only
+ * while the day's allowance leaves room (app/lib/server/payer-budget.ts; the kinds and allowances:
+ * app/lib/server/payer-kinds.ts). Lamports and a member's id: no wallet, no token.
+ */
+export const payerDaySpend = pgTable(
+  "payer_day_spend",
+  {
+    day: date({ mode: "string" }).notNull(),
+    /** What the payer paid for (payer-kinds.ts). */
+    kind: text().notNull(),
+    /** "all", a member's id, or "job". */
+    scope: text().notNull(),
+    lamports: bigint({ mode: "bigint" }).default(0n).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.day, table.kind, table.scope] }),
+    check("payer_day_spend_lamports", sql`${table.lamports} >= 0`),
+  ],
+);

@@ -3,12 +3,15 @@ import {
   AccountRole,
   appendTransactionMessageInstructions,
   type Base64EncodedWireTransaction,
+  compileTransaction,
   createNoopSigner,
   createTransactionMessage,
   fillTransactionMessageProvisoryResourceLimits,
   getBase58Encoder,
+  getBase64Decoder,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
+  getSignatureFromTransaction,
   getTransactionDecoder,
   getTransactionEncoder,
   getTransactionMessageComputeUnitLimit,
@@ -41,12 +44,17 @@ import {
   PRIVATE_OFFER_MS,
   PRIVATE_STOP_GRACE_ROUNDS,
   programErrorOf,
+  resendTrade,
+  sameTradeOnRetry,
   sendTrade,
+  signedTradeOf,
   TRADE_FOLLOW_MS,
   TRADE_POLL_MS,
   TRADE_REQUEST_TIMEOUT_MS,
   TRADE_SEND_ATTEMPTS,
   TradeSendError,
+  withoutSignatures,
+  type SignedTrade,
   type TradeNetwork,
   type TradeStage,
 } from "./send";
@@ -207,7 +215,7 @@ function world() {
     expect(error).toBeInstanceOf(TradeSendError);
     return error as TradeSendError;
   };
-  return { state, send, failure, clock: { now: () => state.time } };
+  return { state, network, send, failure, clock: { now: () => state.time } };
 }
 
 /** A world in which the trade lands only where a test says so. */
@@ -1087,6 +1095,60 @@ describe("the number of a program's own error", () => {
   });
 });
 
+/** A trade's wire as the wallet signed it: one instruction, the wallet's signature (SIGNATURE) on it. */
+async function signedWire(): Promise<Base64EncodedWireTransaction> {
+  const trader = createNoopSigner(WALLET);
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(trader, m),
+    (m) =>
+      setTransactionMessageLifetimeUsingBlockhash(
+        { blockhash: BLOCKHASH, lastValidBlockHeight: 1_150n },
+        m
+      ),
+    (m) => appendTransactionMessageInstructions([], m),
+    (m) => fillTransactionMessageProvisoryResourceLimits(m)
+  );
+  const unsigned = new Uint8Array(
+    getTransactionEncoder().encode(compileTransaction(message))
+  );
+  return getBase64Decoder().decode(
+    signedBy(unsigned)
+  ) as Base64EncodedWireTransaction;
+}
+
+describe("a simulation's copy of a signed trade (the verification round's N-05)", () => {
+  test("has every signature zeroed, and the very same message", async () => {
+    const wire = await signedWire();
+    const signed = getTransactionDecoder().decode(
+      getBase64Encoder().encode(wire)
+    );
+    expect(getSignatureFromTransaction(signed)).toBe(SIGNATURE);
+    const copy = getTransactionDecoder().decode(
+      getBase64Encoder().encode(withoutSignatures(wire))
+    );
+    expect([...copy.messageBytes]).toEqual([...signed.messageBytes]);
+    expect(Object.keys(copy.signatures)).toEqual([WALLET]);
+    // Kit reads 64 zero bytes as no signature.
+    expect(copy.signatures[WALLET]).toBeNull();
+    // Byte for byte: the signature's 64 bytes are zeros, and nothing else changed.
+    const before = [...getBase64Encoder().encode(wire)];
+    const after = [...getBase64Encoder().encode(withoutSignatures(wire))];
+    const signature = [...getBase58Encoder().encode(SIGNATURE)];
+    const at = before.findIndex((_, i) =>
+      signature.every((byte, j) => before[i + j] === byte)
+    );
+    expect(at).toBeGreaterThan(-1);
+    expect(after.slice(at, at + 64)).toEqual(new Array(64).fill(0));
+    expect([...after.slice(0, at), ...after.slice(at + 64)]).toEqual([
+      ...before.slice(0, at),
+      ...before.slice(at + 64),
+    ]);
+    // The wire's length is the same: only the 64 bytes changed.
+    expect(withoutSignatures(wire).length).toBe(wire.length);
+  });
+});
+
 describe("the browser's own network", () => {
   test("a trade's limits are what the simulation used, with headroom: a trade that lands behind someone else's needs a little more", async () => {
     const asked: string[] = [];
@@ -1186,13 +1248,15 @@ describe("the browser's own network", () => {
     }) as unknown as typeof fetch);
     try {
       const network = createTradeNetwork("https://rpc.example");
-      const wire = "AA==" as Base64EncodedWireTransaction;
+      const wire = await signedWire();
       const refused = await network.simulateSigned(wire);
       expect(asked).toEqual([
         {
           method: "simulateTransaction",
           params: [
-            wire,
+            // Its copy without the signature: the node never holds the
+            // trade as signed (N-05).
+            withoutSignatures(wire),
             {
               encoding: "base64",
               commitment: "confirmed",
@@ -1204,6 +1268,7 @@ describe("the browser's own network", () => {
       ]);
       // What it failed with, as the node wrote it: the program's error is in it.
       expect(programErrorOf(refused.err)).toBe(6002);
+      expect(JSON.stringify(asked)).not.toContain(wire);
       answer = null;
       expect(await network.simulateSigned(wire)).toEqual({ err: null });
     } finally {
@@ -1245,7 +1310,7 @@ describe("the browser's own network", () => {
         () => network.send("AA==" as Base64EncodedWireTransaction),
         () => network.status(SIGNATURE),
         () => network.head(),
-        () => network.simulateSigned("AA==" as Base64EncodedWireTransaction),
+        async () => network.simulateSigned(await signedWire()),
       ];
       const started = Date.now();
       for (const request of requests)
@@ -1268,5 +1333,138 @@ describe("the browser's own network", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe("Retry after a trade that expired or wasn't taken (the verification round's N-05)", () => {
+  test("the error carries the trade as signed: expired and not sent, and nothing else", async () => {
+    const expired = world();
+    expired.state.statuses = [null];
+    const error = await expired.failure();
+    expect(error.failure).toBe("expired");
+    expect(error.signed).toEqual({
+      wallet: WALLET,
+      wire: expired.state.sent[0] as Base64EncodedWireTransaction,
+      signature: SIGNATURE,
+      lastValidBlockHeight: 1_150n,
+      privately: false,
+    });
+    expect(signedTradeOf(error)).toBe(error.signed);
+
+    const refusedByNode = world();
+    refusedByNode.state.sending = [
+      new NotTakenError(new Error("custom program error: 0x1772")),
+    ];
+    const notSent = await refusedByNode.failure();
+    expect(notSent.failure).toBe("not_sent");
+    expect(notSent.signed?.wire).toBe(
+      refusedByNode.state.sent[0] as Base64EncodedWireTransaction
+    );
+
+    // Landed and refused, or refused before anything was signed: nothing to send again.
+    const failed = world();
+    failed.state.statuses = [{ confirmed: true, err: { Custom: 6002 } }];
+    expect((await failed.failure()).signed).toBeNull();
+    const refused = world();
+    refused.state.simulation = new Error("custom program error: 0x1772");
+    expect((await refused.failure()).signed).toBeNull();
+    expect(signedTradeOf(new Error("not a trade's"))).toBeNull();
+  });
+
+  test("a resend sends the very same bytes, builds, simulates and signs nothing, and is followed as any trade", async () => {
+    const first = world();
+    first.state.statuses = [null];
+    const { signed } = await first.failure();
+    if (!signed) throw new Error("expected the signed trade");
+
+    const again = world();
+    const stages: TradeStage[] = [];
+    const signature = await resendTrade(
+      {
+        network: again.network,
+        onStage: (stage) => stages.push(stage),
+        sleep: async () => {},
+        now: () => again.state.time,
+      },
+      signed
+    );
+    expect(signature).toBe(SIGNATURE);
+    expect(again.state.sent).toEqual([signed.wire]);
+    expect(again.state.asked).toEqual(["send"]);
+    expect(stages).toEqual(["sending", "confirming"]);
+
+    // Expired once more: it carries the same trade, for the next Retry.
+    const stillDead = world();
+    stillDead.state.statuses = [null];
+    const error = await resendTrade(
+      {
+        network: stillDead.network,
+        sleep: async () => {
+          stillDead.state.time += TRADE_POLL_MS;
+          stillDead.state.height += 2n;
+          stillDead.state.slot += 2n;
+        },
+        now: () => stillDead.state.time,
+      },
+      signed
+    ).then(
+      () => null,
+      (thrown: unknown) => thrown as TradeSendError
+    );
+    expect(error).toBeInstanceOf(TradeSendError);
+    expect([error?.failure, error?.signed]).toEqual(["expired", signed]);
+    expect(stillDead.state.sent).toEqual([signed.wire]);
+    expect(stillDead.state.asked.filter((one) => one === "sign")).toEqual([]);
+  });
+
+  test("the pop-up's runs: a new trade first, the same one after expired or not sent, a new one after any other ending", async () => {
+    const trade: SignedTrade = {
+      wallet: WALLET,
+      wire: "c2lnbmVk" as Base64EncodedWireTransaction,
+      signature: SIGNATURE,
+      lastValidBlockHeight: 1_150n,
+      privately: false,
+    };
+    const ran: string[] = [];
+    let ending: unknown = new TradeSendError("expired", null, SIGNATURE, trade);
+    const run = sameTradeOnRetry<{ id: number }>(
+      async (deps) => {
+        ran.push(`make ${deps.id}`);
+        throw ending;
+      },
+      async (deps, signed) => {
+        ran.push(`resend ${deps.id} ${signed.wire}`);
+        throw ending;
+      }
+    );
+    const attempt = (id: number) => run({ id }).catch(() => {});
+    await attempt(1); // a new trade; it expired
+    await attempt(2); // the same one again; expired again
+    ending = new TradeSendError("not_sent", 6002, null, trade);
+    await attempt(3); // the same one again; not taken
+    await attempt(4); // the same one again
+    ending = new TradeSendError("failed", 6002, SIGNATURE);
+    await attempt(5); // the same one landed, and failed: done with it
+    await attempt(6); // so a new trade
+    ending = new TradeSendError("refused", 6002);
+    await attempt(7); // nothing signed
+    expect(ran).toEqual([
+      "make 1",
+      "resend 2 c2lnbmVk",
+      "resend 3 c2lnbmVk",
+      "resend 4 c2lnbmVk",
+      "resend 5 c2lnbmVk",
+      "make 6",
+      "make 7",
+    ]);
+    // A run that went through leaves nothing to send again.
+    const done = sameTradeOnRetry<null>(
+      async () => SIGNATURE,
+      async () => {
+        throw new Error("never resent");
+      }
+    );
+    expect(await done(null)).toBe(SIGNATURE);
+    expect(await done(null)).toBe(SIGNATURE);
   });
 });

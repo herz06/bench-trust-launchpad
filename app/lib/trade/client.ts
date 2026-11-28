@@ -46,8 +46,11 @@ import { loadTradeState, type TradeChainReader } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import {
   findReceiveAccount,
+  findSeededTokenAccount,
   findTraderAccounts,
+  newReceiveSeed,
   newTradeWsolSeed,
+  receiveSeedOf,
   type PoolRef,
 } from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
@@ -81,6 +84,8 @@ export type TradeDeps = {
   blockEngine?: BlockEngineClient | null;
   /** Draws the seed of the trade's own wrapped-SOL account. Default: a random one (instructions.ts: newTradeWsolSeed). */
   wsolSeed?(): string;
+  /** Draws the seed of a new account a buy opens after a hand-over. Default: a random one (instructions.ts: newReceiveSeed). */
+  receiveSeed?(): string;
 };
 
 export type TradeRequest = {
@@ -177,6 +182,24 @@ export async function makeTrade(
     seed: (deps.wsolSeed ?? newTradeWsolSeed)(),
     rent: request.rents.tokenAccount,
   };
+  // A buy where another wallet holds the member's associated account goes
+  // into another account of theirs (R-H-04-V1; chain.ts: buyInto): the one
+  // at the receive address, opened by the buy where it is empty; another
+  // clean one; or a new one at a seed drawn now.
+  const into = order.side === "buy" ? (member.buyInto ?? null) : null;
+  let buyInto: { account: Address; open: { seed: string } | null } | null =
+    null;
+  if (into && into.account === null) {
+    const seed = (deps.receiveSeed ?? newReceiveSeed)();
+    buyInto = {
+      account: await findSeededTokenAccount(wallet, seed),
+      open: { seed },
+    };
+  } else if (into && into.account !== null)
+    buyInto = {
+      account: into.account,
+      open: into.opens ? { seed: receiveSeedOf(token.mint) } : null,
+    };
   return sendTrade(
     {
       network: deps.network,
@@ -196,6 +219,7 @@ export async function makeTrade(
           referralAccount,
           wsol,
           tokenAccount: order.side === "sell" ? member.sellFrom : undefined,
+          buyInto,
           sellsAll,
           protection: tip,
         }),

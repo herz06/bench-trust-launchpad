@@ -92,6 +92,17 @@ export type TradeChainReader = {
   }>;
   /** The rent-exempt minimum for `space` bytes, on this cluster. */
   minimumBalance(space: number): Promise<bigint>;
+  /**
+   * Every token account of `mint` that `wallet` holds, as the Token
+   * program keeps them (the RPC's index of holders), at "confirmed": where
+   * the member's usual accounts of a token are spoiled, their others are
+   * found this way (the verification round's R-H-04-V1). Without it (some
+   * tests), none is looked for.
+   */
+  tokenAccountsOf?(
+    wallet: Address,
+    mint: Address
+  ): Promise<{ address: Address; data: Uint8Array }[]>;
 };
 
 /** How long the browser's RPC gets for one read. */
@@ -147,6 +158,21 @@ export function createTradeChainReader(
           .getMinimumBalanceForRentExemption(BigInt(space))
           .send(inTime())
       );
+    },
+    async tokenAccountsOf(wallet, mint) {
+      const { value } = await rpc
+        .getTokenAccountsByOwner(
+          wallet,
+          { mint },
+          { encoding: "base64", commitment: "confirmed" }
+        )
+        .send(inTime());
+      return value
+        .filter(({ account }) => account.owner === TOKEN_PROGRAM_ADDRESS)
+        .map(({ pubkey, account }) => ({
+          address: pubkey,
+          data: new Uint8Array(base64.encode(account.data[0])),
+        }));
     },
   };
 }
@@ -294,6 +320,73 @@ function tokenAmount(
   return read.amount;
 }
 
+/**
+ * What holds the member's receive address for a mint (instructions.ts:
+ * findReceiveAccount): nothing but lamports someone sent (`empty`: an
+ * account can be opened there), a clean account of the mint the member's
+ * wallet holds (`clean`), one of theirs with a delegate or a close
+ * authority (`spoiled`), or anything else (`taken`: a copied session can
+ * put an account there that nobody can ever remove).
+ */
+function receiveSlotOf(
+  account: TradeChainAccount | null,
+  mint: Address,
+  wallet: Address
+): "empty" | "clean" | "spoiled" | "taken" {
+  if (
+    !account ||
+    (account.owner === SYSTEM_ADDRESS && account.data.length === 0)
+  )
+    return "empty";
+  if (account.owner !== TOKEN_PROGRAM_ADDRESS) return "taken";
+  const read = decodeTokenAccount(account.data);
+  if (
+    !read ||
+    read.mint !== mint ||
+    read.owner !== wallet ||
+    read.state !== TOKEN_ACCOUNT_INITIALIZED
+  )
+    return "taken";
+  return read.delegate === null && read.closeAuthority === null
+    ? "clean"
+    : "spoiled";
+}
+
+/** The System Program: what owns an address nothing was opened at. */
+const SYSTEM_ADDRESS = "11111111111111111111111111111111" as Address;
+
+/**
+ * The member's own usable accounts of `mint` among `found` (the RPC's
+ * listing), besides those in `besides`: initialized, of the mint, held by
+ * the wallet; with what each holds and what stands on it.
+ */
+function ownAccountsOf(
+  found: readonly { address: Address; data: Uint8Array }[],
+  mint: Address,
+  wallet: Address,
+  besides: readonly Address[]
+) {
+  return found.flatMap(({ address, data }) => {
+    if (besides.includes(address)) return [];
+    const read = decodeTokenAccount(data);
+    if (
+      !read ||
+      read.mint !== mint ||
+      read.owner !== wallet ||
+      read.state !== TOKEN_ACCOUNT_INITIALIZED
+    )
+      return [];
+    return [
+      {
+        address,
+        amount: read.amount,
+        delegate: read.delegate,
+        closeAuthority: read.closeAuthority,
+      },
+    ];
+  });
+}
+
 /** The member's side of a trade's state. */
 export type TradeMember = {
   /** The SOL in the wallet, in lamports. */
@@ -323,6 +416,16 @@ export type TradeMember = {
    * authority, who alone could close it then (client.ts).
    */
   sellFromClosable: boolean;
+  /**
+   * Where a buy's tokens go while another wallet holds the member's
+   * associated account (the verification round's R-H-04-V1): their account
+   * at the receive address where it is theirs and clean, or empty (`opens`:
+   * the buy opens it); else another clean account of theirs of the mint;
+   * else a new one the buy opens (`account` null: its seed is drawn when
+   * the trade is made, client.ts). Null (or absent) while the associated
+   * account takes the buy.
+   */
+  buyInto?: { account: Address | null; opens: boolean } | null;
   /**
    * What stands on the member's associated token account for the mint,
    * where a buy's tokens go and a sale's come from: a delegate, a close
@@ -548,16 +651,63 @@ export async function loadTradeState(
       });
     const tokenAccount = standing(tokens, mint);
     const wsolAccount = standing(wsol, WSOL_MINT_ADDRESS);
-    const sold = fromOther
-      ? standing(otherAccount ?? null, mint)
-      : tokenAccount;
+    // Where the usual two are spoiled (another wallet holds the associated
+    // one, or something else holds the receive address), the member's other
+    // accounts of the mint are looked for (R-H-04-V1): one a Receive or a
+    // buy opened at a new address since.
+    const receive = member.other
+      ? receiveSlotOf(otherAccount ?? null, mint, member.wallet)
+      : "empty";
+    const listed =
+      (tokenAccount.handedAway || receive === "taken") && reader.tokenAccountsOf
+        ? ownAccountsOf(
+            await reader.tokenAccountsOf(member.wallet, mint),
+            mint,
+            member.wallet,
+            [member.tokens, ...(member.other ? [member.other] : [])]
+          )
+        : [];
+    const richest = listed.reduce<(typeof listed)[number] | null>(
+      (best, one) => (!best || one.amount > best.amount ? one : best),
+      null
+    );
+    const fromListed =
+      fromOther === null &&
+      (holding ?? 0n) === 0n &&
+      richest &&
+      richest.amount > 0n
+        ? richest
+        : null;
+    const sold = fromListed
+      ? { closeAuthority: fromListed.closeAuthority }
+      : fromOther
+        ? standing(otherAccount ?? null, mint)
+        : tokenAccount;
+    // A buy after a hand-over: the receive address where it is the member's
+    // and clean, or empty; else a clean one listed; else a new one.
+    const clean = listed.find(
+      (one) => one.delegate === null && one.closeAuthority === null
+    );
+    const buyInto: TradeMember["buyInto"] = !tokenAccount.handedAway
+      ? null
+      : member.other && receive === "clean"
+        ? { account: member.other, opens: false }
+        : member.other && receive === "empty"
+          ? { account: member.other, opens: true }
+          : clean
+            ? { account: clean.address, opens: false }
+            : { account: null, opens: true };
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
       walletPlain: isPlainWallet(wallet),
-      holding: (fromOther ? other : holding) ?? 0n,
-      hasTokenAccount: holding !== null,
-      sellFrom: fromOther ?? member.tokens,
+      holding: fromListed
+        ? fromListed.amount
+        : ((fromOther ? other : holding) ?? 0n),
+      // Whether the account a buy pays into is there already.
+      hasTokenAccount: buyInto ? !buyInto.opens : holding !== null,
+      sellFrom: fromListed?.address ?? fromOther ?? member.tokens,
       sellFromClosable: sold.closeAuthority === null,
+      buyInto,
       tokenAccount,
       wsolAccount,
       delegated: [

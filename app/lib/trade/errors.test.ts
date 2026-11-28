@@ -85,8 +85,8 @@ describe("what a member is told when a trade didn't go through", () => {
     expect(onDlmmPro(new TradeSendError("failed", null, SIGNATURE))).toBe(
       "The trade was refused on the chain. Only the network fee was paid."
     );
-    expect(onDlmmPro(new TradeSendError("expired", null, SIGNATURE))).toContain(
-      "Nothing was traded."
+    expect(onDlmmPro(new TradeSendError("expired", null, SIGNATURE))).toBe(
+      "The trade didn't land in time. Nothing was traded. Retry sends the same trade again."
     );
     expect(onDlmmPro(new TradeSendError("unknown", null, SIGNATURE))).toContain(
       "it may still land"

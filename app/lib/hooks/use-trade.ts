@@ -34,8 +34,8 @@ const WALLET_SIZE = 0;
 
 /**
  * What trading needs besides a token, read once per visit: where the
- * browser reaches the chain, the treasury in Bench's settings, and what
- * the cluster asks an account to hold.
+ * browser reaches the chain, Bench's treasury as the trade config pins it,
+ * and what the cluster asks an account to hold.
  */
 export type TradeSetup = {
   config: TradeConfig;
@@ -58,7 +58,11 @@ async function loadSetup(): Promise<TradeSetup> {
   const config = await fetchTradeConfig();
   const reader = createTradeChainReader(config.rpcUrl);
   const [treasury, tokenAccount, wallet] = await Promise.all([
-    loadTreasury(reader, config.programId),
+    // Pinned in Bench's code, never the browser's RPC's word (N-05); a
+    // local chain's own settings name it there.
+    config.treasury === "chain"
+      ? loadTreasury(reader, config.programId)
+      : config.treasury,
     reader.minimumBalance(TOKEN_ACCOUNT_SIZE),
     reader.minimumBalance(WALLET_SIZE),
   ]);

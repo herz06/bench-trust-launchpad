@@ -11,6 +11,7 @@ import { serverEnv } from "./env";
 import { listUnpaidTickets, readTokenState } from "./launch-chain";
 import { hasAcceptedTerms } from "./onboarding";
 import { allowTrustedSaleReseal, trustedSaleRelayInFlight } from "./rate-limit";
+import { serverPayerBudget } from "./payer-budget";
 import { createRelayRpc, RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { createLevelPruner } from "./trust-level-pruning";
@@ -126,5 +127,7 @@ export async function createTrustedSaleDependencies(
     }),
     // Every request within its time limit, the blockhash for prepare too.
     rpc: createRelayRpc(rpcUrl),
+    // A relayed deposit is paid within the day's budget (N-07).
+    payerBudget: serverPayerBudget(),
   };
 }

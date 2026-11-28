@@ -27,6 +27,7 @@ import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { solToLamports } from "../launch-template";
 import {
   createSpendCap,
+  type SpendCap,
   sendBenchTransaction,
   simulateBenchTransaction,
   SpendCapError,
@@ -36,6 +37,7 @@ import {
   type SendOptions,
   type SendOutcome,
 } from "./bench-sender";
+import type { JobDayCeiling } from "./payer-budget";
 import {
   buildDlmmCreatePoolInstruction,
   buildDlmmLaunchInstruction,
@@ -2576,6 +2578,14 @@ export type SettleDependencies = LauncherDependencies & {
    * (tests), nobody is.
    */
   tellLevelsPublic?(depositors: readonly Address[]): Promise<number>;
+  /**
+   * The job's ceiling for a day, over all its runs (payer-budget.ts:
+   * createJobDayCeiling; decided 2026-11-28): before a run sends anything
+   * it sets aside what it may spend, its --max-sol or what is left of the
+   * day if that is less, and when it ends it gives back what it didn't
+   * count. Without it (tests, a dry run), only --max-sol bounds a run.
+   */
+  dayCeiling?: JobDayCeiling;
   /** One line of output. */
   print(line: string): void;
 };
@@ -2887,30 +2897,53 @@ export async function settleSales(
   deps: SettleDependencies,
   options: SettleOptions
 ): Promise<SettleReport> {
-  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const payer = deps.sender.benchPayer.address;
-  const dryRun = options.mode === "dry-run";
-  const maxLamports = options.mode === "run" ? options.maxLamports : 0n;
-  /**
-   * What the run may spend, counted here (N-15): every signature's fee and
-   * the rent it lends, never the balance the RPC reports. A dry run signs
-   * only simulations, under no cap.
-   */
-  const spend = dryRun ? undefined : createSpendCap(maxLamports);
-  /** Everything the run sends goes through the cap. */
-  const metered: SettleDependencies = spend
-    ? { ...deps, sender: { ...deps.sender, spend } }
-    : deps;
-  // The launches alone take a person's --go-ahead; nothing else reads it.
-  const goAhead =
-    options.mode === "run" && options.goAhead?.length
-      ? new Set<string>(options.goAhead)
-      : undefined;
-  const launchDeps: LauncherDependencies = goAhead
-    ? { ...metered, goAhead }
-    : metered;
-  const report: SettleReport = {
-    mode: options.mode,
+  const ceiling = deps.dayCeiling;
+  if (options.mode !== "run" || !ceiling) return settleRun(deps, options);
+  // The day's ceiling (decided 2026-11-28): this run may spend its
+  // --max-sol, or what is left of the day if that is less. Set aside
+  // before anything is sent; what isn't counted goes back at the end.
+  const say = (line: string) => deps.print(`[settle-sales] ${line}`);
+  let day: Awaited<ReturnType<JobDayCeiling["setAside"]>>;
+  try {
+    day = await ceiling.setAside(options.maxLamports);
+  } catch {
+    say("[alert] the day's spending can't be read: nothing is sent");
+    const stopped = "the day's spending can't be read";
+    say(`stopped: ${stopped}`);
+    return { ...emptySettleReport("run"), stopped };
+  }
+  if (day.granted === 0n) {
+    say(
+      `[alert] the day's ceiling of ${formatSol(day.ceiling)} SOL is reached: nothing is sent until the day is over (UTC)`
+    );
+    say(`stopped: ${DAY_CEILING_REACHED}`);
+    return { ...emptySettleReport("run"), stopped: DAY_CEILING_REACHED };
+  }
+  const spend = createSpendCap(day.granted);
+  try {
+    return await settleRun(deps, options, {
+      spend,
+      dayBound: day.granted < options.maxLamports,
+    });
+  } finally {
+    const unspent = day.granted - spend.spent();
+    try {
+      await ceiling.giveBack(day.day, unspent);
+    } catch {
+      say(
+        `[alert] what this run didn't spend, ${formatSol(unspent)} SOL, couldn't be given back to the day: the day counts it as spent`
+      );
+    }
+  }
+}
+
+/** Why a run stops when the day's ceiling has no more room. */
+const DAY_CEILING_REACHED = "the day's ceiling reached";
+
+/** A report of nothing done, for a run that stops before it starts. */
+function emptySettleReport(mode: SettleReport["mode"]): SettleReport {
+  return {
+    mode,
     ok: false,
     closedSales: 0,
     lapsedCloses: 0,
@@ -2957,6 +2990,54 @@ export async function settleSales(
     collectionFailures: {},
     feesSweptLamports: 0n,
   };
+}
+
+/**
+ * The job itself (see `settleSales`). `given`: where the day's ceiling set
+ * the run's cap, that cap, and whether it is less than --max-sol, which
+ * the lines then name.
+ */
+async function settleRun(
+  deps: SettleDependencies,
+  options: SettleOptions,
+  given?: { spend: SpendCap; dayBound: boolean }
+): Promise<SettleReport> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const payer = deps.sender.benchPayer.address;
+  const dryRun = options.mode === "dry-run";
+  /**
+   * What the run may spend, counted here (N-15): every signature's fee and
+   * the rent it lends, never the balance the RPC reports. A dry run signs
+   * only simulations, under no cap. Where the day's ceiling leaves less
+   * than --max-sol, that is the cap.
+   */
+  const spend = dryRun
+    ? undefined
+    : (given?.spend ??
+      createSpendCap(options.mode === "run" ? options.maxLamports : 0n));
+  const maxLamports = spend?.maxLamports ?? 0n;
+  /** What a cap that ran out is said as: --max-sol's, or the day's. */
+  const capReached = given?.dayBound
+    ? DAY_CEILING_REACHED
+    : "--max-sol reached";
+  /** Why the job stops for a failure of `kind`, if it does: a cap that ran out is said as `capReached`. */
+  const stopReasonOf = (kind: string): string | undefined =>
+    kind === "cap-reached"
+      ? capReached
+      : (STOP_REASONS as Record<string, string | undefined>)[kind];
+  /** Everything the run sends goes through the cap. */
+  const metered: SettleDependencies = spend
+    ? { ...deps, sender: { ...deps.sender, spend } }
+    : deps;
+  // The launches alone take a person's --go-ahead; nothing else reads it.
+  const goAhead =
+    options.mode === "run" && options.goAhead?.length
+      ? new Set<string>(options.goAhead)
+      : undefined;
+  const launchDeps: LauncherDependencies = goAhead
+    ? { ...metered, goAhead }
+    : metered;
+  const report: SettleReport = emptySettleReport(options.mode);
   const say = (line: string) => deps.print(`[settle-sales] ${line}`);
   /** Whatever keeps the job from being ok without stopping it. */
   let problems = 0;
@@ -2989,7 +3070,9 @@ export async function settleSales(
   say(
     dryRun
       ? "dry run: nothing is sent"
-      : `run: spending at most ${formatSol(maxLamports)} SOL`
+      : given?.dayBound && options.mode === "run"
+        ? `run: spending at most ${formatSol(maxLamports)} SOL: what the day's ceiling leaves of --max-sol ${formatSol(options.maxLamports)} SOL`
+        : `run: spending at most ${formatSol(maxLamports)} SOL`
   );
 
   const preflight = await step("the preflight", () =>
@@ -3011,13 +3094,13 @@ export async function settleSales(
    */
   async function affords(cost: bigint): Promise<boolean> {
     if (!spend || spend.fits(cost)) return true;
-    halt("--max-sol reached");
+    halt(capReached);
     return false;
   }
   /** Where a step's send threw because the cap ran out: the job halts, since nothing more can be signed. */
   const capped = (error: unknown) => {
     if (!(error instanceof SpendCapError)) return false;
-    halt("--max-sol reached");
+    halt(capReached);
     return true;
   };
   /** Sales held, by why their orders are out of the book. */
@@ -3140,7 +3223,7 @@ export async function settleSales(
         // The next sale goes on.
         if (outcome.revealHeld || outcome.fill || outcome.kind === "over-cap")
           continue;
-        const reason = STOP_REASONS[outcome.kind];
+        const reason = stopReasonOf(outcome.kind);
         if (reason) {
           halt(reason);
           break;
@@ -3193,7 +3276,9 @@ export async function settleSales(
       );
     if (report.salesOverCap > 0)
       say(
-        `[alert] ${sales(report.salesOverCap)} need more than --max-sol leaves: passed over; launch them with a larger --max-sol`
+        given?.dayBound
+          ? `[alert] ${sales(report.salesOverCap)} need more than the day's ceiling leaves: passed over; they launch on a later day, or with a higher SETTLE_SALES_DAILY_MAX_SOL`
+          : `[alert] ${sales(report.salesOverCap)} need more than --max-sol leaves: passed over; launch them with a larger --max-sol`
       );
   }
 
@@ -3227,7 +3312,7 @@ export async function settleSales(
     } else if (outcome.status === "failed") {
       problems++;
       count(report.payoutFailures, outcome.kind);
-      const reason = STOP_REASONS[outcome.kind];
+      const reason = stopReasonOf(outcome.kind);
       if (reason) halt(reason);
     }
     // "stopped": `affords` said no, and said why.
@@ -3422,7 +3507,7 @@ export async function settleSales(
         }
       );
       if (outcome === "capped") {
-        halt("--max-sol reached");
+        halt(capReached);
         break;
       }
       if (outcome === "landed") {
@@ -3577,7 +3662,7 @@ export async function settleSales(
         if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
         const together = await sendClaims(token.owner, some);
         if (together === "capped") {
-          halt("--max-sol reached");
+          halt(capReached);
           return;
         }
         if (together === "landed") {
@@ -3591,7 +3676,7 @@ export async function settleSales(
             if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
             const alone = await sendClaims(token.owner, [one]);
             if (alone === "capped") {
-              halt("--max-sol reached");
+              halt(capReached);
               return;
             }
             if (alone === "landed") {
@@ -3764,7 +3849,7 @@ export async function settleSales(
         ordersSize(book.capacity)
       );
       if (outcome === "capped") {
-        halt("--max-sol reached");
+        halt(capReached);
         break;
       }
       // Closed, by this run or meanwhile by someone else (anyone may):
@@ -3979,7 +4064,7 @@ export async function settleSales(
       } else if (outcome.status === "failed") {
         problems++;
         count(report.collectionFailures, outcome.kind);
-        const reason = STOP_REASONS[outcome.kind];
+        const reason = stopReasonOf(outcome.kind);
         if (reason) {
           halt(reason);
           break;
@@ -4044,7 +4129,7 @@ export async function settleSales(
     problems++;
     report.sweepFailure = outcome.kind;
     say(`forwarding the fees failed: ${outcome.kind}`);
-    const reason = STOP_REASONS[outcome.kind];
+    const reason = stopReasonOf(outcome.kind);
     if (reason) halt(reason);
   }
 
@@ -4126,7 +4211,9 @@ export async function settleSales(
     if (spend) {
       report.countedLamports = spend.spent();
       say(
-        `counted against --max-sol: ${formatSol(spend.spent())} of ${formatSol(maxLamports)} SOL`
+        given?.dayBound
+          ? `counted against the day's ceiling: ${formatSol(spend.spent())} of the ${formatSol(maxLamports)} SOL it left`
+          : `counted against --max-sol: ${formatSol(spend.spent())} of ${formatSol(maxLamports)} SOL`
       );
     }
   }

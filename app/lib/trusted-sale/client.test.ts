@@ -1187,7 +1187,7 @@ describe("nothing is signed that isn't the action asked for", () => {
     }
   });
 
-  test("a deposit opens the member's own token account of this token, paid by their wallet, or it is refused (the second review's H-11)", async () => {
+  test("a deposit opens the member's own token account of this token, paid by their wallet, or leaves that out where the account exists; anything else is refused (the second review's H-11; the verification round's R-H-04-V1)", async () => {
     const right = await depositOf(10_000_000n);
     const check = approvalCheck();
     const opening = await openingOf();
@@ -1198,10 +1198,23 @@ describe("nothing is signed that isn't the action asked for", () => {
       seal: SEAL,
       wallet: MEMBER,
     } as const;
-    // What Bench prepares passes.
+    // What Bench prepares passes: with the creation, and without it where
+    // the account is there already (since 2026-11-28).
     expect(
       await checkPrepared(wire(PAYER, [opening, check, right]), asked)
     ).toBe(MEMBER);
+    expect(await checkPrepared(wire(PAYER, [check, right]), asked)).toBe(
+      MEMBER
+    );
+    // Two instructions are the approval's check and the deposit, nothing
+    // else: not the creation in the check's place, not the deposit alone.
+    for (const [instructions, message] of [
+      [[opening, right], /the approval's check isn't the program's own/],
+      [[right], /it holds other instructions than the deposit/],
+    ] as const)
+      await expect(
+        checkPrepared(wire(PAYER, [...instructions]), asked)
+      ).rejects.toThrow(message);
     const otherAta = await ataOf(OTHER);
     const withAccount = (index: number, address: Address): Instruction => ({
       ...opening,
@@ -1210,7 +1223,6 @@ describe("nothing is signed that isn't the action asked for", () => {
       ),
     });
     const cases: Array<[string, Instruction[]]> = [
-      ["no creation", [check, right]],
       ["the creation after the approval", [check, opening, right]],
       ["twice", [opening, opening, check, right]],
       // Bench's payer paying the member's account: the rent H-11 is about.
@@ -1269,7 +1281,7 @@ describe("nothing is signed that isn't the action asked for", () => {
         )
       ).resolves.toEqual(
         expect.stringMatching(
-          why === "no creation" || why === "twice"
+          why === "twice"
             ? /it holds other instructions than the deposit/
             : /it doesn't open your own token account of this token, paid by your wallet/
         )

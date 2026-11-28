@@ -18,6 +18,7 @@ import {
   type ConnectionsRuntimeParts,
 } from "./connections-runtime";
 import { invitationMail, type Mail } from "./mailer";
+import { limitersFollowSystemTime } from "./test-clock";
 import { TEST_APP_ORIGIN } from "./test-env";
 import type { OpenOutcome } from "./token-opening";
 import { XDirectoryError, type XAccount, type XDirectory } from "./x-directory";
@@ -34,13 +35,16 @@ const LENA: XAccount = {
 
 let errors: string[];
 let spy: ReturnType<typeof spyOn>;
+let undoClock: () => void;
 beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
   errors = [];
   spy = spyOn(console, "error").mockImplementation((...line: unknown[]) => {
     errors.push(line.join(" "));
   });
 });
 afterEach(() => {
+  undoClock();
   spy.mockRestore();
   setSystemTime();
 });
@@ -262,7 +266,9 @@ describe("what follows an answer", () => {
     });
     w.deps.mailInvitation("lena@example.com");
     await w.runLater();
-    expect(errors).toEqual(["[connections] invitation mail: no mailer"]);
+    expect(errors).toEqual([
+      "[mail-alert] [connections] invitation mail: no mailer",
+    ]);
   });
 
   test("the two members' tokens are opened after the answer", async () => {

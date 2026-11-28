@@ -1,4 +1,4 @@
-import type { Address } from "@solana/kit";
+import { isAddress, type Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { TRADE_MAX_TIP_LAMPORTS, TRADE_MIN_TIP_LAMPORTS } from "../jito/tip";
 
@@ -27,6 +27,15 @@ export type TradeConfig = {
    * that names another.
    */
   programId: Address;
+  /**
+   * Bench's treasury on this cluster, pinned in Bench's code
+   * (app/lib/server/treasury-pins.ts; the verification round's N-05), to
+   * which a trade's referral share goes: never what the browser's RPC
+   * answers. `"chain"` on a local chain alone, whose own settings name it:
+   * the page reads it there (use-trade.ts). `fetchTradeConfig` refuses an
+   * answer with anything else.
+   */
+  treasury: Address | "chain";
   /**
    * Null where the cluster sends every trade the normal way. Also null
    * where the route's band isn't within the page's own limits
@@ -83,18 +92,31 @@ export async function fetchTradeConfig(
   const response = await (deps.fetch ?? fetch)("/api/trade/config");
   if (!response.ok) throw new TradeConfigError(response.status);
   const body = (await response.json()) as Partial<
-    Omit<TradeConfig, "protection">
-  > & { protection?: unknown };
+    Omit<TradeConfig, "protection" | "treasury">
+  > & { protection?: unknown; treasury?: unknown };
   if (
     typeof body.cluster !== "string" ||
     typeof body.rpcUrl !== "string" ||
     body.programId !== BENCH_PROGRAM_ADDRESS
   )
     throw new TradeConfigError(response.status);
+  const treasury = treasuryOf(body.treasury, body.cluster);
+  if (treasury === null) throw new TradeConfigError(response.status);
   return {
     cluster: body.cluster,
     rpcUrl: body.rpcUrl,
     programId: BENCH_PROGRAM_ADDRESS,
+    treasury,
     protection: protectionOf(body.protection),
   };
+}
+
+/**
+ * The route's treasury as the page may use it: an address, or `"chain"` on
+ * a local chain alone (see `TradeConfig.treasury`). Null for anything else,
+ * which refuses the config.
+ */
+function treasuryOf(value: unknown, cluster: string): Address | "chain" | null {
+  if (value === "chain") return cluster === "localnet" ? "chain" : null;
+  return typeof value === "string" && isAddress(value) ? value : null;
 }

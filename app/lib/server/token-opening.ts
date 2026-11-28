@@ -93,6 +93,15 @@ export type OpeningDependencies = {
   accounts: AccountReader;
   sender: SendDependencies;
   programAddress?: Address;
+  /**
+   * Bench's payer budget for openings (payer-budget.ts; the verification
+   * round's N-07): asked for the opening's cost once every check has
+   * passed, before anything is uploaded or sent; false, and nothing is
+   * opened (`over-budget`). Rejects where it can't be read: nothing is
+   * opened then either. Without it (the go-live job, which has its own
+   * --max-sol), nothing is asked.
+   */
+  payFor?(member: OpeningMember): Promise<boolean>;
   /** Tests inject these. */
   grindMint?: () => Promise<KeyPairSigner>;
   uploadVerify?: VerifyOptions;
@@ -115,8 +124,12 @@ export type OpeningDependencies = {
  * - `read-back-failed`: a token exists, but doesn't read back as this
  *   member's (wrong owner, number, mint, vault, metadata or sale vault).
  * - `chain-error`: the chain couldn't be read.
+ * - `over-budget`: the day's budget for openings is used up, or couldn't be
+ *   read (payer-budget.ts): nothing was uploaded or sent. The catch-up job
+ *   opens it later.
  */
 export type OpeningFailureKind =
+  | "over-budget"
   | "not-found"
   | "no-wallet"
   | "no-connection"
@@ -275,6 +288,17 @@ export async function openToken(
   if (!("member" in checked)) return checked.outcome;
   const { member, wallet } = checked;
   const number = member.tokenNumber;
+
+  // Bench's payer pays for it: only within the day's budget (N-07).
+  if (deps.payFor) {
+    let paid: boolean;
+    try {
+      paid = await deps.payFor(member);
+    } catch (cause) {
+      return failed("over-budget", cause);
+    }
+    if (!paid) return failed("over-budget");
+  }
 
   // 5. The metadata JSON on permanent storage, read back byte for byte now:
   //    the file uploaded ahead for this number when it serves exactly this

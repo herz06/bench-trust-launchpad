@@ -12,10 +12,12 @@ import {
   connectionsOverview,
   sendInvite,
 } from "./invites";
-import { invitationMail, type Mailer } from "./mailer";
+import { invitationMail, MAIL_ALERT_PREFIX, type Mailer } from "./mailer";
 import { isNetworkMember } from "./network";
 import { hasAcceptedTerms } from "./onboarding";
 import { serverMailer, serverXDirectory } from "./outside-runtime";
+import { serverPayerBudget } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { getSessionUser } from "./session";
@@ -163,7 +165,9 @@ export function createConnectionsDependencies(
             await parts.mailer()
           ).send(invitationMail({ to, appUrl: parts.appUrl }));
         } catch {
-          console.error("[connections] invitation mail: no mailer");
+          console.error(
+            `${MAIL_ALERT_PREFIX} [connections] invitation mail: no mailer`
+          );
         }
       });
     },
@@ -206,7 +210,9 @@ const limiters: Record<ConnectionsAction, (memberId: string) => boolean> = {
 /**
  * The four routes' dependencies for this server. `after` is Next's, from
  * the route: it keeps the server at the mail and at the tokens' opening
- * once the answer is out.
+ * once the answer is out. A token opened at a connection is paid within
+ * the day's budget for openings (payer-budget.ts; the verification round's
+ * N-07): one past it isn't opened now, and the catch-up job opens it.
  */
 export function connectionsDependencies(
   after: (task: () => Promise<void>) => void
@@ -231,7 +237,16 @@ export function connectionsDependencies(
       } catch {
         throw new TokenOpenerNotConfiguredError();
       }
-      return openTokensForConnection(memberA, memberB, opening);
+      const payer = serverPayerBudget();
+      return openTokensForConnection(memberA, memberB, {
+        ...opening,
+        payFor: async (member) =>
+          (await payer.reserve(
+            "token_opening",
+            member.id,
+            PAYER_COSTS.tokenOpening
+          )) === "ok",
+      });
     },
     appUrl: serverEnv.APP_ORIGIN,
     now: Date.now,

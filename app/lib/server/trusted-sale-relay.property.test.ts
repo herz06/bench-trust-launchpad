@@ -400,10 +400,12 @@ const no = (why: string): Verdict => ({ allowed: false, why });
  * transaction a cluster can take, paid by Bench's payer, its budget set and
  * within the action's caps and nothing else in its config, and either
  * - exactly [the member's token account's creation, Ed25519 check,
- *   presale_deposit]: the creation the associated token program's idempotent
- *   one (data [1]) of the member's own associated token account of the
- *   deposit's token, paid by the member's wallet, the account writable
- *   (since the second review's H-11); the check one signature by Bench's
+ *   presale_deposit], or [Ed25519 check, presale_deposit] without the
+ *   creation (where the account is there: the verification round's
+ *   R-H-04-V1): the creation, where there is one, the associated token
+ *   program's idempotent one (data [1]) of the member's own associated token
+ *   account of the deposit's token, paid by the member's wallet, the account
+ *   writable (since the second review's H-11); the check one signature by Bench's
  *   approval key, valid, over an approval for this program, the member's
  *   own wallet and a token, expiring between now and 900 seconds from now;
  *   a token the member may deposit into (a Bench token whose sale is open,
@@ -460,8 +462,9 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   /** A deposit's: the member's token account, and the mint it is of. */
   let opened: { ata: Address; mint: Address } | null = null;
   if (deposit) {
-    if (ixs.length !== 3) return no("deposit instructions");
-    const [creation, check] = ixs;
+    if (ixs.length !== 3 && ixs.length !== 2) return no("deposit instructions");
+    const creation = ixs.length === 3 ? ixs[0] : null;
+    const check = ixs[ixs.length - 2];
     if (accounts[check.program] !== ED25519_PROGRAM) return no("no approval");
     if (check.accounts.length) return no("approval with accounts");
     const approval = readCheck(check.data);
@@ -503,33 +506,36 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     const order = held.get(toHex(terms.seal));
     if (!order || order.mint !== terms.mint || order.wallet !== wallet)
       return no("a seal Bench doesn't hold for this order");
-    // The member's own token account of this token, paid by their wallet.
-    const ata = await ataOf(terms.mint, wallet);
-    if (accounts[creation.program] !== ASSOCIATED_TOKEN_PROGRAM)
-      return no("no token account's creation");
-    if (creation.data.length !== 1 || creation.data[0] !== 1)
-      return no("not the idempotent creation");
-    const created = creation.accounts.map((index) => accounts[index]);
-    const wantCreated = [
-      wallet,
-      ata,
-      wallet,
-      terms.mint,
-      SYSTEM,
-      TOKEN_PROGRAM,
-    ];
-    if (
-      created.length !== wantCreated.length ||
-      created.some((account, i) => account !== wantCreated[i])
-    )
-      return no("another token account's creation");
-    // The wallet pays the account's rent: it signs (below) and is writable.
-    if (
-      !isWritable(tx, accounts.indexOf(ata)) ||
-      !isWritable(tx, accounts.indexOf(wallet))
-    )
-      return no("the token account or the wallet read-only");
-    opened = { ata, mint: terms.mint };
+    // The member's own token account of this token, paid by their wallet,
+    // where the deposit creates it.
+    if (creation) {
+      const ata = await ataOf(terms.mint, wallet);
+      if (accounts[creation.program] !== ASSOCIATED_TOKEN_PROGRAM)
+        return no("no token account's creation");
+      if (creation.data.length !== 1 || creation.data[0] !== 1)
+        return no("not the idempotent creation");
+      const created = creation.accounts.map((index) => accounts[index]);
+      const wantCreated = [
+        wallet,
+        ata,
+        wallet,
+        terms.mint,
+        SYSTEM,
+        TOKEN_PROGRAM,
+      ];
+      if (
+        created.length !== wantCreated.length ||
+        created.some((account, i) => account !== wantCreated[i])
+      )
+        return no("another token account's creation");
+      // The wallet pays the account's rent: it signs (below) and is writable.
+      if (
+        !isWritable(tx, accounts.indexOf(ata)) ||
+        !isWritable(tx, accounts.indexOf(wallet))
+      )
+        return no("the token account or the wallet read-only");
+      opened = { ata, mint: terms.mint };
+    }
     const state = await stateOf(keys[owner].address);
     want = [
       wallet,
@@ -570,14 +576,9 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   const allowedAccounts = new Set<Address>([
     ...want,
     BENCH_PROGRAM_ADDRESS,
+    ...(deposit ? [address(ED25519_PROGRAM)] : []),
     ...(deposit && opened
-      ? [
-          address(ED25519_PROGRAM),
-          ASSOCIATED_TOKEN_PROGRAM,
-          TOKEN_PROGRAM,
-          opened.mint,
-          opened.ata,
-        ]
+      ? [ASSOCIATED_TOKEN_PROGRAM, TOKEN_PROGRAM, opened.mint, opened.ata]
       : []),
   ]);
   if (accounts.some((account) => !allowedAccounts.has(account)))

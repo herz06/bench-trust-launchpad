@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ASSOCIATED_TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import {
   decompileTransactionMessage,
   getAddressEncoder,
@@ -43,6 +44,7 @@ import { makeTrade, type TradeDeps, type TradeRequest } from "./client";
 import type { TradeProtectionConfig } from "./config";
 import {
   findReceiveAccount,
+  findSeededTokenAccount,
   findTradeWsolAccount,
   findTraderAccounts,
 } from "./instructions";
@@ -634,13 +636,59 @@ describe("a trade from the press of the button to its confirmation", () => {
         minimumOut: 5n,
       })
     ).toBe(SIGNATURE);
-    // Handed to another wallet: a buy can't be paid into it.
+  });
+
+  test("after a hand-over a buy goes into another account of the member's, never the one another wallet holds (R-H-04-V1)", async () => {
+    const handedAway = { [TRADER.tokens]: tokenAccount(MINT, OTHER, 1n) };
+    // The receive address, empty: the buy opens it there, then pays into it.
+    const opened = world(handedAway);
+    expect(await opened.trade(BUY)).toBe(SIGNATURE);
+    expect(opened.sent().swap.accounts.slice(5, 7)).toEqual([
+      OWN_WSOL,
+      OTHER_ACCOUNT,
+    ]);
+    const programs = opened.sent().instructions.map((one) => one.program);
+    // No creation of the associated account: the receive account is opened.
+    expect(programs).not.toContain(ASSOCIATED_TOKEN_PROGRAM_ADDRESS);
     expect(
-      await refusal(
-        world({ [TRADER.tokens]: tokenAccount(MINT, OTHER, 1n) }),
-        BUY
-      )
-    ).toBe("account_handed_away");
+      opened
+        .sent()
+        .instructions.filter((one) => one.accounts.includes(OTHER_ACCOUNT))
+        .map((one) => one.program)
+        .slice(0, 3)
+    ).toEqual([SYSTEM_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM_ADDRESS]);
+    // The receive account, the member's and clean: paid into as it is.
+    const there = world({
+      ...handedAway,
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 0n),
+    });
+    expect(await there.trade(BUY)).toBe(SIGNATURE);
+    expect(there.sent().swap.accounts[6]).toBe(OTHER_ACCOUNT);
+    expect(
+      there
+        .sent()
+        .instructions.filter(
+          (one) =>
+            one.program === SYSTEM_PROGRAM &&
+            one.accounts.includes(OTHER_ACCOUNT)
+        )
+    ).toEqual([]);
+    // The receive address taken by something else: a new account, at a seed
+    // drawn for this buy.
+    const FRESH_SEED = "r0123456789abcdef";
+    const fresh = await findSeededTokenAccount(WALLET, FRESH_SEED);
+    const taken = world({
+      ...handedAway,
+      [OTHER_ACCOUNT]: {
+        owner: TOKEN_PROGRAM_ADDRESS,
+        lamports: 890_880n,
+        data: new Uint8Array(0),
+      },
+    });
+    expect(await taken.trade(BUY, {}, { receiveSeed: () => FRESH_SEED })).toBe(
+      SIGNATURE
+    );
+    expect(taken.sent().swap.accounts[6]).toBe(fresh);
   });
 
   test("what the chain's newest state refuses is neither simulated nor signed", async () => {

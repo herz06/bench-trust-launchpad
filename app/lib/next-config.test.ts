@@ -58,18 +58,37 @@ async function headersOn(phase: string, path: string) {
   return sent;
 }
 
+/** The security headers every answer carries besides the framing ones (N-09). */
+const SECURITY = {
+  "x-content-type-options": ["nosniff"],
+  "referrer-policy": ["strict-origin-when-cross-origin"],
+  "cross-origin-opener-policy": ["same-origin"],
+};
+
 describe("no other site may frame Bench's", () => {
   for (const phase of PHASES)
-    test(`every answer says so, once each way (${phase})`, async () => {
+    test(`every answer says so, once each way, with the security headers (${phase})`, async () => {
       for (const path of PATHS)
         expect([path, await headersOn(phase, path)]).toEqual([
           path,
           {
             "content-security-policy": ["frame-ancestors 'none'"],
             "x-frame-options": ["DENY"],
+            ...SECURITY,
+            // HSTS in production builds only: the dev server answers over http.
+            ...(phase === PHASE_DEVELOPMENT_SERVER
+              ? {}
+              : { "strict-transport-security": ["max-age=31536000"] }),
           },
         ]);
     });
+
+  test("Next copies at most 1 byte of a page's body for the proxy, in every phase (N-09)", () => {
+    // 0 is what the proxy needs, and Next 16.4.6 refuses it as a setting
+    // (next/dist/server/config.js: "must be larger than 0 bytes").
+    for (const phase of PHASES)
+      expect(config(phase).experimental?.proxyClientMaxBodySize).toBe(1);
+  });
 
   test("the rest of the config is as it was: dev pages in the dev server only", () => {
     expect(config(PHASE_DEVELOPMENT_SERVER).pageExtensions).toEqual([

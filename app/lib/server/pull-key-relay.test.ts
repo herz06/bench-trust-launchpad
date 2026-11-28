@@ -82,6 +82,7 @@ import {
   withLoneFeeBit,
   type V1,
 } from "../testing/v1-wire";
+import { PAYER_COSTS } from "./payer-kinds";
 
 /** Stands for the server's RPC URL, which may carry an API key: no error text may repeat it. */
 const SECRET = SECRET_RPC_URL;
@@ -1040,6 +1041,7 @@ describe("around the checks", () => {
       passkey_approval_expired: 400,
       simulation_failed: 422,
       simulation_unavailable: 503,
+      over_budget: 503,
       send_failed: 502,
       not_confirmed: 504,
       failed_on_chain: 422,
@@ -1148,6 +1150,97 @@ describe("Bench's payer signs only what passed the simulation", () => {
       "The member's signature is invalid",
     ]);
     expect([calls.simulated.length, calls.sent]).toEqual([0, 0]);
+  });
+});
+
+describe("Bench's payer budget (the verification round's N-07)", () => {
+  type Asked = { kind: string; memberId: string; lamports: bigint };
+  const budget = (verdict: () => Promise<string>) => {
+    const asked: Asked[] = [];
+    return {
+      asked,
+      payerBudget: {
+        reserve: async (kind: string, memberId: string, lamports: bigint) => {
+          asked.push({ kind, memberId, lamports });
+          return (await verdict()) as "ok" | "over_day" | "over_member";
+        },
+      } as unknown as NonNullable<RelayDependencies["payerBudget"]>,
+    };
+  };
+
+  test("a first key asks for its account's rent and fees, a replacement for its fees, and a cancel asks nothing", async () => {
+    const cases: Array<[() => Promise<Instruction[]>, Asked | null]> = [
+      [
+        () => registering(),
+        {
+          kind: "first_pull_key",
+          memberId: MEMBER,
+          lamports: PAYER_COSTS.firstPullKey,
+        },
+      ],
+      [
+        () => replacing(),
+        {
+          kind: "pull_key_change",
+          memberId: MEMBER,
+          lamports: PAYER_COSTS.pullKeyChange,
+        },
+      ],
+      [async () => [secp256r1(), await cancelRecovery()], null],
+    ];
+    for (const [build, expected] of cases) {
+      const { asked, payerBudget } = budget(async () => "ok");
+      await relay(wire(await build()), { payerBudget });
+      expect(asked).toEqual(expected ? [expected] : []);
+    }
+  });
+
+  test("over the day's total, over the member's own amount, or a budget that can't be read: over_budget, 503, and Bench's payer signed nothing and nothing was sent", async () => {
+    for (const build of [() => registering(), () => replacing()])
+      for (const verdict of [
+        async () => "over_day",
+        async () => "over_member",
+        async (): Promise<string> => {
+          throw new Error("the database didn't answer");
+        },
+      ]) {
+        const signed: Uint8Array[] = [];
+        const { payerBudget } = budget(verdict);
+        const { deps, calls } = setup({
+          payerBudget,
+          benchPayer: {
+            address: payer.address,
+            sign: (message) => (signed.push(message), payer.sign(message)),
+          },
+        });
+        const error = await refusal(
+          relayPullKeyTransaction(
+            { memberId: MEMBER, transaction: wire(await build()) },
+            deps
+          )
+        );
+        expect([error.code, error.status]).toEqual(["over_budget", 503]);
+        expect([signed.length, calls.sent]).toEqual([0, 0]);
+      }
+  });
+
+  test("asked only once the change passed its simulation: one that failed counts nothing", async () => {
+    const { asked, payerBudget } = budget(async () => "ok");
+    const error = await refusal(
+      relay(wire(await registering()), {
+        payerBudget,
+        rpc: {
+          simulate: async () => ({
+            err: { InstructionError: [1, { Custom: 6000 }] },
+            logs: ["Program log: refused"],
+          }),
+          send: async () => {},
+          confirm: async () => ({ err: null }),
+        },
+      })
+    );
+    expect(error.code).toBe("simulation_failed");
+    expect(asked).toEqual([]);
   });
 });
 

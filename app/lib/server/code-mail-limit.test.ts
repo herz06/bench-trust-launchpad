@@ -17,10 +17,10 @@ function clock() {
 }
 
 describe("how many mails with a code go out", () => {
-  test("to one address: 5 in an hour, whoever asks; in all: 1,000 in an hour", () => {
+  test("to one address: 5 in an hour, whoever asks; in all: 200 in an hour (N-06; it was 1,000)", () => {
     expect(CODE_MAIL_LIMITS).toEqual({
       perAddress: { limit: 5, windowMs: HOUR },
-      inAll: { limit: 1_000, windowMs: HOUR },
+      inAll: { limit: 200, windowMs: HOUR },
     });
   });
 
@@ -161,6 +161,22 @@ describe("this server's count", () => {
       "[sign-in] code mail held back: address_limit",
       "[sign-in] code mail held back: address_limit",
       "[onboarding] code mail held back: address_limit",
+    ]);
+  });
+
+  // Last: it uses up this process's count of a lost passkey's codes for the hour.
+  test("past the count for all, a code isn't sent for anyone: said with the mail alert's prefix, without the address", () => {
+    // The tests above sent some of this hour's already: the rest go, each to its own address.
+    let sent = 0;
+    while (
+      sent <= CODE_MAIL_LIMITS.inAll.limit &&
+      allowCodeMail(`member-${sent}@code-mail-limit.example`, "sign-in")
+    )
+      sent += 1;
+    expect(sent).toBeGreaterThan(0);
+    expect(sent).toBeLessThan(CODE_MAIL_LIMITS.inAll.limit);
+    expect(errors).toEqual([
+      "[mail-alert] [sign-in] code mail held back: overall_limit",
     ]);
   });
 });

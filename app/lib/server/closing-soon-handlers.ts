@@ -84,8 +84,13 @@ export type ClosingSoonHandlerDependencies = {
   until(memberId: string, now: Date): Promise<Date | null>;
   /** The confirmed addresses of the member's connections (closing-soon.ts). */
   recipients(memberId: string): Promise<string[]>;
-  /** Mails each address that a connection is closing soon, once the answer is out. Never throws, and nothing waits for it. */
-  mail(addresses: readonly string[]): void;
+  /**
+   * Mails each address that a connection is closing soon, once the answer
+   * is out, if `stillOpen()` says the sale is open still when the mails
+   * are about to go (the verification round's N-27: the press read the sale
+   * once, from one node). Never throws, and nothing waits for it.
+   */
+  mail(addresses: readonly string[], stillOpen: () => Promise<boolean>): void;
   /** The server's clock, in milliseconds. */
   now(): number;
 };
@@ -202,7 +207,13 @@ export async function handleAnnounceClosingSoon(
         endSeconds(press.until)
       );
     // After the press is stored, so it stands whatever becomes of the mails.
-    if (addresses.length > 0) deps.mail(addresses);
+    // The sale is read again just before they go: one closed meanwhile, or
+    // that a node behind called open, mails nobody (N-27).
+    if (addresses.length > 0)
+      deps.mail(
+        addresses,
+        async () => (await deps.saleOf(wallet)).kind === "open"
+      );
     const body: AnnouncedPayload = {
       until: endSeconds(press.until),
       mailed: addresses.length,

@@ -4758,6 +4758,121 @@ describe("settleSales: run", () => {
     expectCountsOnly(j.lines);
   });
 
+  /** A day's ceiling in memory: `left` lamports of room, what was set aside and given back. */
+  function dayCeiling(left: bigint | Error) {
+    const asked: Array<[string, bigint]> = [];
+    const ceiling = {
+      async setAside(lamports: bigint) {
+        asked.push(["set aside", lamports]);
+        if (left instanceof Error) throw left;
+        const granted = left < lamports ? left : lamports;
+        left -= granted;
+        return { granted, ceiling: 20n * LAMPORTS_PER_SOL, day: "2026-11-28" };
+      },
+      async giveBack(day: string, lamports: bigint) {
+        asked.push([`give back ${day}`, lamports]);
+        if (!(left instanceof Error)) left += lamports;
+      },
+    };
+    return { ceiling, asked, left: () => left };
+  }
+  const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+  test("the day's ceiling (decided 2026-11-28): where it leaves less than --max-sol, a sale that needs more is passed over with an alert naming the day; the run goes on with what fits, and gives back what it didn't count", async () => {
+    const b = await busyWorld();
+    const day = dayCeiling(DLMM_LAUNCH_RESERVE_LAMPORTS - 1n);
+    const j = job(b.w, { dayCeiling: day.ceiling });
+    const report = await j.run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({
+      launched: 0,
+      salesOverCap: 2,
+      launchFailures: { "over-cap": 2 },
+      // The live token's payout and the due ticket's close fit.
+      payoutsComplete: 1,
+      ticketsPaid: 2,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(report.countedLamports! <= DLMM_LAUNCH_RESERVE_LAMPORTS - 1n).toBe(
+      true
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 2 closed sales need more than the day's ceiling leaves: passed over; they launch on a later day, or with a higher SETTLE_SALES_DAILY_MAX_SOL"
+    );
+    expect(j.lines[0]).toBe(
+      `[settle-sales] run: spending at most ${formatSol(DLMM_LAUNCH_RESERVE_LAMPORTS - 1n)} SOL: what the day's ceiling leaves of --max-sol 2 SOL`
+    );
+    // Set aside first, the rest given back to that day at the end.
+    expect(day.asked).toEqual([
+      ["set aside", 2n * LAMPORTS_PER_SOL],
+      [
+        "give back 2026-11-28",
+        DLMM_LAUNCH_RESERVE_LAMPORTS - 1n - report.countedLamports!,
+      ],
+    ]);
+    expect(day.left()).toBe(
+      DLMM_LAUNCH_RESERVE_LAMPORTS - 1n - report.countedLamports!
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("the day's ceiling: with room for --max-sol it changes nothing, and the run's count is what it set aside less what it gave back", async () => {
+    const b = await busyWorld();
+    const day = dayCeiling(20n * LAMPORTS_PER_SOL);
+    const report = await job(b.w, { dayCeiling: day.ceiling }).run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({ launched: 2, salesOverCap: 0 });
+    expect(day.left()).toBe(20n * LAMPORTS_PER_SOL - report.countedLamports!);
+  });
+
+  test("the day's ceiling: a day used up sends nothing, said as an alert; one that can't be read sends nothing either; a dry run never asks", async () => {
+    for (const left of [0n, new Error("connect ECONNREFUSED")]) {
+      const b = await busyWorld();
+      const day = dayCeiling(left);
+      const j = job(b.w, { dayCeiling: day.ceiling });
+      const report = await j.run({
+        mode: "run",
+        maxLamports: 2n * LAMPORTS_PER_SOL,
+      });
+      expect(b.sent()).toEqual([]);
+      expect(report.ok).toBe(false);
+      expect(report.stopped).toBe(
+        left === 0n
+          ? "the day's ceiling reached"
+          : "the day's spending can't be read"
+      );
+      expect(j.lines[0]).toBe(
+        left === 0n
+          ? "[settle-sales] [alert] the day's ceiling of 20 SOL is reached: nothing is sent until the day is over (UTC)"
+          : "[settle-sales] [alert] the day's spending can't be read: nothing is sent"
+      );
+      expect(j.calls).toEqual([]);
+    }
+    const b = await busyWorld();
+    const day = dayCeiling(new Error("never asked"));
+    await job(b.w, { dayCeiling: day.ceiling }).run({ mode: "dry-run" });
+    expect(day.asked).toEqual([]);
+  });
+
+  test("the day's ceiling: a payout that runs out of the day's room stops the run as the day's, not --max-sol's", async () => {
+    const { w } = await launchedTwenty();
+    const day = dayCeiling((3n * PAYOUT_BATCH_COST_LAMPORTS) / 2n);
+    const report = await job(w, { dayCeiling: day.ceiling }).run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "the day's ceiling reached",
+      ticketsPaid: 18,
+    });
+  });
+
   test("--max-sol: counted as it is spent, never read back from the balance; the second launch is passed over once the first has used the room, and the payouts that fit go on", async () => {
     const b = await busyWorld();
     const j = job(b.w);
@@ -7332,6 +7447,8 @@ describe("the launcher's dependencies from the settings", () => {
     });
     expect(typeof settle.tellLevelsPublic).toBe("function");
     expect(await settle.tellLevelsPublic!([])).toBe(0);
+    // No day's ceiling outside production unless it is set (env.ts).
+    expect(settle.dayCeiling).toBeUndefined();
   });
 
   test("the job's lists come from the chain: the sales stored as closed and as live, the close flow's closes as given", async () => {

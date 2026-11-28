@@ -18,6 +18,7 @@ import {
   createLevelPublicNotice,
 } from "./level-public-notice";
 import { serverMailer } from "./outside-runtime";
+import { createJobDayCeiling } from "./payer-budget";
 import { createSlotReader, RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { databaseTrustLevels, type TrustLevelStore } from "./trust-levels";
@@ -93,6 +94,15 @@ export async function createSettleDependencies(
       addressesOf: (wallets) => confirmedAddressesOf(wallets),
       appUrl: serverEnv.APP_ORIGIN,
     }),
+    // Every run of a day together, under SETTLE_SALES_DAILY_MAX_SOL (decided
+    // 2026-11-28; payer-budget.ts): in production, and wherever it is set.
+    ...(serverEnv.SETTLE_SALES_DAILY_MAX_LAMPORTS === null
+      ? {}
+      : {
+          dayCeiling: createJobDayCeiling(
+            serverEnv.SETTLE_SALES_DAILY_MAX_LAMPORTS
+          ),
+        }),
     print: options.print,
   };
 }

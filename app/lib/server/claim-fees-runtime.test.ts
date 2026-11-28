@@ -1,6 +1,7 @@
 import { SECRET_RPC_URL } from "./test-env";
 import {
   afterEach,
+  beforeEach,
   describe,
   expect,
   setSystemTime,
@@ -19,10 +20,17 @@ import {
   createClaimFeesRpc,
 } from "./claim-fees-runtime";
 import { RelayTimeoutError } from "./relay-rpc";
+import { limitersFollowSystemTime } from "./test-clock";
 
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
+let undoClock: () => void;
+
+beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
+});
 
 afterEach(() => {
+  undoClock();
   setSystemTime();
   fetchSpy?.mockRestore();
   fetchSpy = undefined;

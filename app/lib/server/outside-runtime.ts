@@ -1,6 +1,13 @@
 import "server-only";
 import { serverEnv, type ServerEnv } from "./env";
-import { createMailer, type BulkMailer } from "./mailer";
+import { createMailCaps } from "./mail-caps";
+import {
+  createLaneMailer,
+  createMailer,
+  type BulkMailer,
+  type Mail,
+  type MailCounter,
+} from "./mailer";
 import { createXDirectory, type XDirectory } from "./x-directory";
 
 /**
@@ -19,22 +26,46 @@ import { createXDirectory, type XDirectory } from "./x-directory";
  *
  * Each is made once per process, on first use: the directory keeps its
  * searches' answers, so there must be one.
+ *
+ * **Bench's mails go through two Resend keys** (the verification round's
+ * N-06; mail-kinds.ts): security mail through RESEND_SECURITY_API_KEY,
+ * from SECURITY_MAIL_FROM, everything else through RESEND_API_KEY, from
+ * MAIL_FROM; each kind within its daily cap, counted in the database for
+ * every server together (mail-caps.ts). Production needs both keys, and
+ * two different ones (env.ts). Outside production a missing security key
+ * is RESEND_API_KEY's, so a dev machine with one key sends its codes as
+ * before, and dev mocks count no caps: tests and dev machines have no
+ * day to keep.
  */
 
-/** A mailer for `settings`: the server's own, or a test's. */
+/** A mailer for `settings`: the server's own, or a test's. `caps`: the daily caps' counter; none by default. */
 export async function createServerMailer(
-  settings: Pick<ServerEnv, "RESEND_API_KEY" | "MAIL_FROM" | "DEV_MOCKS">
+  settings: Pick<ServerEnv, "RESEND_API_KEY" | "MAIL_FROM" | "DEV_MOCKS"> &
+    Partial<Pick<ServerEnv, "RESEND_SECURITY_API_KEY" | "SECURITY_MAIL_FROM">>,
+  options: { caps?: MailCounter | null } = {}
 ): Promise<BulkMailer> {
-  const resend = {
+  const notices = {
     apiKey: settings.RESEND_API_KEY,
     from: settings.MAIL_FROM,
   };
+  const security = {
+    apiKey:
+      settings.RESEND_SECURITY_API_KEY ||
+      (process.env.NODE_ENV !== "production" ? settings.RESEND_API_KEY : ""),
+    from: settings.SECURITY_MAIL_FROM || settings.MAIL_FROM,
+  };
+  let outbox: { add(mail: Mail): void } | null = null;
   if (process.env.NODE_ENV !== "production" && settings.DEV_MOCKS) {
-    const { devMailOutbox } = await import("./mail-outbox.dev");
     // With a key the mails go to Resend all the same: the outbox is for none.
-    return createMailer({ ...resend, outbox: devMailOutbox });
+    outbox = (await import("./mail-outbox.dev")).devMailOutbox;
   }
-  return createMailer({ ...resend, outbox: null });
+  return createLaneMailer({
+    lanes: {
+      security: createMailer({ ...security, outbox }),
+      notices: createMailer({ ...notices, outbox }),
+    },
+    caps: options.caps ?? null,
+  });
 }
 
 /** An X directory for `settings`: the server's own, or a test's. */
@@ -56,9 +87,17 @@ export async function createServerXDirectory(
 let mailer: Promise<BulkMailer> | undefined;
 let xDirectory: Promise<XDirectory> | undefined;
 
-/** This server's mailer: Resend with the settings' key and sender; in a dev build without a key, the dev outbox. Made once. */
+/**
+ * This server's mailer: Resend with the settings' two keys and senders,
+ * each kind within its daily cap; in a dev build without a key, the dev
+ * outbox. Made once.
+ */
 export function serverMailer(): Promise<BulkMailer> {
-  mailer ??= createServerMailer(serverEnv);
+  mailer ??= createServerMailer(serverEnv, {
+    caps: serverEnv.DEV_MOCKS
+      ? null
+      : createMailCaps(serverEnv.MAIL_DAILY_CAPS),
+  });
   return mailer;
 }
 

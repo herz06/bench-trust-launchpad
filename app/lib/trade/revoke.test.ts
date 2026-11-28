@@ -46,7 +46,11 @@ import {
   PAYOUT_VAULT_SEED,
 } from "../../generated/bench";
 import { findTicketAddress } from "../trusted-sale/ticket";
-import { findReceiveAccount, receiveSeedOf } from "./instructions";
+import {
+  findReceiveAccount,
+  findSeededTokenAccount,
+  receiveSeedOf,
+} from "./instructions";
 import {
   accountFixErrorMessage,
   claimTokensInstruction,
@@ -493,17 +497,21 @@ describe("Receive in a new account (round 2 of the second review's H-04)", () =>
     return { owner: address(TOKEN_PROGRAM) as Address, data } as Read;
   };
 
-  const receive = async (read: Read[]) => {
+  /** The seed a Receive draws where the receive address is taken. */
+  const FRESH_SEED = "r0011223344556677";
+  const receive = async (read: Read[], fresh: Read = null) => {
     const w = world();
     const asked: Address[][] = [];
     const reader: ReceiveReader = {
       async accounts(addresses) {
         asked.push([...addresses]);
-        return read;
+        // The settings, the wallet and the receive address first; then,
+        // where that was taken, the address drawn instead.
+        return asked.length === 1 ? read : [fresh];
       },
     };
     const outcome = await receiveTokens(
-      { ...w.deps, reader },
+      { ...w.deps, reader, receiveSeed: () => FRESH_SEED },
       {
         wallet: address(WALLET),
         programId: BENCH_PROGRAM_ADDRESS,
@@ -561,7 +569,49 @@ describe("Receive in a new account (round 2 of the second review's H-04)", () =>
     expect(w.sent().instructions).toHaveLength(1);
   });
 
-  test("refused before anything is built or signed: a wallet that isn't the System Program's, an address something else holds, settings without a payer", async () => {
+  test("the receive address held by something else: the account goes to an address drawn now, read first, opened and claimed into (R-H-04-V1)", async () => {
+    const fresh = await findSeededTokenAccount(address(WALLET), FRESH_SEED);
+    for (const taken of [
+      tokenAccount(WALLET, {
+        closeAuthority: "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B",
+      }),
+      tokenAccount("Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"),
+      tokenAccount(WALLET, {
+        mint: "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B",
+      }),
+      // Given data, or to another program; a 0-byte account of the Token
+      // program's, which nothing can ever change.
+      { owner: address(SYSTEM_PROGRAM), data: new Uint8Array(1) },
+      { owner: BENCH_PROGRAM_ADDRESS, data: new Uint8Array(0) },
+      { owner: address(TOKEN_PROGRAM), data: new Uint8Array(0) },
+    ]) {
+      const { w, asked, outcome } = await receive([
+        settings(),
+        plainWallet,
+        taken,
+      ]);
+      expect(outcome).toBe(SIGNATURE);
+      expect(asked[1]).toEqual([fresh]);
+      const { instructions } = w.sent();
+      // Opened at the drawn address, then claimed into it.
+      expect(instructions).toHaveLength(4);
+      expect(instructions[1].accounts?.[0].address).toBe(fresh);
+      expect(
+        instructions[3].accounts?.some((one) => one.address === fresh)
+      ).toBe(true);
+      // The receive address itself is named nowhere.
+      const receiveAt = await findReceiveAccount(
+        address(WALLET),
+        address(MINT)
+      );
+      for (const one of instructions)
+        expect(
+          one.accounts?.some((meta) => meta.address === receiveAt) ?? false
+        ).toBe(false);
+    }
+  });
+
+  test("refused before anything is built or signed: a wallet that isn't the System Program's, a drawn address something holds too, settings without a payer", async () => {
     const refused = async (
       read: Parameters<typeof receive>[0],
       reason: ReceiveRefusal
@@ -580,19 +630,13 @@ describe("Receive in a new account (round 2 of the second review's H-04)", () =>
       ],
       "wallet_not_system"
     );
-    for (const taken of [
-      tokenAccount(WALLET, {
-        closeAuthority: "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B",
-      }),
-      tokenAccount("Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"),
-      tokenAccount(WALLET, {
-        mint: "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B",
-      }),
-      // Given data, or to another program.
-      { owner: address(SYSTEM_PROGRAM), data: new Uint8Array(1) },
-      { owner: BENCH_PROGRAM_ADDRESS, data: new Uint8Array(0) },
-    ])
-      await refused([settings(), plainWallet, taken], "account_taken");
+    // The drawn address too: a guess can't hit it, but nothing is built.
+    const { w, outcome } = await receive(
+      [settings(), plainWallet, tokenAccount(WALLET, { mint: WALLET })],
+      { owner: BENCH_PROGRAM_ADDRESS, data: new Uint8Array(0) }
+    );
+    expect((outcome as ReceiveRefusedError).reason).toBe("account_taken");
+    expect(w.asked).toEqual([]);
     await refused([null, plainWallet, null], "not_ready");
     await refused(
       [settings(address(SYSTEM_PROGRAM)), plainWallet, null],

@@ -18,8 +18,10 @@ import {
   SETTINGS_LIMITS,
 } from "./account-settings-runtime";
 import type { Database } from "./db";
+import { NO_MAIL_SERVER } from "./mail-domain";
 import { devMailOutbox } from "./mail-outbox.dev";
 import { emailChangedMail } from "./mailer";
+import { limitersFollowSystemTime } from "./test-clock";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 /**
@@ -40,13 +42,16 @@ const ACTIONS: SettingsAction[] = [
 
 let errors: string[];
 let spy: ReturnType<typeof spyOn>;
+let undoClock: () => void;
 beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
   errors = [];
   spy = spyOn(console, "error").mockImplementation((...line: unknown[]) => {
     errors.push(line.join(" "));
   });
 });
 afterEach(() => {
+  undoClock();
   spy.mockRestore();
   setSystemTime();
 });
@@ -215,6 +220,27 @@ describe("the routes' dependencies", () => {
       "signed_out"
     );
     expect(await deps.settings("not-an-id")).toBeNull();
+  });
+
+  test("an address whose domain has no mail server is refused, in plain words, before the passkeys or the database are asked (N-06)", async () => {
+    const asked: string[] = [];
+    const deps = accountSettingsDependencies({
+      database: untouchable,
+      mailDomain: async (address) => {
+        asked.push(address);
+        return "no_mail";
+      },
+    });
+    const error = await deps
+      .startEmailChange(newMember(), "lena@nomail.example", null)
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(SettingsError);
+    expect([
+      (error as SettingsError).code,
+      (error as SettingsError).status,
+      (error as SettingsError).message,
+    ]).toEqual(["invalid_email", 400, NO_MAIL_SERVER]);
+    expect(asked).toEqual(["lena@nomail.example"]);
   });
 
   test("the address that was replaced is told through this server's mailer, with Bench's own address as the link", async () => {

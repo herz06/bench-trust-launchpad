@@ -91,6 +91,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "wallet_not_plain",
   "token_account_handed_away",
   "secret_published",
+  "over_budget",
 ]);
 
 /**
@@ -203,6 +204,10 @@ function refusalText(action: SaleAction, code: string): string {
     // round's N03-X1).
     case "secret_published":
       return "This sale opened again since your last order. Reload the page, then set your level again.";
+    // Bench's payer has paid for as many deposits as its budget allows
+    // today (the verification round's N-07); take-backs are never held.
+    case "over_budget":
+      return "Bench has paid for as many deposits as it can today. Try again tomorrow; you can still take a deposit back.";
     case "relay_pending":
       return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
     case "approval_used":

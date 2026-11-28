@@ -16,7 +16,12 @@
  *   clean account they hold (`claim_tokens`). **Receive in a new account**
  *   (`receiveTokens`) opens one and claims into it, in one transaction: for
  *   tokens that wait because the associated account has someone else's
- *   close authority, or another wallet holds it.
+ *   close authority, or another wallet holds it. The new account is the
+ *   member's at their receive address; where something else holds that
+ *   address (a copied session can occupy it for good: the verification
+ *   round's R-H-04-V1), at an address drawn for this Receive
+ *   (instructions.ts: newReceiveSeed), which the trade box and the
+ *   portfolio find again by listing the wallet's accounts of the mint.
  * - **Opening an account:** the member's associated token account for a
  *   token whose trusted-sale tokens wait because there is none. The
  *   Associated Token program's idempotent creation, the rent paid by the
@@ -64,7 +69,9 @@ import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import {
   findReceiveAccount,
+  findSeededTokenAccount,
   findTraderAccounts,
+  newReceiveSeed,
   openSeededTokenAccount,
   receiveSeedOf,
 } from "./instructions";
@@ -232,27 +239,31 @@ export async function claimTokensInstruction(
 
 /**
  * Receive in a new account, as one transaction of the member's (see
- * above): their other account of the mint opened, unless it is open
+ * above): their account of the mint at `seed` opened, unless it is open
  * already (`opened`), with `rent` lamports from the wallet
- * (instructions.ts: openSeededTokenAccount at findReceiveAccount), then the
- * sale's tokens that wait claimed into it, the member signing.
+ * (instructions.ts: openSeededTokenAccount), then the sale's tokens that
+ * wait claimed into it, the member signing. The seed is the receive
+ * address's (`receiveSeedOf`) unless given.
  */
 export async function receiveInstructions(input: {
   owner: TransactionSigner;
   accounts: ClaimAccounts;
-  /** The other account is there already, a clean one of the mint the wallet holds: it is only claimed into. */
+  /** The account is there already, a clean one of the mint the wallet holds: it is only claimed into. */
   opened: boolean;
   rent: bigint;
+  /** Where the account is: the receive address's seed by default, or one drawn because that address is taken. */
+  seed?: string;
 }): Promise<Instruction[]> {
   const { owner, accounts } = input;
-  const account = await findReceiveAccount(owner.address, accounts.mint);
+  const seed = input.seed ?? receiveSeedOf(accounts.mint);
+  const account = await findSeededTokenAccount(owner.address, seed);
   return [
     ...(input.opened
       ? []
       : openSeededTokenAccount({
           owner,
           account,
-          seed: receiveSeedOf(accounts.mint),
+          seed,
           mint: accounts.mint,
           lamports: input.rent,
         })),
@@ -264,7 +275,7 @@ export async function receiveInstructions(input: {
 export type ReceiveRefusal =
   /** The wallet isn't the System Program's any more: the program refuses to pay it (`WalletNotSystemOwned`). */
   | "wallet_not_system"
-  /** Something other than a clean account of the mint held by the wallet is at the other account's address. */
+  /** Something other than a clean account of the mint held by the wallet is at the new account's address, a drawn one too (it never is: a seed a guess can't hit). */
   | "account_taken"
   /** Bench's settings name no payer, or can't be read as Bench's. */
   | "not_ready";
@@ -284,17 +295,50 @@ export type ReceiveReader = {
   ): Promise<({ owner: Address; data: Uint8Array } | null)[]>;
 };
 
+/** What an address a Receive would open its account at holds (see `receiveTokens`). */
+function receiveSlot(
+  account: { owner: Address; data: Uint8Array } | null,
+  mint: Address,
+  wallet: Address
+): "open" | "clean" | "taken" {
+  // Nothing there, or only lamports someone sent (anyone can, and
+  // AllocateWithSeed takes such an account): it can be opened.
+  if (
+    !account ||
+    (account.owner === SYSTEM_PROGRAM && account.data.length === 0)
+  )
+    return "open";
+  const read =
+    account.owner === TOKEN_PROGRAM_ADDRESS
+      ? decodeTokenAccount(account.data)
+      : null;
+  return read &&
+    read.mint === mint &&
+    read.owner === wallet &&
+    read.state === TOKEN_ACCOUNT_INITIALIZED &&
+    read.delegate === null &&
+    read.closeAuthority === null
+    ? "clean"
+    : "taken";
+}
+
 /**
  * Receive in a new account (see above), for `wallet`'s tokens that wait in
  * `mint`'s sale. Reads Bench's settings (its payer), the wallet and the
- * other account in one request first; refuses with a `ReceiveRefusedError`
- * a wallet that isn't the System Program's, an address something else
- * holds, and settings without a payer. Then one transaction, simulated,
- * signed by the wallet, which pays its fee and the account's `rent`, sent
- * and followed (send.ts). Resolves with its signature once it is confirmed.
+ * receive address in one request first; refuses with a
+ * `ReceiveRefusedError` a wallet that isn't the System Program's and
+ * settings without a payer. Where something else holds the receive
+ * address, the account goes to an address drawn now (`receiveSeed`;
+ * R-H-04-V1), read first too. Then one transaction, simulated, signed by
+ * the wallet, which pays its fee and the account's `rent`, sent and
+ * followed (send.ts). Resolves with its signature once it is confirmed.
  */
 export async function receiveTokens(
-  deps: AccountFixDeps & { reader: ReceiveReader },
+  deps: AccountFixDeps & {
+    reader: ReceiveReader;
+    /** Draws the seed of a new account where the receive address is taken. Default: a random one (instructions.ts: newReceiveSeed). */
+    receiveSeed?(): string;
+  },
   request: {
     wallet: Address;
     programId: Address;
@@ -309,7 +353,7 @@ export async function receiveTokens(
     findGlobalPda({ programAddress: programId }),
     findReceiveAccount(wallet, mint),
   ]);
-  const [settings, walletAccount, other] = await deps.reader.accounts([
+  const [settings, walletAccount, receive] = await deps.reader.accounts([
     global,
     wallet,
     account,
@@ -325,27 +369,21 @@ export async function receiveTokens(
     throw new ReceiveRefusedError("not_ready");
   const { benchPayer } = getGlobalDecoder().decode(settings.data);
   if (benchPayer === SYSTEM_PROGRAM) throw new ReceiveRefusedError("not_ready");
-  // Nothing there, or only lamports someone sent (anyone can, and
-  // AllocateWithSeed takes such an account): opened by this transaction. A
-  // clean account of the mint the wallet holds: claimed into as it is.
-  // Anything else: refused.
-  let opened = false;
-  if (other && !(other.owner === SYSTEM_PROGRAM && other.data.length === 0)) {
-    const read =
-      other.owner === TOKEN_PROGRAM_ADDRESS
-        ? decodeTokenAccount(other.data)
-        : null;
-    if (
-      !read ||
-      read.mint !== mint ||
-      read.owner !== wallet ||
-      read.state !== TOKEN_ACCOUNT_INITIALIZED ||
-      read.delegate !== null ||
-      read.closeAuthority !== null
-    )
-      throw new ReceiveRefusedError("account_taken");
-    opened = true;
+  // The receive address: opened by this transaction where nothing is there
+  // (or only lamports someone sent), claimed into as it is where it is a
+  // clean account of the mint the wallet holds. Anything else there: a new
+  // account at an address drawn now, which nobody can have taken ahead.
+  let seed = receiveSeedOf(mint);
+  let slot = receiveSlot(receive, mint, wallet);
+  if (slot === "taken") {
+    seed = (deps.receiveSeed ?? newReceiveSeed)();
+    const [fresh] = await deps.reader.accounts([
+      await findSeededTokenAccount(wallet, seed),
+    ]);
+    slot = receiveSlot(fresh, mint, wallet);
+    if (slot === "taken") throw new ReceiveRefusedError("account_taken");
   }
+  const opened = slot === "clean";
   return sendTrade(deps, {
     wallet,
     instructions: (owner) =>
@@ -359,6 +397,7 @@ export async function receiveTokens(
         },
         opened,
         rent: request.rent,
+        seed,
       }),
   });
 }

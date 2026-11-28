@@ -3,7 +3,7 @@ import { users } from "@bench-network/db";
 import type { Address } from "@solana/kit";
 import { and, inArray, isNotNull } from "drizzle-orm";
 import { db, type Database } from "./db";
-import type { BulkMailer, Mail } from "./mailer";
+import { MAIL_ALERT_PREFIX, type BulkMailer, type Mail } from "./mailer";
 import { membersForWallets } from "./wallets";
 
 /**
@@ -71,7 +71,8 @@ ${paragraphs
     </div>
   </body>
 </html>`;
-  return { to: input.to, subject, text, html };
+  // A notice of the sale, not of the member's account: the notices' key (N-06).
+  return { to: input.to, subject, text, html, kind: "level_public" };
 }
 
 /** The page around a mail's card, as mailer.ts's notices have it. */
@@ -147,7 +148,9 @@ export function createLevelPublicNotice(parts: {
       addresses = await parts.addressesOf(wallets);
     } catch {
       // The database's own error may carry what was asked: never logged.
-      log("[settle-sales] level-public notices: the addresses can't be read");
+      log(
+        `${MAIL_ALERT_PREFIX} [settle-sales] level-public notices: the addresses can't be read`
+      );
       return 0;
     }
     if (addresses.length === 0) return 0;
@@ -159,11 +162,13 @@ export function createLevelPublicNotice(parts: {
       );
       if (taken < addresses.length)
         log(
-          `[settle-sales] level-public notices: ${addresses.length - taken} of ${addresses.length} mails not sent`
+          `${MAIL_ALERT_PREFIX} [settle-sales] level-public notices: ${addresses.length - taken} of ${addresses.length} mails not sent`
         );
       return taken;
     } catch {
-      log("[settle-sales] level-public notices: no mailer");
+      log(
+        `${MAIL_ALERT_PREFIX} [settle-sales] level-public notices: no mailer`
+      );
       return 0;
     }
   };

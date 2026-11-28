@@ -2,6 +2,7 @@ import { BENCH_PROGRAM_ADDRESS } from "@/app/generated/bench";
 import { serverEnv } from "@/app/lib/server/env";
 import { readJitoTipFigures, tradeTipBand } from "@/app/lib/server/jito-tips";
 import { TRADE_PATHS } from "@/app/lib/server/trade-paths";
+import { TREASURY_PINS } from "@/app/lib/server/treasury-pins";
 
 // Read from the environment on every request, never at build time.
 export const dynamic = "force-dynamic";
@@ -9,7 +10,8 @@ export const dynamic = "force-dynamic";
 /**
  * What a browser needs to trade, besides what it reads from the chain
  * itself: which cluster, which RPC to read and send through, Bench's
- * program (whose settings name the treasury, and so the referral account:
+ * program, Bench's treasury on this cluster, pinned in Bench's code
+ * (treasury-pins.ts; the referral account follows from it:
  * app/lib/trade/referral.ts), and where large trades go privately through
  * Jito, the band their tip is drawn from (`protection`, from Jito's live
  * figures: app/lib/server/jito-tips.ts; null on a cluster that sends every
@@ -33,6 +35,7 @@ export async function GET() {
         cluster,
         rpcUrl: serverEnv.PUBLIC_SOLANA_RPC_URL,
         programId: BENCH_PROGRAM_ADDRESS,
+        treasury: TREASURY_PINS[cluster],
         protection: band && {
           tipLowLamports: Number(band.low),
           tipHighLamports: Number(band.high),

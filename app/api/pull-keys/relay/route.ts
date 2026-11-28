@@ -5,6 +5,7 @@ import { benchPayer } from "@/app/lib/server/bench-payer";
 import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
 import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
+import { serverPayerBudget } from "@/app/lib/server/payer-budget";
 import { chainClock } from "@/app/lib/server/pull-key-approval";
 import {
   allowPullKeyRelay,
@@ -53,6 +54,7 @@ export async function POST(request: Request) {
       approvalSigner: async () => (await approvalSigner()).address,
       chainTime: chainClock(serverEnv.SOLANA_RPC_URL),
       inFlight: pullKeyRelayInFlight,
+      payerBudget: serverPayerBudget(),
     }),
     replacementStarted: notice.landed,
     replacementUnconfirmed: notice.unconfirmed,

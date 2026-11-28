@@ -348,6 +348,7 @@ describe("what a trade is worked out from", () => {
       hasTokenAccount: true,
       sellFrom: TOKENS,
       sellFromClosable: true,
+      buyInto: null,
       tokenAccount: CLEAR_STANDING,
       wsolAccount: CLEAR_STANDING,
       delegated: [],
@@ -377,6 +378,7 @@ describe("what a trade is worked out from", () => {
       hasTokenAccount: false,
       sellFrom: TOKENS,
       sellFromClosable: true,
+      buyInto: null,
       tokenAccount: CLEAR_STANDING,
       wsolAccount: CLEAR_STANDING,
       delegated: [],
@@ -775,5 +777,141 @@ describe("the browser's own reader", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe("the member's other accounts, where the usual ones are spoiled (the verification round's R-H-04-V1)", () => {
+  /** The receive address of the member's: any address of its own does here. */
+  const RECEIVE = "LzAzWJ7w3SDisopHxTmW9kPPWC8YhfDy4248eMs5zsK" as Address;
+  /** Another account of the member's, at an address a Receive or a buy drew. */
+  const FRESH = "8tKXNn7w9P8hHkM3J3tUj5yEgC5TzvRVbm1vW9WbQ6G1" as Address;
+  const handedAway = tokenAccount({ mint: MINT, owner: OTHER, amount: 9n });
+  /** A 0-byte account the Token program owns: nothing can ever change it. */
+  const taken: TradeChainAccount = {
+    owner: TOKEN_PROGRAM_ADDRESS,
+    lamports: 890_880n,
+    data: new Uint8Array(0),
+  };
+  /** The trade state with the listing of the member's accounts of the mint `listed` answers. */
+  async function read(
+    accounts: Record<string, TradeChainAccount | null>,
+    listed: Record<string, TradeChainAccount> | null = null
+  ) {
+    const { reader } = chain({
+      [POOL]: poolAccount,
+      [FLOOR]: floorAccount,
+      [TOP]: topAccount,
+      [NUMBER_RECORD]: numberAccount,
+      [RECORD]: recordAccount,
+      ...accounts,
+    });
+    const lists: Array<[Address, Address]> = [];
+    const withListing: TradeChainReader = listed
+      ? {
+          ...reader,
+          async tokenAccountsOf(wallet, mint) {
+            lists.push([wallet, mint]);
+            return Object.entries(listed).map(([address, account]) => ({
+              address: address as Address,
+              data: account.data,
+            }));
+          },
+        }
+      : reader;
+    const state = await loadTradeState(withListing, {
+      programId: BENCH_PROGRAM_ADDRESS,
+      number: NUMBER,
+      mint: MINT,
+      pool: POOL,
+      member: { ...member, other: RECEIVE },
+      treasury: null,
+    });
+    return { member: state?.member, lists };
+  }
+
+  test("nothing spoiled: a buy pays into the associated account, and nothing is listed", async () => {
+    const { member: m, lists } = await read(
+      { [TOKENS]: tokenAccount({ mint: MINT, owner: WALLET, amount: 5n }) },
+      {}
+    );
+    expect(m?.buyInto).toBeNull();
+    expect(lists).toEqual([]);
+  });
+
+  test("handed away: a buy goes into the receive address, opened where it is empty, as it is where it is the member's and clean", async () => {
+    const empty = await read({ [TOKENS]: handedAway }, {});
+    expect(empty.member).toMatchObject({
+      buyInto: { account: RECEIVE, opens: true },
+      // What the buy pays into isn't there yet: its rent is the buy's.
+      hasTokenAccount: false,
+      holding: 0n,
+    });
+    const clean = await read(
+      {
+        [TOKENS]: handedAway,
+        [RECEIVE]: tokenAccount({ mint: MINT, owner: WALLET, amount: 3n }),
+      },
+      {}
+    );
+    expect(clean.member).toMatchObject({
+      buyInto: { account: RECEIVE, opens: false },
+      hasTokenAccount: true,
+      holding: 3n,
+      sellFrom: RECEIVE,
+    });
+  });
+
+  test("the receive address taken: the member's others are listed; a sale sells from the one that holds the most, a buy goes into a clean one, else into a new one", async () => {
+    const listed = {
+      [FRESH]: tokenAccount({ mint: MINT, owner: WALLET, amount: 40n }),
+      // Not the member's, or not the mint's, or not usable: left out.
+      [OTHER]: tokenAccount({ mint: MINT, owner: OTHER, amount: 99n }),
+      [WSOL]: tokenAccount({ mint: MINT, owner: WALLET, amount: 9n, state: 0 }),
+    };
+    const { member: m, lists } = await read(
+      { [TOKENS]: handedAway, [RECEIVE]: taken },
+      listed
+    );
+    expect(lists).toEqual([[WALLET, MINT]]);
+    expect(m).toMatchObject({
+      holding: 40n,
+      sellFrom: FRESH,
+      sellFromClosable: true,
+      buyInto: { account: FRESH, opens: false },
+      hasTokenAccount: true,
+    });
+    // Its only other account has a close authority: sold from, never bought into.
+    const spoiled = await read(
+      { [TOKENS]: handedAway, [RECEIVE]: taken },
+      {
+        [FRESH]: tokenAccount({
+          mint: MINT,
+          owner: WALLET,
+          amount: 40n,
+          closeAuthority: OTHER,
+        }),
+      }
+    );
+    expect(spoiled.member).toMatchObject({
+      sellFrom: FRESH,
+      sellFromClosable: false,
+      buyInto: { account: null, opens: true },
+      hasTokenAccount: false,
+    });
+    // Without a listing (a reader that can't list): a new one.
+    expect(
+      (await read({ [TOKENS]: handedAway, [RECEIVE]: taken })).member?.buyInto
+    ).toEqual({ account: null, opens: true });
+  });
+
+  test("the associated account the member's, the receive address taken: a sale still finds tokens a Receive put elsewhere", async () => {
+    const { member: m } = await read(
+      {
+        [TOKENS]: tokenAccount({ mint: MINT, owner: WALLET, amount: 0n }),
+        [RECEIVE]: taken,
+      },
+      { [FRESH]: tokenAccount({ mint: MINT, owner: WALLET, amount: 12n }) }
+    );
+    expect(m).toMatchObject({ holding: 12n, sellFrom: FRESH, buyInto: null });
   });
 });

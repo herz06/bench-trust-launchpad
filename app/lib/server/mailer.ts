@@ -1,4 +1,5 @@
 import "server-only";
+import { laneOf, type MailKind, type MailLane } from "./mail-kinds";
 
 /**
  * Bench's mails, sent through Resend: the code that confirms an email
@@ -21,10 +22,16 @@ import "server-only";
  *   a notice must not be lost because two mails went out together. A
  *   second 429 is a mail that wasn't sent.
  * - **The log says that a mail wasn't sent and why, never which mail.** One
- *   fixed line per failure (`[mail] not sent: rejected 422`): a word of this
- *   module's and, where Resend answered, its status as a number. What Resend
- *   or the network said is dropped, since it could repeat the key, the
- *   address or the mail itself, and a mail can carry a code.
+ *   fixed line per failure (`[mail-alert] not sent: rejected 422`): a word of
+ *   this module's and, where Resend answered, its status as a number. What
+ *   Resend or the network said is dropped, since it could repeat the key,
+ *   the address or the mail itself, and a mail can carry a code. Every
+ *   such line starts with `[mail-alert]` (MAIL_ALERT_PREFIX), which the
+ *   monitoring pages on (the verification round's N-06).
+ * - **Two keys, by the mail's kind** (`createLaneMailer`; mail-kinds.ts):
+ *   security mail through its own Resend key, everything else through the
+ *   other, and each kind within its daily cap, counted for every server
+ *   together (mail-caps.ts).
  * - **Many mails at once go through Resend's batch endpoint** (`sendEach`):
  *   up to 100 in a request, each its own mail to its own address, one
  *   request after the other, so a large fan-out takes few of the team's
@@ -36,6 +43,9 @@ import "server-only";
  *   other 99 (Resend's docs name no way to take a batch's valid mails and
  *   leave its invalid ones).
  */
+
+/** What every line about a mail that wasn't sent starts with: the monitoring's word (N-06). */
+export const MAIL_ALERT_PREFIX = "[mail-alert]";
 
 /** Resend's API for sending one mail. */
 export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
@@ -53,7 +63,18 @@ export const MAIL_RETRY_WAIT_MS = 1_000;
 /** The longest wait after a 429, whatever it asks for: someone is waiting for the answer. */
 export const MAIL_RETRY_MAX_WAIT_MS = 2_000;
 
-export type Mail = { to: string; subject: string; text: string; html: string };
+export type Mail = {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  /**
+   * What kind of mail it is (mail-kinds.ts): which key it goes through and
+   * which daily cap it counts against. Without one it is a security notice
+   * (`notice`).
+   */
+  kind?: MailKind;
+};
 
 export type Mailer = {
   /**
@@ -101,7 +122,7 @@ const drop = (response: Response) =>
 
 /** Notes that a mail wasn't sent, and answers so. */
 function notSent(failure: Failure): false {
-  console.error(`[mail] not sent: ${failure}`);
+  console.error(`${MAIL_ALERT_PREFIX} not sent: ${failure}`);
   return false;
 }
 
@@ -109,7 +130,7 @@ function notSent(failure: Failure): false {
 const batchNotSent =
   (size: number) =>
   (failure: Failure): false => {
-    console.error(`[mail] batch of ${size} not sent: ${failure}`);
+    console.error(`${MAIL_ALERT_PREFIX} batch of ${size} not sent: ${failure}`);
     return false;
   };
 
@@ -279,6 +300,71 @@ export function createMailer(deps: {
   };
 }
 
+/** How many mails of a kind may go now; mail-caps.ts counts them in the database. */
+export type MailCounter = {
+  /**
+   * Counts up to `count` mails of `kind` for today, as far as its cap
+   * leaves room, and answers how many that was (0 to `count`). Rejects
+   * where the count can't be read.
+   */
+  take(kind: MailKind, count: number): Promise<number>;
+};
+
+/**
+ * Bench's mailer: each mail through the key of its kind's lane
+ * (mail-kinds.ts: security mail through its own, everything else through
+ * the other), and only within its kind's daily cap (`caps`; none, no cap).
+ * A mail held back by its cap, or whose count can't be read, isn't sent:
+ * one line with the prefix and its kind, never which mail. Never throws.
+ */
+export function createLaneMailer(deps: {
+  lanes: Record<MailLane, BulkMailer>;
+  caps: MailCounter | null;
+}): BulkMailer {
+  const { lanes, caps } = deps;
+  const kindOf = (mail: Mail): MailKind => mail.kind ?? "notice";
+  /** How many of `count` mails of `kind` may go; each one held back is said, in one line. */
+  async function room(kind: MailKind, count: number): Promise<number> {
+    if (!caps) return count;
+    let allowed: number;
+    try {
+      allowed = Math.max(0, Math.min(count, await caps.take(kind, count)));
+    } catch {
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${count === 1 ? "not sent" : `${count} not sent`}: the day's count can't be read (${kind})`
+      );
+      return 0;
+    }
+    if (allowed < count)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${count === 1 ? "not sent" : `${count - allowed} of ${count} not sent`}: the day's cap is reached (${kind})`
+      );
+    return allowed;
+  }
+  return {
+    async send(mail) {
+      const kind = kindOf(mail);
+      if ((await room(kind, 1)) < 1) return false;
+      return lanes[laneOf(kind)].send(mail);
+    },
+    async sendEach(mails) {
+      // Each kind in its own lane and within its own cap, in the order given.
+      const byKind = new Map<MailKind, Mail[]>();
+      for (const mail of mails) {
+        const kind = kindOf(mail);
+        byKind.set(kind, [...(byKind.get(kind) ?? []), mail]);
+      }
+      let taken = 0;
+      for (const [kind, ofKind] of byKind) {
+        const allowed = await room(kind, ofKind.length);
+        if (allowed > 0)
+          taken += await lanes[laneOf(kind)].sendEach(ofKind.slice(0, allowed));
+      }
+      return taken;
+    },
+  };
+}
+
 /** A text as it stands inside HTML, in an element or a quoted attribute. */
 function escapeHtml(value: string): string {
   return value
@@ -327,7 +413,7 @@ export function confirmationCodeMail(input: {
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "code" };
 }
 
 /** Tells a member that an invitation is waiting, without saying from whom: they sign in to see. */
@@ -356,7 +442,7 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "invitation" };
 }
 
 /**
@@ -368,7 +454,7 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
  * links to Bench's own address alone: the same mail for every connection.
  */
 export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
-  return noticeMail({
+  const mail = noticeMail({
     to: input.to,
     subject: "A connection is closing their trusted sale soon",
     preview: "Sign in to Bench to see who.",
@@ -380,6 +466,7 @@ export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
     button: { label: "Open Connections", href: input.appUrl },
     footer: "You get this email because you are connected with them on Bench.",
   });
+  return { ...mail, kind: "closing_soon" };
 }
 
 /** Bench's Settings page, under Bench's address: where both notices below lead. */

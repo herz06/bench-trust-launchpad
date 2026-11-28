@@ -5,6 +5,18 @@ import {
   CLIENT_ADDRESS_RULE,
   parseClientAddressSource,
 } from "./client-address";
+import {
+  DEFAULT_MAIL_DAILY_CAPS,
+  isMailKind,
+  type MailKind,
+} from "./mail-kinds";
+import {
+  DEFAULT_PAYER_BUDGET,
+  DEFAULT_SETTLE_DAILY_MAX_LAMPORTS,
+  isPayerSpendKind,
+  type PayerAllowance,
+  type PayerSpendKind,
+} from "./payer-kinds";
 
 /**
  * The server's settings, validated on first use (as in phase 1's env.ts), so
@@ -125,6 +137,102 @@ const requestsPerSecond = optionalString.pipe(
     )
     .optional()
 );
+
+/**
+ * Why the browser's RPC (PUBLIC_SOLANA_RPC_URL) can't be served, for its
+ * scheme, or null (the verification round's N-05): Bench's provider, over
+ * https; http only for an RPC on this machine, outside production. A page
+ * served over https can't reach an http RPC anyway, and production names
+ * one that every visitor reaches.
+ */
+function publicRpcSchemeProblem(
+  publicRpc: string,
+  production: boolean
+): string | null {
+  const url = urlOf(publicRpc);
+  if (!url) return null; // refused as no URL already
+  if (url.protocol === "https:") return null;
+  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))
+    return production
+      ? "must be https in production: it is every visitor's RPC"
+      : null;
+  return production
+    ? "must be https in production: it is every visitor's RPC"
+    : "must be https (http only for an RPC on this machine)";
+}
+
+/**
+ * `name=value` pairs separated by commas ("code=500,notice=800"): each name
+ * once. Null for a list that isn't written so.
+ */
+function namedValues(value: string): Map<string, string> | null {
+  const pairs = new Map<string, string>();
+  for (const part of value.split(",")) {
+    const match = /^\s*([a-z_]+)\s*=\s*([^=,\s]+)\s*$/.exec(part);
+    if (!match || pairs.has(match[1])) return null;
+    pairs.set(match[1], match[2]);
+  }
+  return pairs;
+}
+
+/** Lamports for SOL written as a decimal ("25", "0.05"); null for anything else. */
+function solAmount(value: string): bigint | null {
+  const match = /^(\d{1,9})(?:\.(\d{1,9}))?$/.exec(value);
+  if (!match) return null;
+  return (
+    BigInt(match[1]) * 1_000_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"))
+  );
+}
+
+/** How MAIL_DAILY_CAPS is written, said when it isn't. */
+const MAIL_DAILY_CAPS_RULE =
+  "kind=count pairs separated by commas (code=2000,closing_soon=10000): kinds from code, recovery_code, replacement, notice, invitation, closing_soon, level_public; counts whole, 0 to 1000000";
+
+/** How PAYER_BUDGET_SOL is written, said when it isn't. */
+const PAYER_BUDGET_RULE =
+  "kind=day/member pairs in SOL separated by commas (deposit=25/0.05): kinds from token_opening, deposit, first_pull_key, pull_key_change, fee_claim; a member's amount at most the day's";
+
+/** Every kind's cap a day: the defaults, with what MAIL_DAILY_CAPS names in their place. Null for a value that isn't one. */
+function mailDailyCaps(
+  value: string | undefined
+): Record<MailKind, number> | null {
+  const caps = { ...DEFAULT_MAIL_DAILY_CAPS };
+  if (value === undefined) return caps;
+  const pairs = namedValues(value);
+  if (!pairs) return null;
+  for (const [kind, count] of pairs) {
+    if (!isMailKind(kind) || !/^\d{1,7}$/.test(count)) return null;
+    const cap = Number(count);
+    if (cap > 1_000_000) return null;
+    caps[kind] = cap;
+  }
+  return caps;
+}
+
+/** Every kind's allowance: the defaults, with what PAYER_BUDGET_SOL names in their place. Null for a value that isn't one. */
+function payerBudget(
+  value: string | undefined
+): Record<PayerSpendKind, PayerAllowance> | null {
+  const budget = { ...DEFAULT_PAYER_BUDGET };
+  if (value === undefined) return budget;
+  const pairs = namedValues(value);
+  if (!pairs) return null;
+  for (const [kind, amounts] of pairs) {
+    if (!isPayerSpendKind(kind)) return null;
+    const [day, member, ...rest] = amounts.split("/");
+    if (rest.length > 0 || member === undefined) return null;
+    const dayLamports = solAmount(day);
+    const memberLamports = solAmount(member);
+    if (
+      dayLamports === null ||
+      memberLamports === null ||
+      memberLamports > dayLamports
+    )
+      return null;
+    budget[kind] = { day: dayLamports, member: memberLamports };
+  }
+  return budget;
+}
 
 const runtimeEnvSchema = z
   .object({
@@ -253,6 +361,32 @@ const runtimeEnvSchema = z
     /** Who Bench's mails come from, as Resend takes it: `Bench <hello@bench.markets>`. */
     MAIL_FROM: optionalString,
     /**
+     * Resend's API key for security mail alone (mail-kinds.ts: codes, a lost
+     * passkey's code and notices, a pull key's replacement, a change of
+     * address), the verification round's N-06: another Resend team's than
+     * RESEND_API_KEY, so that a flood of other mail can't use up its quota.
+     * Required in production, and never RESEND_API_KEY's value. Outside
+     * production, without it, security mail takes RESEND_API_KEY.
+     */
+    RESEND_SECURITY_API_KEY: optionalString,
+    /** Who security mail comes from, where its team sends from another domain; MAIL_FROM by default. */
+    SECURITY_MAIL_FROM: optionalString,
+    /** Mails a day of each kind, for every server together (mail-kinds.ts): `code=2000,closing_soon=10000`; the defaults otherwise. */
+    MAIL_DAILY_CAPS: optionalString,
+    /**
+     * What Bench's payer may pay for members in a day, by kind
+     * (payer-kinds.ts): `deposit=50/0.05`, the day's total and a member's
+     * amount in SOL; the defaults otherwise.
+     */
+    PAYER_BUDGET_SOL: optionalString,
+    /**
+     * The most the settle job may count in a day, in SOL, over all its runs
+     * (payer-kinds.ts; decided 2026-11-28): 40 by default in production.
+     * Outside production there is none unless it is set: a local chain's
+     * tests and rehearsals have no day to keep.
+     */
+    SETTLE_SALES_DAILY_MAX_SOL: optionalString,
+    /**
      * twitterapi.io's API key: finding an X account by its handle, so that an
      * invite is addressed to the account's id (x-directory.ts;
      * docs/connections-and-approvals.md, section 1). A secret, like the
@@ -345,6 +479,52 @@ const runtimeEnvSchema = z
         message: publicRpc,
       });
     }
+    // Bench's provider as every visitor's RPC, over https (N-05).
+    const publicScheme =
+      env.PUBLIC_SOLANA_RPC_URL &&
+      publicRpcSchemeProblem(env.PUBLIC_SOLANA_RPC_URL, production);
+    if (publicScheme) {
+      context.addIssue({
+        code: "custom",
+        path: ["PUBLIC_SOLANA_RPC_URL"],
+        message: publicScheme,
+      });
+    }
+    // Security mail goes through a key of its own (N-06).
+    if (
+      env.RESEND_SECURITY_API_KEY &&
+      env.RESEND_SECURITY_API_KEY === env.RESEND_API_KEY
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["RESEND_SECURITY_API_KEY"],
+        message:
+          "must be another key than RESEND_API_KEY: security mail has a key of its own",
+      });
+    const mailCaps = mailDailyCaps(env.MAIL_DAILY_CAPS);
+    if (!mailCaps)
+      context.addIssue({
+        code: "custom",
+        path: ["MAIL_DAILY_CAPS"],
+        message: MAIL_DAILY_CAPS_RULE,
+      });
+    const budget = payerBudget(env.PAYER_BUDGET_SOL);
+    if (!budget)
+      context.addIssue({
+        code: "custom",
+        path: ["PAYER_BUDGET_SOL"],
+        message: PAYER_BUDGET_RULE,
+      });
+    const settleDailyMax =
+      env.SETTLE_SALES_DAILY_MAX_SOL === undefined
+        ? DEFAULT_SETTLE_DAILY_MAX_LAMPORTS
+        : solAmount(env.SETTLE_SALES_DAILY_MAX_SOL);
+    if (settleDailyMax === null || settleDailyMax === 0n)
+      context.addIssue({
+        code: "custom",
+        path: ["SETTLE_SALES_DAILY_MAX_SOL"],
+        message: "an amount of SOL above 0 (20, 2.5)",
+      });
     // Turnkey over https: the server's stamped requests and the X tokens
     // in them cross no network in the clear (the verification round's
     // N-18); http only on this machine, outside production.
@@ -444,8 +624,11 @@ const runtimeEnvSchema = z
         TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
         BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
         RESEND_API_KEY: env.RESEND_API_KEY,
+        RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
         TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
+        // Every visitor's RPC: Bench's provider, named (N-05).
+        PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL,
       };
       for (const [key, value] of Object.entries(required)) {
         if (!value) {
@@ -565,6 +748,16 @@ const runtimeEnvSchema = z
       /** Empty without a key: a dev build then keeps its mails in an outbox. */
       RESEND_API_KEY: env.RESEND_API_KEY ?? "",
       MAIL_FROM: env.MAIL_FROM ?? "",
+      /** Empty without one: outside production security mail then takes RESEND_API_KEY (outside-runtime.ts). */
+      RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY ?? "",
+      SECURITY_MAIL_FROM: env.SECURITY_MAIL_FROM ?? env.MAIL_FROM ?? "",
+      MAIL_DAILY_CAPS: mailCaps ?? { ...DEFAULT_MAIL_DAILY_CAPS },
+      PAYER_BUDGET: budget ?? { ...DEFAULT_PAYER_BUDGET },
+      /** Null outside production unless SETTLE_SALES_DAILY_MAX_SOL is set: no ceiling then. */
+      SETTLE_SALES_DAILY_MAX_LAMPORTS:
+        env.SETTLE_SALES_DAILY_MAX_SOL === undefined && !production
+          ? null
+          : (settleDailyMax ?? DEFAULT_SETTLE_DAILY_MAX_LAMPORTS),
       /** Empty without a key: no X account can be looked up, except the fake login's. */
       TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */

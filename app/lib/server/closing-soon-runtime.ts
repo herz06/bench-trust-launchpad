@@ -20,7 +20,7 @@ import {
   readLaunchSettings,
   readTokenState,
 } from "./launch-chain";
-import { closingSoonMail, type BulkMailer } from "./mailer";
+import { closingSoonMail, MAIL_ALERT_PREFIX, type BulkMailer } from "./mailer";
 import { isNetworkMember } from "./network";
 import { hasAcceptedTerms } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
@@ -109,15 +109,36 @@ function serverReader(): Pick<AccountReader, "getAccount"> {
  * mails start at once and go as far as the host lets them, as the close's
  * follow-up does (close-sale-runtime.ts), so a press that is stored is
  * never answered as failed.
+ *
+ * The sale is read again right before the mails go (`stillOpen`; the
+ * verification round's N-27): a sale that isn't open any more (closed,
+ * launched, or called open by a node behind the owner's close) mails
+ * nobody, and neither does one that can't be read again. Either is a line
+ * with counts only, the second with the mail alert's prefix.
  */
 export function createClosingSoonMail(parts: {
   after(task: () => Promise<void>): void;
   mailer(): Promise<BulkMailer>;
   /** Where the mail's button leads: Bench's own address. */
   appUrl: string;
-}): (addresses: readonly string[]) => void {
-  return (addresses) => {
+}): (addresses: readonly string[], stillOpen: () => Promise<boolean>) => void {
+  return (addresses, stillOpen) => {
     const task = async () => {
+      let open: boolean;
+      try {
+        open = await stillOpen();
+      } catch {
+        console.error(
+          `${MAIL_ALERT_PREFIX} [closing-soon] ${addresses.length} mails held: the sale couldn't be read again`
+        );
+        return;
+      }
+      if (!open) {
+        console.error(
+          `[closing-soon] the sale isn't open any more: ${addresses.length} mails not sent`
+        );
+        return;
+      }
       try {
         const mailer = await parts.mailer();
         // `sendEach` never throws and logs its own failures, without an address.
@@ -126,10 +147,10 @@ export function createClosingSoonMail(parts: {
         );
         if (taken < addresses.length)
           console.error(
-            `[closing-soon] ${addresses.length - taken} of ${addresses.length} mails not sent`
+            `${MAIL_ALERT_PREFIX} [closing-soon] ${addresses.length - taken} of ${addresses.length} mails not sent`
           );
       } catch {
-        console.error("[closing-soon] mails: no mailer");
+        console.error(`${MAIL_ALERT_PREFIX} [closing-soon] mails: no mailer`);
       }
     };
     try {

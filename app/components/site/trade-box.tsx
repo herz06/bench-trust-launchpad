@@ -20,7 +20,7 @@ import {
   typedLamports,
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
-import { makeTrade } from "@/app/lib/trade/client";
+import { makeTrade, type TradeDeps } from "@/app/lib/trade/client";
 import { tradeMayBeRetried } from "@/app/lib/trade/errors";
 import {
   maxBuyLamports,
@@ -34,6 +34,7 @@ import {
   SLIPPAGE_PRESETS_BPS,
 } from "@/app/lib/trade/quote";
 import { tradeWords, type TradeRefusalCode } from "@/app/lib/trade/refusal";
+import { resendTrade, sameTradeOnRetry } from "@/app/lib/trade/send";
 import {
   SLIPPAGE_WARNING_ABOVE_BPS,
   slippageFromPercent,
@@ -228,6 +229,28 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   function send(order: TradeOrder) {
     if (!setup || !ref || !wallet || !state) return;
     const bought = order.side === "buy";
+    // The pop-up's Retry, after a trade that expired or wasn't taken, sends
+    // that same signed trade again, never a new one beside it (N-05).
+    const trade = sameTradeOnRetry<TradeDeps>(
+      (deps) =>
+        makeTrade(deps, {
+          programId: setup.config.programId,
+          number: token.number,
+          token: ref,
+          wallet: address(wallet),
+          treasury: setup.treasury,
+          rents: setup.rents,
+          ownToken,
+          order,
+          words: tradeWords(solUsd),
+        }),
+      (deps, signed) =>
+        resendTrade(
+          deps,
+          signed,
+          deps.blockEngine ? { engine: deps.blockEngine } : null
+        )
+    );
     popup
       .run({
         label: `${bought ? "Buy" : "Sell"} ${label}`,
@@ -235,35 +258,22 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           reached("preparing");
           // Loaded here, not with the page: Turnkey's client is large.
           const turnkey = await import("@/app/lib/turnkey/client");
-          await makeTrade(
-            {
-              reader: setup.reader,
-              network: setup.network,
-              sign: turnkey.signWithTurnkey,
-              onStage: (stage) =>
-                reached(
-                  stage === "simulating"
-                    ? "preparing"
-                    : stage === "signing"
-                      ? "signing"
-                      : "confirming"
-                ),
-              // Where large trades go privately: never shown.
-              protection: setup.config.protection,
-              blockEngine: setup.blockEngine(),
-            },
-            {
-              programId: setup.config.programId,
-              number: token.number,
-              token: ref,
-              wallet: address(wallet),
-              treasury: setup.treasury,
-              rents: setup.rents,
-              ownToken,
-              order,
-              words: tradeWords(solUsd),
-            }
-          );
+          await trade({
+            reader: setup.reader,
+            network: setup.network,
+            sign: turnkey.signWithTurnkey,
+            onStage: (stage) =>
+              reached(
+                stage === "simulating"
+                  ? "preparing"
+                  : stage === "signing"
+                    ? "signing"
+                    : "confirming"
+              ),
+            // Where large trades go privately: never shown.
+            protection: setup.config.protection,
+            blockEngine: setup.blockEngine(),
+          });
         },
         // In the words of DLMM Pro, which numbers its own errors.
         explain: (error) => tradeErrorMessageOn(error),

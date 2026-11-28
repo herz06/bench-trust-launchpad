@@ -146,6 +146,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "claims_ended",
     "retired",
     "payer_low",
+    "over_budget",
     "bad_transaction",
     "not_own_wallet",
     "simulation_failed",
@@ -303,6 +304,10 @@ function refusalText(action: MyTokenAction, code: string): string {
       return action === "close"
         ? "Bench can't pay for launches right now. Try again later."
         : "Bench can't pay for claims right now. Try again later.";
+    // Bench's payer has paid for as many claims as its budget allows today
+    // (the verification round's N-07).
+    case "over_budget":
+      return "Bench has paid for as many claims as it can today. Your fees stay where they are: claim them tomorrow.";
     // The claim.
     case "claim_pending":
       return "Your last claim is still on its way.";

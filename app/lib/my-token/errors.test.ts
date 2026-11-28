@@ -329,6 +329,17 @@ describe("what the owner is told", () => {
     );
   });
 
+  test("a claim past Bench's payer budget for the day (N-07): refused before sending, said plainly, nothing claimed", () => {
+    const error = failed("claim", "confirming", claim("over_budget", 503));
+    expect(myTokenFailureOf(error)).toEqual({
+      kind: "refused",
+      code: "over_budget",
+    });
+    expect(myTokenErrorMessage(error)).toBe(
+      "Bench has paid for as many claims as it can today. Your fees stay where they are: claim them tomorrow. Nothing was claimed."
+    );
+  });
+
   test("a close that ran out each time it was sent: sent, but nothing changed", () => {
     const told = myTokenErrorMessage(
       failed("close", "confirming", close("expired"))

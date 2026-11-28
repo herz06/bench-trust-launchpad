@@ -32,12 +32,15 @@ const ADDRESSES = ["mira@member.example", "jonas@member.example"];
 /** What each dependency was asked, in order. */
 let asked: string[];
 let mailed: (readonly string[])[];
+/** The re-read each press handed over with its mails (N-27). */
+let rereads: (() => Promise<boolean>)[];
 let errors: string[];
 let errorSpy: ReturnType<typeof spyOn>;
 
 beforeEach(() => {
   asked = [];
   mailed = [];
+  rereads = [];
   errors = [];
   errorSpy = spyOn(console, "error").mockImplementation(
     (...line: unknown[]) => {
@@ -98,9 +101,10 @@ function deps(
       asked.push("recipients");
       return ADDRESSES;
     },
-    mail: (addresses) => {
+    mail: (addresses, stillOpen) => {
       asked.push("mail");
       mailed.push(addresses);
+      rereads.push(stillOpen);
     },
     now: () => NOW_MS,
     ...overrides,
@@ -213,6 +217,34 @@ describe("POST /api/my-token/closing-soon/announce", () => {
     ]);
     expect(mailed).toEqual([ADDRESSES]);
     expect(errors).toEqual([]);
+  });
+
+  test("the mails go with a second read of the sale, made when they are about to go: open still, or not (N-27)", async () => {
+    let sale: OwnSaleState = OPEN;
+    await handleAnnounceClosingSoon(
+      press(),
+      deps({
+        saleOf: async (wallet) => {
+          asked.push(`sale:${wallet === WALLET}`);
+          return sale;
+        },
+      })
+    );
+    expect(rereads).toHaveLength(1);
+    // Nothing was read again at the press itself.
+    expect(asked.filter((one) => one.startsWith("sale"))).toEqual([
+      "sale:true",
+    ]);
+    expect(await rereads[0]()).toBe(true);
+    expect(asked.filter((one) => one.startsWith("sale"))).toEqual([
+      "sale:true",
+      "sale:true",
+    ]);
+    // Closed, or live, since: the mails see it.
+    sale = { kind: "closed" };
+    expect(await rereads[0]()).toBe(false);
+    sale = { kind: "live" };
+    expect(await rereads[0]()).toBe(false);
   });
 
   test("a press with nobody to mail starts the signal and mails nothing", async () => {

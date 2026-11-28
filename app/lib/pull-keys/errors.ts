@@ -99,6 +99,8 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "passkey_approval_expired",
   "simulation_failed",
   "simulation_unavailable",
+  // Bench's payer budget for the day (the verification round's N-07).
+  "over_budget",
   "failed_on_chain",
 ]);
 /**
@@ -332,6 +334,8 @@ function refusalText(code: string): string {
       return "Finish signing up first: accept the terms and confirm your email address.";
     case "simulation_unavailable":
       return "The network didn't answer, so the change wasn't sent.";
+    case "over_budget":
+      return "Bench has paid for as many passkey changes as it can today, so nothing was sent. Try again tomorrow.";
     case "failed_on_chain":
       return "The network refused the change when it arrived.";
     // Bench's approval of the key (POST /api/pull-keys/approval), and the

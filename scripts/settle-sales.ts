@@ -16,6 +16,15 @@
  * by a run with a larger --max-sol. A sale's book rent comes back with its
  * last payout.
  *
+ * Every run of a day together counts at most SETTLE_SALES_DAILY_MAX_SOL
+ * (40 SOL by default; decided 2026-11-28 at 20, doubled the same day), in the database
+ * (app/lib/server/payer-budget.ts: createJobDayCeiling): a run sets aside
+ * its --max-sol, or what is left of the day if that is less, before it
+ * sends anything, and gives back what it didn't count. A sale that needs
+ * more than the day leaves is passed over in a line marked [alert]; a day
+ * used up sends nothing until the day (UTC) is over. Rent that comes back
+ * later isn't credited to the day.
+ *
  * Runs under node, with the server's settings from the environment or
  * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; DATABASE_URL and
  * WALLET_ENCRYPTION_KEY for the orders' trust levels, which a launch reveals

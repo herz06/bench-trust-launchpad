@@ -134,9 +134,9 @@ describe("telling the depositors (createLevelPublicNotice)", () => {
     });
     expect(await partly([WALLET_A, WALLET_B])).toBe(1);
     expect(lines).toEqual([
-      "[settle-sales] level-public notices: the addresses can't be read",
-      "[settle-sales] level-public notices: no mailer",
-      "[settle-sales] level-public notices: 1 of 2 mails not sent",
+      "[mail-alert] [settle-sales] level-public notices: the addresses can't be read",
+      "[mail-alert] [settle-sales] level-public notices: no mailer",
+      "[mail-alert] [settle-sales] level-public notices: 1 of 2 mails not sent",
     ]);
   });
 });

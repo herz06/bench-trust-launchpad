@@ -119,7 +119,7 @@ afterEach(() => {
   // anything Resend said.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[mail\] (batch of [0-9]{1,3} )?not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
+      /^\[mail-alert\] (batch of [0-9]{1,3} )?not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
     );
     for (const secret of [KEY, TO, CODE, "resend-says", "Bench"])
       expect(line).not.toContain(secret);
@@ -271,11 +271,11 @@ describe("a mail that isn't sent", () => {
   test("a status that isn't a success: rejected, with the status and nothing Resend said", async () => {
     for (const status of [400, 401, 403, 422, 500, 503])
       expect(await refused(() => json({ message: RESEND_SAYS }, status))).toBe(
-        `[mail] not sent: rejected ${status}`
+        `[mail-alert] not sent: rejected ${status}`
       );
     // Even an id in the body doesn't count then, and neither does a redirect.
     expect(await refused(() => json({ id: "an-id" }, 500))).toBe(
-      "[mail] not sent: rejected 500"
+      "[mail-alert] not sent: rejected 500"
     );
     expect(
       await refused(
@@ -285,7 +285,7 @@ describe("a mail that isn't sent", () => {
             headers: { location: "https://elsewhere.example/emails" },
           })
       )
-    ).toBe("[mail] not sent: rejected 307");
+    ).toBe("[mail-alert] not sent: rejected 307");
   });
 
   test("the status is logged as a number, whatever claims to be one", async () => {
@@ -293,7 +293,7 @@ describe("a mail that isn't sent", () => {
       await refused(
         () => ({ ok: false, status: RESEND_SAYS }) as unknown as Response
       )
-    ).toBe("[mail] not sent: rejected 0");
+    ).toBe("[mail-alert] not sent: rejected 0");
   });
 
   test("no connection, or no answer that is one: unreachable", async () => {
@@ -311,9 +311,9 @@ describe("a mail that isn't sent", () => {
         await refused(() => {
           throw failure;
         })
-      ).toBe("[mail] not sent: unreachable");
+      ).toBe("[mail-alert] not sent: unreachable");
     expect(await refused(() => undefined as unknown as Response)).toBe(
-      "[mail] not sent: unreachable"
+      "[mail-alert] not sent: unreachable"
     );
   });
 
@@ -331,7 +331,7 @@ describe("a mail that isn't sent", () => {
       const started = Date.now();
       expect(await mailer.send(mail())).toBe(false);
       expect(Date.now() - started).toBeLessThan(500);
-      expect(errors).toEqual(["[mail] not sent: timeout"]);
+      expect(errors).toEqual(["[mail-alert] not sent: timeout"]);
       expect(timeout.mock.calls).toEqual([[20]]);
     } finally {
       timeout.mockRestore();
@@ -341,7 +341,7 @@ describe("a mail that isn't sent", () => {
       await refused(() => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       })
-    ).toBe("[mail] not sent: timeout");
+    ).toBe("[mail-alert] not sent: timeout");
   });
 
   test("no key or no sender, and no outbox: not_configured, and nobody is asked", async () => {
@@ -363,8 +363,8 @@ describe("a mail that isn't sent", () => {
       expect(r.calls).toHaveLength(0);
       // One line for each mail.
       expect(errors).toEqual([
-        "[mail] not sent: not_configured",
-        "[mail] not sent: not_configured",
+        "[mail-alert] not sent: not_configured",
+        "[mail-alert] not sent: not_configured",
       ]);
     }
   });
@@ -480,7 +480,7 @@ describe("after a 429", () => {
     expect(await mailer.send(mail())).toBe(false);
     expect(r.calls).toHaveLength(2);
     expect(w.waits).toHaveLength(1);
-    expect(errors).toEqual(["[mail] not sent: rejected 429"]);
+    expect(errors).toEqual(["[mail-alert] not sent: rejected 429"]);
   });
 
   test("the second answer counts as any answer does", async () => {
@@ -504,7 +504,7 @@ describe("after a 429", () => {
       });
       expect(await mailer.send(mail())).toBe(sent);
       expect(errors).toEqual(
-        sent ? [] : [`[mail] not sent: rejected ${status}`]
+        sent ? [] : [`[mail-alert] not sent: rejected ${status}`]
       );
     }
   });
@@ -525,7 +525,7 @@ describe("after a 429", () => {
       sleep: waiting().sleep,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 
   test("both answers are let go unread", async () => {
@@ -610,7 +610,7 @@ describe("the outbox", () => {
     });
     expect(await refusing.send(mail())).toBe(false);
     expect(box.mails).toEqual([]);
-    expect(errors).toEqual(["[mail] not sent: rejected 500"]);
+    expect(errors).toEqual(["[mail-alert] not sent: rejected 500"]);
   });
 
   test("a key without a sender is a setting half made: nothing is sent or kept", async () => {
@@ -625,7 +625,7 @@ describe("the outbox", () => {
     expect(await mailer.send(mail())).toBe(false);
     expect(r.calls).toHaveLength(0);
     expect(box.mails).toEqual([]);
-    expect(errors).toEqual(["[mail] not sent: not_configured"]);
+    expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
   });
 
   test("an outbox that fails doesn't make `send` throw", async () => {
@@ -641,7 +641,7 @@ describe("the outbox", () => {
       fetch: r.impl,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
     // And the mail doesn't go to Resend instead.
     expect(r.calls).toHaveLength(0);
   });
@@ -721,7 +721,7 @@ describe("the key, the address and the code", () => {
       }) as typeof fetch,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 });
 
@@ -1101,8 +1101,8 @@ describe("the two notices, sent", () => {
     for (const notice of notices)
       expect(await refusing.send(notice)).toBe(false);
     expect(errors).toEqual([
-      "[mail] not sent: rejected 422",
-      "[mail] not sent: rejected 422",
+      "[mail-alert] not sent: rejected 422",
+      "[mail-alert] not sent: rejected 422",
     ]);
     for (const line of errors)
       for (const notice of notices) expect(line).not.toContain(notice.subject);
@@ -1239,7 +1239,9 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(250))).toBe(150);
     expect(r.calls).toHaveLength(3);
-    expect(errors).toEqual(["[mail] batch of 100 not sent: rejected 500"]);
+    expect(errors).toEqual([
+      "[mail-alert] batch of 100 not sent: rejected 500",
+    ]);
   });
 
   test("a batch refused as invalid goes one mail at a time: an address Resend won't take costs only its own mail", async () => {
@@ -1282,8 +1284,8 @@ describe("sending many at once, through Resend's batch endpoint", () => {
         ["m2@member.example"],
       ]);
       expect(errors).toEqual([
-        `[mail] batch of 3 not sent: rejected ${status}`,
-        "[mail] not sent: rejected 422",
+        `[mail-alert] batch of 3 not sent: rejected ${status}`,
+        "[mail-alert] not sent: rejected 422",
       ]);
     }
   });
@@ -1301,7 +1303,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
       expect(await mailer.sendEach(many(3))).toBe(0);
       expect(r.calls).toHaveLength(1);
       expect(errors).toEqual([
-        `[mail] batch of 3 not sent: rejected ${status}`,
+        `[mail-alert] batch of 3 not sent: rejected ${status}`,
       ]);
     }
   });
@@ -1337,7 +1339,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(2))).toBe(0);
     expect(r.calls).toHaveLength(2);
-    expect(errors).toEqual(["[mail] batch of 2 not sent: rejected 429"]);
+    expect(errors).toEqual(["[mail-alert] batch of 2 not sent: rejected 429"]);
   });
 
   test("no answer in time, or none at all: the batch isn't sent, the rest go on, and nothing throws", async () => {
@@ -1359,8 +1361,8 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(201))).toBe(1);
     expect(errors).toEqual([
-      "[mail] batch of 100 not sent: timeout",
-      "[mail] batch of 100 not sent: unreachable",
+      "[mail-alert] batch of 100 not sent: timeout",
+      "[mail-alert] batch of 100 not sent: unreachable",
     ]);
   });
 
@@ -1402,7 +1404,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
       const mailer = createMailer({ ...settings, outbox: null, fetch: r.impl });
       expect(await mailer.sendEach(many(2))).toBe(0);
       expect(r.calls).toEqual([]);
-      expect(errors).toEqual(["[mail] not sent: not_configured"]);
+      expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
     }
   });
 
@@ -1416,7 +1418,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     };
     const mailer = createMailer({ apiKey: "", from: FROM, outbox: failing });
     expect(await mailer.sendEach(many(5))).toBe(2);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 
   test("the key and the addresses never appear in a log line", async () => {
