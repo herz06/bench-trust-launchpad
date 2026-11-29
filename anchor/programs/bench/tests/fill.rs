@@ -788,6 +788,64 @@ fn a_close_that_lapsed_takes_no_reveal_and_no_fill() {
     assert_matches_model(&pad);
 }
 
+/// Accepted (`docs/creator-withdrawal-model.md`, Known limits of the trust
+/// levels; the outside audit's F-06, 2026-11-29): a seal names no close. A
+/// close that lapses after its reveal has published its orders' levels and
+/// secrets, and an order its depositor leaves as it was keeps its seal, so
+/// the next close's book takes what the first close published, from anyone.
+/// A deposit seals the order anew, and the published pair no longer opens it.
+#[test]
+fn the_next_close_takes_what_a_lapsed_close_published_of_an_order_left_as_it_was() {
+    let mut pad = Launchpad::new();
+    let wallets: Vec<Keypair> =
+        [(4 * SOL, 2 * SOL), (2 * SOL, SOL), (SOL, NO_LIMIT)].iter().map(|(a, l)| pad.deposit_at(*a, *l)).collect();
+    pad.close();
+    pad.open_fill_book();
+    pad.reveal_all();
+    assert_eq!(pad.fill_book().unwrap().count, 3);
+    // What the first close's reveals published of each order.
+    let published: Vec<(Pubkey, u64, [u8; 32])> = wallets
+        .iter()
+        .map(|wallet| (ticket_pda(&pad.mint, &wallet.pubkey()), pad.level_of(&wallet.pubkey()), secret_of(&wallet.pubkey())))
+        .collect();
+    let first_close = pad.closed_at();
+
+    // No launch within 7 days: the close lapses. The second depositor sets
+    // their level anew (a deposit of 0, which also reopens the sale); the
+    // other two leave their orders as they were. A day after the lapse the
+    // owner closes again.
+    pad.env.set_time(first_close + 7 * 86_400);
+    pad.set_level(&wallets[1].pubkey(), 3 * SOL);
+    ok(pad.deposit_from(&wallets[1], 0));
+    assert_eq!(pad.state().phase, bench::SalePhase::Open);
+    pad.env.advance(86_400);
+    ok(pad.try_close());
+    let second_close = pad.closed_at();
+    assert_ne!(second_close, first_close);
+    pad.open_fill_book();
+    let payer = pad.env.payer.insecure_clone();
+    let sender = stranger(&mut pad);
+    let (owner, mint) = (pad.owner.pubkey(), pad.mint);
+
+    // The order sealed anew: what the first close published doesn't open it.
+    let ix = reveal_orders_ix(&owner, &mint, second_close, &[published[1]]);
+    fails_bench(send_v1(&mut pad, &sender, &[ix]), 0, BenchError::WrongSeal);
+    assert_eq!(pad.fill_book().unwrap().count, 0);
+    // The orders left as they were: anyone reveals them into the second
+    // close's book with the first close's levels and secrets.
+    let ix = reveal_orders_ix(&owner, &mint, second_close, &[published[0], published[2]]);
+    ok(send_v1(&mut pad, &sender, &[ix]));
+    assert_eq!(pad.fill_book().unwrap().count, 2);
+
+    // The new seal opens with its own level, and the fill is the model's:
+    // the two kept orders at the levels everyone has known since the lapse.
+    let ix = pad.reveal_ix(&[wallets[1].pubkey()]);
+    ok(send_v1(&mut pad, &payer, &[ix]));
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.fill_all();
+    assert_matches_model(&pad);
+}
+
 #[test]
 fn the_current_close_s_book_can_t_be_closed() {
     let (mut pad, _) = revealed(&[(SOL, NO_LIMIT)]);
@@ -934,4 +992,55 @@ fn what_revealing_and_filling_cost() {
     println!("fill of 120 orders in one call: {} CU", meta.compute_units_consumed);
     assert!(meta.compute_units_consumed < 1_000_000);
     assert_matches_model(&pad);
+}
+
+/// What a fill call pays to walk past orders that have already stopped (the
+/// outside audit's F-09, 2026-11-29; `docs/creator-withdrawal-model.md`,
+/// Known limits of the trust levels). `max_orders` counts the orders a call
+/// stops, not those it walks past, and a walk can't be split between calls:
+/// about 18 compute units an order, so a call's 1,400,000 are enough for some
+/// 76,000 of them, and the 1,050,000 Bench's job gives a call of 400 stops
+/// for some 25,000.
+#[test]
+fn what_walking_past_stopped_orders_costs() {
+    // 602 orders, none with a limit, so the level array keeps the order they
+    // were revealed in: first the second-largest, then 600 small ones, last
+    // the largest. The small ones stop first, by their amounts, then the
+    // first; the call after that walks the level cursor past 601 stopped
+    // orders to the last.
+    const ORDERS: u64 = 602;
+    let mut pad = Launchpad::new();
+    pad.deposit_at(50 * MIN_DEPOSIT, NO_LIMIT);
+    for i in 0..ORDERS - 2 {
+        pad.deposit_at(MIN_DEPOSIT * (1 + i % 7), NO_LIMIT);
+    }
+    pad.deposit_at(100 * MIN_DEPOSIT, NO_LIMIT);
+    pad.close();
+    pad.open_fill_book();
+    pad.reveal_all();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    let fill = |pad: &mut Launchpad, max_orders: u32| {
+        let ix = pad.fill_orders_ix(max_orders);
+        ok(send_v1(pad, &payer, &[ix])).compute_units_consumed
+    };
+
+    // The small orders, 400 to a call as Bench's job sends them.
+    let four_hundred = fill(&mut pad, 400);
+    fill(&mut pad, 200);
+    // One stop with nothing to walk past, then one behind 601 stopped orders.
+    let plain = fill(&mut pad, 1);
+    let book = pad.fill_book().unwrap();
+    assert_eq!((book.active, book.next_by_level), (1, 0));
+    let walked = fill(&mut pad, 1);
+    assert_eq!(pad.fill_book().unwrap().phase, FillPhase::Filled);
+    assert_matches_model(&pad);
+
+    let each = (walked - plain) as f64 / (ORDERS - 1) as f64;
+    println!(
+        "400 stops: {four_hundred} CU; one stop: {plain} CU; one stop behind {} stopped orders: {walked} CU, {each:.1} for each",
+        ORDERS - 1
+    );
+    assert!(four_hundred < 700_000);
+    assert!(walked > plain && each < 25.0);
 }

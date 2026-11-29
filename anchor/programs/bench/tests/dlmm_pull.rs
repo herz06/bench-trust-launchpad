@@ -599,6 +599,76 @@ fn buy_the_range_empty(pad: &mut Launchpad, trader: &Trader) -> u64 {
     spent
 }
 
+/// What an opened pool keeps for good isn't only the SOL of whoever bought it
+/// empty (the outside audit's F-04, 2026-11-29; left as it is since
+/// 2026-11-20: `docs/dlmm-pro.md`, section 2, item 6). That buyer sells
+/// straight back and has all but the fees again. What stays in the position
+/// is the SOL earlier buyers paid and the owner hadn't pulled yet, with the
+/// fees nobody claimed: a twin pool pulled at that moment pays its owner
+/// exactly that. Opening it cost the buyer about a hundred times as much.
+#[test]
+fn an_opened_pool_keeps_the_sol_its_owner_hadn_t_pulled() {
+    // Two pulls from a pool sold almost out leave 46 tokens in the range,
+    // which costs 13.7 million SOL. A holder then buys for 1,000 SOL.
+    let bought_into = || {
+        let (mut pad, holder) = nearly_sold_out(&[100 * SOL, 10_000 * SOL, 300 * SOL]);
+        pad.dlmm_buy(&holder, 1_000 * SOL);
+        (pad, holder)
+    };
+
+    // The twin: its owner pulls now, and is paid what the position holds.
+    let (mut twin, _) = bought_into();
+    let held = position_sol(&twin);
+    assert!(held > 980 * SOL && held < 1_000 * SOL);
+    let out = twin.dlmm_pull();
+    let fees = pulled(&out.meta).fees_claimed;
+    assert!(fees > 0);
+    assert_eq!(out.owner_gained + out.bench_gained, held + fees);
+    assert!(out.owner_gained >= held + fees / 2);
+
+    // The pool itself: someone else buys the rest of the range empty, which
+    // opens it, and sells everything straight back.
+    let (mut pad, holder) = bought_into();
+    assert_eq!(position_sol(&pad), held);
+    let opener = pad.trader();
+    let spent = buy_the_range_empty(&mut pad, &opener);
+    assert_eq!(pad.dlmm_pool().1.slots[1].1[0], 1);
+    let wsol_before = pad.token_amount(&opener.wsol);
+    let mut left = pad.token_amount(&opener.tokens);
+    let mut piece = left;
+    while piece > 0 && left > 0 {
+        match pad.try_dlmm_sell(&opener, piece.min(left)) {
+            Ok(_) => left = pad.token_amount(&opener.tokens),
+            Err(_) => piece /= 2,
+        }
+    }
+    let back = pad.token_amount(&opener.wsol) - wsol_before;
+    eprintln!(
+        "opening a pool that holds {held} lamports: {spent} spent, {back} back, {left} base units unsold, the position holds {} afterwards",
+        position_sol(&pad)
+    );
+
+    // The opener has all but the fees of both ways again (and what the
+    // rounding of so thin a pool kept): under 2% of what the range cost,
+    // which is still far more than the pool holds for its owner.
+    let lost = spent - back;
+    assert!(back < spent && lost < spent / 50);
+    assert!(lost > held);
+    // The mark stays, and the position holds at least what it held before
+    // the pool was opened: the SOL the holder paid, which was the owner's to
+    // pull (the little more is the opener's, left there by that rounding).
+    assert_eq!(pad.dlmm_pool().1.slots[1].1[0], 1);
+    let kept = position_sol(&pad);
+    assert!(kept >= held && kept - held < lost);
+    // No instruction of Bench's takes it out again: the pull and the
+    // collection refuse the pool for good, and the owner's claim has nothing
+    // that waited to pay.
+    fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
+    fails_bench(pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool);
+    fails_bench(pad.try_dlmm_claim(), 0, BenchError::NothingToClaim);
+    assert_supply(&pad, &[&holder, &opener]);
+}
+
 #[test]
 fn an_opened_pool_pays_its_owner_what_waits_and_calls_nothing_in_dlmm_pro() {
     // What waits for the owner in the token's SOL vault (their half of the
