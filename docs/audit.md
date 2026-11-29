@@ -40,11 +40,14 @@ For auditors, and for Bench. The program had an outside audit on 2026-11-29 (The
 
 ## Scope
 
-**What an outside audit has covered so far: the program only** (2026-11-29; The outside audit's result, above). Bench's signing code and the passkey check at sign-in, in scope below, have had Bench's own reviews (`docs-index.md`, steps 16, 20 and 21) and no outside audit yet. **[DECIDE]** whether they get one before mainnet.
+**The outside audit covered the program only** (2026-11-29; The outside audit's result, above). **Bench's signing code and the passkey check at sign-in get no outside audit before mainnet** (decided 2026-11-29, the user: "we dont need that"): they rest on Bench's own reviews (`docs-index.md`, steps 16, 20 and 21). They are described here all the same, since the roles, the invariants and the questions below speak of them.
 
-**In scope**
+**Audited from outside**
 
 - **The program,** `anchor/programs/bench`: Anchor 1.2.2, built for SBPF v3. About 11,600 lines of Rust, 32 instructions. It holds members' SOL (trusted-sale orders) and every token's supply of 21,000,000 until the launch, fills the trusted sale's orders bottom-up at the close (`src/fill.rs`, `src/instructions/fill.rs`) and holds the refunds until they are paid, and it calls Meteora's DLMM Pro, Metaplex Token Metadata, SPL Token and the System Program. Each owner has one pull key.
+
+**Reviewed by Bench's own reviews only**
+
 - **Bench's signing code,** the server code that signs or pays as Bench:
   - the five relays: `app/lib/server/pull-key-relay.ts` (which also holds `decodeWireTransaction`), `trusted-sale-relay.ts`, `pull-relay.ts`, `close-sale-relay.ts`, `claim-fees-relay.ts`, with `relay-handler.ts`, `relay-rpc.ts` and their routes (`app/api/*/relay`), the message checks they share (`app/lib/chain/v1-message.ts`), their read of Bench's payer from the global settings (`app/lib/chain/global.ts`), and the daily payer budget they ask before Bench's payer signs (`payer-budget.ts`, `payer-kinds.ts`);
   - the prepare routes (`app/api/trusted-sale/prepare`, `close-sale/prepare`, `claim-fees/prepare`);
@@ -60,7 +63,7 @@ For auditors, and for Bench. The program had an outside audit on 2026-11-29 (The
   - the routes' handlers (`passkey-handlers.ts`, behind `app/api/auth/`, `app/api/passkeys/` and `app/api/passkey-stop/`);
   - migration `0014_passkeys`: its tables' CHECKs, triggers and grants.
 
-**Out of scope:** DLMM Pro, Metaplex and SPL Token themselves; the app's pages, market data and jobs, except where they call the code above; Turnkey (its side of the signing-only session profile is checked on the real organization before go-live: `connections-and-approvals.md`, Wallet authority, item 1, [VERIFY]); the hosting.
+**Out of scope of both:** DLMM Pro, Metaplex and SPL Token themselves; the app's pages, market data and jobs, except where they call the code above; Turnkey (its side of the signing-only session profile is checked on the real organization before go-live: `connections-and-approvals.md`, Wallet authority, item 1, [VERIFY]); the hosting.
 
 ## Roles and keys
 
@@ -129,7 +132,7 @@ The accepted ones are said where they apply. The main places:
 
 ## Questions for the auditors
 
-The audit of 2026-11-29 read the program's sources, not this page. Its findings bear on five of these questions: 1 (F-16: a new pool's fee and activation settings aren't read back), 2 (F-25: only a client that wrote `crossOrigin` after another member would pass, none is known, and Bench's pages refuse to be framed), 4 (F-31 and F-32: as described here, nothing skewed or blocked), 10 (F-04: no cheaper way found) and 14 (F-14: the resend within 5 minutes, as accepted). The others stand for a later audit, and 6, 7, 11 and 12 for one of the app's side.
+The audit of 2026-11-29 read the program's sources, not this page. Its findings bear on five of these questions: 1 (F-16: a new pool's fee and activation settings aren't read back), 2 (F-25: only a client that wrote `crossOrigin` after another member would pass, none is known, and Bench's pages refuse to be framed), 4 (F-31 and F-32: as described here, nothing skewed or blocked), 10 (F-04: no cheaper way found) and 14 (F-14: the resend within 5 minutes, as accepted). The others stand as written for whoever reads the code next. Questions 6, 7, 11 and 12 are about the app's side, which gets no outside audit before mainnet (Scope, above).
 
 1. The pull relies on DLMM Pro: a temporary buy order at the floor and a sale into it land the price exactly there, and the program checks after each call what left Bench's accounts and before the first that the pool is still the one it created (`dlmm-pro.md`, section 2, items 4 and 5). Is anything a DLMM Pro upgrade could change still unchecked?
 2. The "anything else" client-data format checks the challenge, then Bench's origin as the next member, and refuses `"crossOrigin":true` right after it. Is that enough for every browser and passkey provider?
