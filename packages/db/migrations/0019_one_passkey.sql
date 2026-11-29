@@ -39,6 +39,11 @@ ALTER TABLE "users" ADD COLUMN "email_epoch" integer DEFAULT 0 NOT NULL;--> stat
 ALTER TABLE "users" ADD COLUMN "email_undo_address" text;--> statement-breakpoint
 ALTER TABLE "users" ADD COLUMN "email_undo_hash" text;--> statement-breakpoint
 ALTER TABLE "users" ADD COLUMN "email_undo_until" timestamp with time zone;--> statement-breakpoint
+-- The address a code waits at is bound under the server's key too (the re-check round's T-02-1-V1):
+-- a MAC over the member, `pending_email` and `email_code_sent_at`, written with every code Bench
+-- mails to it and cleared with the code. Bench shows a waiting address, or sends it a new code, only
+-- where the MAC holds: one a writer put there is no waiting address.
+ALTER TABLE "users" ADD COLUMN "pending_email_mac" text;--> statement-breakpoint
 -- Bench handles (decided 2026-11-28): when the sign-up saved the handle, so that one held by a sign-up
 -- that never confirmed its email is freed 7 days later; and what a handle reads as, so that a new
 -- one reading as a held one is refused. Not unique: phase 1's members may hold such pairs, and keep
@@ -67,7 +72,10 @@ CREATE INDEX "users_bench_handle_reads_as_index" ON "users" USING btree ("bench_
 -- rows' ids would put a member's X account and wallet on a row without their passkeys, where X alone
 -- makes a first one. And the address's epoch only moves on, by one at a time (F-R-H-08-V2): a writer
 -- who could put it back would make an earlier proof of an address hold again, and one who could make
--- it jump to the top of `integer` would leave the member's address unprovable for good.
+-- it jump to the top of `integer` would leave the member's address unprovable for good. And a
+-- finished sign-up stays finished (the re-check round's T-02-1-V1): once `onboarded_at` is set it
+-- never changes, so no writer opens a member's sign-up again to have it offer an address of the
+-- writer's to confirm.
 CREATE OR REPLACE FUNCTION "public"."check_member_identity_change"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	IF NEW.x_user_id IS DISTINCT FROM OLD.x_user_id THEN
@@ -80,6 +88,10 @@ BEGIN
 	END IF;
 	IF NEW.email_epoch <> OLD.email_epoch AND NEW.email_epoch::bigint <> OLD.email_epoch::bigint + 1 THEN
 		RAISE EXCEPTION 'a member''s address epoch only moves on: email_epoch grows by one at a time'
+			USING ERRCODE = 'restrict_violation';
+	END IF;
+	IF OLD.onboarded_at IS NOT NULL AND NEW.onboarded_at IS DISTINCT FROM OLD.onboarded_at THEN
+		RAISE EXCEPTION 'a member''s sign-up stays finished: onboarded_at never changes once it is set'
 			USING ERRCODE = 'restrict_violation';
 	END IF;
 	IF coalesce(OLD.wallet_ciphertext, '') <> '' AND NEW.wallet_ciphertext IS DISTINCT FROM OLD.wallet_ciphertext THEN

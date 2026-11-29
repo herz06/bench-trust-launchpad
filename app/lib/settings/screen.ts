@@ -58,32 +58,40 @@ export function emailStep(
 
 /**
  * What the email panel says of the member's address, with `confirmAgain`
- * where it offers to confirm it once more (the verification round's R-H-08
- * and R-H-08-V1; app/lib/server/proven-email.ts):
- * - an address Bench's own code didn't confirm (one from phase 1, or
- *   confirmed before 2026-11-28) gets no code to replace the passkey until
- *   the member confirms it again (the same address can be sent); notices,
- *   which carry no code, still go to it (the follow-up round's F-H003-V1);
+ * where it offers to confirm one (the verification round's R-H-08 and
+ * R-H-08-V1; app/lib/server/proven-email.ts):
+ * - only an address Bench's own code confirmed is shown. One on file that
+ *   Bench hasn't confirmed (from phase 1, confirmed before 2026-11-28, or
+ *   put there by a writer of the database) isn't sent to the page at all
+ *   (`emailOnFile`): it may be a look-alike of the member's, so the member
+ *   types their address and confirms it with a code (the re-check round's
+ *   T-02-1-V1), and until then gets no code to replace the passkey;
+ *   notices, which carry no code, still go to the one on file (the
+ *   follow-up round's F-H003-V1);
  * - one confirmed less than 7 days ago gets a lost passkey's code only from
  *   then (while the member has their passkey, which a signed-in member has).
  */
 export function addressNote(
-  settings: Pick<AccountSettings, "email" | "emailProven" | "emailNewUntil">,
+  settings: Pick<
+    AccountSettings,
+    "email" | "emailProven" | "emailOnFile" | "emailNewUntil"
+  >,
   /** How the page writes a day, from an ISO time. */
   day: (iso: string) => string
 ): { text: string; confirmAgain: boolean } {
   const { email } = settings;
-  if (!email)
-    return {
-      text: "No email address is confirmed for your account. Without one, your passkey can't be replaced if you lose it.",
-      confirmAgain: false,
-    };
+  // Never an address Bench hasn't proven, whatever an answer holds.
+  if (!email || !settings.emailProven)
+    return settings.emailOnFile
+      ? {
+          text: "Your account has an email address from before that Bench hasn't confirmed. Enter your email address and confirm it with a code: until then Bench sends no code to replace your passkey.",
+          confirmAgain: true,
+        }
+      : {
+          text: "No email address is confirmed for your account. Without one, your passkey can't be replaced if you lose it.",
+          confirmAgain: false,
+        };
   const shown = `Your address: ${email}. It is never shown to others.`;
-  if (!settings.emailProven)
-    return {
-      text: `${shown} Confirm it once more with a code: until then Bench sends it no code to replace your passkey.`,
-      confirmAgain: true,
-    };
   if (settings.emailNewUntil !== null)
     return {
       text: `${shown} It was confirmed less than 7 days ago, so it gets a code to replace your passkey from ${day(

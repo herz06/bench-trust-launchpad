@@ -32,6 +32,7 @@ import { passkeyReplacementMail, type Mail } from "./mailer";
 import {
   createPasskeyReplacementNotice,
   passkeyReplacementNotice,
+  replacementApprovalAddress,
   replacementNoticeAddress,
 } from "./passkey-notice";
 import { confirmedAddress } from "./proven-email";
@@ -88,12 +89,18 @@ function notice(
 ) {
   const later: Array<() => Promise<void>> = [];
   const asked: string[] = [];
+  /** The members whose proven address was asked for: an approval's mail goes there alone. */
+  const askedProven: string[] = [];
   const followed: SentPullKeyChange[] = [];
   const mails: Mail[] = [];
   const tell = createPasskeyReplacementNotice({
     after: (task) => void later.push(task),
     emailOf: async (memberId) => {
       asked.push(memberId);
+      return ADDRESS;
+    },
+    provenEmailOf: async (memberId) => {
+      askedProven.push(memberId);
       return ADDRESS;
     },
     mailer: async () => ({
@@ -112,7 +119,7 @@ function notice(
   const runLater = async () => {
     for (const task of later.splice(0)) await task();
   };
-  return { tell, later, asked, followed, mails, runLater };
+  return { tell, later, asked, askedProven, followed, mails, runLater };
 }
 
 describe("a replacement the relay saw land", () => {
@@ -187,19 +194,27 @@ describe("a replacement the relay saw land", () => {
 });
 
 describe("a replacement Bench is about to approve (H-06)", () => {
-  test("is mailed at once, not after the answer, and the caller is told it went out", async () => {
+  test("is mailed at once, not after the answer, to the proven address, and the caller is told it went out", async () => {
     const w = notice();
     expect(await w.tell.approving(MEMBER)).toBe("sent");
     expect(w.later).toEqual([]);
-    expect(w.asked).toEqual([MEMBER]);
+    expect(w.askedProven).toEqual([MEMBER]);
+    // Never the address on file: an approval's mail goes where Bench proved
+    // it alone (N-22, kept by the re-check round's 01-5).
+    expect(w.asked).toEqual([]);
     expect(w.mails).toEqual([mailFor(ADDRESS)]);
     expect(errors).toEqual([]);
   });
 
-  test("a member without a confirmed address: none to send, and no mail", async () => {
-    const w = notice({ emailOf: async () => null });
+  test("a member without a proven address: none to send, and no mail, an address on file Bench hasn't proven included (01-5)", async () => {
+    const w = notice({ provenEmailOf: async () => null });
     expect(await w.tell.approving(MEMBER)).toBe("no_address");
     expect(w.mails).toEqual([]);
+    expect(w.asked).toEqual([]);
+    // The notice once one has landed still goes to the address on file.
+    w.tell.landed(MEMBER);
+    await w.runLater();
+    expect(w.mails).toEqual([mailFor(ADDRESS)]);
   });
 
   test("a mail that isn't taken, a mailer that throws or can't be made, or an address that can't be read: failed, with a fixed line", async () => {
@@ -222,7 +237,7 @@ describe("a replacement Bench is about to approve (H-06)", () => {
     });
     expect(await unmade.tell.approving(MEMBER)).toBe("failed");
     const unread = notice({
-      emailOf: async () => {
+      provenEmailOf: async () => {
         throw new Error(`the database's words about ${MEMBER}`);
       },
     });
@@ -450,6 +465,9 @@ run("this server's notice, against Postgres", () => {
   let admin: postgres.Sql;
   let sql: postgres.Sql;
   let database: Database;
+  /** The app's own role (bench_app): what the app reads with, and what a writer of the database has. */
+  let appSql: postgres.Sql;
+  let appDb: Database;
   const ids: Record<string, string> = {};
   const MINUTE = 60_000;
 
@@ -464,6 +482,9 @@ run("this server's notice, against Postgres", () => {
     sql = postgres(url.toString(), { max: 1, onnotice: () => {} });
     database = drizzle(sql);
     await migrate(database, { migrationsFolder: MIGRATIONS });
+    appSql = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    await appSql`set role bench_app`;
+    appDb = drizzle(appSql);
 
     const now = Date.now();
     const rows: Record<string, Partial<typeof users.$inferInsert>> = {
@@ -523,6 +544,7 @@ run("this server's notice, against Postgres", () => {
   }, 60_000);
 
   afterAll(async () => {
+    await appSql?.end();
     await sql?.end();
     await admin
       ?.unsafe(`drop database if exists "${DATABASE_NAME}" with (force)`)
@@ -583,6 +605,65 @@ run("this server's notice, against Postgres", () => {
     expect(await replacementNoticeAddress(ids.settled, database)).toBe(
       "settled@notice.example"
     );
+  });
+
+  // The re-check round's 01-5: the verification round's N-22 kept. Bench
+  // approves a replacement only once it mailed the member where Bench proved
+  // the address: never to an address on file it didn't, phase 1's or one a
+  // writer of the database put there.
+  test("an approval's mail goes to the proven address alone: none to the address on file Bench didn't prove, a writer's included, so nothing is approved (01-5, N-22)", async () => {
+    expect(await replacementApprovalAddress(ids.settled, appDb)).toBe(
+      "settled@notice.example"
+    );
+    for (const handle of ["unproven", "newcomer", "unfinished", "silent"])
+      expect({
+        handle,
+        to: await replacementApprovalAddress(ids[handle], appDb),
+      }).toEqual({ handle, to: null });
+    expect(
+      await replacementApprovalAddress(
+        "00000000-0000-4000-8000-000000000009",
+        appDb
+      )
+    ).toBeNull();
+    const a = afterTheAnswer();
+    const writer = "approval.writer@notice.example";
+    try {
+      // As the app's role, without the server's key.
+      await appDb
+        .update(users)
+        .set({ email: writer })
+        .where(eq(users.id, ids.settled));
+      expect(await replacementApprovalAddress(ids.settled, appDb)).toBeNull();
+      expect(
+        await passkeyReplacementNotice(a.after, { database: appDb }).approving(
+          ids.settled
+        )
+      ).toBe("no_address");
+      expect(
+        await passkeyReplacementNotice(a.after, { database: appDb }).approving(
+          ids.unproven
+        )
+      ).toBe("no_address");
+      await a.run();
+      expect(mailsTo(writer)).toEqual([]);
+      expect(mailsTo("unproven@notice.example")).toEqual([]);
+      // A replacement that landed is still told there, as any notice is.
+      passkeyReplacementNotice(a.after, { database: appDb }).landed(
+        ids.unproven
+      );
+      await a.run();
+      expect(mailsTo("unproven@notice.example")).toHaveLength(1);
+    } finally {
+      await database
+        .update(users)
+        .set({ email: "settled@notice.example" })
+        .where(eq(users.id, ids.settled));
+    }
+    expect(await replacementApprovalAddress(ids.settled, appDb)).toBe(
+      "settled@notice.example"
+    );
+    expect(errors).toEqual([]);
   });
 
   test("a replacement that landed: the replacement mail, to the confirmed address, with Bench's own Settings page", async () => {

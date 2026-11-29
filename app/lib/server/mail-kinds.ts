@@ -19,8 +19,11 @@
  *   setting MAIL_DAILY_CAPS changes any of them.
  * - **Each security kind gives one address a share of its cap**
  *   (`MAIL_ADDRESS_SHARES`), counted the same way (the follow-up round's
- *   05-2, 02-4, 05-1 and 01-7), so no address, a member's own included,
- *   can use up a kind's day for everyone: it takes many addresses.
+ *   05-2, 02-4, 05-1 and 01-7), so no one address, a member's own
+ *   included, can use up a kind's day for everyone. A member who changes
+ *   their address between tries, or many throwaway accounts with addresses
+ *   of their own, still can (the re-check round's 01-1 and 01-2, left for
+ *   later).
  */
 
 /** Mail that keeps members' accounts safe: through its own key. */

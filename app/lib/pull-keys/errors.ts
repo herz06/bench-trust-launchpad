@@ -343,15 +343,19 @@ function refusalText(code: string): string {
     case "not_sign_in_passkey":
       return SIGN_IN_PASSKEYS_ONLY;
     // A first key only for an owner (the verification round's N-07), and a
-    // replacement only where Bench can mail it (N-22).
+    // replacement only where Bench can mail it to a confirmed address (N-22,
+    // kept by the re-check round's 01-5).
     case "no_token":
       return "A passkey approves pulls once you have a token on Bench.";
     case "no_address":
-      return "Bench mails every replacement to your email address, and your account has none: add one in Settings first.";
+      return "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first.";
     // A replacement for a wallet with no pull key (the follow-up round's
-    // 01-7): refused before any mail goes out.
+    // 01-7), or by the key it registers already (the re-check round's
+    // 01-1): refused before any mail goes out.
     case "no_pull_key":
       return "No passkey approves pulls for your wallet yet, so there is none to replace.";
+    case "already_registered":
+      return "That passkey approves pulls for your wallet already, so there is nothing to replace.";
     case "unavailable":
       return "Bench can't approve passkeys for pulls right now. Try again later.";
     case "wrong_approval":

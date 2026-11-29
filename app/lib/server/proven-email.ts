@@ -20,7 +20,24 @@ import { keyedHash, sameText } from "./passkey-crypto";
  *   can put any address in `users.email`, but its MAC doesn't hold, so no
  *   lost-passkey code goes to the writer's inbox; nor to an address phase 1
  *   backfilled without a code (migration 0001), nor to one confirmed before
- *   this rule (no MAC): those are confirmed once more in Settings.
+ *   this rule (no MAC): those are confirmed once more in Settings, where the
+ *   member types the address (the re-check round's T-02-1-V1).
+ * - **Bench never offers an address it didn't write** (T-02-1-V1): a writer
+ *   who puts a look-alike of the member's address on file mustn't have Bench
+ *   ask the member to confirm it. So Settings never sends the browser an
+ *   address on file Bench hasn't proven (account-settings.ts:
+ *   accountSettings: only that there is one), and its "Confirm it" opens an
+ *   empty field. An address a code waits at carries a MAC of its own, over
+ *   the member, the address and when the code went out
+ *   (`pendingEmailMacOf`, label `bench-pending-email-v1`, migration 0019's
+ *   `users.pending_email_mac`), written with every code Bench mails there:
+ *   one without it (`waitingAddress`) is neither shown, in Settings or the
+ *   sign-up, nor sent a new code. A finished sign-up stays finished for
+ *   every role (migration 0019's member trigger), so a writer can't open it
+ *   again either. What is left to such a writer is a member who types the
+ *   writer's address themselves, and an earlier waiting change of the
+ *   member's own written back with its MAC (the follow-up round's 01-8: the
+ *   MAC covers when its code went out, not when it runs out).
  * - **An earlier proof holds no more** (the follow-up round's F-R-H-08-V2):
  *   each confirmation and each undo moves `users.email_epoch` on by one, the
  *   MAC covers it, and the database lets it only move on, one at a time
@@ -33,12 +50,18 @@ import { keyedHash, sameText } from "./passkey-crypto";
  *   A phase-1 member, whose address counts as unconfirmed, is still told of
  *   a first passkey made with their X account. A writer who puts their own
  *   address there gets the notice instead of the member: the member hears
- *   nothing, as when a writer removes the proof.
+ *   nothing, as when a writer removes the proof. The mail without which
+ *   Bench approves no pull key's replacement is no such notice: it goes
+ *   only to the proven address, and a member without one gets no approval
+ *   (the verification round's N-22, kept: the re-check round's 01-5).
  * - **A new address waits** (R-H-08-V1): one confirmed less than 7 days ago
  *   gets no lost-passkey code while the member has a usable passkey
  *   (`newAddressWaitsUntil`), and the address it replaced, if Bench proved
- *   it, can change it back for those 7 days with the link mailed to it
- *   (`emailUndoHash`).
+ *   it at least 7 days before, can change it back for those 7 days with the
+ *   link mailed to it (`emailUndoHash`). A replaced address proven less than
+ *   7 days ago gets the notice without a link (the re-check round's
+ *   T-F-R-H-08-V1): whoever put it there minutes ago can't undo the
+ *   member's correction.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -113,6 +136,52 @@ export function provenEmail(
     emailMacOf(memberId, row.email, row.emailVerifiedAt, row.emailEpoch)
   )
     ? row.email
+    : null;
+}
+
+/** The columns of a member's row that make the address a code waits at. */
+export type WaitingColumns = {
+  pendingEmail: string | null;
+  emailCodeSentAt: Date | null;
+  /** `users.pending_email_mac`: written with every code Bench mails to `pendingEmail`. */
+  pendingEmailMac: string | null;
+};
+
+/**
+ * The MAC Bench writes with every code it mails to a waiting address (the
+ * re-check round's T-02-1-V1): over the member, the address as stored in
+ * `pending_email` and when the code went out (to the millisecond), under a
+ * label of its own.
+ */
+export function pendingEmailMacOf(
+  memberId: string,
+  email: string,
+  sentAt: Date
+): string {
+  return keyedHash(
+    "bench-pending-email-v1",
+    JSON.stringify([memberId.toLowerCase(), email, sentAt.getTime()])
+  );
+}
+
+/**
+ * The address a code waits at, if Bench wrote it there with the code it
+ * mailed: its MAC holds for this member, this address and the code's send
+ * time, compared in constant time. null for none, and for one written
+ * without the server's key, which Bench neither shows nor sends a new code
+ * (T-02-1-V1).
+ */
+export function waitingAddress(
+  memberId: string,
+  row: WaitingColumns
+): string | null {
+  if (!row.pendingEmail || !row.emailCodeSentAt || !row.pendingEmailMac)
+    return null;
+  return sameText(
+    row.pendingEmailMac,
+    pendingEmailMacOf(memberId, row.pendingEmail, row.emailCodeSentAt)
+  )
+    ? row.pendingEmail
     : null;
 }
 

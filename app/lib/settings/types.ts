@@ -90,23 +90,38 @@ export type AccountSettings = {
   benchHandle: string | null;
   /** The display name. */
   name: string | null;
-  /** The confirmed email address. It stays the member's until a new one is confirmed. */
-  email: string | null;
   /**
-   * Whether Bench's own code confirmed it (app/lib/server/proven-email.ts):
-   * only then do a lost passkey's codes go there. Notices, which carry no
-   * code, go to it, or to the address on file where none is proven (the
-   * follow-up round's F-H003-V1). An address from phase 1, or confirmed before 2026-11-28, isn't,
-   * and is confirmed once more here (the same address can be sent).
+   * The email address Bench's own code confirmed
+   * (app/lib/server/proven-email.ts), and only that one: a lost passkey's
+   * codes go there. It stays the member's until a new one is confirmed.
+   * null where Bench proved none, an address on file included
+   * (`emailOnFile`): a writer of the database could have put a look-alike
+   * there, so the page never shows one or fills it in (the re-check round's
+   * T-02-1-V1).
    */
+  email: string | null;
+  /** Whether there is a proven address: `email` isn't null. */
   emailProven: boolean;
+  /**
+   * The account has an address on file that Bench hasn't confirmed (one
+   * from phase 1, confirmed before 2026-11-28, or one a writer of the
+   * database put there), and no proven one. It isn't sent: the member types
+   * their address and confirms it with a code; until then Bench sends no
+   * code to replace the passkey. Notices, which carry no code, go to it (the
+   * follow-up round's F-H003-V1).
+   */
+  emailOnFile: boolean;
   /**
    * Unix seconds: until when the address, confirmed less than 7 days ago,
    * gets no code to replace the passkey while the member has it (the
    * verification round's R-H-08-V1); null otherwise.
    */
   emailNewUntil: number | null;
-  /** A new address a code was sent to and is still waited for; null if none, and after a cancel. */
+  /**
+   * A new address a code was sent to and is still waited for; null if none,
+   * after a cancel, and for one Bench didn't write there with its code
+   * (T-02-1-V1).
+   */
   pendingEmail: string | null;
   /**
    * Unix seconds: when that code expires, and from when another may be asked

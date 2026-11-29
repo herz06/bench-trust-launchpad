@@ -43,6 +43,7 @@ const SETTINGS: AccountSettings = {
   name: "Lena B",
   email: "lena@old.example",
   emailProven: true,
+  emailOnFile: false,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_762_900_723,
@@ -91,15 +92,22 @@ describe("a member's settings", () => {
       name: null,
       email: null,
       emailProven: false,
+      emailOnFile: false,
       emailNewUntil: null,
       pendingEmail: null,
       codeExpiresAt: null,
       resendAt: null,
     };
     expect(await fetchAccountSettings(bench(() => json(bare)))).toEqual(bare);
+    // An address on file Bench hasn't proven: only that there is one
+    // (the re-check round's T-02-1-V1).
+    const onFile: AccountSettings = { ...bare, emailOnFile: true };
+    expect(await fetchAccountSettings(bench(() => json(onFile)))).toEqual(
+      onFile
+    );
   });
 
-  test("the answer's eight fields, and nothing else it holds", async () => {
+  test("the answer's nine fields, and nothing else it holds", async () => {
     const answered = await fetchAccountSettings(
       bench(() => json({ ...SETTINGS, id: "a-member", wallet: "an-address" }))
     );
@@ -109,6 +117,7 @@ describe("a member's settings", () => {
       "name",
       "email",
       "emailProven",
+      "emailOnFile",
       "emailNewUntil",
       "pendingEmail",
       "codeExpiresAt",
@@ -151,11 +160,13 @@ describe("a member's settings", () => {
       () => json(without("name")),
       () => json(without("email")),
       () => json(without("emailProven")),
+      () => json(without("emailOnFile")),
       () => json(without("emailNewUntil")),
       () => json(without("pendingEmail")),
       () => json(without("codeExpiresAt")),
       () => json(without("resendAt")),
       () => json({ ...SETTINGS, emailProven: "yes" }),
+      () => json({ ...SETTINGS, emailOnFile: "lena@old.example" }),
       () => json({ ...SETTINGS, emailNewUntil: "soon" }),
       () => json({ ...SETTINGS, benchHandle: 5 }),
       () => json({ ...SETTINGS, name: ["Lena B"] }),

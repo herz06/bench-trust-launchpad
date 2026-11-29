@@ -19,7 +19,12 @@ import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
 import { MEMBER_ID } from "./member-sql";
 import { KEYED_HASH_PREFIX, keyedHash, sameText } from "./passkey-crypto";
-import { confirmedAddress } from "./proven-email";
+import {
+  confirmedAddress,
+  pendingEmailMacOf,
+  waitingAddress,
+  type WaitingColumns,
+} from "./proven-email";
 
 /**
  * Signing up after the first X sign-in, in Bench's database
@@ -35,6 +40,15 @@ import { confirmedAddress } from "./proven-email";
  * address's next epoch (the follow-up round's F-R-H-08-V2), and only for the
  * address the code was mailed to (02-1).
  *
+ * - **The address a code waits at is Bench's own** (the re-check round's
+ *   T-02-1-V1): every code is written with a MAC over the member, the address
+ *   and when the code went out (proven-email.ts: pendingEmailMacOf), cleared
+ *   with the code. Where it doesn't hold, a writer of the database put the
+ *   address there: the member's state shows no code waiting, so the dialog
+ *   neither names that address nor sends it a new code. "use another
+ *   address" opens an empty field (app/components/site/sign-up-gates.tsx),
+ *   and a finished sign-up can't be opened again (migration 0019's member
+ *   trigger keeps `onboarded_at` once it is set).
  * - **Handles** (decided 2026-11-28): a handle held by a sign-up that never
  *   confirmed its email is freed 7 days after it was saved
  *   (`HANDLE_HOLD_MS`), and a handle that reads as one held already, or as
@@ -47,9 +61,10 @@ import { confirmedAddress } from "./proven-email";
  *   phase 1 used (packages/db/src/permanence.test.ts, `onboard`): the same
  *   columns, and the same `where` (`id = ? and onboarded_at is null`; the
  *   count of a wrong guess goes by the id alone). Since migration 0019 the
- *   handle's statement also writes when it was saved, and the
- *   confirmation the address's MAC and epoch. No table is added, and the
- *   app's role (bench_app) is granted what they need.
+ *   handle's statement also writes when it was saved, the code's the
+ *   waiting address's MAC, and the confirmation the address's MAC and
+ *   epoch, clearing the waiting one's. No table is added, and the app's
+ *   role (bench_app) is granted what they need.
  * - **The terms come first.** A handle is only taken from a member who
  *   accepted the current terms. An acceptance is one row per member and
  *   version, only ever added: the database refuses to change or remove one
@@ -416,9 +431,27 @@ export function codeOf(
 }
 
 /**
+ * The code a member's own page is told of (`codeOf`), only where Bench wrote
+ * its address there with the code it mailed (proven-email.ts:
+ * waitingAddress; the re-check round's T-02-1-V1). An address a writer of
+ * the database put in `pending_email` is no code waiting: the page neither
+ * names it nor sends it a new code. What confirms a code is its hash, bound
+ * to the address it was mailed to (02-1): this is what is shown.
+ */
+export function shownCode(
+  memberId: string,
+  row: CodeColumns & WaitingColumns,
+  hasHash: boolean
+): ReturnType<typeof codeOf> {
+  const code = codeOf(row, hasHash);
+  return code !== null && waitingAddress(memberId, row) !== null ? code : null;
+}
+
+/**
  * Where a member stands with signing up, for their own browser: written out
  * field by field, so nothing else of their row can follow. null if there is
- * no such member. A code that has expired is no code.
+ * no such member. A code that has expired is no code, and neither is one
+ * whose address Bench didn't write (`shownCode`).
  */
 export async function onboardingState(
   memberId: string,
@@ -439,6 +472,7 @@ export async function onboardingState(
         hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
         emailCodeExpiresAt: users.emailCodeExpiresAt,
         emailCodeSentAt: users.emailCodeSentAt,
+        pendingEmailMac: users.pendingEmailMac,
         // The member's acceptance of the current terms, if there is one: at
         // most one row, since a member accepts a version once.
         termsAcceptedAt: termsAcceptances.acceptedAt,
@@ -458,7 +492,9 @@ export async function onboardingState(
   if (!row) return null;
 
   const onboarded = row.onboardedAt !== null;
-  const code = onboarded ? null : codeOf(row, row.hasCodeHash === true);
+  const code = onboarded
+    ? null
+    : shownCode(memberId, row, row.hasCodeHash === true);
   const waiting = code !== null && code.expiresAt > now.getTime() ? code : null;
   return {
     terms: { version: TERMS_VERSION, accepted: row.termsAcceptedAt !== null },
@@ -511,6 +547,7 @@ async function lockedMember(tx: Transaction, memberId: string) {
 /** A member's row without a code: what a mail that didn't go out, and an address that is taken, leave. */
 export const withoutCode = (now: Date) => ({
   pendingEmail: null,
+  pendingEmailMac: null,
   emailCodeHash: null,
   emailCodeExpiresAt: null,
   emailCodeSentAt: null,
@@ -679,6 +716,9 @@ export async function startSignUp(
         .update(users)
         .set({
           pendingEmail: email,
+          // Bench's own: only an address written with it is shown, or sent
+          // a new code (T-02-1-V1).
+          pendingEmailMac: pendingEmailMacOf(memberId, email, now),
           emailCodeHash: hash,
           emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: now,
@@ -799,6 +839,7 @@ export async function confirmSignUp(
               ),
               onboardedAt: now,
               pendingEmail: null,
+              pendingEmailMac: null,
               emailCodeHash: null,
               emailCodeExpiresAt: null,
               emailCodeAttempts: 0,

@@ -57,6 +57,7 @@ function settingsOf(json: unknown): AccountSettings | null {
     name,
     email,
     emailProven,
+    emailOnFile,
     emailNewUntil,
     pendingEmail,
     codeExpiresAt,
@@ -67,6 +68,7 @@ function settingsOf(json: unknown): AccountSettings | null {
     !textOrNull(name) ||
     !textOrNull(email) ||
     typeof emailProven !== "boolean" ||
+    typeof emailOnFile !== "boolean" ||
     !secondsOrNull(emailNewUntil) ||
     !textOrNull(pendingEmail) ||
     !secondsOrNull(codeExpiresAt) ||
@@ -78,6 +80,7 @@ function settingsOf(json: unknown): AccountSettings | null {
     name,
     email,
     emailProven,
+    emailOnFile,
     emailNewUntil,
     pendingEmail,
     codeExpiresAt,

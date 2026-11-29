@@ -40,9 +40,11 @@ import {
   handleKeyApprovalRequest,
   KEY_APPROVAL_STATUS,
   pullKeyReader,
+  registeredPullKeys,
   storedPasskeyOf,
   tokenStateReader,
   type KeyApprovalHandlerDependencies,
+  type PullKeysOnChain,
 } from "./pull-key-approval";
 import { createRateLimiter } from "./rate-limit";
 
@@ -95,6 +97,18 @@ function row(
 // Keys with letters in their hex: an upper-case key is another text.
 const SIGN_IN = keyOf(0xab);
 const SECOND = keyOf(0xcd);
+/** The pull key the wallet registers on the chain by default: the member's old passkey, none of their sign-in ones. */
+const REGISTERED = keyOf(0x11);
+/** A wallet's pull keys' account as the chain holds it: `keys` registered, no replacement waiting. */
+const onChainOf = (
+  keys: Uint8Array[],
+  more: Partial<PullKeysOnChain> = {}
+): PullKeysOnChain => ({
+  keys,
+  recoveryKey: new Uint8Array(33),
+  recoveryStartedAt: 0n,
+  ...more,
+});
 
 /** A member who finished signing up. */
 const SIGNED_UP = {
@@ -149,9 +163,9 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
       noted.tokensRead.push(wallet);
       return true;
     },
-    hasPullKey: async (wallet) => {
+    pullKeysOf: async (wallet) => {
       noted.pullKeysRead.push(wallet);
-      return true;
+      return onChainOf([REGISTERED]);
     },
     passkeyRows: async (memberId) => {
       noted.rowsRead.push(memberId);
@@ -359,7 +373,8 @@ describe("POST /api/pull-keys/approval", () => {
       expect(JSON.stringify(errors)).not.toContain("own words");
     }
     // A member without a confirmed address can't be told of it: nothing is
-    // approved (the verification round's N-22).
+    // approved (the verification round's N-22, kept by the re-check round's
+    // 01-5), in words that say what to do.
     const { deps, noted } = world({
       mailReplacement: async () => "no_address",
     });
@@ -367,11 +382,107 @@ describe("POST /api/pull-keys/approval", () => {
       post(body("replacement", SIGN_IN)),
       deps
     );
-    expect([response.status, (await errorOf(response))?.code]).toEqual([
+    expect([response.status, await errorOf(response)]).toEqual([
       409,
-      "no_address",
+      {
+        code: "no_address",
+        message:
+          "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first",
+      },
     ]);
     expect(noted.signed).toEqual([]);
+  });
+
+  // The re-check round's 01-1: a replacement by the key the wallet's account
+  // registers already is no replacement. Refused before its mail, so an
+  // owner asking for their own key again and again spends nobody's mails.
+  test("a replacement by a key the wallet's account registers already: 409 already_registered, before any mail, and nothing signed (01-1)", async () => {
+    // The member's sign-in passkey is the wallet's pull key already, alone
+    // or beside another; the program would refuse it
+    // (PullKeyAlreadyRegistered).
+    for (const keys of [[SIGN_IN], [REGISTERED, SIGN_IN]]) {
+      const { deps, noted } = world({
+        pullKeysOf: async () => onChainOf(keys),
+      });
+      const response = await handleKeyApprovalRequest(
+        post(body("replacement", SIGN_IN)),
+        deps
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        409,
+        {
+          code: "already_registered",
+          message:
+            "That passkey approves pulls for your wallet already: there is nothing to replace",
+        },
+      ]);
+      expect([noted.mailed, noted.signed]).toEqual([[], []]);
+    }
+    expect(errors).toEqual([
+      "[pull-keys] approval refused: already_registered",
+      "[pull-keys] approval refused: already_registered",
+    ]);
+    // A first key isn't held to the account: it asks for none.
+    const first = world({ pullKeysOf: async () => onChainOf([SIGN_IN]) });
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          first.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(first.noted.pullKeysRead).toEqual([]);
+  });
+
+  test("the account as the program sees it at the chain's clock: a replacement whose 7 days are over stands alone; one that waits may be started again (01-1)", async () => {
+    const asked = async (onChain: PullKeysOnChain, key = SIGN_IN) => {
+      const { deps, noted } = world({ pullKeysOf: async () => onChain });
+      const response = await handleKeyApprovalRequest(
+        post(body("replacement", key)),
+        deps
+      );
+      return {
+        status: response.status,
+        code: (response.status === 200 ? undefined : await errorOf(response))
+          ?.code,
+        mailed: noted.mailed.length,
+      };
+    };
+    const startedAt = CHAIN_NOW - 7n * 86_400n;
+    // The member's passkey waits as the replacement: its 7 days are over by
+    // the chain's clock, so the program holds it as the only key.
+    const matured = onChainOf([REGISTERED], {
+      recoveryKey: SIGN_IN,
+      recoveryStartedAt: startedAt,
+    });
+    expect(await asked(matured)).toEqual({
+      status: 409,
+      code: "already_registered",
+      mailed: 0,
+    });
+    // ... and the old key no longer is: another passkey of the member's is
+    // a replacement again.
+    expect(await asked(matured, SECOND)).toMatchObject({
+      status: 200,
+      mailed: 1,
+    });
+    // A second before its 7 days are over it still waits: starting it again
+    // restarts its 7 days, as the page offers.
+    expect(
+      await asked(
+        onChainOf([REGISTERED], {
+          recoveryKey: SIGN_IN,
+          recoveryStartedAt: startedAt + 1n,
+        })
+      )
+    ).toMatchObject({ status: 200, mailed: 1 });
+    // The rule itself: the account's keys, or the matured replacement alone.
+    expect(registeredPullKeys(matured, CHAIN_NOW)).toEqual([SIGN_IN]);
+    expect(registeredPullKeys(matured, CHAIN_NOW - 1n)).toEqual([REGISTERED]);
+    expect(registeredPullKeys(onChainOf([REGISTERED]), CHAIN_NOW)).toEqual([
+      REGISTERED,
+    ]);
   });
 
   // The verification round's N-07: Bench pays a first key's account, which
@@ -426,7 +537,7 @@ describe("POST /api/pull-keys/approval", () => {
   // without one is refused before its mail, so nobody uses up the day's
   // replacement mails with nothing to replace.
   test("a replacement for a wallet with no pull key on the chain: 409 no_pull_key, before any mail, and nothing signed; a first key doesn't ask (01-7)", async () => {
-    const none = world({ hasPullKey: async () => false });
+    const none = world({ pullKeysOf: async () => null });
     const refused = await handleKeyApprovalRequest(
       post(body("replacement", SIGN_IN)),
       none.deps
@@ -460,7 +571,7 @@ describe("POST /api/pull-keys/approval", () => {
     expect(first.noted.pullKeysRead).toEqual([]);
     // A read that fails is no refusal: 503, nothing mailed or signed.
     const failing = world({
-      hasPullKey: async () => {
+      pullKeysOf: async () => {
         throw new Error("no RPC");
       },
     });
@@ -939,7 +1050,12 @@ describe("every answer", () => {
       ],
       [
         "no_pull_key",
-        { hasPullKey: async () => false },
+        { pullKeysOf: async () => null },
+        body("replacement", SIGN_IN),
+      ],
+      [
+        "already_registered",
+        { pullKeysOf: async () => onChainOf([SIGN_IN]) },
         body("replacement", SIGN_IN),
       ],
       ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
@@ -1018,7 +1134,7 @@ describe("the rows the route reads", () => {
       "acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),",
       "allow: allowPullKeyApproval,",
       "ownsToken: tokenStateReader(serverEnv.SOLANA_RPC_URL),",
-      "hasPullKey: pullKeyReader(serverEnv.SOLANA_RPC_URL),",
+      "pullKeysOf: pullKeyReader(serverEnv.SOLANA_RPC_URL),",
       "passkeyRows: (memberId) => passkeyRowsOf(db, memberId),",
       "approvalKey: approvalSigner,",
       "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
@@ -1071,9 +1187,10 @@ describe("whether a wallet owns a token, on the server's RPC", () => {
   });
 });
 
-// The follow-up round's 01-7: a replacement only where there is a pull key.
-describe("whether a wallet has a pull key, on the server's RPC", () => {
-  test("its pull keys' account is on the chain, the program's own, of its kind, the wallet's, and holds a key: anything else is none", async () => {
+// The follow-up round's 01-7: a replacement only where there is a pull key;
+// and the re-check round's 01-1: by none of the keys registered there.
+describe("a wallet's pull keys, on the server's RPC", () => {
+  test("its pull keys' account is on the chain, the program's own, of its kind, the wallet's, and holds a key: its registered keys and a waiting replacement; anything else is none", async () => {
     const asked: unknown[] = [];
     let value: unknown = null;
     const real = globalThis.fetch;
@@ -1089,20 +1206,24 @@ describe("whether a wallet has a pull key, on the server's RPC", () => {
         { headers: { "content-type": "application/json" } }
       );
     }) as typeof fetch;
+    const WAITING = keyOf(0x77);
+    const STARTED = 1_790_000_000n;
     /** The account as the program writes it, with what a case changes. */
-    const keys = (more: { owner?: string; keyCount?: number } = {}) =>
+    const keys = (
+      more: {
+        owner?: string;
+        keyCount?: number;
+        recoveryKey?: Uint8Array;
+        recoveryStartedAt?: bigint;
+      } = {}
+    ) =>
       getPullKeysEncoder().encode({
         owner: (more.owner ?? WALLET) as typeof WALLET,
-        keys: [
-          SIGN_IN,
-          new Uint8Array(33),
-          new Uint8Array(33),
-          new Uint8Array(33),
-        ],
+        keys: [SIGN_IN, SECOND, new Uint8Array(33), new Uint8Array(33)],
         keyCount: more.keyCount ?? 1,
         counter: 3n,
-        recoveryKey: new Uint8Array(33),
-        recoveryStartedAt: 0n,
+        recoveryKey: more.recoveryKey ?? new Uint8Array(33),
+        recoveryStartedAt: more.recoveryStartedAt ?? 0n,
         bump: 254,
       });
     const account = (owner: string, data: ArrayLike<number>) => ({
@@ -1113,28 +1234,48 @@ describe("whether a wallet has a pull key, on the server's RPC", () => {
       rentEpoch: 0,
       space: data.length,
     });
-    const cases: Array<[unknown, boolean]> = [
-      [account(BENCH_PROGRAM_ADDRESS, keys()), true],
+    const none = new Uint8Array(33);
+    const cases: Array<[unknown, PullKeysOnChain | null]> = [
+      [
+        account(BENCH_PROGRAM_ADDRESS, keys()),
+        { keys: [SIGN_IN], recoveryKey: none, recoveryStartedAt: 0n },
+      ],
+      // The first `key_count` keys, and a replacement that waits.
+      [
+        account(
+          BENCH_PROGRAM_ADDRESS,
+          keys({
+            keyCount: 2,
+            recoveryKey: WAITING,
+            recoveryStartedAt: STARTED,
+          })
+        ),
+        {
+          keys: [SIGN_IN, SECOND],
+          recoveryKey: WAITING,
+          recoveryStartedAt: STARTED,
+        },
+      ],
       // Lamports someone sent to the address: no account of the program's.
-      [account("11111111111111111111111111111111", keys()), false],
-      [null, false],
+      [account("11111111111111111111111111111111", keys()), null],
+      [null, null],
       // Of another kind or size, another wallet's, or holding no key.
-      [account(BENCH_PROGRAM_ADDRESS, keys().slice(0, -1)), false],
+      [account(BENCH_PROGRAM_ADDRESS, keys().slice(0, -1)), null],
       [
         account(
           BENCH_PROGRAM_ADDRESS,
           Uint8Array.from(keys(), (byte, i) => (i === 0 ? byte ^ 1 : byte))
         ),
-        false,
+        null,
       ],
-      [account(BENCH_PROGRAM_ADDRESS, keys({ owner: APPROVAL_KEY })), false],
-      [account(BENCH_PROGRAM_ADDRESS, keys({ keyCount: 0 })), false],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ owner: APPROVAL_KEY })), null],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ keyCount: 0 })), null],
     ];
     try {
-      const has = pullKeyReader("http://127.0.0.1:8899");
+      const read = pullKeyReader("http://127.0.0.1:8899");
       for (const [answer, expected] of cases) {
         value = answer;
-        expect(await has(WALLET)).toBe(expected);
+        expect(await read(WALLET)).toEqual(expected);
       }
     } finally {
       globalThis.fetch = real;

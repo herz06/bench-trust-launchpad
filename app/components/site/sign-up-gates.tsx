@@ -182,7 +182,11 @@ const codeOf = (cause: unknown) =>
  *
  * The code's step shows what Bench holds, never what stands in the form
  * (app/lib/onboarding/setup.ts): the code confirms the handle Bench saved,
- * and a handle can't be changed afterwards.
+ * and a handle can't be changed afterwards. The address it names, and sends
+ * a new code to, is one Bench wrote there with its code: Bench answers no
+ * other (app/lib/server/onboarding.ts: shownCode; the re-check round's
+ * T-02-1-V1). And the form's field holds only what the member typed: "use
+ * another address" opens it empty.
  */
 function AccountSetupGate({ me }: { me: MePayload }) {
   const { refresh, signOut } = useSession();
@@ -287,7 +291,11 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     void save({ benchHandle, name: displayName, email: address }, false);
   }
 
-  /** "Send a new code": to the address Bench holds, for the handle it holds. Never the form's. */
+  /**
+   * "Send a new code": to the address Bench holds, for the handle it holds.
+   * Never the form's. Bench holds an address only where it wrote it there
+   * with its code (T-02-1-V1).
+   */
   function sendAgain() {
     const benchHandle = waiting?.benchHandle
       ? benchHandleOf(waiting.benchHandle)
@@ -303,9 +311,13 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     void save({ benchHandle, name: displayName, email: address }, true);
   }
 
-  /** "use another address": back to the form, which starts from the address the code went to. */
+  /**
+   * "use another address": back to the form, with an empty field. Nothing
+   * Bench sent is filled in (the re-check round's T-02-1-V1): the member
+   * types the address their passkey approves.
+   */
   function toForm() {
-    if (email.trim() === "" && waiting) setEmail(waiting.sentTo);
+    setEmail("");
     dispatch({ kind: "edit" });
     setError("");
     setNote("");

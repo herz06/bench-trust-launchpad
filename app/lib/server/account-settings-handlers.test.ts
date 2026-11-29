@@ -27,6 +27,7 @@ const SETTINGS: AccountSettings = {
   name: "Lena K.",
   email: "lena@old.example",
   emailProven: true,
+  emailOnFile: false,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_794_400_600,
@@ -429,6 +430,7 @@ describe("GET /api/settings", () => {
       "name",
       "email",
       "emailProven",
+      "emailOnFile",
       "emailNewUntil",
       "pendingEmail",
       "codeExpiresAt",
@@ -460,6 +462,7 @@ describe("GET /api/settings", () => {
       name: null,
       email: null,
       emailProven: false,
+      emailOnFile: false,
       emailNewUntil: null,
       pendingEmail: null,
       codeExpiresAt: null,
@@ -468,6 +471,12 @@ describe("GET /api/settings", () => {
     expect(
       await stands(await state(deps({ settings: async () => bare })))
     ).toEqual(bare);
+    // An address on file Bench hasn't proven: the answer says only that
+    // there is one (the re-check round's T-02-1-V1).
+    const onFile: AccountSettings = { ...bare, emailOnFile: true };
+    expect(
+      await stands(await state(deps({ settings: async () => onFile })))
+    ).toEqual(onFile);
   });
 
   test("a session for a member the database doesn't have is nobody's", async () => {

@@ -53,7 +53,7 @@ import { serverEnv } from "./env";
 import { checkEmailApproval, settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { insertPasskey } from "./passkey-store";
-import { emailMacOf } from "./proven-email";
+import { emailMacOf, pendingEmailMacOf } from "./proven-email";
 import { base64url, fromBase64url } from "../pull-keys/encoding";
 import {
   createSoftwareCredential,
@@ -591,6 +591,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         benchHandleReadsAs: "lenak",
         name: "Lena K.",
         pendingEmail: "Lena@Example.com",
+        // Bench's own mark on the address it waits at (T-02-1-V1).
+        pendingEmailMac: pendingEmailMacOf(member.id, "Lena@Example.com", T0),
         emailCodeHash: emailCodeHash(member.id, "Lena@Example.com", "048291"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
@@ -1301,6 +1303,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         benchHandle: "asks_free",
         benchHandleReadsAs: "asksfree",
         pendingEmail: "free@example.com",
+        pendingEmailMac: pendingEmailMacOf(free.id, "free@example.com", T0),
         emailCodeHash: emailCodeHash(free.id, "free@example.com", "111111"),
       };
       expect(takenAsFree).toEqual(freeRow);
@@ -1486,6 +1489,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         emailMac: emailMacOf(member.id, "Ines@Example.com", at(3 * MINUTE), 1),
         onboardedAt: at(3 * MINUTE),
         pendingEmail: null,
+        pendingEmailMac: null,
         emailCodeHash: null,
         emailCodeExpiresAt: null,
         emailCodeAttempts: 0,
@@ -1770,6 +1774,90 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       });
     });
 
+    // The re-check round's T-02-1-V1: the dialog names the address a code
+    // waits at, and sends it a new code. Only one Bench wrote there with its
+    // code counts.
+    test("a waiting address a writer plants without Bench's mark is none: the member's state names no address and no code, so the dialog has nothing to send a new code to (T-02-1-V1)", async () => {
+      const member = await started(
+        "sign_up_planted",
+        T0,
+        "111111",
+        "planted.real@example.example"
+      );
+      const real = await rowOf(member);
+      expect(real.pendingEmailMac).toBe(
+        pendingEmailMacOf(member.id, "planted.real@example.example", T0)
+      );
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { pendingEmail: "planted.real@example.example" }
+      );
+      const other = await ready("sign_up_planted_other");
+      // As the app's role, without the server's key: a waiting address of
+      // the writer's, with no mark, a made-up one, or the mark of another
+      // member, of another address or of another send time.
+      for (const pendingEmailMac of [
+        null,
+        "k1.made-up",
+        pendingEmailMacOf(other.id, "writer@evil.example", T0),
+        real.pendingEmailMac,
+        pendingEmailMacOf(member.id, "writer@evil.example", at(SECOND)),
+      ]) {
+        await appDb
+          .update(users)
+          .set({
+            pendingEmail: "writer@evil.example",
+            pendingEmailMac,
+            emailCodeHash: someCodeHash("123456"),
+            emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
+            emailCodeSentAt: T0,
+          })
+          .where(eq(users.id, member.id));
+        const state = await onboardingState(member.id, at(MINUTE), appDb);
+        expect(state).toMatchObject({
+          onboarded: false,
+          pendingEmail: null,
+          codeExpiresAt: null,
+          resendAt: null,
+        });
+        expect(JSON.stringify(state)).not.toContain("evil");
+      }
+      // Bench's own again: named.
+      await appDb
+        .update(users)
+        .set({
+          pendingEmail: real.pendingEmail,
+          pendingEmailMac: real.pendingEmailMac,
+        })
+        .where(eq(users.id, member.id));
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { pendingEmail: "planted.real@example.example" }
+      );
+    });
+
+    test("a finished sign-up can't be opened again: a writer can't clear onboarded_at, so the sign-up's dialog never comes back to offer an address (T-02-1-V1)", async () => {
+      const member = await finished("sign_up_closed", "closed@example.com");
+      const before = await rowOf(member);
+      // As the app's role, without the server's key, with a waiting address
+      // of the writer's beside it or not: the database refuses, for every
+      // role (migration 0019's member trigger).
+      for (const more of [{}, { pendingEmail: "writer@evil.example" }]) {
+        const refused = await appDb
+          .update(users)
+          .set({ onboardedAt: null, ...more })
+          .where(eq(users.id, member.id))
+          .then(
+            () => null,
+            (error: { code?: string; cause?: { code?: string } }) =>
+              error.cause?.code ?? error.code
+          );
+        expect(refused).toBe("23001");
+      }
+      expect(await rowOf(member)).toEqual(before);
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { onboarded: true, pendingEmail: null }
+      );
+    });
+
     test("a member who has finished can't confirm again, with any code", async () => {
       const member = await finished("settled", "settled@example.com");
       const before = await rowOf(member);
@@ -1827,6 +1915,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         ...before,
         // The code is over: its five columns are as before one was issued.
         pendingEmail: null,
+        pendingEmailMac: null,
         emailCodeHash: null,
         emailCodeExpiresAt: null,
         emailCodeSentAt: null,
@@ -2070,7 +2159,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
      * records them in `onboard`: the code, the profile, a wrong guess, the
      * confirmation. Since migration 0019 the profile's also writes when the
      * handle was saved (it is freed 7 days later if the sign-up never
-     * finishes), and the confirmation the address's MAC and epoch
+     * finishes), the code the waiting address's MAC (T-02-1-V1), and the
+     * confirmation the address's MAC and epoch, clearing the waiting one's
      * (proven-email.ts): the same statements otherwise, and the same
      * `where`.
      */
@@ -2079,6 +2169,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .update(users)
         .set({
           pendingEmail: "member@example.com",
+          pendingEmailMac: "waiting-mac",
           emailCodeHash: "code-hash",
           emailCodeExpiresAt: new Date(T0.getTime() + 600_000),
           emailCodeSentAt: T0,
@@ -2111,6 +2202,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           emailEpoch: 1,
           onboardedAt: T0,
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeExpiresAt: null,
           emailCodeAttempts: 0,
@@ -2120,9 +2212,10 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .returning({ id: users.id })
         .toSQL().sql,
     });
-    /** A row without a code: its five columns as before one was issued. */
+    /** A row without a code: its five columns as before one was issued, and no waiting address's MAC. */
     const noCode = {
       pendingEmail: null,
+      pendingEmailMac: null,
       emailCodeHash: null,
       emailCodeExpiresAt: null,
       emailCodeSentAt: null,
@@ -2152,7 +2245,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       ]);
       // The same `where` in three of them, and the count by the id alone.
       expect(expected.code).toEndWith(
-        'where ("users"."id" = $7 and "users"."onboarded_at" is null)'
+        'where ("users"."id" = $8 and "users"."onboarded_at" is null)'
       );
       expect(expected.wrongGuess).toBe(
         'update "users" set "email_code_attempts" = "users"."email_code_attempts" + 1 where "users"."id" = $1'
@@ -2184,6 +2277,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           .toSQL().sql
       );
       expect(statements.at(-1)?.params).toEqual([
+        null,
         null,
         null,
         null,
@@ -2563,37 +2657,48 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       ).toBe(false);
     });
 
-    test("a code is waiting only while every part of it is there, and never for a member who has finished", async () => {
+    test("a code is waiting only while every part of it is there, Bench's mark on its address included, and never for a member who has finished (T-02-1-V1)", async () => {
       const whole = {
         pendingEmail: "parts@example.com",
         emailCodeHash: someCodeHash("111111"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
       };
+      /** The mark Bench writes with a code it mails to `parts@example.com` at T0. */
+      const marked = async (member: { id: string }) =>
+        ownerDb
+          .update(users)
+          .set({
+            pendingEmailMac: pendingEmailMacOf(
+              member.id,
+              "parts@example.com",
+              T0
+            ),
+          })
+          .where(eq(users.id, member.id));
       const none = { pendingEmail: null, codeExpiresAt: null, resendAt: null };
       for (const [handle, columns] of [
         ["parts_no_address", { ...whole, pendingEmail: null }],
         ["parts_no_hash", { ...whole, emailCodeHash: null }],
         ["parts_no_expiry", { ...whole, emailCodeExpiresAt: null }],
         ["parts_finished", { ...whole, onboardedAt: T0 }],
+        // A code without the time it was sent: Bench's mark covers that
+        // time, and Bench writes it with every code.
+        ["parts_unsent", { ...whole, emailCodeSentAt: null }],
       ] as const) {
         const member = await addMember(handle, columns);
+        await marked(member);
         expect(await onboardingState(member.id, T0, appDb)).toMatchObject(none);
       }
+      // Every part, but no mark of Bench's on the address: a writer's.
+      const unmarked = await addMember("parts_unmarked", whole);
+      expect(await onboardingState(unmarked.id, T0, appDb)).toMatchObject(none);
       const member = await addMember("parts_whole", whole);
+      await marked(member);
       expect(await onboardingState(member.id, T0, appDb)).toMatchObject({
         pendingEmail: "parts@example.com",
         codeExpiresAt: unix(T0) + 600,
         resendAt: unix(T0) + 60,
-      });
-      // A code without the time it was sent holds nobody up: long since.
-      const unsent = await addMember("parts_unsent", {
-        ...whole,
-        emailCodeSentAt: null,
-      });
-      expect(await onboardingState(unsent.id, T0, appDb)).toMatchObject({
-        pendingEmail: "parts@example.com",
-        resendAt: 60,
       });
     });
 

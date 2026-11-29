@@ -402,16 +402,27 @@ describe("what the member is told", () => {
       "Bench approves only your sign-in passkey for pulls. Nothing was changed."
     );
     // A first key only for an owner (N-07), a replacement only where Bench
-    // can mail it (N-22).
+    // can mail it to a confirmed address (N-22, kept by the re-check
+    // round's 01-5).
     expect(told(notApproved("no_token"))).toBe(
       "A passkey approves pulls once you have a token on Bench. Nothing was changed."
     );
     expect(told(notApproved("no_address"))).toBe(
-      "Bench mails every replacement to your email address, and your account has none: add one in Settings first. Nothing was changed."
+      "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first. Nothing was changed."
     );
     expect(told(notApproved("no_pull_key"))).toBe(
       "No passkey approves pulls for your wallet yet, so there is none to replace. Nothing was changed."
     );
+    // A replacement by the key the wallet registers already (the re-check
+    // round's 01-1): another try can't get past it.
+    expect(told(notApproved("already_registered"))).toBe(
+      "That passkey approves pulls for your wallet already, so there is nothing to replace. Nothing was changed."
+    );
+    expect(
+      passkeyMayBeRetried(
+        failed("preparing", notApproved("already_registered"))
+      )
+    ).toBe(false);
     expect(told(notApproved("not_set_up", 403))).toBe(
       "Finish signing up first: accept the terms and confirm your email address. Nothing was changed."
     );

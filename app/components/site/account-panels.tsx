@@ -162,7 +162,11 @@ export function NamePanel() {
  * says so before it is sent. An address Bench's own code didn't confirm
  * (phase 1's, or one confirmed before 2026-11-28) gets no code to replace
  * the passkey until it is confirmed once more: the panel offers that, with
- * the same address (app/lib/settings/screen.ts: addressNote).
+ * an empty field the member types their address into
+ * (app/lib/settings/screen.ts: addressNote). Bench never sends the page such
+ * an address, and the field is never filled in with anything Bench sent: a
+ * writer of the database could have put a look-alike on file (the re-check
+ * round's T-02-1-V1). Leaving the form empties the field.
  */
 export function EmailPanel() {
   const { settings, error, keep, readAgain } = useAccountSettings();
@@ -316,8 +320,10 @@ export function EmailPanel() {
                 type="button"
                 className="btn primary"
                 onClick={() => {
-                  // The same address, sent again: its code proves it.
-                  setAddress(step.email ?? "");
+                  // An empty field: the member types their address, and its
+                  // code proves it. Nothing Bench sent is filled in
+                  // (T-02-1-V1).
+                  setAddress("");
                   setEditing(true);
                   setProblem("");
                   setNote("");
@@ -366,6 +372,8 @@ export function EmailPanel() {
               className="btn"
               disabled={pending}
               onClick={() => {
+                // Nothing typed waits for the next time the form opens.
+                setAddress("");
                 setEditing(false);
                 setProblem("");
               }}

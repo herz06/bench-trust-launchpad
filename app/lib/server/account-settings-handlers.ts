@@ -172,6 +172,7 @@ function settingsOf(settings: AccountSettings): AccountSettings {
     name: settings.name,
     email: settings.email,
     emailProven: settings.emailProven,
+    emailOnFile: settings.emailOnFile,
     emailNewUntil: settings.emailNewUntil,
     pendingEmail: settings.pendingEmail,
     codeExpiresAt: settings.codeExpiresAt,

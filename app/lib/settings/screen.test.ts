@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import { displayNameOf } from "../onboarding/rules";
 import {
@@ -17,6 +19,7 @@ const settings = (over: Partial<AccountSettings> = {}): AccountSettings => ({
   name: "Lena",
   email: "lena@example.com",
   emailProven: true,
+  emailOnFile: false,
   emailNewUntil: null,
   pendingEmail: null,
   codeExpiresAt: null,
@@ -36,11 +39,32 @@ describe("what the email panel says of the address (the verification round's R-H
     });
   });
 
-  test("one Bench didn't prove (phase 1's, or confirmed before 2026-11-28): confirm it once more", () => {
-    expect(addressNote(settings({ emailProven: false }), day)).toEqual({
-      text: "Your address: lena@example.com. It is never shown to others. Confirm it once more with a code: until then Bench sends it no code to replace your passkey.",
+  // The re-check round's T-02-1-V1: an address on file Bench didn't prove
+  // (phase 1's, confirmed before 2026-11-28, or a writer's look-alike) is
+  // never sent to the page, and the panel names none: the member types theirs.
+  test("one Bench didn't prove: not named, and the member is asked to enter theirs and confirm it", () => {
+    const onFile = settings({
+      email: null,
+      emailProven: false,
+      emailOnFile: true,
+    });
+    expect(addressNote(onFile, day)).toEqual({
+      text: "Your account has an email address from before that Bench hasn't confirmed. Enter your email address and confirm it with a code: until then Bench sends no code to replace your passkey.",
       confirmAgain: true,
     });
+    // Whatever an answer holds, an address Bench didn't prove is never shown.
+    const unproven = addressNote(
+      settings({ emailProven: false, emailOnFile: true }),
+      day
+    );
+    expect(unproven.text).not.toContain("lena@example.com");
+    expect(unproven.confirmAgain).toBe(true);
+    expect(
+      addressNote(settings({ emailProven: false }), day).text
+    ).not.toContain("lena@example.com");
+    // Its steps name none either, so nothing of it can be filled in.
+    for (const editing of [false, true])
+      expect(emailStep(onFile, editing, NOW)).toMatchObject({ email: null });
   });
 
   test("one confirmed less than 7 days ago: from when it gets a lost passkey's code", () => {
@@ -119,6 +143,47 @@ describe("what the email panel shows", () => {
     expect(
       emailStep(settings({ pendingEmail: "new@example.com" }), false, NOW)
     ).toEqual({ kind: "show", email: "lena@example.com", expiredFor: null });
+  });
+
+  // T-02-1-V1: Bench sends no waiting address it didn't write there with its
+  // code, so the page has none to name or to send a new code to.
+  test("without a waiting address from Bench, there is no code's step, and so nothing to send a new code to", () => {
+    for (const editing of [false, true])
+      expect(emailStep(settings(), editing, NOW).kind).not.toBe("code");
+  });
+});
+
+describe("the email panel itself (app/components/site/account-panels.tsx)", () => {
+  /** The panel as it runs: without its comments. */
+  const panel = readFileSync(
+    fileURLToPath(
+      new URL("../../components/site/account-panels.tsx", import.meta.url)
+    ),
+    "utf8"
+  )
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+  test('fills the address field only with what the member types: "Confirm it" opens it empty, and leaving the form empties it (T-02-1-V1)', () => {
+    const filled = [...panel.matchAll(/setAddress\(([^)]*)\)/g)].map(
+      (call) => call[1]
+    );
+    expect(filled.length).toBeGreaterThan(0);
+    for (const value of filled)
+      expect(['""', "event.target.value"]).toContain(value);
+    // "Confirm it" opens the form with an empty field; Cancel empties it.
+    const confirmIt = panel.slice(
+      panel.indexOf("shownAddress.confirmAgain"),
+      panel.indexOf("Confirm it")
+    );
+    expect(confirmIt).toContain('setAddress("")');
+    const cancel = panel.slice(
+      panel.lastIndexOf("onClick", panel.indexOf("Cancel")),
+      panel.indexOf("Cancel")
+    );
+    expect(cancel).toContain('setAddress("")');
+    // A new code goes only to the address Bench's answer names.
+    expect(panel).toContain("sendAgain(step.sentTo)");
   });
 });
 

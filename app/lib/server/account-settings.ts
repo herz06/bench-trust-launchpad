@@ -21,6 +21,7 @@ import {
   emailCodeMatches,
   isMemberId,
   refusedOver,
+  shownCode,
   UNIQUE,
   withoutCode,
   type Transaction,
@@ -33,6 +34,7 @@ import {
   newAddressWaitsUntil,
   newUndoToken,
   noticeAddress,
+  pendingEmailMacOf,
   provenEmail,
 } from "./proven-email";
 import { endMemberSessions, endOtherSessions } from "./session";
@@ -76,14 +78,22 @@ import { endMemberSessions, endOtherSessions } from "./session";
  *   verification round's N-04 and R-H-08), at the address's next epoch (the
  *   follow-up round's F-R-H-08-V2). The address it replaced is handed back,
  *   proven or not, so the caller can tell that mailbox (F-R-H-08-V1), and,
- *   where Bench proved it, with a link that changes it back for 7 days
- *   (R-H-08-V1; `undoEmailChange`), unless one sent for an earlier change
- *   still holds. One Bench never proved gets no link: the undo makes the
- *   address it gives back proven, and an address Bench never proved, phase
- *   1's or one a writer of the database put there, mustn't be proven so.
+ *   where Bench proved it at least 7 days before, with a link that changes
+ *   it back for 7 days (R-H-08-V1; `undoEmailChange`), unless one sent for
+ *   an earlier change still holds. One Bench never proved gets no link: the
+ *   undo makes the address it gives back proven, and an address Bench never
+ *   proved, phase 1's or one a writer of the database put there, mustn't be
+ *   proven so. Nor does one proven less than 7 days ago (the re-check
+ *   round's T-F-R-H-08-V1): a member who corrects a redirect at once would
+ *   otherwise mail whoever made it a link that undoes the correction.
  * - **An address without a MAC can be confirmed again,** the same one too:
  *   phase 1's addresses, and every one confirmed before migration 0019, get
- *   no lost-passkey code until the member confirms them once more here.
+ *   no lost-passkey code until the member confirms them once more here. The
+ *   member types it: the page is never sent an address on file Bench hasn't
+ *   proven, only that there is one (`accountSettings`: `emailOnFile`), since
+ *   a writer of the database could have put a look-alike there (the
+ *   re-check round's T-02-1-V1). Nor is it sent an address a code waits at
+ *   that Bench didn't write there with its code (onboarding.ts: shownCode).
  * - **One member's change goes one step at a time.** Every step locks the
  *   member's row for its transaction, as each step of the sign-up does. So
  *   five wrong guesses are five, however many arrive at once; a right code
@@ -251,7 +261,14 @@ async function inDatabase<Result>(run: () => Promise<Result>): Promise<Result> {
  * A member's own settings, for their own browser: written out field by
  * field, so nothing else of their row can follow. null if there is no such
  * member. A code that has expired is no code, and neither is what a
- * cancelled change left.
+ * cancelled change left, nor one whose address Bench didn't write there with
+ * its code (onboarding.ts: shownCode).
+ *
+ * The address is the one Bench proved, and only that: an address on file
+ * Bench hasn't proven may be a look-alike a writer of the database put
+ * there, so the page is told only that there is one (`emailOnFile`), and
+ * the member types the address they confirm (the re-check round's
+ * T-02-1-V1).
  *
  * Rejects with `not_set_up` for a member who hasn't finished signing up:
  * the code their row may hold is the sign-up's, and is not shown here.
@@ -277,6 +294,7 @@ export async function accountSettings(
         hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
         emailCodeExpiresAt: users.emailCodeExpiresAt,
         emailCodeSentAt: users.emailCodeSentAt,
+        pendingEmailMac: users.pendingEmailMac,
       })
       .from(users)
       .where(eq(users.id, memberId))
@@ -286,14 +304,18 @@ export async function accountSettings(
   if (!row) return null;
   if (row.onboardedAt === null) throw refusal.notSetUp();
 
-  const code = codeOf(row, row.hasCodeHash === true);
+  const proven = provenEmail(memberId, row);
+  const code = shownCode(memberId, row, row.hasCodeHash === true);
   const waiting = code !== null && code.expiresAt > now.getTime() ? code : null;
   const newUntil = newAddressWaitsUntil(memberId, row, now);
   return {
     benchHandle: row.benchHandle,
     name: row.name,
-    email: row.email,
-    emailProven: provenEmail(memberId, row) !== null,
+    // Never an address Bench didn't prove: the page shows this one, and
+    // fills nothing in with any other (T-02-1-V1).
+    email: proven,
+    emailProven: proven !== null,
+    emailOnFile: proven === null && Boolean(row.email),
     emailNewUntil: newUntil ? Math.ceil(newUntil.getTime() / 1000) : null,
     pendingEmail: waiting ? waiting.email : null,
     // Rounded to the safe side: a page stops taking the code no later than
@@ -474,6 +496,9 @@ export async function startEmailChange(
         .update(users)
         .set({
           pendingEmail: address,
+          // Bench's own: only an address written with it is shown, or sent
+          // a new code (T-02-1-V1).
+          pendingEmailMac: pendingEmailMacOf(memberId, address, now),
           emailCodeHash: hash,
           emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: now,
@@ -553,7 +578,11 @@ type MemberRow = NonNullable<Awaited<ReturnType<typeof lockedMember>>>;
  * and whether the undo link goes with it: only to one Bench proved, since
  * the undo makes the address it gives back proven, and not while a link of
  * an earlier change still holds, which stays the way back (R-H-08-V1,
- * F-R-H-08-V1).
+ * F-R-H-08-V1). Nor to one Bench proved less than 7 days ago
+ * (`newAddressWaitsUntil`; the re-check round's T-F-R-H-08-V1): an address
+ * that came by a redirect minutes ago would otherwise get a link that undoes
+ * the member's own correction, and an undone change's address, proven anew
+ * by the undo, one that undoes the member's next change.
  */
 function noticeOfChange(
   memberId: string,
@@ -574,6 +603,7 @@ function noticeOfChange(
     withUndo:
       replaced !== null &&
       provenEmail(memberId, member) !== null &&
+      newAddressWaitsUntil(memberId, member, now) === null &&
       !earlierUndo,
   };
 }
@@ -612,10 +642,10 @@ class NotTheToldChange extends Error {}
  * code is left. Answers the address it replaced, as on file, proven or not
  * (null if the member had none: F-R-H-08-V1), and the undo link its mail
  * carried: kept for 7 days (R-H-08-V1), only where Bench proved the
- * replaced address, and unless the link of an earlier change still holds,
- * which then stays the one (null). A new address gets no lost-passkey code
- * for those 7 days while the member has a passkey (passkey-flows.ts:
- * requestRecoveryCode).
+ * replaced address at least 7 days before (T-F-R-H-08-V1), and unless the
+ * link of an earlier change still holds, which then stays the one (null).
+ * A new address gets no lost-passkey code for those 7 days while the member
+ * has a passkey (passkey-flows.ts: requestRecoveryCode).
  *
  * Rejects with a `SettingsError`: for text that can't be a code
  * (`bad_request`, not counted), a member who hasn't finished signing up
@@ -905,6 +935,7 @@ export async function cancelEmailChange(
         .update(users)
         .set({
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeAttempts: 0,
           updatedAt: now,

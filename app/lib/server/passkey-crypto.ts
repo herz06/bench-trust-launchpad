@@ -35,10 +35,13 @@ import { serverEnv } from "./env";
  * is its cookie token's keyed hash, and a confirmed code is a MAC over the
  * step and its confirmation; and for the member's confirmed address, which
  * codes go to: a MAC over the member, the address, when it was confirmed
- * and the address's epoch (the follow-up round's 02-1). A writer of the
- * database without the key confirms no code and points no code at an inbox
- * of their own; a notice, which carries no code, can reach the address on
- * file where none is proven.
+ * and the address's epoch (the follow-up round's 02-1); and for the address
+ * a code waits at, which only Bench writes with the code it mails there: a
+ * MAC over the member, the address and when the code went out (the re-check
+ * round's T-02-1-V1). A writer of the database without the key confirms no
+ * code, points no code at an inbox of their own, and gets no address of
+ * theirs shown or offered as one to send a code to; a notice, which carries
+ * no code, can reach the address on file where none is proven.
  *
  * AES-256-GCM under subkeys of WALLET_ENCRYPTION_KEY, as wallet-crypto.ts
  * does (that file stays as phase 1 left it), each bound to its row: a sealed
@@ -70,6 +73,8 @@ export type HashLabel =
   | "bench-step-confirm-v1"
   /** A member's confirmed address: a MAC over the member, the address, when it was confirmed and its epoch (N-04, R-H-08; the follow-up round's 02-1). */
   | "bench-email-v1"
+  /** The address a code waits at: a MAC over the member, the address and when the code went out (the re-check round's T-02-1-V1). */
+  | "bench-pending-email-v1"
   /** The undo link of an address change, mailed to the address it replaced (R-H-08-V1). */
   | "bench-email-undo-v1";
 

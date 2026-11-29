@@ -77,7 +77,7 @@ import { serverEnv } from "./env";
 import { settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { announcePasskey, insertPasskey } from "./passkey-store";
-import { emailMacOf } from "./proven-email";
+import { emailMacOf, pendingEmailMacOf } from "./proven-email";
 import { allowCodeMail } from "./code-mail-limit";
 import { TEST_APP_ORIGIN } from "./test-env";
 
@@ -398,17 +398,25 @@ run(
       await confirmSignUp(member.id, "482913", { now: () => now }, appDb);
       return member;
     }
-    /** A member who has finished signing up and asked for `email` as their new address: the code `code` was mailed at `now`. */
+    /**
+     * A member who has finished signing up and asked for `email` as their
+     * new address: the code `code` was mailed at `now`. Their address was
+     * proven at `provenAt`: a change confirmed less than 7 days after it
+     * mails the address no undo link (T-F-R-H-08-V1).
+     */
     async function changing(
       handle: string,
       code = "482913",
       email = `new.${handle}@example.com`,
-      now = T0
+      now = T0,
+      provenAt = T0
     ): Promise<Member> {
-      const member = await finished(handle);
+      const member = await finished(handle, undefined, provenAt);
       await startEmailChange(member.id, email, deps(now, code), appDb);
       return member;
     }
+    /** Long enough before T0 that the address a change replaces is no new one (7 days: proven-email.ts). */
+    const LONG_AGO = at(-30 * DAY);
 
     /** A code's hash on a row as nothing here writes it, made for no member in particular. */
     const someCodeHash = (code: string) =>
@@ -702,6 +710,12 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "Lena@New.Example",
+          // Bench's own mark on the address it waits at (T-02-1-V1).
+          pendingEmailMac: pendingEmailMacOf(
+            member.id,
+            "Lena@New.Example",
+            at(5 * MINUTE)
+          ),
           emailCodeHash: emailCodeHash(member.id, "Lena@New.Example", "048291"),
           emailCodeExpiresAt: at(5 * MINUTE + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: at(5 * MINUTE),
@@ -869,6 +883,11 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: "other.hasty@example.com",
+          pendingEmailMac: pendingEmailMacOf(
+            member.id,
+            "other.hasty@example.com",
+            at(EMAIL_CODE_RESEND_MS)
+          ),
           emailCodeHash: emailCodeHash(
             member.id,
             "other.hasty@example.com",
@@ -1222,7 +1241,7 @@ run(
       ) => confirmEmailChange(member.id, code, { now: () => now }, database);
 
       test("the right code makes the new address the member's, confirmed at that moment, and hands back the one it replaced", async () => {
-        const member = await finished("ines", "Ines@Old.Example");
+        const member = await finished("ines", "Ines@Old.Example", LONG_AGO);
         await startEmailChange(
           member.id,
           "Ines@New.Example",
@@ -1252,8 +1271,10 @@ run(
           emailUndoAddress: "Ines@Old.Example",
           emailUndoHash: after.emailUndoHash,
           emailUndoUntil: at(3 * MINUTE + 7 * DAY),
-          // No code is left: its five columns are as before one was issued.
+          // No code is left: its five columns are as before one was issued,
+          // and the waiting address's MAC is gone with it.
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeExpiresAt: null,
           emailCodeSentAt: null,
@@ -1262,11 +1283,11 @@ run(
         });
         // What stayed: when they finished signing up, the handle and the name.
         expect(before).toMatchObject({
-          onboardedAt: T0,
+          onboardedAt: LONG_AGO,
           benchHandle: "ines",
           name: "The ines",
           email: "Ines@Old.Example",
-          emailVerifiedAt: T0,
+          emailVerifiedAt: LONG_AGO,
         });
       });
 
@@ -1303,7 +1324,13 @@ run(
       });
 
       test("the address it replaces is told before the change is made: a notice that doesn't go out changes nothing and counts nothing, and the code still works (the follow-up round's 05-2)", async () => {
-        const member = await changing("notice_unsent", "048291");
+        const member = await changing(
+          "notice_unsent",
+          "048291",
+          undefined,
+          T0,
+          LONG_AGO
+        );
         const before = await rowOf(member);
         const asked: string[] = [];
         const unsent: Array<
@@ -1739,6 +1766,7 @@ run(
           ...before,
           // The change is over: the five columns are as before a code was issued.
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeExpiresAt: null,
           emailCodeSentAt: null,
@@ -2092,7 +2120,7 @@ run(
       });
 
       test("the replaced address's link changes it back once, proves it anew, ends every session for good, and drops a change waiting", async () => {
-        const member = await finished("undoer", "undoer@old.example");
+        const member = await finished("undoer", "undoer@old.example", LONG_AGO);
         await startEmailChange(
           member.id,
           "undoer@new.example",
@@ -2162,7 +2190,11 @@ run(
       });
 
       test("after its 7 days the link changes nothing", async () => {
-        const member = await finished("late_undoer", "late.undoer@old.example");
+        const member = await finished(
+          "late_undoer",
+          "late.undoer@old.example",
+          LONG_AGO
+        );
         await startEmailChange(
           member.id,
           "late.undoer@new.example",
@@ -2178,7 +2210,11 @@ run(
       });
 
       test("a second change within the 7 days keeps the first link, which still leads back to the first address", async () => {
-        const member = await finished("twice_moved", "twice@first.example");
+        const member = await finished(
+          "twice_moved",
+          "twice@first.example",
+          LONG_AGO
+        );
         await startEmailChange(
           member.id,
           "twice@second.example",
@@ -2205,7 +2241,11 @@ run(
       });
 
       test("a writer who points the stored way back elsewhere makes the link worthless (N-04)", async () => {
-        const member = await finished("rerouted", "rerouted@old.example");
+        const member = await finished(
+          "rerouted",
+          "rerouted@old.example",
+          LONG_AGO
+        );
         await startEmailChange(
           member.id,
           "rerouted@new.example",
@@ -2233,8 +2273,9 @@ run(
           .where(eq(users.id, member.id));
         const settings = await accountSettings(member.id, at(30 * DAY), appDb);
         expect(settings).toMatchObject({
-          email: "writer@evil.example",
+          email: null,
           emailProven: false,
+          emailOnFile: true,
         });
         // Nor does one dated back to look old (R-H-08-V1).
         await appDb
@@ -2247,6 +2288,130 @@ run(
         expect(
           (await accountSettings(member.id, at(DAY), appDb))?.emailProven
         ).toBe(false);
+      });
+
+      // The re-check round's T-02-1-V1: a writer who puts a look-alike of the
+      // member's address on file mustn't have Bench offer it to the member to
+      // confirm. The page is never sent an address Bench didn't prove.
+      test("a look-alike a writer puts on file is never sent to the page, and so offered nowhere: only that an unproven address is there (T-02-1-V1)", async () => {
+        const member = await finished("lookalike", "jane@company.example");
+        expect(await accountSettings(member.id, at(DAY), appDb)).toMatchObject({
+          email: "jane@company.example",
+          emailProven: true,
+          emailOnFile: false,
+        });
+        // As the app's role, without the server's key: a look-alike, and one
+        // letter for letter the same on screen (a Cyrillic o).
+        for (const lookalike of [
+          "jane@cornpany.example",
+          "jane@c\u043empany.example",
+        ]) {
+          await appDb
+            .update(users)
+            .set({ email: lookalike })
+            .where(eq(users.id, member.id));
+          const settings = await accountSettings(member.id, at(DAY), appDb);
+          expect(settings).toEqual({
+            benchHandle: "lookalike",
+            name: "The lookalike",
+            email: null,
+            emailProven: false,
+            emailOnFile: true,
+            emailNewUntil: null,
+            pendingEmail: null,
+            codeExpiresAt: null,
+            resendAt: null,
+          });
+          expect(JSON.stringify(settings)).not.toContain("jane");
+        }
+        // A phase-1 address, never proven: the same, nothing of it sent.
+        const veteran = await addMember("lookalike_veteran", {
+          email: "veteran.lookalike@example.com",
+          emailVerifiedAt: at(-30 * DAY),
+          onboardedAt: at(-30 * DAY),
+          benchHandle: "lookalike_veteran",
+        });
+        const old = await accountSettings(veteran.id, at(DAY), appDb);
+        expect(old).toMatchObject({
+          email: null,
+          emailProven: false,
+          emailOnFile: true,
+        });
+        expect(JSON.stringify(old)).not.toContain("veteran.lookalike");
+        // Without any address on file, there is none to confirm either.
+        await appDb
+          .update(users)
+          .set({ email: null })
+          .where(eq(users.id, member.id));
+        expect(await accountSettings(member.id, at(DAY), appDb)).toMatchObject({
+          email: null,
+          emailProven: false,
+          emailOnFile: false,
+        });
+      });
+
+      test("a waiting address a writer plants without Bench's MAC is no waiting address: not shown, its code times not either, and nothing to send a new code to (T-02-1-V1)", async () => {
+        const member = await finished("planted", "planted@example.com");
+        const settled = await accountSettings(member.id, at(MINUTE), appDb);
+        // As the app's role: a waiting address, a code's hash and times of
+        // the writer's choosing, with no MAC, a made-up one, or the MAC of
+        // another member, another address or another send time.
+        await startEmailChange(
+          member.id,
+          "planted.real@example.com",
+          deps(T0, "111111"),
+          appDb
+        );
+        const real = await rowOf(member);
+        expect(real.pendingEmailMac).toBe(
+          pendingEmailMacOf(member.id, "planted.real@example.com", T0)
+        );
+        const other = await finished("planted_other");
+        for (const pendingEmailMac of [
+          null,
+          "k1.made-up",
+          pendingEmailMacOf(other.id, "writer@evil.example", T0),
+          pendingEmailMacOf(member.id, "planted.real@example.com", T0),
+          pendingEmailMacOf(member.id, "writer@evil.example", at(SECOND)),
+        ]) {
+          await appDb
+            .update(users)
+            .set({
+              pendingEmail: "writer@evil.example",
+              pendingEmailMac,
+              emailCodeHash: someCodeHash("123456"),
+              emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
+              emailCodeSentAt: T0,
+            })
+            .where(eq(users.id, member.id));
+          const settings = await accountSettings(member.id, at(MINUTE), appDb);
+          expect(settings).toEqual(settled);
+          expect(JSON.stringify(settings)).not.toContain("evil");
+        }
+        // Bench's own, as it wrote it: shown, with its times.
+        await appDb
+          .update(users)
+          .set({
+            pendingEmail: real.pendingEmail,
+            pendingEmailMac: real.pendingEmailMac,
+            emailCodeHash: real.emailCodeHash,
+          })
+          .where(eq(users.id, member.id));
+        expect(
+          await accountSettings(member.id, at(MINUTE), appDb)
+        ).toMatchObject({
+          pendingEmail: "planted.real@example.com",
+          codeExpiresAt: unix(at(EMAIL_CODE_TTL_MS)),
+          resendAt: unix(at(MINUTE)),
+        });
+        // Its send time moved, by a writer, makes it none again.
+        await appDb
+          .update(users)
+          .set({ emailCodeSentAt: at(SECOND) })
+          .where(eq(users.id, member.id));
+        expect(
+          (await accountSettings(member.id, at(MINUTE), appDb))?.pendingEmail
+        ).toBeNull();
       });
 
       test("a writer who points the waiting address elsewhere after its code went out gets nothing proven: the code is the address's (02-1, F-N-04-V1)", async () => {
@@ -2325,7 +2490,7 @@ run(
           .where(eq(users.id, member.id));
         expect(
           await accountSettings(member.id, at(30 * DAY), appDb)
-        ).toMatchObject({ email: "replayed@old.example", emailProven: false });
+        ).toMatchObject({ email: null, emailProven: false, emailOnFile: true });
         // Nor with the epoch it had then: the database moves it only on, one
         // at a time, for the app's role too (migration 0019).
         expect(earlier.emailEpoch).toBe(1);
@@ -2372,8 +2537,127 @@ run(
         });
       });
 
+      // The re-check round's T-F-R-H-08-V1: whoever redirected the address
+      // holds the mailbox the member's correction replaces. An address
+      // proven less than 7 days ago gets the notice without a link, so the
+      // correction stands.
+      test("a member's correction of a redirect, away from an address proven minutes ago, mails that address no link: the correction stands (T-F-R-H-08-V1)", async () => {
+        // A member of phase 1: their address on file was never proven.
+        const veteran = await addMember("redirect_victim", {
+          email: "victim@home.example",
+          emailVerifiedAt: at(-30 * DAY),
+          onboardedAt: at(-30 * DAY),
+          benchHandle: "redirect_victim",
+          name: "Redirect Victim",
+        });
+        // The redirect: one tap of the member's passkey for an address of
+        // someone else's (malware in the page), proven at T0. The address
+        // on file is told, without a link: Bench never proved it.
+        await startEmailChange(
+          veteran.id,
+          "taker@evil.example",
+          deps(T0, "111111"),
+          appDb
+        );
+        expect(await confirm(veteran, "111111", T0)).toEqual({
+          previousEmail: "victim@home.example",
+          undo: null,
+        });
+        // The member, told, changes it back minutes later.
+        const told: Array<{ to: string; undo: EmailUndo | null }> = [];
+        await startEmailChange(
+          veteran.id,
+          "victim@home.example",
+          deps(at(5 * MINUTE), "222222"),
+          appDb
+        );
+        expect(
+          await confirmChange(
+            veteran.id,
+            "222222",
+            {
+              now: () => at(6 * MINUTE),
+              tellReplaced: async (to, undo) => {
+                told.push({ to, undo });
+                return true;
+              },
+            },
+            appDb
+          )
+        ).toEqual({ previousEmail: "taker@evil.example", undo: null });
+        // The taker's mailbox is told, with no link, and none is stored.
+        expect(told).toEqual([{ to: "taker@evil.example", undo: null }]);
+        expect(await rowOf(veteran)).toMatchObject({
+          email: "victim@home.example",
+          emailVerifiedAt: at(6 * MINUTE),
+          emailUndoAddress: null,
+          emailUndoHash: null,
+          emailUndoUntil: null,
+        });
+        // So no link undoes the correction.
+        expect(
+          await refusal(undo(veteran, "A".repeat(43), at(7 * MINUTE)))
+        ).toEqual(["undo_expired", 410]);
+        expect((await rowOf(veteran)).email).toBe("victim@home.example");
+      });
+
+      test("an address proven less than 7 days ago gets no link, one proven 7 days ago or more does; an undo proves its address anew, so the next change gets none (T-F-R-H-08-V1)", async () => {
+        const member = await finished("fresh_link", "fresh@old.example", T0);
+        // Six days and a bit after it was proven: still new, so no link.
+        const sixDays = at(6 * DAY);
+        await startEmailChange(
+          member.id,
+          "fresh@new.example",
+          deps(sixDays, "111111"),
+          appDb
+        );
+        expect(await confirm(member, "111111", sixDays)).toEqual({
+          previousEmail: "fresh@old.example",
+          undo: null,
+        });
+        // Seven days after its own proof, fresh@new.example is established:
+        // the change away from it carries the link.
+        const sevenDays = at(13 * DAY);
+        await startEmailChange(
+          member.id,
+          "fresh@third.example",
+          deps(sevenDays, "222222"),
+          appDb
+        );
+        const { undo: link } = await confirm(member, "222222", sevenDays);
+        expect(link).toEqual({
+          member: member.id,
+          token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+          until: at(20 * DAY),
+        });
+        // Whoever holds that mailbox undoes: the address is proven anew, now.
+        const undoneAt = at(14 * DAY);
+        await undo(member, link!.token, undoneAt);
+        expect(await rowOf(member)).toMatchObject({
+          email: "fresh@new.example",
+          emailVerifiedAt: undoneAt,
+        });
+        // The member's next change, within 7 days of that, gives the mailbox
+        // that undid it no second link.
+        await startEmailChange(
+          member.id,
+          "fresh@fourth.example",
+          deps(at(14 * DAY + MINUTE), "333333"),
+          appDb
+        );
+        expect(await confirm(member, "333333", at(14 * DAY + MINUTE))).toEqual({
+          previousEmail: "fresh@new.example",
+          undo: null,
+        });
+        expect((await rowOf(member)).emailUndoHash).toBeNull();
+      });
+
       test("an undo tells the address it replaced, proven or not: one whose proof a writer broke too (02-5)", async () => {
-        const member = await finished("unproof", "unproof@old.example");
+        const member = await finished(
+          "unproof",
+          "unproof@old.example",
+          LONG_AGO
+        );
         await startEmailChange(
           member.id,
           "unproof@new.example",
@@ -2393,7 +2677,7 @@ run(
       });
 
       test("an address that is another member's by now isn't given back", async () => {
-        const member = await finished("loser", "lost@example.com");
+        const member = await finished("loser", "lost@example.com", LONG_AGO);
         await startEmailChange(
           member.id,
           "loser@new.example",
@@ -2442,6 +2726,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeAttempts: 0,
           updatedAt: at(20 * SECOND),
@@ -2471,6 +2756,7 @@ run(
           email: "regretful@example.com",
           // Proven by the sign-up's code at T0: new for 7 days (R-H-08-V1).
           emailProven: true,
+          emailOnFile: false,
           emailNewUntil: unix(at(7 * DAY)),
           pendingEmail: null,
           codeExpiresAt: null,
@@ -2580,6 +2866,7 @@ run(
         expect(await rowOf(member)).toEqual({
           ...before,
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           updatedAt: at(EMAIL_CODE_TTL_MS + MINUTE),
         });
@@ -2870,6 +3157,7 @@ run(
           .update(users)
           .set({
             pendingEmail: "member@example.com",
+            pendingEmailMac: "waiting-mac",
             emailCodeHash: "code-hash",
             emailCodeExpiresAt: T0,
             emailCodeSentAt: T0,
@@ -2896,6 +3184,7 @@ run(
             emailUndoHash: "hash",
             emailUndoUntil: T0,
             pendingEmail: null,
+            pendingEmailMac: null,
             emailCodeHash: null,
             emailCodeExpiresAt: null,
             emailCodeSentAt: null,
@@ -2909,6 +3198,7 @@ run(
           .update(users)
           .set({
             pendingEmail: null,
+            pendingEmailMac: null,
             emailCodeHash: null,
             emailCodeExpiresAt: null,
             emailCodeSentAt: null,
@@ -2921,6 +3211,7 @@ run(
           .update(users)
           .set({
             pendingEmail: null,
+            pendingEmailMac: null,
             emailCodeHash: null,
             emailCodeAttempts: 0,
             updatedAt: T0,
@@ -2931,6 +3222,7 @@ run(
           .update(users)
           .set({
             pendingEmail: null,
+            pendingEmailMac: null,
             emailCodeHash: null,
             emailCodeExpiresAt: null,
             emailCodeSentAt: null,
@@ -2950,7 +3242,8 @@ run(
       });
 
       test("every statement that writes names a member who has finished signing up, and writes the columns of its step alone", async () => {
-        const member = await finished("by_the_book");
+        // Proven long ago: its change carries the undo link (T-F-R-H-08-V1).
+        const member = await finished("by_the_book", undefined, LONG_AGO);
         const clock = { now: () => T0 };
         statements.length = 0;
         await changeDisplayName(member.id, "By The Book", clock, appDb);
@@ -2999,7 +3292,7 @@ run(
         // the address, when it was confirmed, its MAC and epoch, the undo
         // link of the address it replaced, and no code.
         expect(sent.confirmation).toBe(
-          'update "users" set "email" = $1, "email_verified_at" = $2, "email_mac" = $3, "email_epoch" = $4, "email_undo_address" = $5, "email_undo_hash" = $6, "email_undo_until" = $7, "pending_email" = $8, "email_code_hash" = $9, "email_code_expires_at" = $10, "email_code_sent_at" = $11, "email_code_attempts" = $12, "updated_at" = $13 where ("users"."id" = $14 and "users"."onboarded_at" is not null) returning "id"'
+          'update "users" set "email" = $1, "email_verified_at" = $2, "email_mac" = $3, "email_epoch" = $4, "email_undo_address" = $5, "email_undo_hash" = $6, "email_undo_until" = $7, "pending_email" = $8, "pending_email_mac" = $9, "email_code_hash" = $10, "email_code_expires_at" = $11, "email_code_sent_at" = $12, "email_code_attempts" = $13, "updated_at" = $14 where ("users"."id" = $15 and "users"."onboarded_at" is not null) returning "id"'
         );
         expect(sent.wrongGuess).toBe(
           'update "users" set "email_code_attempts" = "users"."email_code_attempts" + 1 where ("users"."id" = $1 and "users"."onboarded_at" is not null)'
@@ -3011,7 +3304,9 @@ run(
         const member = await changing(
           "ended",
           "222222",
-          "held.ended@example.com"
+          "held.ended@example.com",
+          T0,
+          LONG_AGO
         );
         statements.length = 0;
         await refusal(
@@ -3238,6 +3533,7 @@ run(
           name: "The stages",
           email: "Stages@Old.Example",
           emailProven: true,
+          emailOnFile: false,
           emailNewUntil: unix(at(7 * DAY)) as number | null,
           pendingEmail: null,
           codeExpiresAt: null,
@@ -3345,7 +3641,7 @@ run(
         expect(settings?.resendAt).toBe(unix(T0) + 61);
       });
 
-      test("a code is waiting only while every part of it is there", async () => {
+      test("a code is waiting only while every part of it is there, Bench's mark on its address included (T-02-1-V1)", async () => {
         const whole = {
           benchHandle: null,
           name: "Parts",
@@ -3369,26 +3665,44 @@ run(
             "parts_cancelled",
             { ...whole, pendingEmail: null, emailCodeHash: null },
           ],
+          // Every part but Bench's mark on the address: a writer's.
+          ["parts_no_mark", whole],
+          // A code without the time it was sent: Bench's mark covers that
+          // time, and Bench writes it with every code.
+          ["parts_unsent", { ...whole, emailCodeSentAt: null }],
         ] as const) {
           const member = await addMember(handle, columns);
+          if (handle === "parts_unsent")
+            await ownerDb
+              .update(users)
+              .set({
+                pendingEmailMac: pendingEmailMacOf(
+                  member.id,
+                  "parts@example.com",
+                  T0
+                ),
+              })
+              .where(eq(users.id, member.id));
           expect(await accountSettings(member.id, T0, appDb)).toMatchObject(
             none
           );
         }
+        // Whole, with the mark Bench writes with its code.
         const member = await addMember("parts_whole", whole);
+        await ownerDb
+          .update(users)
+          .set({
+            pendingEmailMac: pendingEmailMacOf(
+              member.id,
+              "parts@example.com",
+              T0
+            ),
+          })
+          .where(eq(users.id, member.id));
         expect(await accountSettings(member.id, T0, appDb)).toMatchObject({
           pendingEmail: "parts@example.com",
           codeExpiresAt: unix(T0) + 600,
           resendAt: unix(T0) + 60,
-        });
-        // A code without the time it was sent holds nobody up: long since.
-        const unsent = await addMember("parts_unsent", {
-          ...whole,
-          emailCodeSentAt: null,
-        });
-        expect(await accountSettings(unsent.id, T0, appDb)).toMatchObject({
-          pendingEmail: "parts@example.com",
-          resendAt: 60,
         });
       });
 
@@ -3400,6 +3714,7 @@ run(
           "codeExpiresAt",
           "email",
           "emailNewUntil",
+          "emailOnFile",
           "emailProven",
           "name",
           "pendingEmail",
@@ -3407,14 +3722,16 @@ run(
         ]);
         const sent = JSON.stringify(settings);
         const [row] = await ownerDb
-          .select({ mac: users.emailMac })
+          .select({ mac: users.emailMac, waiting: users.pendingEmailMac })
           .from(users)
           .where(eq(users.id, member.id));
         for (const secret of [
           member.id,
           emailCodeHash(member.id, "new.private@example.com", "111111"),
-          // Whether the address is proven, never its MAC.
+          // Whether the address is proven, never its MAC; nor the waiting
+          // address's.
           row.mac!,
+          row.waiting!,
           "sealed-wallet",
           "lookup-hash",
           "x_private",
@@ -3685,6 +4002,7 @@ run(
             email: oldAddress,
             // Proven at the sign-up (T0), more than 7 days before today.
             emailProven: true,
+            emailOnFile: false,
             emailNewUntil: null as number | null,
             pendingEmail: null,
             codeExpiresAt: null,
@@ -3855,6 +4173,7 @@ run(
               name: "The routed_cancel",
               email: "cancel@old.settings.example",
               emailProven: true,
+              emailOnFile: false,
               emailNewUntil: null,
               pendingEmail: null,
               codeExpiresAt: null,
@@ -3972,9 +4291,12 @@ run(
             {
               benchHandle: "routed_veteran",
               name: "Routed Veteran",
-              email: "veteran@settings.example",
-              // Phase 1's address: no code of Bench's proved it (R-H-08).
+              // Phase 1's address: no code of Bench's proved it (R-H-08), so
+              // the page isn't sent it, only that there is one: the member
+              // types the address they confirm (T-02-1-V1).
+              email: null,
               emailProven: false,
+              emailOnFile: true,
               emailNewUntil: null,
               pendingEmail: null,
               codeExpiresAt: null,

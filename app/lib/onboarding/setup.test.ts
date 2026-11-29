@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
   justSentOnForm,
@@ -255,5 +257,53 @@ describe("what the form says about a code that just went out", () => {
       expect(justSentOnForm(seconds)).toBe(
         "A code went out less than a minute ago, so nothing was changed. Press Continue again in a minute."
       );
+  });
+});
+
+// The re-check round's T-02-1-V1: the dialog names, and sends a new code
+// to, only the address Bench's answer gives, which is one Bench wrote there
+// with its code; and its field holds only what the member typed.
+describe("the sign-up's dialog itself (app/components/site/sign-up-gates.tsx)", () => {
+  /** The dialog as it runs: without its comments. */
+  const dialog = readFileSync(
+    fileURLToPath(
+      new URL("../../components/site/sign-up-gates.tsx", import.meta.url)
+    ),
+    "utf8"
+  )
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+  test('fills the address field only with what the member types: "use another address" opens it empty', () => {
+    const filled = [...dialog.matchAll(/setEmail\(([^)]*)\)/g)].map(
+      (call) => call[1]
+    );
+    expect(filled.length).toBeGreaterThan(0);
+    for (const value of filled)
+      expect(['""', "event.target.value"]).toContain(value);
+    const toForm = dialog.slice(
+      dialog.indexOf("function toForm()"),
+      dialog.indexOf("async function confirm()")
+    );
+    expect(toForm).toContain('setEmail("")');
+    expect(toForm).not.toContain("sentTo");
+  });
+
+  test("sends a new code only to the address Bench's answer names", () => {
+    const sendAgain = dialog.slice(
+      dialog.indexOf("function sendAgain()"),
+      dialog.indexOf("function toForm()")
+    );
+    expect(sendAgain).toContain("emailOf(waiting.sentTo)");
+    expect(sendAgain).not.toContain("emailOf(email)");
+  });
+
+  test("an answer without a waiting address leaves nothing to send a new code to", () => {
+    expect(waitingCodeOf(answer({ benchHandle: "lena", name: "Lena" }))).toBe(
+      null
+    );
+    expect(
+      setupStep(after({ kind: "loaded", state: answer({ name: "Lena" }) }))
+    ).toBe("profile");
   });
 });

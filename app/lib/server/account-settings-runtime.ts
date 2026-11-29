@@ -49,8 +49,11 @@ import { currentSessionId, getSessionUser } from "./session";
  *   held back counts as one that couldn't be sent.
  * - **The notice to the address that was replaced** leads to Bench's own
  *   address, with the undo link where there is one (only for an address
- *   Bench proved), and is not counted: it carries no code, and goes to the
- *   address on file that was replaced, proven or not (F-R-H-08-V1).
+ *   Bench proved at least 7 days before), and is not counted by the code-mail
+ *   limit (code-mail-limit.ts), since it carries no code; it counts against
+ *   the day's notice cap and the address's share, and the change stands only
+ *   once it went out (the follow-up round's 05-2). It goes to the address
+ *   on file that was replaced, proven or not (F-R-H-08-V1).
  * - **The undo** (POST /api/settings/email/undo) has no member's session:
  *   20 per browser in 10 minutes (`UNDO_LIMIT`).
  */

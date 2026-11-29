@@ -16,6 +16,7 @@ import {
   hexToBytes,
   KEY_APPROVAL_LIFETIME,
   KeyApprovalStep,
+  RECOVERY_DELAY,
   sameKey,
 } from "../pull-keys/encoding";
 import { approvalInstruction, signKeyApproval } from "./approval-signer";
@@ -60,7 +61,14 @@ import { createAccountReader } from "./token-chain";
  *   relay: it protects a pull. It asks instead that the wallet has a pull
  *   key on the chain to replace (`no_pull_key`), before its mail, so nobody
  *   uses up the day's replacement mails with nothing to replace (the
- *   follow-up round's 01-7);
+ *   follow-up round's 01-7); and that the key isn't one the wallet's account
+ *   registers already, as the program sees it at the chain's clock, a
+ *   replacement whose 7 days are over standing alone
+ *   (`already_registered`, before its mail: the program would refuse it,
+ *   `PullKeyAlreadyRegistered`, and an owner asking again and again for
+ *   their own key would spend everyone's replacement mails: the re-check
+ *   round's 01-1). A key a waiting replacement names may be asked for
+ *   again: starting again restarts its 7 days;
  * - the key must be one of the member's usable sign-in passkeys now
  *   (passkey-rules.ts: effectivePasskeys), over their rows read plainly:
  *   nothing is written, so asking never settles a matured replacement or
@@ -73,9 +81,12 @@ import { createAccountReader } from "./token-chain";
  *   (passkey-notice.ts: approving; the second review's H-06): every
  *   replacement needs one, so every one is told of, through Bench's relay
  *   or not. A member gets no approval unless that mail went out, to their
- *   proven address or, where Bench proved none, the address on file (the
- *   follow-up round's F-H003-V1), and none without any address
- *   (`no_address`; the verification round's N-22);
+ *   proven address, and none without one (`no_address`, before any mail
+ *   and before anything is signed; the verification round's N-22, kept by
+ *   the re-check round's 01-5): an address on file Bench hasn't proven may
+ *   be a writer's, who would then hear of the replacement in the member's
+ *   place. The notice once one has landed goes to the address on file where
+ *   none is proven (F-H003-V1);
  * - the approval's expiry counts from the chain's clock, or from the
  *   server's where the RPC says the chain is ahead of it (H-35): an RPC
  *   that answers a clock hours ahead gets no approval that lives longer.
@@ -105,10 +116,12 @@ export type KeyApprovalErrorCode =
   | "unknown_member"
   /** A first key, for a member whose wallet owns no token: only an owner needs one. */
   | "no_token"
-  /** A replacement, for a member with no address at all to mail it to. */
+  /** A replacement, for a member without a proven address to mail it to (N-22; the re-check round's 01-5). */
   | "no_address"
   /** A replacement, for a wallet with no pull key on the chain to replace (01-7). */
   | "no_pull_key"
+  /** A replacement by a key the wallet's pull keys' account registers already (the re-check round's 01-1). */
+  | "already_registered"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
   /**
@@ -129,9 +142,35 @@ export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
   no_token: 409,
   no_address: 409,
   no_pull_key: 409,
+  already_registered: 409,
   not_sign_in_passkey: 409,
   unavailable: 503,
 };
+
+/** What a wallet's pull keys' account holds that a replacement's approval is held to. */
+export type PullKeysOnChain = {
+  /** The registered keys, the account's first `key_count` (compressed P-256, 33 bytes each). */
+  keys: readonly Uint8Array[];
+  /** A waiting replacement's key, and when it started (Unix seconds); 0 when none waits. */
+  recoveryKey: Uint8Array;
+  recoveryStartedAt: bigint;
+};
+
+/**
+ * The keys the program holds registered at `nowSeconds` (the chain's
+ * clock): the account's, or, once a replacement's 7 days are over, its key
+ * alone, as the program applies it before it looks at the keys (its
+ * `settle`).
+ */
+export function registeredPullKeys(
+  onChain: PullKeysOnChain,
+  nowSeconds: bigint
+): readonly Uint8Array[] {
+  const matured =
+    onChain.recoveryStartedAt !== 0n &&
+    nowSeconds >= onChain.recoveryStartedAt + BigInt(RECOVERY_DELAY);
+  return matured ? [onChain.recoveryKey] : onChain.keys;
+}
 
 /** The steps as the request names them. */
 const STEPS = {
@@ -165,11 +204,12 @@ export type KeyApprovalHandlerDependencies = {
    */
   ownsToken(wallet: Address): Promise<boolean>;
   /**
-   * Whether `wallet` has a pull key on the chain: its pull keys' account is
-   * there and holds a key (`pullKeyReader`). Asked for a replacement only,
-   * before its mail; a read that fails throws, which is no refusal.
+   * The pull keys `wallet` has on the chain: its pull keys' account, where
+   * it is there and holds a key (`pullKeyReader`); null otherwise. Asked for
+   * a replacement only, before its mail; a read that fails throws, which is
+   * no refusal.
    */
-  hasPullKey(wallet: Address): Promise<boolean>;
+  pullKeysOf(wallet: Address): Promise<PullKeysOnChain | null>;
   /** Every one of the member's sign-in passkey rows, read plainly (`passkeyRowsOf`). */
   passkeyRows(memberId: string): Promise<readonly StoredPasskey[]>;
   /** Bench's approval key (approval-signer.ts: approvalSigner), the one deposits use. */
@@ -181,9 +221,9 @@ export type KeyApprovalHandlerDependencies = {
   chainTime(): Promise<bigint>;
   /**
    * Mails the member that a replacement of their pull keys is being
-   * approved (passkey-notice.ts: approving), before it is signed: "sent",
-   * "no_address" for a member without any address, "failed" otherwise.
-   * Asked for a replacement only.
+   * approved (passkey-notice.ts: approving), before it is signed, to their
+   * proven address alone: "sent", "no_address" for a member without one,
+   * "failed" otherwise. Asked for a replacement only.
    */
   mailReplacement(memberId: string): Promise<"sent" | "no_address" | "failed">;
   /**
@@ -268,10 +308,11 @@ export async function handleKeyApprovalRequest(
     // A replacement replaces a pull key: where the wallet has none, it is
     // refused before its mail, so nobody uses up the day's replacement mails
     // with nothing to replace (01-7).
-    if (
-      step === KeyApprovalStep.Replacement &&
-      !(await deps.hasPullKey(wallet))
-    )
+    const onChain =
+      step === KeyApprovalStep.Replacement
+        ? await deps.pullKeysOf(wallet)
+        : null;
+    if (step === KeyApprovalStep.Replacement && onChain === null)
       return refused(
         "no_pull_key",
         "No passkey approves pulls for your wallet yet, so there is none to replace"
@@ -311,6 +352,20 @@ export async function handleKeyApprovalRequest(
     // From the earlier of the two clocks: an RPC can't make it live longer.
     const serverNow = BigInt(Math.floor(now.getTime() / 1000));
     const from = chainNow < serverNow ? chainNow : serverNow;
+    // A key the wallet's account registers already, at the chain's clock,
+    // is no replacement: the program would refuse it. Refused before its
+    // mail, so asking for one's own key again and again spends nobody's
+    // replacement mails (the re-check round's 01-1).
+    if (
+      onChain !== null &&
+      registeredPullKeys(onChain, chainNow).some((registered) =>
+        sameKey(registered, key)
+      )
+    )
+      return refused(
+        "already_registered",
+        "That passkey approves pulls for your wallet already: there is nothing to replace"
+      );
     // A replacement is told of first: it signs nothing unmailed that could be mailed.
     if (step === KeyApprovalStep.Replacement) {
       let mailed: "sent" | "no_address" | "failed";
@@ -324,11 +379,12 @@ export async function handleKeyApprovalRequest(
           "unavailable",
           "The mail that tells you of a replacement couldn't be sent, so Bench approved nothing. Try again in a while."
         );
-      // Nobody could be told of it: none is approved (N-22).
+      // Nobody could be told of it at an address Bench proved: none is
+      // approved, and nothing was mailed (N-22; the re-check round's 01-5).
       if (mailed === "no_address")
         return refused(
           "no_address",
-          "Bench mails every replacement to your email address, and your account has none: add one in Settings first"
+          "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first"
         );
     }
     const approval = await signKeyApproval(
@@ -417,16 +473,17 @@ export function chainClock(rpcUrl: string): () => Promise<bigint> {
 }
 
 /**
- * Whether a wallet has a pull key on Bench, on the server's RPC
- * (SOLANA_RPC_URL; its errors are never logged): its pull keys' account, at
- * `["pull_keys", wallet]`, is on the chain, the program's own, of its size
- * and its kind, names the wallet as its owner and holds a key. Each read
- * within RELAY_READ_TIMEOUT_MS.
+ * A wallet's pull keys on Bench, on the server's RPC (SOLANA_RPC_URL; its
+ * errors are never logged): its pull keys' account, at
+ * `["pull_keys", wallet]`, where it is on the chain, the program's own, of
+ * its size and its kind, names the wallet as its owner and holds a key: the
+ * keys it registers and a waiting replacement's (`PullKeysOnChain`). null
+ * for anything else. Each read within RELAY_READ_TIMEOUT_MS.
  */
 export function pullKeyReader(
   rpcUrl: string,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
-): (wallet: Address) => Promise<boolean> {
+): (wallet: Address) => Promise<PullKeysOnChain | null> {
   const reader = createAccountReader(rpcUrl, {
     timeoutMs: RELAY_READ_TIMEOUT_MS,
   });
@@ -442,9 +499,16 @@ export function pullKeyReader(
       account.data.length !== getPullKeysSize() ||
       !PULL_KEYS_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
     )
-      return false;
+      return null;
     const keys = getPullKeysDecoder().decode(account.data);
-    return keys.owner === wallet && keys.keyCount > 0;
+    if (keys.owner !== wallet || keys.keyCount === 0) return null;
+    return {
+      keys: keys.keys
+        .slice(0, keys.keyCount)
+        .map((key) => Uint8Array.from(key)),
+      recoveryKey: Uint8Array.from(keys.recoveryKey),
+      recoveryStartedAt: keys.recoveryStartedAt,
+    };
   };
 }
 

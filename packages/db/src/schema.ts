@@ -65,6 +65,14 @@ export const users = pgTable(
     /** Address a confirmation code was sent to, while onboarding is in progress. */
     pendingEmail: text("pending_email"),
     /**
+     * Phase 2 (migration 0019; the re-check round's T-02-1-V1): a MAC over the member's id,
+     * `pending_email` and `email_code_sent_at` under a key derived from WALLET_ENCRYPTION_KEY
+     * (app/lib/server/proven-email.ts, `bench-pending-email-v1`), written with every code Bench mails
+     * to a waiting address and cleared with the code. A waiting address is shown, or sent a new
+     * code, only where it holds: one written without the key is no waiting address.
+     */
+    pendingEmailMac: text("pending_email_mac"),
+    /**
      * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id, the address it was
      * mailed to (`pending_email`) and the code under a key derived from WALLET_ENCRYPTION_KEY
      * (app/lib/server/onboarding.ts: emailCodeHash), so a read of the database doesn't give the

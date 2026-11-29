@@ -838,6 +838,7 @@ const SETTINGS: AccountSettings = {
   name: "Lena K.",
   email: "lena@old.example",
   emailProven: true,
+  emailOnFile: false,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_794_400_600,
@@ -1411,7 +1412,13 @@ describe("POST /api/pull-keys/approval", () => {
       allow: () => true,
       memberWallet: async () => wallet.address,
       ownsToken: async () => true,
-      hasPullKey: async () => true,
+      // The wallet's pull key on the chain: an older one, not the sign-in
+      // passkey, which a replacement may then name.
+      pullKeysOf: async () => ({
+        keys: [Uint8Array.from(Buffer.from("02" + "11".repeat(32), "hex"))],
+        recoveryKey: new Uint8Array(33),
+        recoveryStartedAt: 0n,
+      }),
       passkeyRows: async () => [
         {
           id: "00000000-0000-4000-8000-000000000001",
