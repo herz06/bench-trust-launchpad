@@ -24,11 +24,16 @@ CREATE TABLE "session_epochs" (
 -- step, `code_confirmed_at` and `expires_at` (app/lib/server/pending-sign-in.ts). A confirmation
 -- written without the key confirms nothing.
 ALTER TABLE "pending_sign_ins" ADD COLUMN "confirmation_mac" text;--> statement-breakpoint
--- The confirmed address is bound under the server's key (N-04, R-H-08): codes and security notices
--- go only to an address whose MAC holds, which only Bench's own code confirmation writes. Every
--- address confirmed before this migration has none, phase 1's backfilled ones among them, and is
--- confirmed once more in Settings before it gets a lost-passkey code.
+-- The confirmed address is bound under the server's key (N-04, R-H-08): codes go only to an address
+-- whose MAC holds, which only Bench's own code confirmation writes, and security notices go there
+-- first (to the address on file where none holds: the follow-up round's F-H003-V1). Every address
+-- confirmed before this migration has none, phase 1's backfilled ones among them, and is confirmed
+-- once more in Settings before it gets a lost-passkey code.
 ALTER TABLE "users" ADD COLUMN "email_mac" text;--> statement-breakpoint
+-- The address's epoch (the follow-up round's F-R-H-08-V2): every confirmation of an address, and an
+-- undo, moves it on by one, and the MAC above covers it, so a proof read earlier and written back
+-- holds no more. The member trigger below lets it only move on, one at a time, for every role.
+ALTER TABLE "users" ADD COLUMN "email_epoch" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 -- The address a confirmed change replaced, for 7 days, and the keyed hash of the undo link mailed to
 -- it (R-H-08-V1).
 ALTER TABLE "users" ADD COLUMN "email_undo_address" text;--> statement-breakpoint
@@ -60,7 +65,9 @@ CREATE INDEX "users_bench_handle_reads_as_index" ON "users" USING btree ("bench_
 -- A member is their row for good (N-02): besides 0018's rules, the row's id, its token number and
 -- when it was made never change, for every role, the owner included. A writer who could swap two
 -- rows' ids would put a member's X account and wallet on a row without their passkeys, where X alone
--- makes a first one.
+-- makes a first one. And the address's epoch only moves on, by one at a time (F-R-H-08-V2): a writer
+-- who could put it back would make an earlier proof of an address hold again, and one who could make
+-- it jump to the top of `integer` would leave the member's address unprovable for good.
 CREATE OR REPLACE FUNCTION "public"."check_member_identity_change"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	IF NEW.x_user_id IS DISTINCT FROM OLD.x_user_id THEN
@@ -69,6 +76,10 @@ BEGIN
 	END IF;
 	IF (NEW.id, NEW.token_number, NEW.created_at) IS DISTINCT FROM (OLD.id, OLD.token_number, OLD.created_at) THEN
 		RAISE EXCEPTION 'a member stays their row: id, token_number and created_at never change'
+			USING ERRCODE = 'restrict_violation';
+	END IF;
+	IF NEW.email_epoch <> OLD.email_epoch AND NEW.email_epoch::bigint <> OLD.email_epoch::bigint + 1 THEN
+		RAISE EXCEPTION 'a member''s address epoch only moves on: email_epoch grows by one at a time'
 			USING ERRCODE = 'restrict_violation';
 	END IF;
 	IF coalesce(OLD.wallet_ciphertext, '') <> '' AND NEW.wallet_ciphertext IS DISTINCT FROM OLD.wallet_ciphertext THEN

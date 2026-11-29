@@ -17,6 +17,10 @@
  *   together** (mail-caps.ts), so one kind's flood stops that kind only,
  *   and only until the day (UTC) is over. The defaults are below; the
  *   setting MAIL_DAILY_CAPS changes any of them.
+ * - **Each security kind gives one address a share of its cap**
+ *   (`MAIL_ADDRESS_SHARES`), counted the same way (the follow-up round's
+ *   05-2, 02-4, 05-1 and 01-7), so no address, a member's own included,
+ *   can use up a kind's day for everyone: it takes many addresses.
  */
 
 /** Mail that keeps members' accounts safe: through its own key. */
@@ -57,6 +61,41 @@ export function laneOf(kind: MailKind): MailLane {
     ? "notices"
     : "security";
 }
+
+/** Whether `kind` is security mail: one with a share per address (`MAIL_ADDRESS_SHARES`). */
+export function isSecurityMailKind(kind: MailKind): kind is SecurityMailKind {
+  return (SECURITY_MAIL_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * How many mails of each security kind one address may get in a day, for
+ * every server together: its share of the kind's cap (mail-caps.ts counts
+ * both; an address is compared without its case, as the members' table
+ * keeps it unique). Sized from what one member's own day needs, and small
+ * against the caps, so that using up a kind's day takes hundreds of
+ * addresses instead of one:
+ * - `code` 5: the code that confirms an address, asked again a few times
+ *   (each lasts 10 minutes); as many as one server lets one address have in
+ *   an hour (code-mail-limit.ts), now for the day on every server. Anyone
+ *   can ask for a code to any address, so whoever asks 5 for one keeps a
+ *   code from it until the day is over (UTC), and its mailbox gets no more
+ *   than 5 a day from Bench. With the cap of 2,000: 400 addresses.
+ * - `recovery_code` 3: a lost passkey's codes, which are 3 a day per member
+ *   already (passkey-flows.ts); a proven address is one member's. 67
+ *   addresses.
+ * - `replacement` 5: a pull key's replacement mails twice, when Bench
+ *   approves it and once it has landed: two tries and one approval more.
+ *   40 addresses.
+ * - `notice` 10: a new passkey requested, stopped or set up, an address
+ *   changed and changed back are five notices; ten leave room to do some of
+ *   them twice. 200 addresses.
+ */
+export const MAIL_ADDRESS_SHARES: Readonly<Record<SecurityMailKind, number>> = {
+  code: 5,
+  recovery_code: 3,
+  replacement: 5,
+  notice: 10,
+};
 
 /**
  * How many mails of each kind go out in a day, for every server together,

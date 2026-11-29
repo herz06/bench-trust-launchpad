@@ -1,6 +1,7 @@
 /**
  * The two tables of migration 0020 against a real Postgres: `mail_day_counts`, how many of Bench's
- * mails of each kind went out on a day (the verification round's N-06), and `payer_day_spend`, what
+ * mails of each kind went out on a day, for everyone and of each security kind to one address (the
+ * verification round's N-06; the follow-up round's 05-2), and `payer_day_spend`, what
  * Bench's payer paid on a day, by kind, for everyone, per member and for the settle job (N-07). What
  * they hold, that they hold nothing of a mail, a wallet or a token, and what the app's role may do
  * with them. How the app counts against them is tested with app/lib/server/mail-caps.ts and
@@ -37,6 +38,7 @@ async function failure(statement: () => Promise<unknown>) {
 }
 
 const UNIQUE_VIOLATION = "23505";
+const NOT_NULL_VIOLATION = "23502";
 const CHECK_VIOLATION = "23514";
 const NO_PRIVILEGE = "42501"; // insufficient_privilege
 
@@ -64,8 +66,9 @@ describe("migration 0020", () => {
         'CREATE TABLE "mail_day_counts" (',
         '\t"day" date NOT NULL,',
         '\t"kind" text NOT NULL,',
+        '\t"scope" text NOT NULL,',
         '\t"sent" integer DEFAULT 0 NOT NULL,',
-        '\tCONSTRAINT "mail_day_counts_day_kind_pk" PRIMARY KEY("day","kind"),',
+        '\tCONSTRAINT "mail_day_counts_day_kind_scope_pk" PRIMARY KEY("day","kind","scope"),',
         '\tCONSTRAINT "mail_day_counts_sent" CHECK ("mail_day_counts"."sent" >= 0)',
         ");",
       ].join("\n"),
@@ -79,7 +82,7 @@ describe("migration 0020", () => {
         '\tCONSTRAINT "payer_day_spend_lamports" CHECK ("payer_day_spend"."lamports" >= 0)',
         ");",
       ].join("\n"),
-      'GRANT SELECT, INSERT, UPDATE ON TABLE "mail_day_counts" TO "bench_app";',
+      'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "mail_day_counts" TO "bench_app";',
       'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "payer_day_spend" TO "bench_app";',
     ]);
   });
@@ -91,7 +94,7 @@ describe("migration 0020", () => {
     const after = snapshot(TAG);
     expect(after.prevId).toBe(before.id);
     expect(after.id).not.toBe(before.id);
-    expect(Object.keys(after.tables["public.mail_day_counts"].columns)).toEqual(["day", "kind", "sent"]);
+    expect(Object.keys(after.tables["public.mail_day_counts"].columns)).toEqual(["day", "kind", "scope", "sent"]);
     expect(Object.keys(after.tables["public.payer_day_spend"].columns)).toEqual([
       "day",
       "kind",
@@ -145,6 +148,7 @@ run("the daily counts", () => {
     expect(columns.map((c) => [c.table_name, c.column_name, c.data_type, c.is_nullable, c.column_default])).toEqual([
       ["mail_day_counts", "day", "date", "NO", null],
       ["mail_day_counts", "kind", "text", "NO", null],
+      ["mail_day_counts", "scope", "text", "NO", null],
       ["mail_day_counts", "sent", "integer", "NO", "0"],
       ["payer_day_spend", "day", "date", "NO", null],
       ["payer_day_spend", "kind", "text", "NO", null],
@@ -155,12 +159,17 @@ run("the daily counts", () => {
       expect(String(column.column_name)).not.toMatch(/wallet|mint|token|email|address|handle/);
   });
 
-  test("one row a day and a kind, and a day, a kind and a scope; never below nothing", async () => {
-    await app`insert into mail_day_counts (day, kind, sent) values ('2026-11-28', 'code', 1)`;
-    expect(await failure(() => app`insert into mail_day_counts (day, kind) values ('2026-11-28', 'code')`)).toBe(
-      UNIQUE_VIOLATION,
+  test("one row a day, a kind and a scope, in both; never below nothing", async () => {
+    await app`insert into mail_day_counts (day, kind, scope, sent) values ('2026-11-28', 'code', 'all', 1)`;
+    expect(
+      await failure(() => app`insert into mail_day_counts (day, kind, scope) values ('2026-11-28', 'code', 'all')`),
+    ).toBe(UNIQUE_VIOLATION);
+    // An address's row beside the kind's, and the next day's.
+    await app`insert into mail_day_counts (day, kind, scope) values ('2026-11-28', 'code', 'a.x')`;
+    await app`insert into mail_day_counts (day, kind, scope) values ('2026-11-29', 'code', 'all')`;
+    expect(await failure(() => app`insert into mail_day_counts (day, kind) values ('2026-11-30', 'code')`)).toBe(
+      NOT_NULL_VIOLATION,
     );
-    await app`insert into mail_day_counts (day, kind) values ('2026-11-29', 'code')`;
     expect(await failure(() => app`update mail_day_counts set sent = -1 where kind = 'code'`)).toBe(CHECK_VIOLATION);
 
     await app`insert into payer_day_spend (day, kind, scope, lamports) values ('2026-11-28', 'deposit', 'all', 15000)`;
@@ -171,12 +180,16 @@ run("the daily counts", () => {
     expect(await failure(() => app`update payer_day_spend set lamports = -1`)).toBe(CHECK_VIOLATION);
   });
 
-  test("the app's role reads, adds and counts up both; removes old days of the payer's only; truncates neither", async () => {
-    await app`insert into mail_day_counts (day, kind, sent) values ('2026-11-28', 'notice', 1)`;
+  test("the app's role reads, adds, counts up and removes old days of both; truncates neither", async () => {
+    await app`insert into mail_day_counts (day, kind, scope, sent) values ('2026-11-28', 'notice', 'all', 1)`;
     await app`update mail_day_counts set sent = sent + 1 where kind = 'notice'`;
     const [{ sent }] = await app`select sent from mail_day_counts where kind = 'notice'`;
     expect(sent).toBe(2);
-    expect(await failure(() => app`delete from mail_day_counts`)).toBe(NO_PRIVILEGE);
+    // An address's old rows go (mail-caps.ts prunes them after a week).
+    await app`insert into mail_day_counts (day, kind, scope, sent) values ('2026-11-01', 'notice', 'a.x', 3)`;
+    await app`delete from mail_day_counts where scope <> 'all' and day < '2026-11-21'`;
+    const [{ kept }] = await app`select count(*)::int as kept from mail_day_counts`;
+    expect(kept).toBe(1);
     expect(await failure(() => app`truncate table mail_day_counts`)).toBe(NO_PRIVILEGE);
 
     await app`insert into payer_day_spend (day, kind, scope, lamports) values ('2026-11-01', 'settle_job', 'job', 5)`;

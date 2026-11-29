@@ -30,12 +30,13 @@ import { createXDirectory, type XDirectory } from "./x-directory";
  * **Bench's mails go through two Resend keys** (the verification round's
  * N-06; mail-kinds.ts): security mail through RESEND_SECURITY_API_KEY,
  * from SECURITY_MAIL_FROM, everything else through RESEND_API_KEY, from
- * MAIL_FROM; each kind within its daily cap, counted in the database for
- * every server together (mail-caps.ts). Production needs both keys, and
- * two different ones (env.ts). Outside production a missing security key
- * is RESEND_API_KEY's, so a dev machine with one key sends its codes as
- * before, and dev mocks count no caps: tests and dev machines have no
- * day to keep.
+ * MAIL_FROM; each kind within its daily cap, and each security mail within
+ * its address's share of that cap, counted in the database for every
+ * server together (mail-caps.ts; the follow-up round's 05-2). Production
+ * needs both keys, and two different ones (env.ts). Outside production a
+ * missing security key is RESEND_API_KEY's, so a dev machine with one key
+ * sends its codes as before, and dev mocks count no caps: tests and dev
+ * machines have no day to keep.
  */
 
 /** A mailer for `settings`: the server's own, or a test's. `caps`: the daily caps' counter; none by default. */
@@ -89,8 +90,9 @@ let xDirectory: Promise<XDirectory> | undefined;
 
 /**
  * This server's mailer: Resend with the settings' two keys and senders,
- * each kind within its daily cap; in a dev build without a key, the dev
- * outbox. Made once.
+ * each kind within its daily cap and each security mail within its
+ * address's share (mail-kinds.ts: MAIL_ADDRESS_SHARES); in a dev build
+ * without a key, the dev outbox. Made once.
  */
 export function serverMailer(): Promise<BulkMailer> {
   mailer ??= createServerMailer(serverEnv, {

@@ -14,9 +14,12 @@
  *   doesn't load, or one where Next serves files.
  * In development a key that isn't configured isn't an error. Then Turnkey's
  * API key (app/lib/server/turnkey-api-key.ts; R-H-07): in production its
- * file must load and be the pair named. Last, in production, the database
- * role it connects as: never a superuser or the tables' owner, always a
- * member of bench_app (server-keys-start.ts; N-25).
+ * file must load, lie where Next serves no file (the follow-up round's
+ * 04-3) and be the pair named. Last, in production, the database role it
+ * connects as: never a superuser or the tables' owner, always a member of
+ * bench_app (server-keys-start.ts; N-25). A database that doesn't answer
+ * in three tries stops the process too, rather than let it serve unchecked
+ * (the follow-up round's 04-14); the host starts it again.
  *
  * Neither server key signs before the program's global settings on the
  * chain name it: that is checked before each role's signature, not here, so

@@ -183,23 +183,27 @@ export async function makeTrade(
     rent: request.rents.tokenAccount,
   };
   // A buy where another wallet holds the member's associated account goes
-  // into another account of theirs (R-H-04-V1; chain.ts: buyInto): the one
-  // at the receive address, opened by the buy where it is empty; another
-  // clean one; or a new one at a seed drawn now.
+  // into another account of theirs (R-H-04-V1; chain.ts: buyInto), at an
+  // address worked out here from the wallet, never one the browser's RPC
+  // listed (the follow-up round's 05-3): the receive address, opened by the
+  // buy where it is empty; or a new one at a seed drawn now, opened by the
+  // buy. One the buy doesn't open, it revokes first (instructions.ts:
+  // wrapTradeSwap), so the chain refuses the trade unless the wallet holds it.
   const into = order.side === "buy" ? (member.buyInto ?? null) : null;
   let buyInto: { account: Address; open: { seed: string } | null } | null =
     null;
-  if (into && into.account === null) {
+  if (into?.at === "receive")
+    buyInto = {
+      account: other,
+      open: into.opens ? { seed: receiveSeedOf(token.mint) } : null,
+    };
+  else if (into?.at === "new") {
     const seed = (deps.receiveSeed ?? newReceiveSeed)();
     buyInto = {
       account: await findSeededTokenAccount(wallet, seed),
       open: { seed },
     };
-  } else if (into && into.account !== null)
-    buyInto = {
-      account: into.account,
-      open: into.opens ? { seed: receiveSeedOf(token.mint) } : null,
-    };
+  }
   return sendTrade(
     {
       network: deps.network,

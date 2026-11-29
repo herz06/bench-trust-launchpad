@@ -37,6 +37,7 @@ import {
   getCloseAccountInstruction,
   getCreateAssociatedTokenIdempotentInstruction,
   getInitializeAccount3Instruction,
+  getRevokeInstruction,
 } from "@solana-program/token";
 import {
   AccountRole,
@@ -347,9 +348,10 @@ export type TradeInput = {
    * associated account (the verification round's R-H-04-V1; chain.ts:
    * TradeMember.buyInto): another clean account of theirs of the mint,
    * opened first at `open.seed` where it isn't there yet, with a token
-   * account's rent from the wallet (`wsol.rent`: the same size). Absent:
-   * the associated account, created if it is missing. A sale takes no
-   * notice of it.
+   * account's rent from the wallet (`wsol.rent`: the same size). One that
+   * is there already is revoked first, by the wallet (`wrapTradeSwap`).
+   * Absent: the associated account, created if it is missing. A sale takes
+   * no notice of it.
    */
   buyInto?: { account: Address; open: { seed: string } | null } | null;
   /**
@@ -437,7 +439,9 @@ export function assertTradeAmounts(
  * wallet's: it pays everything in it to the wallet.
  *
  * A buy of `amountIn` lamports:
- * 1. the member's token account, created if it is missing;
+ * 1. the member's token account, created if it is missing; after a
+ *    hand-over (`buyInto`), their other account, opened where it isn't
+ *    there yet, revoked by the wallet where it is;
  * 2. the rent and `amountIn` lamports from the wallet into the trade's
  *    account, which is allocated and initialized (above);
  * 3. the swap;
@@ -498,8 +502,14 @@ export async function wrapTradeSwap(
 
   if (side === "buy") {
     // The account the buy pays into: the associated one, created where it
-    // is missing; or, where another wallet holds that one, another of the
-    // member's, opened first where it isn't there yet (R-H-04-V1).
+    // is missing (the creation fails where another wallet holds it); or,
+    // where another wallet holds that one, another of the member's, opened
+    // first where it isn't there yet (R-H-04-V1). One that is there already
+    // is revoked first, by the wallet: the Token program takes a Revoke
+    // only from the account's holder, so the whole trade fails unless the
+    // wallet holds it, whatever the browser's RPC said of it, and a
+    // delegate the RPC didn't show is taken back before the tokens arrive
+    // (the follow-up round's 05-3).
     const into = input.buyInto ?? null;
     const destination = into
       ? into.open
@@ -510,7 +520,7 @@ export async function wrapTradeSwap(
             mint,
             lamports: input.wsol.rent,
           })
-        : []
+        : [getRevokeInstruction({ source: into.account, owner: trader })]
       : [
           getCreateAssociatedTokenIdempotentInstruction({
             payer: trader,

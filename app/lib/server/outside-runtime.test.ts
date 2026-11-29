@@ -294,7 +294,7 @@ describe("the two keys (the verification round's N-06)", () => {
     expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
   });
 
-  test("the daily caps are asked before a mail goes: one held back is sent nowhere", async () => {
+  test("the daily caps are asked before a mail goes, a security mail's with its address: one held back is sent nowhere", async () => {
     const asked: string[] = [];
     const mailer = await createServerMailer(
       { RESEND_API_KEY: RESEND_KEY, MAIL_FROM: FROM, DEV_MOCKS: false },
@@ -304,11 +304,16 @@ describe("the two keys (the verification round's N-06)", () => {
             asked.push(kind);
             return 0;
           },
+          takeFor: async (kind, to) => {
+            asked.push(`${kind} ${to}`);
+            return "cap";
+          },
         },
       }
     );
-    expect(await mailer.send(mail())).toBe(false);
-    expect(asked).toEqual(["code"]);
+    const code = mail();
+    expect(await mailer.send(code)).toBe(false);
+    expect(asked).toEqual([`code ${code.to}`]);
     expect(outside.calls).toEqual([]);
     expect(errors).toEqual([
       "[mail-alert] not sent: the day's cap is reached (code)",

@@ -40,12 +40,20 @@ export const users = pgTable(
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
     /**
      * Phase 2 (migration 0019; the verification round's N-04 and R-H-08): a MAC over the member's
-     * id, `email` and `email_verified_at` under a key derived from WALLET_ENCRYPTION_KEY
-     * (app/lib/server/passkey-crypto.ts, `bench-email-v1`), written when Bench's own code confirmed
-     * the address. Codes and security notices go only to an address whose MAC holds: one written
-     * without the key (a database writer's, or phase 1's backfill) is no proven address.
+     * id, `email`, `email_verified_at` and `email_epoch` under a key derived from
+     * WALLET_ENCRYPTION_KEY (app/lib/server/passkey-crypto.ts, `bench-email-v1`), written when
+     * Bench's own code confirmed the address. Codes go only to an address whose MAC holds: one
+     * written without the key (a database writer's, or phase 1's backfill) is no proven address.
+     * Security notices, which carry no code, go to the address on file where none is proven.
      */
     emailMac: text("email_mac"),
+    /**
+     * Phase 2 (migration 0019; the follow-up round's F-R-H-08-V2): the address's epoch, which every
+     * confirmation of an address and every undo moves on by one, and which `email_mac` covers, so a
+     * proof read earlier and written back holds no more. A trigger lets it only move on, one at a
+     * time, for every role.
+     */
+    emailEpoch: integer("email_epoch").default(0).notNull(),
     /**
      * Phase 2 (migration 0019; R-H-08-V1): the address a confirmed change replaced, for 7 days, and
      * the keyed hash of the undo link mailed to it (bound to the member, that address and the
@@ -57,11 +65,12 @@ export const users = pgTable(
     /** Address a confirmation code was sent to, while onboarding is in progress. */
     pendingEmail: text("pending_email"),
     /**
-     * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id and the code under
-     * a key derived from WALLET_ENCRYPTION_KEY (app/lib/server/onboarding.ts: emailCodeHash), so a
-     * read of the database doesn't give the code, and one code gives another hash on every member's
-     * row. A code mailed before keyed hashes (by phase 1, or by phase 2 before migration 0018) is
-     * its plain SHA-256, and is still compared so for its 10 minutes. The code itself is never
+     * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id, the address it was
+     * mailed to (`pending_email`) and the code under a key derived from WALLET_ENCRYPTION_KEY
+     * (app/lib/server/onboarding.ts: emailCodeHash), so a read of the database doesn't give the
+     * code, one code gives another hash on every member's row, and a `pending_email` changed after
+     * the code went out confirms nothing (the follow-up round's 02-1). A plain SHA-256, as phase 1
+     * and phase 2 before migration 0018 stored codes, is nobody's code. The code itself is never
      * stored.
      */
     emailCodeHash: text("email_code_hash"),
@@ -778,10 +787,13 @@ export const unkeyedSessions = pgTable("unkeyed_sessions", {
 });
 
 /**
- * Phase 2, round 3 (migration 0020; the verification round's N-06): how many of Bench's mails of each
- * kind went out on a day, UTC by the database's clock, for every server together. A mail is counted
- * before it goes, and only while its kind's cap for the day leaves room (app/lib/server/mail-caps.ts;
- * the kinds and caps: app/lib/server/mail-kinds.ts). A day and a kind: no address, nothing of a mail.
+ * Phase 2, round 3 (migration 0020; the verification round's N-06, the follow-up round's 05-2): how many
+ * of Bench's mails of each kind went out on a day, UTC by the database's clock, for every server together
+ * (`scope` "all"), and of each security kind to one address (`scope` the address's keyed hash, "a." and an
+ * HMAC under the server's key, never the address). A mail is counted before it goes, and only while its
+ * kind's cap for the day and its address's share of it leave room (app/lib/server/mail-caps.ts; the
+ * kinds, caps and shares: app/lib/server/mail-kinds.ts). An address's rows older than a week are deleted.
+ * No address, nothing of a mail.
  */
 export const mailDayCounts = pgTable(
   "mail_day_counts",
@@ -789,10 +801,12 @@ export const mailDayCounts = pgTable(
     day: date({ mode: "string" }).notNull(),
     /** The mail's kind (mail-kinds.ts). */
     kind: text().notNull(),
+    /** "all", or an address's keyed hash (mail-caps.ts). */
+    scope: text().notNull(),
     sent: integer().default(0).notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.day, table.kind] }),
+    primaryKey({ columns: [table.day, table.kind, table.scope] }),
     check("mail_day_counts_sent", sql`${table.sent} >= 0`),
   ],
 );

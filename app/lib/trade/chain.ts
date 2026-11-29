@@ -96,8 +96,10 @@ export type TradeChainReader = {
    * Every token account of `mint` that `wallet` holds, as the Token
    * program keeps them (the RPC's index of holders), at "confirmed": where
    * the member's usual accounts of a token are spoiled, their others are
-   * found this way (the verification round's R-H-04-V1). Without it (some
-   * tests), none is looked for.
+   * found this way (the verification round's R-H-04-V1), to sell from and
+   * to show, never to pay a buy into: the listing is the RPC's word alone
+   * (the follow-up round's 05-3). Without it (some tests), none is looked
+   * for.
    */
   tokenAccountsOf?(
     wallet: Address,
@@ -418,14 +420,18 @@ export type TradeMember = {
   sellFromClosable: boolean;
   /**
    * Where a buy's tokens go while another wallet holds the member's
-   * associated account (the verification round's R-H-04-V1): their account
-   * at the receive address where it is theirs and clean, or empty (`opens`:
-   * the buy opens it); else another clean account of theirs of the mint;
-   * else a new one the buy opens (`account` null: its seed is drawn when
-   * the trade is made, client.ts). Null (or absent) while the associated
-   * account takes the buy.
+   * associated account (the verification round's R-H-04-V1): only to an
+   * address the wallet alone can have opened an account at, never to one
+   * the browser's RPC listed, which could name anyone's account with data
+   * that claims the member (the follow-up round's 05-3).
+   * - `receive`: the member's receive address (instructions.ts:
+   *   findReceiveAccount, worked out from the wallet and the mint), where it
+   *   is theirs and clean, or empty (`opens`: the buy opens it);
+   * - `new`: else a new account the buy opens, at a seed drawn when the
+   *   trade is made (client.ts).
+   * Null (or absent) while the associated account takes the buy.
    */
-  buyInto?: { account: Address | null; opens: boolean } | null;
+  buyInto?: { at: "receive"; opens: boolean } | { at: "new" } | null;
   /**
    * What stands on the member's associated token account for the mint,
    * where a buy's tokens go and a sale's come from: a delegate, a close
@@ -654,7 +660,9 @@ export async function loadTradeState(
     // Where the usual two are spoiled (another wallet holds the associated
     // one, or something else holds the receive address), the member's other
     // accounts of the mint are looked for (R-H-04-V1): one a Receive or a
-    // buy opened at a new address since.
+    // buy opened at a new address since, for a sale to sell from. A sale
+    // the wallet signs can't move tokens out of an account it doesn't hold,
+    // so a listing that lies costs it nothing.
     const receive = member.other
       ? receiveSlotOf(otherAccount ?? null, mint, member.wallet)
       : "empty";
@@ -684,19 +692,15 @@ export async function loadTradeState(
         ? standing(otherAccount ?? null, mint)
         : tokenAccount;
     // A buy after a hand-over: the receive address where it is the member's
-    // and clean, or empty; else a clean one listed; else a new one.
-    const clean = listed.find(
-      (one) => one.delegate === null && one.closeAuthority === null
-    );
+    // and clean, or empty; else a new one. Never one the listing named
+    // (05-3): the listing is only where a sale may sell from.
     const buyInto: TradeMember["buyInto"] = !tokenAccount.handedAway
       ? null
       : member.other && receive === "clean"
-        ? { account: member.other, opens: false }
+        ? { at: "receive", opens: false }
         : member.other && receive === "empty"
-          ? { account: member.other, opens: true }
-          : clean
-            ? { account: clean.address, opens: false }
-            : { account: null, opens: true };
+          ? { at: "receive", opens: true }
+          : { at: "new" };
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
       walletPlain: isPlainWallet(wallet),
@@ -704,7 +708,9 @@ export async function loadTradeState(
         ? fromListed.amount
         : ((fromOther ? other : holding) ?? 0n),
       // Whether the account a buy pays into is there already.
-      hasTokenAccount: buyInto ? !buyInto.opens : holding !== null,
+      hasTokenAccount: buyInto
+        ? buyInto.at === "receive" && !buyInto.opens
+        : holding !== null,
       sellFrom: fromListed?.address ?? fromOther ?? member.tokens,
       sellFromClosable: sold.closeAuthority === null,
       buyInto,

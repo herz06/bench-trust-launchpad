@@ -19,6 +19,7 @@
  * (prepare-files), 1 otherwise, 2 for a usage error.
  */
 import { serverEnv } from "../app/lib/server/env";
+import { checkDatabaseRoleAtStart } from "../app/lib/server/server-keys-start";
 import {
   jobOperations,
   OPEN_TOKENS_USAGE,
@@ -70,6 +71,9 @@ if (parsed.help) {
 
 let code = 1;
 try {
+  // The database connection's role first, as the server checks it (the
+  // follow-up round's 04-14): in production nothing runs until it is read.
+  await checkDatabaseRoleAtStart();
   if (parsed.options.mode === "prepare-files") {
     const files = await createTokenFileDependencies();
     const accounts = createAccountReader(serverEnv.SOLANA_RPC_URL);

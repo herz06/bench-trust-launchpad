@@ -15,6 +15,7 @@
  * otherwise.
  */
 import { serverEnv } from "../app/lib/server/env";
+import { checkDatabaseRoleAtStart } from "../app/lib/server/server-keys-start";
 import { checkWithTurnkey } from "../app/lib/server/token-opening-runtime";
 import {
   driftSweepRules,
@@ -37,6 +38,9 @@ function redacted(error: unknown): string {
 
 let code = 1;
 try {
+  // The database connection's role first, as the server checks it (the
+  // follow-up round's 04-14): in production nothing runs until it is read.
+  await checkDatabaseRoleAtStart();
   const rules = driftSweepRules(serverEnv.TURNKEY_SESSION_PROFILE_ID);
   const result = await sweepTurnkeyDrift({
     members: () => membersWithWallets(),

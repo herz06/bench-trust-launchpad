@@ -38,7 +38,7 @@ describe("what the email panel says of the address (the verification round's R-H
 
   test("one Bench didn't prove (phase 1's, or confirmed before 2026-11-28): confirm it once more", () => {
     expect(addressNote(settings({ emailProven: false }), day)).toEqual({
-      text: "Your address: lena@example.com. It is never shown to others. Confirm it once more with a code: until then Bench sends it no code to replace your passkey, and no security notice.",
+      text: "Your address: lena@example.com. It is never shown to others. Confirm it once more with a code: until then Bench sends it no code to replace your passkey.",
       confirmAgain: true,
     });
   });

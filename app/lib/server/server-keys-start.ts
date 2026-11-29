@@ -99,35 +99,70 @@ export async function readDatabaseRole(
   };
 }
 
-/** How long the start waits for the database's answer before it goes on without it. */
+/** How long one try waits for the database's answer. */
 export const DATABASE_ROLE_WAIT_MS = 5_000;
+/** How many tries a production process makes before it stops (the follow-up round's 04-14). */
+export const DATABASE_ROLE_TRIES = 3;
+/** The pause between two tries. */
+export const DATABASE_ROLE_PAUSE_MS = 1_000;
+
+/** `promise`, or a rejection once `ms` have passed; the timer never holds the process. */
+async function withinTime<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
- * The server's check of its database role at start, in production only:
- * a role refused (`databaseRoleProblems`) stops the server, as a key does.
- * A database that doesn't answer in time doesn't: the role is checked at
- * the next start, and a log line says it wasn't now.
+ * The check of its database role a production process makes before it
+ * serves or runs: the server at start (instrumentation.ts), and the settle
+ * job before its first step (launcher-runtime.ts: createSettleDependencies).
+ * A role refused (`databaseRoleProblems`) stops it, as a key does. So does
+ * a database that doesn't answer in `tries` tries of `waitMs` each (the
+ * follow-up round's 04-14): the check never skips itself, so no process
+ * serves or runs with its role unchecked, and the host starts it again.
+ * Each try that fails is one line, naming no URL or error. Elsewhere it
+ * isn't made.
  */
 export async function checkDatabaseRoleAtStart(
   settings: { NODE_ENV: string } = serverEnv,
   read: () => Promise<DatabaseRole> = () => readDatabaseRole(),
-  waitMs: number = DATABASE_ROLE_WAIT_MS
-): Promise<"checked" | "skipped" | "unread"> {
+  waitMs: number = DATABASE_ROLE_WAIT_MS,
+  retry: {
+    tries?: number;
+    pauseMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+): Promise<"checked" | "skipped"> {
   if (settings.NODE_ENV !== "production") return "skipped";
-  let role: DatabaseRole;
-  try {
-    role = await Promise.race([
-      read(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("timed out")), waitMs).unref?.()
-      ),
-    ]);
-  } catch {
-    console.error(
-      "[start] the database's role couldn't be read: it is checked at the next start"
-    );
-    return "unread";
+  const tries = Math.max(1, retry.tries ?? DATABASE_ROLE_TRIES);
+  const sleep =
+    retry.sleep ??
+    ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  let role: DatabaseRole | null = null;
+  for (let attempt = 1; attempt <= tries && !role; attempt++) {
+    if (attempt > 1) await sleep(retry.pauseMs ?? DATABASE_ROLE_PAUSE_MS);
+    try {
+      role = await withinTime(read(), waitMs);
+    } catch {
+      console.error(
+        `[start] the database's role couldn't be read (try ${attempt} of ${tries})`
+      );
+    }
   }
+  if (!role)
+    throw new ServerKeyError(
+      `The database connection's role couldn't be read (${tries} tries): nothing runs until it is checked`
+    );
   const problems = databaseRoleProblems(role);
   if (problems.length > 0)
     throw new ServerKeyError(

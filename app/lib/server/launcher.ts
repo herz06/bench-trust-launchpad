@@ -657,11 +657,13 @@ export async function verifyLaunch(
  *   - `levels-missing`: a sealed ticket whose level Bench doesn't hold,
  *     though it signed the order's approval only after storing it;
  * - `payer-short`: bench_payer holds less than what the fill's
- *   preparation still takes (`fillLamportsLeft`), or, once every order is
- *   in, less than DLMM_LAUNCH_MIN_PAYER_LAMPORTS for the launch itself. The
- *   reveals come before the launch's floor (N-13 (c)): a payer short of it
- *   holds the launch, never the reveals, so a fill sent by anyone then
- *   fills every order Bench holds;
+ *   preparation still takes (`fillLamportsLeft`: `short` says by how much,
+ *   and it is that sale's own, since a sale with fewer depositors may need
+ *   less: the follow-up round's 03-4), or, once every order is in, less
+ *   than DLMM_LAUNCH_MIN_PAYER_LAMPORTS for the launch itself, which every
+ *   sale needs. The reveals come before the launch's floor (N-13 (c)): a
+ *   payer short of it holds the launch, never the reveals, so a fill sent by
+ *   anyone then fills every order Bench holds;
  * - `over-cap`: what the sale still needs is more than is left of the
  *   spending cap (SendDependencies.spend: the job's --max-sol, the close's
  *   follow-up's own): nothing was sent for it (N-15, N-17);
@@ -718,6 +720,14 @@ export type LaunchFailure = {
    * next sale whatever its kind, as with `revealHeld`.
    */
   fill?: true;
+  /**
+   * With `payer-short`, where bench_payer holds less than what this sale's
+   * fill still takes: how much less, in lamports. Nothing was sent for it.
+   * The sale's own (the follow-up round's 03-4): the settle job passes it
+   * over with an alert and goes on, as with `over-cap`. Without it,
+   * `payer-short` is the launch's own floor, which every sale needs.
+   */
+  short?: bigint;
   /** Tests and local dev tooling only: never logged, stored or sent. */
   cause?: unknown;
 };
@@ -1787,8 +1797,11 @@ export async function launchToken(
     return launchFailed("chain-error", cause);
   }
   // The reveals need their rent and fees alone: the launch's own floor
-  // comes once every order is in (N-13 (c)).
-  if (balance < need) return launchFailed("payer-short");
+  // comes once every order is in (N-13 (c)). What this sale's fill takes
+  // grows with its depositors, so a payer short of it is the sale's own:
+  // said with the shortfall, nothing sent (the follow-up round's 03-4).
+  if (balance < need)
+    return { ...launchFailed("payer-short"), short: need - balance };
   // A sale that needs more than is left of the spending cap is passed over,
   // nothing sent (N-17).
   if (
@@ -2632,6 +2645,13 @@ export type SettleReport = {
   heldOrders: HeldOrders;
   /** Closed sales passed over because they need more than is left under --max-sol (`over-cap`): an alert. */
   salesOverCap: number;
+  /**
+   * Closed sales passed over because their fill needs more than bench_payer
+   * holds (`payer-short` with `short`, the follow-up round's 03-4), and the
+   * most any of them is short by: an alert.
+   */
+  salesPayerShort: number;
+  payerShortLamports: bigint;
   /** The read-back's checks that failed, over every launch. */
   failedChecks: Counts<LaunchCheck>;
   /**
@@ -2761,7 +2781,11 @@ export function formatSol(lamports: bigint): string {
  * sale's fill is prepared (`LaunchFailure.fill`: an RPC that didn't answer,
  * a send that timed out, an error) and orders held out of its book are that
  * sale's own too (the verification round's N-14), and so is a sale over
- * what is left of the cap (`over-cap`, N-17).
+ * what is left of the cap (`over-cap`, N-17), and one whose fill needs more
+ * than bench_payer holds (`payer-short` with `LaunchFailure.short`: the
+ * follow-up round's 03-4; a sale with fewer depositors may need less).
+ * bench_payer short of the launch's own floor, which every sale needs, or
+ * of a payout's fee stops the job.
  */
 const STOP_REASONS: Partial<
   Record<
@@ -2884,8 +2908,11 @@ export async function checkSettlePreflight(
  *   reports. A sale that needs more than is left is passed over, said in a
  *   line marked [alert] (N-17); once nothing more fits, the job stops.
  * - One token's failure doesn't hold up the others. A failure the next token
- *   would meet too (bench_payer short, a transaction that doesn't land, an
- *   RPC that doesn't answer) stops the job; the next run goes on from there.
+ *   would meet too (bench_payer short of a launch's floor or a payout's
+ *   fee, a transaction that doesn't land, an RPC that doesn't answer) stops
+ *   the job; the next run goes on from there. A sale whose fill needs more
+ *   than bench_payer holds is passed over, said in a line marked [alert],
+ *   and the others go on (the follow-up round's 03-4).
  *   A step of upkeep (ticket closes, refunds, claims, stale books) whose
  *   sends keep failing, each read again first, stops itself, and the steps
  *   after it go on (N-14, R-H015-V2).
@@ -2953,6 +2980,8 @@ function emptySettleReport(mode: SettleReport["mode"]): SettleReport {
     revealsHeld: 0,
     heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
     salesOverCap: 0,
+    salesPayerShort: 0,
+    payerShortLamports: 0n,
     failedChecks: {},
     unpaidTokens: 0,
     unpaidTickets: 0,
@@ -3196,6 +3225,11 @@ async function settleRun(
         problems++;
         count(report.launchFailures, outcome.kind);
         if (outcome.kind === "over-cap") report.salesOverCap++;
+        if (outcome.short !== undefined) {
+          report.salesPayerShort++;
+          if (outcome.short > report.payerShortLamports)
+            report.payerShortLamports = outcome.short;
+        }
         if (outcome.revealHeld) {
           report.revealsHeld++;
           for (const why of [
@@ -3219,9 +3253,15 @@ async function settleRun(
       }
       if (outcome.status === "failed" && outcome.kind !== "read-back-failed") {
         // One sale's own: its orders held, its fill's preparation (the
-        // verification round's N-14), or more than the cap leaves (N-17).
-        // The next sale goes on.
-        if (outcome.revealHeld || outcome.fill || outcome.kind === "over-cap")
+        // verification round's N-14), more than the cap leaves (N-17), or
+        // more than bench_payer holds for its fill (the follow-up round's
+        // 03-4). The next sale goes on.
+        if (
+          outcome.revealHeld ||
+          outcome.fill ||
+          outcome.kind === "over-cap" ||
+          outcome.short !== undefined
+        )
           continue;
         const reason = stopReasonOf(outcome.kind);
         if (reason) {
@@ -3279,6 +3319,12 @@ async function settleRun(
         given?.dayBound
           ? `[alert] ${sales(report.salesOverCap)} need more than the day's ceiling leaves: passed over; they launch on a later day, or with a higher SETTLE_SALES_DAILY_MAX_SOL`
           : `[alert] ${sales(report.salesOverCap)} need more than --max-sol leaves: passed over; launch them with a larger --max-sol`
+      );
+    if (report.salesPayerShort > 0)
+      say(
+        report.salesPayerShort === 1
+          ? `[alert] 1 closed sale needs more than bench_payer holds (short by ${formatSol(report.payerShortLamports)} SOL): passed over; it launches once bench_payer is funded`
+          : `[alert] ${sales(report.salesPayerShort)} need more than bench_payer holds (short by up to ${formatSol(report.payerShortLamports)} SOL): passed over; they launch once bench_payer is funded`
       );
   }
 
@@ -4263,6 +4309,10 @@ An order of a closed sale that isn't in its book after Bench's reveals holds the
 sale's fill, after the deadline too: a reveal that didn't land, a level Bench
 doesn't hold or that doesn't open to its order, a ticket the listing left out.
 Each is said in a line marked [alert], and the next run tries again.
+
+A sale whose fill needs more than bench_payer holds is passed over, said in a
+line marked [alert] with the shortfall; the other sales go on, and it launches
+once bench_payer is funded.
 
 Output is counts only: no wallet, mint, member or signature.`;
 

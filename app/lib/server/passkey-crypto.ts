@@ -34,9 +34,11 @@ import { serverEnv } from "./env";
  * (the verification round's N-04) the same holds for a sign-in step: its id
  * is its cookie token's keyed hash, and a confirmed code is a MAC over the
  * step and its confirmation; and for the member's confirmed address, which
- * codes and security notices go to: a MAC over the member, the address and
- * when it was confirmed. A writer of the database without the key confirms
- * no code and points no mail at an inbox of their own.
+ * codes go to: a MAC over the member, the address, when it was confirmed
+ * and the address's epoch (the follow-up round's 02-1). A writer of the
+ * database without the key confirms no code and points no code at an inbox
+ * of their own; a notice, which carries no code, can reach the address on
+ * file where none is proven.
  *
  * AES-256-GCM under subkeys of WALLET_ENCRYPTION_KEY, as wallet-crypto.ts
  * does (that file stays as phase 1 left it), each bound to its row: a sealed
@@ -66,7 +68,7 @@ export type HashLabel =
   | "bench-step-id-v1"
   /** A step's confirmed code: a MAC over the step and its confirmation (N-04). */
   | "bench-step-confirm-v1"
-  /** A member's confirmed address: a MAC over the member, the address and when it was confirmed (N-04, R-H-08). */
+  /** A member's confirmed address: a MAC over the member, the address, when it was confirmed and its epoch (N-04, R-H-08; the follow-up round's 02-1). */
   | "bench-email-v1"
   /** The undo link of an address change, mailed to the address it replaced (R-H-08-V1). */
   | "bench-email-undo-v1";

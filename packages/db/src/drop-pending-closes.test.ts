@@ -95,7 +95,7 @@ run("after migration 0013", () => {
       ["closing_soon", "INSERT,SELECT,UPDATE"],
       ["connection_requests", "INSERT,SELECT,UPDATE"],
       ["connections", "INSERT,SELECT"],
-      ["mail_day_counts", "INSERT,SELECT,UPDATE"],
+      ["mail_day_counts", "DELETE,INSERT,SELECT,UPDATE"],
       ["passkeys", "INSERT,SELECT,UPDATE"],
       ["payer_day_spend", "DELETE,INSERT,SELECT,UPDATE"],
       ["pending_sign_ins", "DELETE,INSERT,SELECT,UPDATE"],

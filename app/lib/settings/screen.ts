@@ -61,9 +61,9 @@ export function emailStep(
  * where it offers to confirm it once more (the verification round's R-H-08
  * and R-H-08-V1; app/lib/server/proven-email.ts):
  * - an address Bench's own code didn't confirm (one from phase 1, or
- *   confirmed before 2026-11-28) gets no code to replace the passkey and no
- *   security notice until the member confirms it again: the same address
- *   can be sent;
+ *   confirmed before 2026-11-28) gets no code to replace the passkey until
+ *   the member confirms it again (the same address can be sent); notices,
+ *   which carry no code, still go to it (the follow-up round's F-H003-V1);
  * - one confirmed less than 7 days ago gets a lost passkey's code only from
  *   then (while the member has their passkey, which a signed-in member has).
  */
@@ -81,7 +81,7 @@ export function addressNote(
   const shown = `Your address: ${email}. It is never shown to others.`;
   if (!settings.emailProven)
     return {
-      text: `${shown} Confirm it once more with a code: until then Bench sends it no code to replace your passkey, and no security notice.`,
+      text: `${shown} Confirm it once more with a code: until then Bench sends it no code to replace your passkey.`,
       confirmAgain: true,
     };
   if (settings.emailNewUntil !== null)
@@ -140,6 +140,7 @@ export function readAgainAfter(code: string): boolean {
     code === "code_expired" ||
     code === "too_many_attempts" ||
     code === "email_taken" ||
+    code === "changed_meanwhile" ||
     code === "not_set_up" ||
     code === "mail_unavailable" ||
     code === "unavailable" ||

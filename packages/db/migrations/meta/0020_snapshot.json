@@ -370,6 +370,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "sent": {
           "name": "sent",
           "type": "integer",
@@ -381,11 +387,12 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "mail_day_counts_day_kind_pk": {
-          "name": "mail_day_counts_day_kind_pk",
+        "mail_day_counts_day_kind_scope_pk": {
+          "name": "mail_day_counts_day_kind_scope_pk",
           "columns": [
             "day",
-            "kind"
+            "kind",
+            "scope"
           ]
         }
       },
@@ -1756,6 +1763,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "email_epoch": {
+          "name": "email_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "email_undo_address": {
           "name": "email_undo_address",

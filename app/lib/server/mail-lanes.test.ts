@@ -38,9 +38,17 @@ function lane() {
   return { sent, mailer };
 }
 
-/** A counter with `room` left of each kind, noting what was asked. */
-function counter(room: Partial<Record<MailKind, number>>) {
-  const asked: Array<[MailKind, number]> = [];
+/**
+ * A counter with `room` left of each kind, and `share` for each address
+ * of a security kind (none: no limit), noting what was asked: a count of
+ * mails for a kind (`take`), or one mail to an address (`takeFor`).
+ */
+function counter(
+  room: Partial<Record<MailKind, number>>,
+  share: number = Number.POSITIVE_INFINITY
+) {
+  const asked: Array<[MailKind, number | string]> = [];
+  const given = new Map<string, number>();
   const caps: MailCounter = {
     async take(kind, count) {
       asked.push([kind, count]);
@@ -48,6 +56,16 @@ function counter(room: Partial<Record<MailKind, number>>) {
       const taken = Math.min(count, left);
       room[kind] = left - taken;
       return taken;
+    },
+    async takeFor(kind, to) {
+      asked.push([kind, to]);
+      const left = room[kind] ?? Number.POSITIVE_INFINITY;
+      if (left < 1) return "cap";
+      const own = `${kind} ${to.trim().toLowerCase()}`;
+      if ((given.get(own) ?? 0) >= share) return "share";
+      given.set(own, (given.get(own) ?? 0) + 1);
+      room[kind] = left - 1;
+      return "ok";
     },
   };
   return { caps, asked };
@@ -141,11 +159,12 @@ describe("each kind's daily cap", () => {
     expect(await mailer.send(changed)).toBe(true);
     expect(security.sent).toEqual([first, changed]);
     expect(notices.sent).toEqual([]);
+    // A security mail is counted with its address; any other by count.
     expect(asked).toEqual([
-      ["code", 1],
-      ["code", 1],
+      ["code", "a@x.example"],
+      ["code", "b@x.example"],
       ["invitation", 1],
-      ["notice", 1],
+      ["notice", "d@x.example"],
     ]);
     expect(lines).toEqual([
       `${MAIL_ALERT_PREFIX} not sent: the day's cap is reached (code)`,
@@ -175,13 +194,12 @@ describe("each kind's daily cap", () => {
 
   test("a count that can't be read sends nothing: said in one line", async () => {
     const security = lane();
+    const refused = async (): Promise<never> => {
+      throw new Error("connect ECONNREFUSED postgres://secret@db");
+    };
     const mailer = createLaneMailer({
       lanes: { security: security.mailer, notices: lane().mailer },
-      caps: {
-        take: async () => {
-          throw new Error("connect ECONNREFUSED postgres://secret@db");
-        },
-      },
+      caps: { take: refused, takeFor: refused },
     });
     expect(
       await mailer.send(confirmationCodeMail({ to: "a@x.example", code: "1" }))
@@ -196,6 +214,109 @@ describe("each kind's daily cap", () => {
     expect(lines).toEqual([
       `${MAIL_ALERT_PREFIX} not sent: the day's count can't be read (code)`,
       `${MAIL_ALERT_PREFIX} 2 not sent: the day's count can't be read (closing_soon)`,
+    ]);
+  });
+});
+
+describe("each address's share of a security kind's day (the follow-up round's 05-2)", () => {
+  test("an address whose share is used up gets no more of that kind: said in one plain line naming neither it nor the mail; other addresses still get theirs", async () => {
+    const security = lane();
+    const { caps } = counter({}, 2);
+    const mailer = createLaneMailer({
+      lanes: { security: security.mailer, notices: lane().mailer },
+      caps,
+    });
+    const to = (address: string) =>
+      emailChangedMail({ to: address, appUrl: APP, undo: null });
+    expect(await mailer.send(to("lena@x.example"))).toBe(true);
+    expect(await mailer.send(to("lena@x.example"))).toBe(true);
+    expect(await mailer.send(to("LENA@x.example"))).toBe(false);
+    expect(await mailer.send(to("mia@x.example"))).toBe(true);
+    expect(security.sent.map((mail) => mail.to)).toEqual([
+      "lena@x.example",
+      "lena@x.example",
+      "mia@x.example",
+    ]);
+    // One address's day, not everyone's: no alert.
+    expect(lines).toEqual([
+      "[mail] not sent: an address's share of the day is used up (notice)",
+    ]);
+    for (const line of lines) expect(line).not.toContain("x.example");
+  });
+
+  test("the kind's cap still stops every address: said as an alert", async () => {
+    const security = lane();
+    const { caps } = counter({ recovery_code: 1 }, 3);
+    const mailer = createLaneMailer({
+      lanes: { security: security.mailer, notices: lane().mailer },
+      caps,
+    });
+    expect(
+      await mailer.send({
+        to: "a@x.example",
+        subject: "s",
+        text: "t",
+        html: "h",
+        kind: "recovery_code",
+      })
+    ).toBe(true);
+    expect(
+      await mailer.send({
+        to: "b@x.example",
+        subject: "s",
+        text: "t",
+        html: "h",
+        kind: "recovery_code",
+      })
+    ).toBe(false);
+    expect(lines).toEqual([
+      `${MAIL_ALERT_PREFIX} not sent: the day's cap is reached (recovery_code)`,
+    ]);
+  });
+
+  test("many at once of a security kind: each counted with its address, in the order given; those held back said in one line per reason", async () => {
+    const security = lane();
+    const { caps, asked } = counter({ notice: 3 }, 1);
+    const mailer = createLaneMailer({
+      lanes: { security: security.mailer, notices: lane().mailer },
+      caps,
+    });
+    const mails = ["a", "a", "b", "c", "d"].map((name) =>
+      emailChangedMail({ to: `${name}@x.example`, appUrl: APP, undo: null })
+    );
+    expect(await mailer.sendEach(mails)).toBe(3);
+    expect(security.sent.map((mail) => mail.to)).toEqual([
+      "a@x.example",
+      "b@x.example",
+      "c@x.example",
+    ]);
+    expect(asked.map(([, to]) => to)).toEqual(mails.map((mail) => mail.to));
+    expect(lines).toEqual([
+      `${MAIL_ALERT_PREFIX} 1 of 5 not sent: the day's cap is reached (notice)`,
+      "[mail] 1 of 5 not sent: an address's share of the day is used up (notice)",
+    ]);
+  });
+
+  test("a count that can't be read holds back that mail and the rest of its kind: said as an alert", async () => {
+    const security = lane();
+    let asked = 0;
+    const mailer = createLaneMailer({
+      lanes: { security: security.mailer, notices: lane().mailer },
+      caps: {
+        take: async () => 0,
+        takeFor: async () => {
+          if (++asked > 1) throw new Error("connect ECONNREFUSED");
+          return "ok";
+        },
+      },
+    });
+    const mails = ["a", "b", "c"].map((name) =>
+      confirmationCodeMail({ to: `${name}@x.example`, code: "123456" })
+    );
+    expect(await mailer.sendEach(mails)).toBe(1);
+    expect(asked).toBe(2);
+    expect(lines).toEqual([
+      `${MAIL_ALERT_PREFIX} 2 of 3 not sent: the day's count can't be read (code)`,
     ]);
   });
 });

@@ -14,7 +14,9 @@
  * one run launch and pay out a sale of up to about 2,700 depositors; a
  * larger one is passed over, said in a line marked [alert], and is launched
  * by a run with a larger --max-sol. A sale's book rent comes back with its
- * last payout.
+ * last payout. A sale whose fill needs more than bench_payer holds is passed
+ * over the same way, with the shortfall, and the other sales go on: it
+ * launches once bench_payer is funded (the follow-up round's 03-4).
  *
  * Every run of a day together counts at most SETTLE_SALES_DAILY_MAX_SOL
  * (40 SOL by default; decided 2026-11-28 at 20, doubled the same day), in the database

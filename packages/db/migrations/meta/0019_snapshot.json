@@ -1660,6 +1660,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "email_epoch": {
+          "name": "email_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "email_undo_address": {
           "name": "email_undo_address",
           "type": "text",

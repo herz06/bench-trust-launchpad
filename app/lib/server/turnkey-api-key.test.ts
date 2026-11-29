@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "bun:test";
 import { generateP256KeyPair } from "@turnkey/crypto";
 import "./test-env";
 import {
@@ -203,5 +206,79 @@ describe("the server's Turnkey key at start", () => {
     expect(
       await checkTurnkeyKeyAtStart({ ...settings(), TURNKEY_FAKE: true })
     ).toBe("fake");
+  });
+});
+
+describe("a Turnkey key file where Next serves files (the follow-up round's 04-3)", () => {
+  // An app folder of its own: served folders, and one that isn't.
+  const app = mkdtempSync(join(tmpdir(), "bench-turnkey-served-"));
+  afterAll(() => rmSync(app, { recursive: true, force: true }));
+  for (const folder of ["public", "static", ".next", "secrets"])
+    mkdirSync(join(app, folder));
+  /** A disk that fails any read: a refused path is never read. */
+  const unread = async (path: string): Promise<string> => {
+    throw new Error(`read ${path}`);
+  };
+
+  test("the server's key and the scripts' are refused under public/, a root static/ or .next/, before the file is read, naming the setting and the folder", async () => {
+    for (const folder of ["public", "static", ".next"]) {
+      const at = join(app, folder, "turnkey.hex");
+      expect(
+        await refusal(
+          loadTurnkeyApiKey(
+            settings({ TURNKEY_API_PRIVATE_KEY_PATH: at }),
+            unread,
+            app
+          )
+        )
+      ).toBe(
+        `Turnkey's key is refused: TURNKEY_API_PRIVATE_KEY_PATH is under ${folder}/, which Next serves`
+      );
+      expect(
+        await refusal(
+          loadTurnkeyApiKey(
+            settings({
+              PROCESS_KIND: "script",
+              TURNKEY_API_PRIVATE_KEY_PATH: "",
+              TURNKEY_SCRIPT_API_PUBLIC_KEY: script.publicKey,
+              TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: at,
+            }),
+            unread,
+            app
+          )
+        )
+      ).toBe(
+        `Turnkey's key is refused: TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH is under ${folder}/, which Next serves`
+      );
+    }
+  });
+
+  test("the start check refuses it too, so the server doesn't serve; a key file elsewhere in the app's folder loads", async () => {
+    const served = join(app, "public", "turnkey.hex");
+    expect(
+      await refusal(
+        checkTurnkeyKeyAtStart(
+          {
+            ...settings({ TURNKEY_API_PRIVATE_KEY_PATH: served }),
+            TURNKEY_FAKE: false,
+          },
+          unread,
+          app
+        )
+      )
+    ).toBe(
+      "Turnkey's key is refused: TURNKEY_API_PRIVATE_KEY_PATH is under public/, which Next serves"
+    );
+    const kept = join(app, "secrets", "turnkey.hex");
+    expect(
+      await checkTurnkeyKeyAtStart(
+        {
+          ...settings({ TURNKEY_API_PRIVATE_KEY_PATH: kept }),
+          TURNKEY_FAKE: false,
+        },
+        disk({ [kept]: server.privateKey }),
+        app
+      )
+    ).toBe("loaded");
   });
 });

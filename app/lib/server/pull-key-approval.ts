@@ -5,7 +5,11 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findPullKeysPda,
   findTokenStatePda,
+  getPullKeysDecoder,
+  getPullKeysSize,
+  PULL_KEYS_DISCRIMINATOR,
 } from "../../generated/bench";
 import { readChainTime } from "../pull/chain";
 import {
@@ -53,7 +57,10 @@ import { createAccountReader } from "./token-chain";
  *   whose wallet owns a token on Bench (its token state is on the chain):
  *   Bench pays the rent of the key's account, which only an owner needs (the
  *   verification round's N-07). A replacement asks none of these, as in the
- *   relay: it protects a pull;
+ *   relay: it protects a pull. It asks instead that the wallet has a pull
+ *   key on the chain to replace (`no_pull_key`), before its mail, so nobody
+ *   uses up the day's replacement mails with nothing to replace (the
+ *   follow-up round's 01-7);
  * - the key must be one of the member's usable sign-in passkeys now
  *   (passkey-rules.ts: effectivePasskeys), over their rows read plainly:
  *   nothing is written, so asking never settles a matured replacement or
@@ -65,9 +72,10 @@ import { createAccountReader } from "./token-chain";
  * - a replacement's approval is mailed to the member before it is signed
  *   (passkey-notice.ts: approving; the second review's H-06): every
  *   replacement needs one, so every one is told of, through Bench's relay
- *   or not. A member gets no approval unless that mail went out, and none
- *   without a confirmed address (`no_address`; the verification round's
- *   N-22);
+ *   or not. A member gets no approval unless that mail went out, to their
+ *   proven address or, where Bench proved none, the address on file (the
+ *   follow-up round's F-H003-V1), and none without any address
+ *   (`no_address`; the verification round's N-22);
  * - the approval's expiry counts from the chain's clock, or from the
  *   server's where the RPC says the chain is ahead of it (H-35): an RPC
  *   that answers a clock hours ahead gets no approval that lives longer.
@@ -97,8 +105,10 @@ export type KeyApprovalErrorCode =
   | "unknown_member"
   /** A first key, for a member whose wallet owns no token: only an owner needs one. */
   | "no_token"
-  /** A replacement, for a member with no confirmed address to mail it to. */
+  /** A replacement, for a member with no address at all to mail it to. */
   | "no_address"
+  /** A replacement, for a wallet with no pull key on the chain to replace (01-7). */
+  | "no_pull_key"
   /** The key isn't one of the member's usable sign-in passkeys. */
   | "not_sign_in_passkey"
   /**
@@ -118,6 +128,7 @@ export const KEY_APPROVAL_STATUS: Record<KeyApprovalErrorCode, number> = {
   unknown_member: 404,
   no_token: 409,
   no_address: 409,
+  no_pull_key: 409,
   not_sign_in_passkey: 409,
   unavailable: 503,
 };
@@ -153,6 +164,12 @@ export type KeyApprovalHandlerDependencies = {
    * known; a read that fails throws, which is no refusal.
    */
   ownsToken(wallet: Address): Promise<boolean>;
+  /**
+   * Whether `wallet` has a pull key on the chain: its pull keys' account is
+   * there and holds a key (`pullKeyReader`). Asked for a replacement only,
+   * before its mail; a read that fails throws, which is no refusal.
+   */
+  hasPullKey(wallet: Address): Promise<boolean>;
   /** Every one of the member's sign-in passkey rows, read plainly (`passkeyRowsOf`). */
   passkeyRows(memberId: string): Promise<readonly StoredPasskey[]>;
   /** Bench's approval key (approval-signer.ts: approvalSigner), the one deposits use. */
@@ -165,7 +182,7 @@ export type KeyApprovalHandlerDependencies = {
   /**
    * Mails the member that a replacement of their pull keys is being
    * approved (passkey-notice.ts: approving), before it is signed: "sent",
-   * "no_address" for a member without a confirmed one, "failed" otherwise.
+   * "no_address" for a member without any address, "failed" otherwise.
    * Asked for a replacement only.
    */
   mailReplacement(memberId: string): Promise<"sent" | "no_address" | "failed">;
@@ -248,6 +265,17 @@ export async function handleKeyApprovalRequest(
         "no_token",
         "A passkey approves pulls once you have a token on Bench"
       );
+    // A replacement replaces a pull key: where the wallet has none, it is
+    // refused before its mail, so nobody uses up the day's replacement mails
+    // with nothing to replace (01-7).
+    if (
+      step === KeyApprovalStep.Replacement &&
+      !(await deps.hasPullKey(wallet))
+    )
+      return refused(
+        "no_pull_key",
+        "No passkey approves pulls for your wallet yet, so there is none to replace"
+      );
 
     // One of the member's usable sign-in passkeys, by its key.
     const key = hexToBytes(parsed.data.key);
@@ -300,7 +328,7 @@ export async function handleKeyApprovalRequest(
       if (mailed === "no_address")
         return refused(
           "no_address",
-          "Bench mails every replacement to your confirmed address, and you have none: confirm one in Settings first"
+          "Bench mails every replacement to your email address, and your account has none: add one in Settings first"
         );
     }
     const approval = await signKeyApproval(
@@ -324,8 +352,8 @@ export async function handleKeyApprovalRequest(
       { headers: PRIVATE }
     );
   } catch {
-    // The session's or the member's reads, or a passkey row that can't be
-    // opened: nothing was signed.
+    // The session's, the member's or the chain's reads, or a passkey row
+    // that can't be opened: nothing was mailed or signed.
     console.error("[pull-keys] approval failed");
     return errorResponse(
       "unavailable",
@@ -386,6 +414,38 @@ export function chainClock(rpcUrl: string): () => Promise<bigint> {
   });
   return () =>
     readChainTime({ account: (address) => reader.getAccount(address) });
+}
+
+/**
+ * Whether a wallet has a pull key on Bench, on the server's RPC
+ * (SOLANA_RPC_URL; its errors are never logged): its pull keys' account, at
+ * `["pull_keys", wallet]`, is on the chain, the program's own, of its size
+ * and its kind, names the wallet as its owner and holds a key. Each read
+ * within RELAY_READ_TIMEOUT_MS.
+ */
+export function pullKeyReader(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): (wallet: Address) => Promise<boolean> {
+  const reader = createAccountReader(rpcUrl, {
+    timeoutMs: RELAY_READ_TIMEOUT_MS,
+  });
+  return async (wallet) => {
+    const [address] = await findPullKeysPda(
+      { owner: wallet },
+      { programAddress }
+    );
+    const account = await reader.getAccount(address);
+    if (
+      account === null ||
+      account.owner !== programAddress ||
+      account.data.length !== getPullKeysSize() ||
+      !PULL_KEYS_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
+    )
+      return false;
+    const keys = getPullKeysDecoder().decode(account.data);
+    return keys.owner === wallet && keys.keyCount > 0;
+  };
 }
 
 /**

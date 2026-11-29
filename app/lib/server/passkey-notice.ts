@@ -1,9 +1,12 @@
 import "server-only";
-import { accountSettings, SettingsError } from "./account-settings";
+import { users } from "@bench-network/db";
+import { eq } from "drizzle-orm";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 import { passkeyReplacementMail, type Mail, type Mailer } from "./mailer";
+import { isMemberId } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
+import { noticeAddress } from "./proven-email";
 import {
   followSentChange,
   type FollowOutcome,
@@ -31,16 +34,18 @@ import { createRelayRpc } from "./relay-rpc";
  * - **When Bench approves it** (`approving`, from POST
  *   /api/pull-keys/approval), before the approval is signed: every
  *   replacement needs that approval, so this one goes out whether the
- *   replacement is then sent through Bench's relay or not. For a member
- *   with a confirmed address, nothing is signed unless it went out.
+ *   replacement is then sent through Bench's relay or not. Nothing is
+ *   signed unless it went out.
  * - **Once it has landed through Bench's relay** (`landed`, `unconfirmed`),
  *   as before.
  *
  * - It goes to the member's proven address (proven-email.ts: one Bench's
  *   own code confirmed, its MAC holding; the verification round's N-04),
- *   never to one a change of address waits for. A member without one, or
- *   who hasn't finished signing up, gets none, and Bench approves no
- *   replacement for them (pull-key-approval.ts: `no_address`).
+ *   or, where Bench proved none, to the address on file, confirmed or not:
+ *   it carries no code (the follow-up round's F-H003-V1 and 02-5). Never to
+ *   one a change of address waits for. A member without any, or who hasn't
+ *   finished signing up, gets none, and Bench approves no replacement for
+ *   them (pull-key-approval.ts: `no_address`).
  * - Where the relay saw it land, the mail goes out after the answer
  *   (`landed`).
  * - Where the relay handed it to the RPC and didn't see it land in its time
@@ -62,9 +67,9 @@ export type PasskeyReplacementNotice = {
   unconfirmed(memberId: string, change: SentPullKeyChange): void;
   /**
    * A replacement Bench is about to approve: the member is mailed now, and
-   * told whether it went out. "no_address" for a member without a
-   * confirmed one; "failed" when it didn't go out, or the address couldn't
-   * be read. Never throws.
+   * told whether it went out. "no_address" for a member without any
+   * address; "failed" when it didn't go out, or the address couldn't be
+   * read. Never throws.
    */
   approving(memberId: string): Promise<"sent" | "no_address" | "failed">;
 };
@@ -79,7 +84,7 @@ const UNMAILED: Record<Exclude<FollowOutcome, "landed">, string> = {
 export function createPasskeyReplacementNotice(parts: {
   /** Next's `after`: runs a task once the answer is out. */
   after(task: () => Promise<void>): void;
-  /** The member's confirmed email address; null if they have none. */
+  /** Where the member's notice goes (`replacementNoticeAddress`); null if nowhere. */
   emailOf(memberId: string): Promise<string | null>;
   mailer(): Promise<Mailer>;
   /** The mail for an address. */
@@ -141,24 +146,31 @@ export function createPasskeyReplacementNotice(parts: {
 }
 
 /**
- * Where the mail goes: the member's proven address (`email`, with
- * `emailProven`), never one a change of address waits for (`pendingEmail`).
- * null for a member who has none, or none Bench proved, who hasn't finished
- * signing up (the address their row may hold is the sign-up's to confirm),
- * or who isn't there. A database that can't be read throws.
+ * Where the mail goes: the member's proven address, or, where Bench proved
+ * none, the address on file (proven-email.ts: noticeAddress), never one a
+ * change of address waits for (`pending_email`). null for a member who has
+ * no address at all, who hasn't finished signing up (the address their row
+ * may hold is the sign-up's to confirm), or who isn't there. A database
+ * that can't be read throws.
  */
 export async function replacementNoticeAddress(
   memberId: string,
   database: Database = db
 ): Promise<string | null> {
-  try {
-    const settings = await accountSettings(memberId, new Date(), database);
-    return settings?.emailProven ? settings.email : null;
-  } catch (error) {
-    if (error instanceof SettingsError && error.code === "not_set_up")
-      return null;
-    throw error;
-  }
+  if (!isMemberId(memberId)) return null;
+  const [row] = await database
+    .select({
+      onboardedAt: users.onboardedAt,
+      email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
+      emailMac: users.emailMac,
+      emailEpoch: users.emailEpoch,
+    })
+    .from(users)
+    .where(eq(users.id, memberId))
+    .limit(1);
+  if (!row || row.onboardedAt === null) return null;
+  return noticeAddress(memberId, row);
 }
 
 /**

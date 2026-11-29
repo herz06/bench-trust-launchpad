@@ -51,7 +51,7 @@ import {
   handleFakeTurnkeyRequest,
   resetFakeTurnkey,
 } from "./fake-turnkey.dev";
-import type { Mail } from "./mailer";
+import { passkeySetUpMail, type Mail } from "./mailer";
 import { openPasskeyKey, stopChallengeExpiry } from "./passkey-crypto";
 import {
   checkEmailApproval,
@@ -348,16 +348,20 @@ run(
     /**
      * The member's proven address (proven-email.ts), confirmed `ago` before
      * the test's clock: a month by default, past the 7 days a new address
-     * waits (R-H-08-V1).
+     * waits (R-H-08-V1). At the address's epoch as the row holds it.
      */
     async function confirmEmail(userId: string, email: string, ago = 30 * DAY) {
       const confirmedAt = new Date(clock.getTime() - ago);
+      const [{ epoch }] = await database
+        .select({ epoch: users.emailEpoch })
+        .from(users)
+        .where(eq(users.id, userId));
       await database
         .update(users)
         .set({
           email,
           emailVerifiedAt: confirmedAt,
-          emailMac: emailMacOf(userId, email, confirmedAt),
+          emailMac: emailMacOf(userId, email, confirmedAt, epoch),
         })
         .where(eq(users.id, userId));
     }
@@ -1021,7 +1025,9 @@ run(
         expect(row.codeHash).not.toContain(CODE);
         expect(row.codeHash).not.toContain(plain);
         // Not the hash an email code of the same digits would have.
-        expect(row.codeHash).not.toBe(emailCodeHash(member.userId, CODE));
+        expect(row.codeHash).not.toBe(
+          emailCodeHash(member.userId, "lena@example.com", CODE)
+        );
         // The step keeps none of it.
         const [kept] = await database
           .select({ codeHash: pendingSignIns.codeHash })
@@ -2297,7 +2303,7 @@ run(
       });
     });
 
-    describe("codes and notices go only to an address Bench proved (R-H-08, N-04)", () => {
+    describe("codes go only to an address Bench proved; a notice, which carries none, to the address on file where Bench proved none (R-H-08, N-04, F-H003-V1)", () => {
       test("an address without a MAC, phase 1's backfill among them, gets no code and is shown as none", async () => {
         const member = await memberWithPasskey("lena");
         await database
@@ -2315,7 +2321,7 @@ run(
         expect(mails).toEqual([]);
       });
 
-      test("an address a writer put in place of the proven one gets no code, no notice", async () => {
+      test("an address a writer put in place of the proven one gets no code; a notice, which carries none, goes to the address on file", async () => {
         const { credential, userId } = await requested();
         await database
           .update(users)
@@ -2327,11 +2333,128 @@ run(
           approval: await assertionFor(credential, stop),
         });
         await settled();
-        expect(mails).toEqual([]);
+        expect(mails.map((mail) => [mail.to, mail.subject])).toEqual([
+          ["writer@evil.example", SUBJECT.stopped],
+        ]);
+        mails = [];
         const step = await passkeyStep("lena");
         expect(await refusal(requestRecoveryCode(deps(), step.token))).toBe(
           "no_email"
         );
+        expect(mails).toEqual([]);
+      });
+
+      test("an earlier proof of the address, written back once its epoch moved on, gets no code (F-R-H-08-V2)", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        const [earlier] = await database
+          .select({
+            email: users.email,
+            emailVerifiedAt: users.emailVerifiedAt,
+            emailMac: users.emailMac,
+          })
+          .from(users)
+          .where(eq(users.id, member.userId));
+        // A confirmation since moved the address's epoch on, as each does.
+        await database
+          .update(users)
+          .set({ emailEpoch: sql`${users.emailEpoch} + 1` })
+          .where(eq(users.id, member.userId));
+        await database
+          .update(users)
+          .set(earlier)
+          .where(eq(users.id, member.userId));
+        const step = await passkeyStep("lena");
+        expect(step.step.recoveryEmail).toBeNull();
+        expect(await refusal(requestRecoveryCode(deps(), step.token))).toBe(
+          "no_email"
+        );
+        expect(mails).toEqual([]);
+      });
+
+      test("a first passkey made with X alone is told to the address on file, though Bench never proved it; a code still goes only to a proven one (F-H003-V1, 02-5)", async () => {
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("phase_one");
+        // Phase 1's address: confirmed back then, with no MAC.
+        await database
+          .update(users)
+          .set({
+            email: "phase.one@example.com",
+            emailVerifiedAt: new Date(clock.getTime() - 60 * DAY),
+          })
+          .where(eq(users.id, step.start.userId));
+        mails = [];
+        await finishWithFirstPasskey(deps(), step.token, {
+          attestation: await attestationFor(credential, step.step.options),
+          publicKey: step.key.publicKey,
+        });
+        await settled();
+        expect(mails).toEqual([
+          passkeySetUpMail({
+            to: "phase.one@example.com",
+            appUrl: TEST_APP_ORIGIN,
+          }),
+        ]);
+        // No code goes there: "Lost your passkey?" has no address for one.
+        mails = [];
+        const next = await passkeyStep("phase_one");
+        expect(next.step.recoveryEmail).toBeNull();
+        expect(await refusal(requestRecoveryCode(deps(), next.token))).toBe(
+          "no_email"
+        );
+        expect(mails).toEqual([]);
+      });
+
+      test("a stop is told to the address on file where its proof is gone: from Settings, the stop page and an email change's approval (02-5)", async () => {
+        const { credential, userId } = await requested();
+        const unproven = () =>
+          database
+            .update(users)
+            .set({ emailMac: null })
+            .where(eq(users.id, userId));
+        await unproven();
+        mails = [];
+        const stop = await approvalOptions(userId, { purpose: "stop" });
+        await stopFromSettings(deps(), userId, {
+          approval: await assertionFor(credential, stop),
+        });
+        await settled();
+        expect(mails.map((mail) => [mail.to, mail.subject])).toEqual([
+          ["lena@example.com", SUBJECT.stopped],
+        ]);
+        // The stop page.
+        await confirmEmail(userId, "lena@example.com");
+        later(61_000);
+        await requestReplacement("lena");
+        await unproven();
+        mails = [];
+        await stopFromPage(deps(), {
+          assertion: await assertionFor(
+            credential,
+            (await stopPageOptions(deps())).options
+          ),
+        });
+        await settled();
+        expect(mails.map((mail) => [mail.to, mail.subject])).toEqual([
+          ["lena@example.com", SUBJECT.stopped],
+        ]);
+        // An email change's approval.
+        await confirmEmail(userId, "lena@example.com");
+        later(61_000);
+        await requestReplacement("lena");
+        await unproven();
+        const told = await approveEmail(
+          userId,
+          await assertionFor(
+            credential,
+            await approvalOptions(userId, {
+              purpose: "email",
+              email: "new@example.com",
+            })
+          )
+        );
+        expect(told.stopped).not.toBeNull();
+        expect(told.email).toBe("lena@example.com");
       });
     });
 

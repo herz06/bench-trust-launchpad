@@ -32,6 +32,7 @@ import {
   NEW_ADDRESS_WAIT_MS,
   newAddressWaitsUntil,
   newUndoToken,
+  noticeAddress,
   provenEmail,
 } from "./proven-email";
 import { endMemberSessions, endOtherSessions } from "./session";
@@ -58,8 +59,11 @@ import { endMemberSessions, endOtherSessions } from "./session";
  *   and no column is added.
  * - **A code is the sign-up's kind of code** (onboarding.ts, whose helpers
  *   and numbers these are): six digits, 10 minutes, five wrong guesses,
- *   only its keyed hash stored. After the fifth wrong guess the right code no
- *   longer counts: a new one has to be asked for.
+ *   only its keyed hash stored, bound to the member and to the address it
+ *   was mailed to: an address a writer of the database puts in its place
+ *   after the code went out confirms nothing (the follow-up round's 02-1).
+ *   After the fifth wrong guess the right code no longer counts: a new one
+ *   has to be asked for.
  * - **One code a minute at the most, and cancelling is no way around
  *   that.** A cancelled change loses its address and its code's hash, so
  *   nothing can be confirmed any more, and keeps the two times of its code:
@@ -69,10 +73,14 @@ import { endMemberSessions, endOtherSessions } from "./session";
  *   confirmed.** The new one waits in `pending_email`; with the right code
  *   it becomes `email`, in the statement that ends the code, with the MAC
  *   that makes it the member's proven address (proven-email.ts; the
- *   verification round's N-04 and R-H-08). The address it replaced is handed
- *   back, so the caller can tell that mailbox, and, where it was proven,
- *   with a link that changes it back for 7 days (R-H-08-V1;
- *   `undoEmailChange`), unless one sent for an earlier change still holds.
+ *   verification round's N-04 and R-H-08), at the address's next epoch (the
+ *   follow-up round's F-R-H-08-V2). The address it replaced is handed back,
+ *   proven or not, so the caller can tell that mailbox (F-R-H-08-V1), and,
+ *   where Bench proved it, with a link that changes it back for 7 days
+ *   (R-H-08-V1; `undoEmailChange`), unless one sent for an earlier change
+ *   still holds. One Bench never proved gets no link: the undo makes the
+ *   address it gives back proven, and an address Bench never proved, phase
+ *   1's or one a writer of the database put there, mustn't be proven so.
  * - **An address without a MAC can be confirmed again,** the same one too:
  *   phase 1's addresses, and every one confirmed before migration 0019, get
  *   no lost-passkey code until the member confirms them once more here.
@@ -204,6 +212,18 @@ const refusal = {
       409,
       "That email address is already used on Bench. Use another one."
     ),
+  noticeUnavailable: () =>
+    new SettingsError(
+      "notice_unavailable",
+      503,
+      "The mail to your current address couldn't be sent, so your address wasn't changed. Your code still works: please try again later."
+    ),
+  changedMeanwhile: () =>
+    new SettingsError(
+      "changed_meanwhile",
+      409,
+      "Your address changed meanwhile, so nothing was changed. Please try again."
+    ),
 };
 
 /**
@@ -251,6 +271,7 @@ export async function accountSettings(
         email: users.email,
         emailVerifiedAt: users.emailVerifiedAt,
         emailMac: users.emailMac,
+        emailEpoch: users.emailEpoch,
         pendingEmail: users.pendingEmail,
         // Whether there is a hash, not the hash: this answer is for a page.
         hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
@@ -282,6 +303,23 @@ export async function accountSettings(
   };
 }
 
+/** What this module reads of a member's row. */
+const MEMBER_COLUMNS = {
+  onboardedAt: users.onboardedAt,
+  email: users.email,
+  emailVerifiedAt: users.emailVerifiedAt,
+  emailMac: users.emailMac,
+  emailEpoch: users.emailEpoch,
+  emailUndoAddress: users.emailUndoAddress,
+  emailUndoHash: users.emailUndoHash,
+  emailUndoUntil: users.emailUndoUntil,
+  pendingEmail: users.pendingEmail,
+  emailCodeHash: users.emailCodeHash,
+  emailCodeExpiresAt: users.emailCodeExpiresAt,
+  emailCodeSentAt: users.emailCodeSentAt,
+  emailCodeAttempts: users.emailCodeAttempts,
+};
+
 /**
  * The member's row, locked until the transaction ends: whatever else is
  * changing this member's settings, or signing them up, waits here, and then
@@ -289,20 +327,7 @@ export async function accountSettings(
  */
 async function lockedMember(tx: Transaction, memberId: string) {
   const [member] = await tx
-    .select({
-      onboardedAt: users.onboardedAt,
-      email: users.email,
-      emailVerifiedAt: users.emailVerifiedAt,
-      emailMac: users.emailMac,
-      emailUndoAddress: users.emailUndoAddress,
-      emailUndoHash: users.emailUndoHash,
-      emailUndoUntil: users.emailUndoUntil,
-      pendingEmail: users.pendingEmail,
-      emailCodeHash: users.emailCodeHash,
-      emailCodeExpiresAt: users.emailCodeExpiresAt,
-      emailCodeSentAt: users.emailCodeSentAt,
-      emailCodeAttempts: users.emailCodeAttempts,
-    })
+    .select(MEMBER_COLUMNS)
     .from(users)
     .where(eq(users.id, memberId))
     // Not FOR UPDATE: that would also hold up the key checks of rows that
@@ -406,7 +431,8 @@ export async function startEmailChange(
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
     throw new Error("account settings: a code is six digits");
-  const hash = emailCodeHash(memberId, code);
+  // For the address it is mailed to, as written beside it (02-1).
+  const hash = emailCodeHash(memberId, address, code);
 
   const refused = await inDatabase(() =>
     database.transaction(async (tx): Promise<SettingsError | null> => {
@@ -514,19 +540,82 @@ type Confirmation =
         | "codeExpired"
         | "tooManyAttempts"
         | "wrongCode"
-        | "emailTaken";
+        | "emailTaken"
+        | "changedMeanwhile";
     };
+
+/** A member's row as this module reads it. */
+type MemberRow = NonNullable<Awaited<ReturnType<typeof lockedMember>>>;
+
+/**
+ * What a confirmation tells the address it replaces: that address, as on
+ * file, proven or not (null if the member had none, or it is the new one),
+ * and whether the undo link goes with it: only to one Bench proved, since
+ * the undo makes the address it gives back proven, and not while a link of
+ * an earlier change still holds, which stays the way back (R-H-08-V1,
+ * F-R-H-08-V1).
+ */
+function noticeOfChange(
+  memberId: string,
+  member: MemberRow,
+  waitingEmail: string,
+  now: Date
+): { replaced: string | null; withUndo: boolean } {
+  const previous = noticeAddress(memberId, member);
+  const replaced =
+    previous !== null && previous.toLowerCase() !== waitingEmail.toLowerCase()
+      ? previous
+      : null;
+  const earlierUndo =
+    member.emailUndoUntil !== null &&
+    member.emailUndoUntil.getTime() > now.getTime();
+  return {
+    replaced,
+    withUndo:
+      replaced !== null &&
+      provenEmail(memberId, member) !== null &&
+      !earlierUndo,
+  };
+}
+
+/**
+ * The change this code would confirm, judged from the member's row: the
+ * address waiting, and what its notice tells (noticeOfChange). Null where
+ * the code wouldn't be taken: the transaction then says why, and counts a
+ * wrong guess.
+ */
+function changeOfCode(
+  memberId: string,
+  member: MemberRow,
+  digits: string,
+  now: Date
+): { email: string; replaced: string | null; withUndo: boolean } | null {
+  if (!member.onboardedAt || member.emailCodeHash === null) return null;
+  const waiting = codeOf(member, true);
+  if (!waiting || waiting.expiresAt <= now.getTime()) return null;
+  if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS) return null;
+  if (!emailCodeMatches(member.emailCodeHash, memberId, waiting.email, digits))
+    return null;
+  return {
+    email: waiting.email,
+    ...noticeOfChange(memberId, member, waiting.email, now),
+  };
+}
+
+/** Thrown inside the change's savepoint to take it back: the notice that went out wasn't this change's (05-2). */
+class NotTheToldChange extends Error {}
 
 /**
  * Confirms the member's new email address with the code from the mail: the
  * address that was waited for is theirs from now on, confirmed at this
- * moment and proven (proven-email.ts), and no code is left. Answers the
- * proven address it replaced (null if the member had none, or none Bench
- * proved), so the caller can tell that mailbox, with the undo link to put in
- * that mail: kept for 7 days (R-H-08-V1), unless the link of an earlier
- * change still holds, which then stays the one (null). A new address gets no
- * lost-passkey code for those 7 days while the member has a passkey
- * (passkey-flows.ts: requestRecoveryCode).
+ * moment and proven (proven-email.ts), the address's epoch moved on, and no
+ * code is left. Answers the address it replaced, as on file, proven or not
+ * (null if the member had none: F-R-H-08-V1), and the undo link its mail
+ * carried: kept for 7 days (R-H-08-V1), only where Bench proved the
+ * replaced address, and unless the link of an earlier change still holds,
+ * which then stays the one (null). A new address gets no lost-passkey code
+ * for those 7 days while the member has a passkey (passkey-flows.ts:
+ * requestRecoveryCode).
  *
  * Rejects with a `SettingsError`: for text that can't be a code
  * (`bad_request`, not counted), a member who hasn't finished signing up
@@ -534,9 +623,24 @@ type Confirmation =
  * (`no_code`, which a cancelled change is too), an expired one
  * (`code_expired`), a code with five wrong guesses against it
  * (`too_many_attempts`: the right code no longer counts), a wrong code
- * (`wrong_code`, counted), and, after the right code only, an address that
- * is another member's (`email_taken`: the change is ended, the member keeps
- * the address they had, and another can be entered at once).
+ * (`wrong_code`, counted: also the right one where the address waiting
+ * isn't the one it was mailed to, 02-1), and, after the right code only, an
+ * address that is another member's (`email_taken`: the change is ended, the
+ * member keeps the address they had, and another can be entered at once).
+ *
+ * The address it replaces is told first, with `tellReplaced`, and the
+ * change stands only once that mail went out (the follow-up round's 05-2):
+ * a notice held back by a daily cap or a failed mail changes nothing and
+ * counts nothing, and the code still works (`notice_unavailable`, 503).
+ * The mail goes out before the transaction, judged from the row read
+ * without a lock, so no connection is held while mailing; the transaction
+ * then takes the change only if it is the one that was told, to the same
+ * address and with the same link, and otherwise changes nothing
+ * (`changed_meanwhile`, 409, not counted). No notice goes out for a wrong
+ * code. One for an address another member has goes out before the unique
+ * index ends the change (`email_taken`), as this module never reads
+ * another member's row: that mail's link then changes nothing, as after a
+ * change that changed meanwhile.
  *
  * With `keepSessionId`, a confirmed change also ends the member's other
  * Bench sessions in the same transaction, for good (session.ts:
@@ -550,6 +654,8 @@ export async function confirmEmailChange(
   deps: {
     now(): Date | Promise<Date>;
     keepSessionId?: () => Promise<string | null>;
+    /** Mails the address the change replaces, with the undo link where there is one: whether it went out. */
+    tellReplaced(to: string, undo: EmailUndo | null): Promise<boolean>;
   },
   database: Database = db
 ): Promise<{ previousEmail: string | null; undo: EmailUndo | null }> {
@@ -558,6 +664,36 @@ export async function confirmEmailChange(
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = await deps.now();
   const keep = deps.keepSessionId ? await deps.keepSessionId() : undefined;
+
+  let told: { replaced: string; undo: EmailUndo | null } | null = null;
+  const due = await inDatabase(async () => {
+    const [member] = await database
+      .select(MEMBER_COLUMNS)
+      .from(users)
+      .where(eq(users.id, memberId))
+      .limit(1);
+    return member ? changeOfCode(memberId, member, digits, now) : null;
+  });
+  if (due !== null && due.replaced !== null) {
+    const undo: EmailUndo | null = due.withUndo
+      ? {
+          member: memberId,
+          token: newUndoToken(),
+          until: new Date(now.getTime() + NEW_ADDRESS_WAIT_MS),
+        }
+      : null;
+    let sent = false;
+    try {
+      sent = (await deps.tellReplaced(due.replaced, undo)) === true;
+    } catch {
+      // A mailer never throws (mailer.ts). One that did sent nothing.
+    }
+    if (!sent) {
+      console.error("[settings] notice not sent");
+      throw refusal.noticeUnavailable();
+    }
+    told = { replaced: due.replaced, undo };
+  }
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -569,7 +705,12 @@ export async function confirmEmailChange(
       if (waiting.expiresAt <= now.getTime()) return { ended: "codeExpired" };
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return { ended: "tooManyAttempts" };
-      if (!emailCodeMatches(member.emailCodeHash, memberId, digits)) {
+      // Held against the address waiting as it is stored now: the code was
+      // for the address it was mailed to, and for no other put there since
+      // (02-1).
+      if (
+        !emailCodeMatches(member.emailCodeHash, memberId, waiting.email, digits)
+      ) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })
@@ -577,34 +718,33 @@ export async function confirmEmailChange(
         return { ended: "wrongCode" };
       }
 
-      // The address it replaces, if Bench proved it, and whether a link of
-      // an earlier change still holds: that one stays the way back.
-      const previous = provenEmail(memberId, member);
-      const replaced =
-        previous !== null &&
-        previous.toLowerCase() !== waiting.email.toLowerCase()
-          ? previous
-          : null;
-      const earlierUndo =
-        member.emailUndoUntil !== null &&
-        member.emailUndoUntil.getTime() > now.getTime();
-      const undo: EmailUndo | null =
-        replaced && !earlierUndo
-          ? {
-              member: memberId,
-              token: newUndoToken(),
-              until: new Date(now.getTime() + NEW_ADDRESS_WAIT_MS),
-            }
-          : null;
+      // Only the change whose notice went out stands: to the address it
+      // replaces as found now, with the link it was sent (05-2).
+      const { replaced, withUndo } = noticeOfChange(
+        memberId,
+        member,
+        waiting.email,
+        now
+      );
+      const asTold =
+        (told?.replaced ?? null) === replaced &&
+        (told?.undo != null) === withUndo;
+      const undo = asTold ? (told?.undo ?? null) : null;
       try {
         // In a transaction of its own inside this one (a savepoint): if the
         // unique index refuses the address, this one goes on and ends the
-        // change.
-        const confirmed = await tx.transaction((attempt) =>
-          attempt
+        // change; if the change isn't the one that was told, it is taken
+        // back here, and nothing is changed or counted.
+        const confirmed = await tx.transaction(async (attempt) => {
+          const rows = await attempt
             .update(users)
             .set({
-              ...confirmedAddress(memberId, waiting.email, now),
+              ...confirmedAddress(
+                memberId,
+                waiting.email,
+                now,
+                member.emailEpoch
+              ),
               ...(undo && replaced
                 ? {
                     emailUndoAddress: replaced,
@@ -620,14 +760,18 @@ export async function confirmEmailChange(
               ...withoutCode(now),
             })
             .where(setUpMember(memberId))
-            .returning({ id: users.id })
-        );
+            .returning({ id: users.id });
+          if (rows.length === 1 && !asTold) throw new NotTheToldChange();
+          return rows;
+        });
         // No row: there is no such member who has finished signing up, and
         // no address was replaced.
         if (confirmed.length !== 1) return { ended: "notSetUp" };
         if (keep !== undefined) await endOtherSessions(tx, memberId, keep);
         return { ended: "confirmed", previousEmail: replaced, undo };
       } catch (error) {
+        if (error instanceof NotTheToldChange)
+          return { ended: "changedMeanwhile" };
         if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
           throw error;
         await tx
@@ -642,7 +786,7 @@ export async function confirmEmailChange(
   return { previousEmail: outcome.previousEmail, undo: outcome.undo };
 }
 
-/** How an undo ended: the address it gave back, and the proven one it replaced (for its notice). */
+/** How an undo ended: the address it gave back, and the one it replaced, proven or not (for its notice). */
 type Undone =
   | { ended: "undone"; replaced: string | null }
   | { ended: "undoExpired" | "emailTaken" };
@@ -652,12 +796,13 @@ type Undone =
  * replaced (R-H-08-V1): signed out too, from the mail. The member's address
  * is that one again, confirmed and proven now, so it too gets no
  * lost-passkey code for 7 days while the member has a passkey; every Bench
- * session of theirs ends, for good; and a change of address waiting for its
- * code is dropped. The link works once, until its deadline, and only for
- * the latest change it was made for: its keyed hash binds the member, the
- * address and the deadline, so a stored address or deadline written
- * without the server's key makes it worthless. Answers the proven address
- * it replaced, for that mailbox's notice.
+ * session of theirs ends, for good; the address's epoch moves on; and a
+ * change of address waiting for its code is dropped. The link works once,
+ * until its deadline, and only for the latest change it was made for: its
+ * keyed hash binds the member, the address and the deadline, so a stored
+ * address or deadline written without the server's key makes it worthless.
+ * Answers the address it replaced, as on file, proven or not, for that
+ * mailbox's notice, which carries no code (F-H003-V1, 02-5).
  *
  * Rejects with `undo_expired` (410) for a link that doesn't hold (ran out,
  * used, or never was), and `email_taken` (409) where another member has
@@ -695,14 +840,14 @@ export async function undoEmailChange(
         )
       )
         return { ended: "undoExpired" };
-      const replaced = provenEmail(memberId, member);
+      const replaced = noticeAddress(memberId, member);
       const address = member.emailUndoAddress;
       try {
         await tx.transaction((attempt) =>
           attempt
             .update(users)
             .set({
-              ...confirmedAddress(memberId, address, now),
+              ...confirmedAddress(memberId, address, now, member.emailEpoch),
               emailUndoAddress: null,
               emailUndoHash: null,
               emailUndoUntil: null,

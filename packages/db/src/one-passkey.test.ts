@@ -6,7 +6,8 @@
  * - the database: one active passkey per member (the extras of a member who had several end as
  *   removed, the oldest kept); a member's row keeps its id, token number and creation time, so no
  *   two rows' ids can be swapped, in either order the rows are changed; the session epoch only
- *   grows; what a handle reads as is computed from it, and not unique.
+ *   grows; the address's epoch only moves on, one at a time (the follow-up round's F-R-H-08-V2);
+ *   what a handle reads as is computed from it, and not unique.
  * - the app (app/lib/server): the MACs over a step's confirmation and over the confirmed address,
  *   the keyed step id, and a member's code, which the database keeps and can't make.
  *
@@ -48,6 +49,7 @@ const UNIQUE_VIOLATION = "23505";
 
 const ROW_FOR_GOOD = "a member stays their row: id, token_number and created_at never change";
 const EPOCH_GROWS = "a member's session epoch stays theirs and only grows";
+const ADDRESS_EPOCH = "a member's address epoch only moves on: email_epoch grows by one at a time";
 const NO_PRIVILEGE = "42501"; // insufficient_privilege
 
 const KEY = `02${"ab".repeat(32)}`;
@@ -73,6 +75,7 @@ describe("migration 0019", () => {
       'CREATE TABLE "session_epochs" (',
       'ALTER TABLE "pending_sign_ins" ADD COLUMN "confirmation_mac" text;',
       'ALTER TABLE "users" ADD COLUMN "email_mac" text;',
+      'ALTER TABLE "users" ADD COLUMN "email_epoch" integer DEFAULT 0 NOT NULL;',
       'ALTER TABLE "users" ADD COLUMN "email_undo_address" text;',
       'ALTER TABLE "users" ADD COLUMN "email_undo_hash" text;',
       'ALTER TABLE "users" ADD COLUMN "email_undo_until" timestamp with time zone;',
@@ -101,6 +104,15 @@ describe("migration 0019", () => {
     expect(after.id).not.toBe(before.id);
     const users = after.tables["public.users"];
     expect(users.columns.email_mac).toEqual({ name: "email_mac", type: "text", primaryKey: false, notNull: false });
+    expect(users.columns.email_epoch).toEqual({
+      name: "email_epoch",
+      type: "integer",
+      primaryKey: false,
+      notNull: true,
+      default: 0,
+    });
+    // Next to the MAC that covers it, as schema.ts orders them.
+    expect(Object.keys(users.columns).slice(7, 9)).toEqual(["email_mac", "email_epoch"]);
     expect(Object.keys(after.tables["public.session_epochs"].columns)).toEqual(["user_id", "epoch"]);
     expect(after.tables["public.session_epochs"].foreignKeys.session_epochs_user_id_users_id_fk.onDelete).toBe("restrict");
     expect(users.columns.bench_handle_reads_as.generated).toEqual({
@@ -128,6 +140,7 @@ describe("migration 0019", () => {
     // Without what 0019 adds, nothing but the ids differs.
     for (const column of [
       "email_mac",
+      "email_epoch",
       "email_undo_address",
       "email_undo_hash",
       "email_undo_until",
@@ -405,6 +418,32 @@ run("one passkey per member, a member's row and the handles", () => {
         expect(epoch).toBe(1);
         expect((await failure(() => as()`insert into session_epochs (user_id, epoch) values (${other}, -1)`)).code).toBe("23514");
       });
+
+      test("a member's address epoch only moves on, by one at a time: never back, never a jump (F-R-H-08-V2)", async () => {
+        const epochOf = async () => (await owner`select email_epoch from users where id = ${member}`)[0].email_epoch;
+        expect(await epochOf()).toBe(0);
+        await as()`update users set email_epoch = email_epoch + 1 where id = ${member}`;
+        await as()`update users set email_epoch = email_epoch + 1, email = 'member@example.com' where id = ${member}`;
+        // A write that leaves it as it is passes, the same value written included.
+        await as()`update users set email_epoch = 2, email_mac = 'k1.mac' where id = ${member}`;
+        await as()`update users set x_handle = 'renamed' where id = ${member}`;
+        for (const statement of [
+          () => as()`update users set email_epoch = email_epoch - 1 where id = ${member}`,
+          () => as()`update users set email_epoch = 0 where id = ${member}`,
+          () => as()`update users set email_epoch = email_epoch + 2 where id = ${member}`,
+          () => as()`update users set email_epoch = 2147483647 where id = ${member}`,
+          () => as()`update users set email_epoch = -2147483648 where id = ${member}`,
+        ]) {
+          expect(await failure(statement)).toEqual({ code: RESTRICT_VIOLATION, message: ADDRESS_EPOCH });
+        }
+        expect(await epochOf()).toBe(2);
+        // Down by one and up by one in one statement, on two rows: each row's own rule.
+        await owner`update users set email_epoch = 1 where id = ${other} and email_epoch = 0`;
+        expect(
+          await failure(() => as()`update users set email_epoch = case id when ${member}::uuid then 1 else 2 end where id in (${member}, ${other})`),
+        ).toEqual({ code: RESTRICT_VIOLATION, message: ADDRESS_EPOCH });
+        expect(await epochOf()).toBe(2);
+      });
     });
   }
 
@@ -441,15 +480,16 @@ run("one passkey per member, a member's row and the handles", () => {
 
   // ---- the new columns and the code table --------------------------------------------------------
 
-  test("a step's confirmation MAC and a member's address MAC and undo are texts the app writes, empty until then", async () => {
+  test("a step's confirmation MAC, a member's address MAC, epoch and undo are what the app writes, empty (the epoch 0) until then", async () => {
     const columns = await owner`
       select table_name, column_name, data_type, is_nullable from information_schema.columns
       where table_schema = 'public' and column_name in
-        ('confirmation_mac', 'email_mac', 'email_undo_address', 'email_undo_hash', 'email_undo_until', 'bench_handle_at')
+        ('confirmation_mac', 'email_mac', 'email_epoch', 'email_undo_address', 'email_undo_hash', 'email_undo_until', 'bench_handle_at')
       order by table_name, column_name`;
     expect(columns.map((column) => [column.table_name, column.column_name, column.data_type, column.is_nullable])).toEqual([
       ["pending_sign_ins", "confirmation_mac", "text", "YES"],
       ["users", "bench_handle_at", "timestamp with time zone", "YES"],
+      ["users", "email_epoch", "integer", "NO"],
       ["users", "email_mac", "text", "YES"],
       ["users", "email_undo_address", "text", "YES"],
       ["users", "email_undo_hash", "text", "YES"],

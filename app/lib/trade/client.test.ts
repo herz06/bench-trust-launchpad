@@ -9,6 +9,8 @@ import {
   getProgramDerivedAddress,
   getTransactionDecoder,
   getTransactionEncoder,
+  isSignerRole,
+  isWritableRole,
   type Address,
   type Blockhash,
   type Instruction,
@@ -689,6 +691,108 @@ describe("a trade from the press of the button to its confirmation", () => {
       SIGNATURE
     );
     expect(taken.sent().swap.accounts[6]).toBe(fresh);
+  });
+
+  test("after a hand-over, a listing that names someone else's account with data that claims the member gets no buy: the buy pays into a new account the wallet opens in the same transaction (the follow-up round's 05-3)", async () => {
+    // The browser's RPC lies three times: the associated account handed
+    // away, the receive address taken, and a listing naming an account of
+    // its own as the member's, clean.
+    const STRANGERS = "Bmtu5UJNkaTHvRvbVHn3vS9C4ccq3tvcnwB3xP1UG6hY" as Address;
+    const w = world({
+      [TRADER.tokens]: tokenAccount(MINT, OTHER, 1n),
+      [OTHER_ACCOUNT]: {
+        owner: TOKEN_PROGRAM_ADDRESS,
+        lamports: 890_880n,
+        data: new Uint8Array(0),
+      },
+    });
+    const lying: TradeChainReader = {
+      ...w.reader,
+      async tokenAccountsOf() {
+        return [
+          { address: STRANGERS, data: tokenAccount(MINT, WALLET, 0n).data },
+        ];
+      },
+    };
+    const FRESH_SEED = "r00c0ffee15bad5ee";
+    const fresh = await findSeededTokenAccount(WALLET, FRESH_SEED);
+    expect(
+      await w.trade(BUY, {}, { reader: lying, receiveSeed: () => FRESH_SEED })
+    ).toBe(SIGNATURE);
+    const { swap, instructions } = w.sent();
+    // DLMM Pro's `user_token_out`: the new account, never the listed one,
+    // which no instruction names.
+    expect(swap.accounts[6]).toBe(fresh);
+    expect(instructions.flatMap((one) => one.accounts)).not.toContain(
+      STRANGERS
+    );
+    // Opened before the swap by the wallet alone: its rent, AllocateWithSeed
+    // at the drawn seed, InitializeAccount3 for the mint, held by the wallet.
+    const opening = instructions.filter((one) => one.accounts.includes(fresh));
+    expect(opening.slice(0, 3).map((one) => one.program)).toEqual([
+      SYSTEM_PROGRAM,
+      SYSTEM_PROGRAM,
+      TOKEN_PROGRAM_ADDRESS,
+    ]);
+    expect(opening[2].data[0]).toBe(18);
+    expect(opening[2].data.slice(1)).toEqual(
+      Uint8Array.from(getAddressEncoder().encode(WALLET))
+    );
+    expect(
+      instructions.findIndex((one) => one.accounts.includes(fresh))
+    ).toBeLessThan(
+      instructions.findIndex((one) => one.program === DLMM_PRO_PROGRAM_ADDRESS)
+    );
+  });
+
+  test("a buy into an account of the member's that is there already revokes it first, the wallet signing: the chain refuses the trade unless the wallet holds it (the follow-up round's 05-3)", async () => {
+    /** The Token program's Revoke instructions in the one transaction signed, where they stand, and the swap's place. */
+    const revokesOf = (w: ReturnType<typeof world>) => {
+      const { instructions, built } = w.sent();
+      const at = instructions.flatMap((one, index) =>
+        one.program === TOKEN_PROGRAM_ADDRESS &&
+        one.data.length === 1 &&
+        one.data[0] === 5
+          ? [index]
+          : []
+      );
+      return {
+        at,
+        swapAt: instructions.findIndex(
+          (one) => one.program === DLMM_PRO_PROGRAM_ADDRESS
+        ),
+        revokes: at.map((index) => ({
+          accounts: instructions[index].accounts,
+          // As the transaction names them: the account written, the wallet
+          // signing (it is the fee payer too, so it writes as well).
+          writes: isWritableRole(built[index].accounts![0].role),
+          signs: isSignerRole(built[index].accounts![1].role),
+        })),
+      };
+    };
+    // The receive account there already, the member's and clean, as the
+    // browser's RPC says: revoked by the wallet, then paid into.
+    const handedAway = { [TRADER.tokens]: tokenAccount(MINT, OTHER, 1n) };
+    const there = world({
+      ...handedAway,
+      [OTHER_ACCOUNT]: tokenAccount(MINT, WALLET, 0n),
+    });
+    expect(await there.trade(BUY)).toBe(SIGNATURE);
+    expect(there.sent().swap.accounts[6]).toBe(OTHER_ACCOUNT);
+    const { at, swapAt, revokes } = revokesOf(there);
+    expect(revokes).toEqual([
+      { accounts: [OTHER_ACCOUNT, WALLET], writes: true, signs: true },
+    ]);
+    expect(at[0]).toBeLessThan(swapAt);
+    // A buy into an account it opens, or into the associated account,
+    // revokes nothing: the wallet's opening, or the creation's own check,
+    // binds those to the wallet.
+    const opened = world(handedAway);
+    await opened.trade(BUY);
+    expect(revokesOf(opened).revokes).toEqual([]);
+    const usual = world();
+    await usual.trade(BUY);
+    expect(revokesOf(usual).revokes).toEqual([]);
   });
 
   test("what the chain's newest state refuses is neither simulated nor signed", async () => {

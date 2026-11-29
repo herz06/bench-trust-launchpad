@@ -5,24 +5,40 @@ import { keyedHash, sameText } from "./passkey-crypto";
 /**
  * A member's proven address (the verification round's N-04 and R-H-08;
  * migration 0019's `users.email_mac`): the address Bench's own code
- * confirmed, bound under the server's key to the member and to the moment
- * it was confirmed. Codes and security notices go only to it.
+ * confirmed, bound under the server's key to the member, to the moment it
+ * was confirmed and to the address's epoch. Codes go only to it.
  *
  * - **Written only by a confirmation:** the sign-up's (onboarding.ts:
  *   confirmSignUp), a change's in Settings (account-settings.ts:
  *   confirmEmailChange) and an undo from the replaced address
- *   (`undoEmailChange`). Each writes the address, its confirmation time and
- *   this MAC in one statement.
+ *   (`undoEmailChange`). Each writes the address, its confirmation time, the
+ *   address's next epoch and this MAC in one statement, under the member's
+ *   row lock. A confirmation proves the address its code was mailed to, and
+ *   no other: the code's hash covers it (onboarding.ts: emailCodeHash; the
+ *   follow-up round's 02-1).
  * - **What it keeps out:** a writer of the database without the server's key
  *   can put any address in `users.email`, but its MAC doesn't hold, so no
- *   lost-passkey code, no "a new passkey was requested" and no other notice
- *   goes to the writer's inbox; nor to an address phase 1 backfilled without
- *   a code (migration 0001), nor to one confirmed before this rule (no MAC):
- *   those are confirmed once more in Settings.
+ *   lost-passkey code goes to the writer's inbox; nor to an address phase 1
+ *   backfilled without a code (migration 0001), nor to one confirmed before
+ *   this rule (no MAC): those are confirmed once more in Settings.
+ * - **An earlier proof holds no more** (the follow-up round's F-R-H-08-V2):
+ *   each confirmation and each undo moves `users.email_epoch` on by one, the
+ *   MAC covers it, and the database lets it only move on, one at a time
+ *   (migration 0019's member trigger). So an (address, time, MAC) read
+ *   earlier and written back, from a backup or after the member left that
+ *   address, proves nothing.
+ * - **A notice, which carries no code, goes further** (the follow-up
+ *   round's F-H003-V1 and 02-5): to the proven address, or where Bench
+ *   proved none, to the address on file, confirmed or not (`noticeAddress`).
+ *   A phase-1 member, whose address counts as unconfirmed, is still told of
+ *   a first passkey made with their X account. A writer who puts their own
+ *   address there gets the notice instead of the member: the member hears
+ *   nothing, as when a writer removes the proof.
  * - **A new address waits** (R-H-08-V1): one confirmed less than 7 days ago
  *   gets no lost-passkey code while the member has a usable passkey
- *   (`newAddressWaitsUntil`), and the address it replaced can change it back
- *   for those 7 days with the link mailed to it (`emailUndoHash`).
+ *   (`newAddressWaitsUntil`), and the address it replaced, if Bench proved
+ *   it, can change it back for those 7 days with the link mailed to it
+ *   (`emailUndoHash`).
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -35,37 +51,57 @@ export type AddressColumns = {
   email: string | null;
   emailVerifiedAt: Date | null;
   emailMac: string | null;
+  /** The address's epoch (`users.email_epoch`): moved on by every confirmation and undo. */
+  emailEpoch: number;
 };
 
-/** The MAC Bench writes with a confirmed address: over the member, the address as stored, and when it was confirmed (to the millisecond). */
+/**
+ * The MAC Bench writes with a confirmed address: over the member, the
+ * address as stored, when it was confirmed (to the millisecond) and the
+ * address's epoch.
+ */
 export function emailMacOf(
   memberId: string,
   email: string,
-  confirmedAt: Date
+  confirmedAt: Date,
+  epoch: number
 ): string {
   return keyedHash(
     "bench-email-v1",
-    JSON.stringify([memberId.toLowerCase(), email, confirmedAt.getTime()])
+    JSON.stringify([
+      memberId.toLowerCase(),
+      email,
+      confirmedAt.getTime(),
+      epoch,
+    ])
   );
 }
 
-/** What a confirmation writes: the address, when, and the MAC over both. */
+/**
+ * What a confirmation writes: the address, when, the address's next epoch
+ * (one past `epoch`, the one the member's row holds now, read under its
+ * lock) and the MAC over all of them.
+ */
 export function confirmedAddress(
   memberId: string,
   email: string,
-  confirmedAt: Date
+  confirmedAt: Date,
+  epoch: number
 ): AddressColumns & { email: string } {
+  const next = epoch + 1;
   return {
     email,
     emailVerifiedAt: confirmedAt,
-    emailMac: emailMacOf(memberId, email, confirmedAt),
+    emailEpoch: next,
+    emailMac: emailMacOf(memberId, email, confirmedAt, next),
   };
 }
 
 /**
- * The member's address if Bench's own confirmation of it holds, compared in
- * constant time; null for none, for one written without the server's key,
- * and for one confirmed before addresses had a MAC.
+ * The member's address if Bench's own confirmation of it holds, at the
+ * address's epoch now, compared in constant time; null for none, for one
+ * written without the server's key, for one confirmed before addresses had a
+ * MAC, and for an earlier proof written back.
  */
 export function provenEmail(
   memberId: string,
@@ -74,10 +110,23 @@ export function provenEmail(
   if (!row.email || !row.emailVerifiedAt || !row.emailMac) return null;
   return sameText(
     row.emailMac,
-    emailMacOf(memberId, row.email, row.emailVerifiedAt)
+    emailMacOf(memberId, row.email, row.emailVerifiedAt, row.emailEpoch)
   )
     ? row.email
     : null;
+}
+
+/**
+ * Where a notice that carries no code or secret goes (the follow-up round's
+ * F-H003-V1 and 02-5): the member's proven address, or, where Bench proved
+ * none, the address on file, confirmed or not. null only where the row
+ * holds no address at all. Never an address a change waits for.
+ */
+export function noticeAddress(
+  memberId: string,
+  row: AddressColumns
+): string | null {
+  return provenEmail(memberId, row) ?? (row.email || null);
 }
 
 /**

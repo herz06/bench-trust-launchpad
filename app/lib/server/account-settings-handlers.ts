@@ -49,13 +49,15 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  *   (app/lib/onboarding/rules.ts), and passed on as those rules keep it.
  *   Text that can't be a code is refused as a bad request and never counted
  *   as a wrong guess.
- * - **Once a new address is confirmed, the address it replaced is told**
- *   (mailer.ts: emailChangedMail), with the link that changes it back for 7
- *   days (the verification round's R-H-08-V1): after the change is
- *   committed, never before, and only where there was an address Bench
- *   proved. A notice that didn't go out changes nothing: the answer is the
- *   same, and one fixed line notes it. Once a change is undone, the address
- *   it had put there is told the same way (`emailChangedBackMail`).
+ * - **Before a new address is confirmed, the address it replaces is told**
+ *   (mailer.ts: emailChangedMail), proven or not (the follow-up round's
+ *   F-R-H-08-V1), with the link that changes it back for 7 days only where
+ *   Bench proved it (the verification round's R-H-08-V1), and the change
+ *   stands only once that mail went out (05-2): one that didn't changes
+ *   nothing, the code still works, and the answer is `notice_unavailable`
+ *   (account-settings.ts: confirmEmailChange). Once a change is undone, the
+ *   address it had put there is told (`emailChangedBackMail`), after the
+ *   undo; one that didn't go out changes nothing there.
  * - **The undo is no member's session:** whoever holds the link's token,
  *   mailed to the replaced address alone, may use it, once, within its
  *   days; it is limited per browser (`allowUndo`), and its body is read
@@ -97,10 +99,17 @@ export type SettingsHandlerDependencies = {
     email: string,
     approval: AssertionJSON | null
   ): Promise<void>;
-  /** Answers the proven address the new one replaced, null if none, and the undo link for its mail. */
+  /**
+   * Confirms the change, after telling the address it replaces with
+   * `tellReplaced` (account-settings.ts: confirmEmailChange): the change
+   * stands only once that mail went out. Answers the address replaced,
+   * proven or not, null if none, and the undo link its mail carried (only
+   * for a proven one).
+   */
   confirmEmailChange(
     memberId: string,
-    code: string
+    code: string,
+    tellReplaced: (to: string, undo: EmailUndoLink | null) => Promise<boolean>
   ): Promise<{ previousEmail: string | null; undo: EmailUndoLink | null }>;
   cancelEmailChange(memberId: string): Promise<void>;
   /**
@@ -229,25 +238,6 @@ async function handle(
   }
 }
 
-/**
- * Tells the address that was replaced, once the change is committed. The
- * change stands whatever becomes of the notice: one that didn't go out is
- * noted as a fixed line without the address (the mailer has noted why).
- */
-async function tellReplacedAddress(
-  deps: SettingsHandlerDependencies,
-  to: string,
-  undo: EmailUndoLink | null
-): Promise<void> {
-  let sent = false;
-  try {
-    sent = (await deps.mailEmailChanged(to, undo)) === true;
-  } catch {
-    // A mailer never throws (mailer.ts). One that did sent nothing.
-  }
-  if (!sent) console.error("[settings] notice not sent");
-}
-
 /** GET /api/settings (see above). */
 export function handleAccountSettings(
   request: Request,
@@ -312,13 +302,12 @@ export function handleConfirmEmailChange(
         "bad_request",
         "Enter the six-digit code from the mail"
       );
-    const { previousEmail, undo } = await deps.confirmEmailChange(
-      memberId,
-      code
+    // The address it replaces is told before the change is made, and the
+    // change stands only once that mail went out (the follow-up round's
+    // 05-2): `notice_unavailable` otherwise.
+    await deps.confirmEmailChange(memberId, code, (to, undo) =>
+      deps.mailEmailChanged(to, undo)
     );
-    // The change is committed: whatever follows, the notice comes first.
-    if (previousEmail !== null)
-      await tellReplacedAddress(deps, previousEmail, undo);
     return settingsResponse(deps, memberId);
   });
 }

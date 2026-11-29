@@ -407,13 +407,16 @@ describe("what the member is told", () => {
       "A passkey approves pulls once you have a token on Bench. Nothing was changed."
     );
     expect(told(notApproved("no_address"))).toBe(
-      "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first. Nothing was changed."
+      "Bench mails every replacement to your email address, and your account has none: add one in Settings first. Nothing was changed."
+    );
+    expect(told(notApproved("no_pull_key"))).toBe(
+      "No passkey approves pulls for your wallet yet, so there is none to replace. Nothing was changed."
     );
     expect(told(notApproved("not_set_up", 403))).toBe(
       "Finish signing up first: accept the terms and confirm your email address. Nothing was changed."
     );
     expect(told(notApproved("unavailable", 503))).toBe(
-      "Bench can't approve passkeys for pulls right now. Try again in a minute. Nothing was changed."
+      "Bench can't approve passkeys for pulls right now. Try again later. Nothing was changed."
     );
     expect(told(notApproved("wrong_approval", 200))).toBe(
       "Bench's approval didn't fit this passkey, so your wallet signed nothing. Nothing was changed."

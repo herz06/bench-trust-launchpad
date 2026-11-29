@@ -78,7 +78,11 @@ import {
   toRecovery,
   tokenOf,
 } from "./pending-sign-in";
-import { newAddressWaitsUntil, provenEmail } from "./proven-email";
+import {
+  newAddressWaitsUntil,
+  noticeAddress,
+  provenEmail,
+} from "./proven-email";
 import type { TurnkeyServer } from "./turnkey-server";
 import {
   verifyAssertion,
@@ -112,6 +116,10 @@ import { openSignInSession, type XSignInStart } from "./x-sign-in";
  *   writes nothing and needs no limit shared by everyone.
  * - **Settings:** the member's passkey stops a waiting replacement, and
  *   approves an email change, which stops one too.
+ * - **Codes go only to the proven address; notices, which carry none, also
+ *   to the address on file** where Bench proved none (a first passkey, a
+ *   replacement stopped: the follow-up round's F-H003-V1 and 02-5), so a
+ *   phase-1 member, whose address counts as unconfirmed, is still told.
  * - **The clock is the database's** in production (passkey-runtime.ts;
  *   N-19): every date these flows write or compare comes from `deps.now()`,
  *   read once per flow, so no server's own clock moves a replacement's 7
@@ -414,9 +422,13 @@ async function checkedAttestation(
 }
 
 /**
- * What the flows need of the member's row: their handle, their proven
- * address (proven-email.ts: null for none, and for one written without the
- * server's key), and until when that address, being new, gets no code.
+ * What the flows need of the member's row: their handle; their proven
+ * address (proven-email.ts: null for none, for one written without the
+ * server's key, and for an earlier proof written back), the only one a code
+ * goes to; where a notice goes, which carries no code (`noticeEmail`: the
+ * proven address, or the address on file where Bench proved none, so a
+ * phase-1 member is told too: the follow-up round's F-H003-V1 and 02-5);
+ * and until when the proven address, being new, gets no code.
  */
 async function memberOf(tx: Transaction, userId: string, now: Date) {
   const [row] = await tx
@@ -424,20 +436,31 @@ async function memberOf(tx: Transaction, userId: string, now: Date) {
       email: users.email,
       emailVerifiedAt: users.emailVerifiedAt,
       emailMac: users.emailMac,
+      emailEpoch: users.emailEpoch,
       xHandle: users.xHandle,
     })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  if (!row) return { email: null, xHandle: "member", newUntil: null };
+  if (!row)
+    return {
+      email: null,
+      noticeEmail: null,
+      xHandle: "member",
+      newUntil: null,
+    };
   return {
     email: provenEmail(userId, row),
+    noticeEmail: noticeAddress(userId, row),
     xHandle: row.xHandle,
     newUntil: newAddressWaitsUntil(userId, row, now),
   };
 }
 
-/** Mails `mail` after the answer, to a proven address only. */
+/**
+ * Mails `mail` after the answer, to `email`: a notice's address (memberOf:
+ * `noticeEmail`), or nobody where the member has none.
+ */
 function notify(
   deps: PasskeyFlowDependencies,
   email: string | null,
@@ -451,10 +474,11 @@ function notify(
 }
 
 /**
- * Tells the member that a waiting replacement was stopped, if one was. A
- * stop, and every change the passkey approves, ends the member's request
- * whether its mail went out yet or not (`pendingRow`): so one stopped in
- * the moment between its mail and its announcement never starts to wait.
+ * Tells the member that a waiting replacement was stopped, if one was, at
+ * their notice address (memberOf: `noticeEmail`). A stop, and every change
+ * the passkey approves, ends the member's request whether its mail went out
+ * yet or not (`pendingRow`): so one stopped in the moment between its mail
+ * and its announcement never starts to wait.
  */
 export function notifyStopped(
   deps: PasskeyFlowDependencies,
@@ -772,7 +796,9 @@ export async function finishWithFirstPasskey(
       return ok({
         userId: pending.userId,
         oidcToken,
-        email: (await memberOf(tx, pending.userId, now)).email,
+        // A notice, proven address or not: a phase-1 member is told at the
+        // address on file that their X account made a passkey (F-H003-V1).
+        email: (await memberOf(tx, pending.userId, now)).noticeEmail,
       });
     })
   );
@@ -1069,6 +1095,7 @@ export async function finishRecovery(
         return fail(refuse.passkeyRefused());
       };
       if (!verified) return refusedTry();
+      // The proven address, where the code went: its warning goes there too.
       const member = await memberOf(tx, pending.userId, now);
       if (!member.email) return fail(refuse.noEmail());
       const rows = await lockedPasskeys(tx, pending.userId, now);
@@ -1243,7 +1270,7 @@ export async function stopFromPage(
       await cancelReplacement(tx, waiting.id, now);
       return ok<Stopped>({
         stopped: waiting,
-        email: (await memberOf(tx, named!.userId, now)).email,
+        email: (await memberOf(tx, named!.userId, now)).noticeEmail,
       });
     })
   );
@@ -1366,7 +1393,7 @@ export async function stopFromSettings(
       return ok<Stopped>({
         rows: await lockedPasskeys(tx, userId, now),
         stopped: waiting,
-        email: (await memberOf(tx, userId, now)).email,
+        email: (await memberOf(tx, userId, now)).noticeEmail,
       });
     })
   );
@@ -1381,7 +1408,7 @@ export async function stopFromSettings(
  * can't set it: their passkey is made at sign-in first. A passkey-approved
  * change stops a replacement that waits: the stopped one is answered, for
  * its mail once the change is written (`notifyStopped`), along with the
- * proven address that mail goes to.
+ * address that mail goes to (memberOf: `noticeEmail`).
  *
  * Its refusals are thrown, inside the caller's transaction, after the
  * challenge was taken: the caller commits that transaction all the same
@@ -1421,6 +1448,6 @@ export async function checkEmailApproval(
   if (waiting) await cancelReplacement(tx, waiting.id, now);
   return {
     stopped: waiting,
-    email: waiting ? (await memberOf(tx, userId, now)).email : null,
+    email: waiting ? (await memberOf(tx, userId, now)).noticeEmail : null,
   };
 }

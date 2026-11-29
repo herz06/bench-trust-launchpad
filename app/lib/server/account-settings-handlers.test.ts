@@ -33,6 +33,10 @@ const SETTINGS: AccountSettings = {
   resendAt: 1_794_400_060,
 };
 /** The undo link a confirmed change hands the replaced address's mail. */
+/** What account-settings.ts answers when the notice to the replaced address didn't go out. */
+const NOTICE_UNSENT =
+  "The mail to your current address couldn't be sent, so your address wasn't changed. Your code still works: please try again later.";
+
 const UNDO = {
   member: ME,
   token: "T".repeat(43),
@@ -82,8 +86,18 @@ function deps(
     startEmailChange: async (memberId, email) => {
       asked.push(`startEmailChange ${memberId} ${JSON.stringify(email)}`);
     },
-    confirmEmailChange: async (memberId, code) => {
+    confirmEmailChange: async (memberId, code, tellReplaced) => {
       asked.push(`confirmEmailChange ${memberId} ${code}`);
+      // As account-settings.ts does: the address it replaces is told first,
+      // and the change stands only once that mail went out.
+      let sent = false;
+      try {
+        sent = (await tellReplaced("lena@old.example", UNDO)) === true;
+      } catch {
+        // Nothing went out.
+      }
+      if (!sent)
+        throw new SettingsError("notice_unavailable", 503, NOTICE_UNSENT);
       return { previousEmail: "lena@old.example", undo: UNDO };
     },
     cancelEmailChange: async (memberId) => {
@@ -624,7 +638,7 @@ describe("POST /api/settings/email/confirm", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a notice that didn't go out changes nothing: the same answer, and one fixed line without the address", async () => {
+  test("a notice that didn't go out: the change isn't made, the answer says so, and the settings aren't read", async () => {
     const unsent: Array<SettingsHandlerDependencies["mailEmailChanged"]> = [
       async () => false,
       async () => {
@@ -640,17 +654,48 @@ describe("POST /api/settings/email/confirm", () => {
     for (const mailEmailChanged of unsent) {
       asked = [];
       errors = [];
-      expect(await stands(await confirm(deps({ mailEmailChanged })))).toEqual(
-        SETTINGS
-      );
-      // The change was made, and the settings are read as after any other.
+      const response = await confirm(deps({ mailEmailChanged }));
+      expect(await refused(response)).toEqual([503, "notice_unavailable"]);
       expect(asked).toEqual([
         `allow confirm ${ME}`,
         `confirmEmailChange ${ME} 482913`,
-        `settings ${ME}`,
       ]);
-      expect(errors).toEqual(["[settings] notice not sent"]);
+      // One fixed line, without the address or what the mailer said.
+      expect(errors).toEqual([
+        "[settings] confirm refused: notice_unavailable",
+      ]);
     }
+  });
+
+  test("the confirmation is handed this server's mailer: each notice it asks for is mailed as asked, and the mailer's answer handed back", async () => {
+    const answers: boolean[] = [];
+    const response = await confirm(
+      deps({
+        confirmEmailChange: async (memberId, code, tellReplaced) => {
+          asked.push(`confirmEmailChange ${memberId} ${code}`);
+          answers.push(
+            await tellReplaced("lena@old.example", UNDO),
+            await tellReplaced("lena@older.example", null)
+          );
+          return { previousEmail: "lena@old.example", undo: UNDO };
+        },
+        mailEmailChanged: async (to, undo) => {
+          asked.push(
+            `mailEmailChanged ${to}${undo ? ` undo ${undo.token.slice(0, 4)}` : ""}`
+          );
+          return to === "lena@old.example";
+        },
+      })
+    );
+    expect(await stands(response)).toEqual(SETTINGS);
+    expect(answers).toEqual([true, false]);
+    expect(asked).toEqual([
+      `allow confirm ${ME}`,
+      `confirmEmailChange ${ME} 482913`,
+      "mailEmailChanged lena@old.example undo TTTT",
+      "mailEmailChanged lena@older.example",
+      `settings ${ME}`,
+    ]);
   });
 
   test("the answer waits for the notice: nothing is left to do once it is out", async () => {
@@ -938,7 +983,7 @@ describe("a refusal of the settings themselves", () => {
     expect(errors).toEqual([
       "[settings] email refused: same_email",
       "[settings] confirm failed",
-      "[settings] notice not sent",
+      "[settings] confirm refused: notice_unavailable",
     ]);
   });
 });
@@ -1022,7 +1067,14 @@ describe("the routes and the database's side say the same of the same refusal", 
 
   test("text that can't be a code", async () => {
     expect(await answerOf(await confirm(deps(), { code: "48291" }))).toEqual(
-      await refusalOf(confirmEmailChange(ME, "48291", clock))
+      await refusalOf(
+        confirmEmailChange(ME, "48291", {
+          ...clock,
+          tellReplaced: async () => {
+            throw new Error("a notice was asked for");
+          },
+        })
+      )
     );
   });
 

@@ -4630,6 +4630,8 @@ describe("settleSales: run", () => {
       revealsHeld: 0,
       heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
       salesOverCap: 0,
+      salesPayerShort: 0,
+      payerShortLamports: 0n,
       failedChecks: {},
       unpaidTokens: 3,
       unpaidTickets: 7,
@@ -4756,6 +4758,73 @@ describe("settleSales: run", () => {
       "[settle-sales] [alert] 2 closed sales need more than --max-sol leaves: passed over; launch them with a larger --max-sol"
     );
     expectCountsOnly(j.lines);
+  });
+
+  test("a sale whose fill needs more than bench_payer holds is passed over, nothing sent for it, said as an alert with the shortfall; the run goes on with the others (the follow-up round's 03-4)", async () => {
+    const b = await busyWorld();
+    // The older close's sale counts 5,000 depositors, its book not open
+    // yet: its fill takes about 3.3 SOL. bench_payer holds 1 SOL less, more
+    // than the other sale and the payouts need.
+    patchState(b.w, b.earlier, { depositors: 5_000 });
+    const need = await fillPreparationLamports(5_000, b.w.chain.reader);
+    expect(need > 2n * SOL).toBe(true);
+    debit(b.w.chain.accounts, b.w.payer.address, b.w.balance() - (need - SOL));
+    const j = job(b.w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      launched: 1,
+      salesPayerShort: 1,
+      payerShortLamports: SOL,
+      salesOverCap: 0,
+      launchFailures: { "payer-short": 1 },
+      // The other sale's payout, the live token's, and the due ticket's close.
+      payoutsComplete: 2,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    // Nothing was sent for the large sale: the other one launched alone.
+    const landed = b.landed();
+    expect(kindsOf(landed)).toEqual([
+      "open-fill-book",
+      "reveal-orders",
+      "dlmm-launch",
+      "payout",
+      "payout",
+      "close-ticket",
+    ]);
+    expect(launchedStateOf(landed[2])).toBe(b.later.state);
+    expect(b.w.phaseOf(b.earlier)).toBe(SalePhase.Closed);
+    expect(b.w.phaseOf(b.later)).toBe(SalePhase.Live);
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 1 closed sale needs more than bench_payer holds (short by 1 SOL): passed over; it launches once bench_payer is funded"
+    );
+    expect(j.lines).toContain("[settle-sales] launch failed: payer-short 1");
+    expectCountsOnly(j.lines);
+  });
+
+  test("two sales bench_payer can't cover: both passed over, the alert names the largest shortfall (short of the launch's own floor the job stops: the test of a failure the next sale would meet too)", async () => {
+    const b = await busyWorld();
+    patchState(b.w, b.earlier, { depositors: 5_000 });
+    patchState(b.w, b.later, { depositors: 4_000 });
+    const need = await fillPreparationLamports(5_000, b.w.chain.reader);
+    const less = await fillPreparationLamports(4_000, b.w.chain.reader);
+    // Short of both, by 1 SOL of the smaller one's need.
+    debit(b.w.chain.accounts, b.w.payer.address, b.w.balance() - (less - SOL));
+    const j = job(b.w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      launched: 0,
+      salesPayerShort: 2,
+      payerShortLamports: need - less + SOL,
+      launchFailures: { "payer-short": 2 },
+      payoutsComplete: 1,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      `[settle-sales] [alert] 2 closed sales need more than bench_payer holds (short by up to ${formatSol(need - less + SOL)} SOL): passed over; they launch once bench_payer is funded`
+    );
   });
 
   /** A day's ceiling in memory: `left` lamports of room, what was set aside and given back. */
@@ -5963,6 +6032,8 @@ describe("settleSales: dry run", () => {
       revealsHeld: 0,
       heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
       salesOverCap: 0,
+      salesPayerShort: 0,
+      payerShortLamports: 0n,
       failedChecks: {},
       simulations: { ok: 2, failed: 0, beforeTheFill: 2 },
       unpaidTokens: 1,
@@ -8368,9 +8439,11 @@ describe("launchToken on DLMM Pro", () => {
     // transactions): nothing is sent at all.
     const preparation = await fillPreparationLamports(1, short.chain.reader);
     const almost = await launchWorld({ balance: preparation - 1n });
+    // That is the sale's own: said with the shortfall (the follow-up
+    // round's 03-4). Short of the launch's floor, above, it isn't.
     expect(
       await launchToken(await almost.addRecordedSale("launch-1"), almost.deps)
-    ).toEqual(payerShort);
+    ).toEqual({ ...payerShort, short: 1n });
     expect(almost.rpc.sends).toHaveLength(0);
     const enough = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS + preparation,

@@ -507,14 +507,16 @@ run("this server's notice, against Postgres", () => {
         .returning({ id: users.id });
       ids[handle] = inserted.id;
     }
-    // The settled member's address, as Bench's own confirmation writes it.
+    // The settled member's address, as Bench's own confirmation writes it,
+    // from the epoch a new row holds (0).
     await database
       .update(users)
       .set(
         confirmedAddress(
           ids.settled,
           "settled@notice.example",
-          new Date(now - 60 * MINUTE)
+          new Date(now - 60 * MINUTE),
+          0
         )
       )
       .where(eq(users.id, ids.settled));
@@ -556,10 +558,12 @@ run("this server's notice, against Postgres", () => {
     ).toBeNull();
   });
 
-  test("an address Bench didn't prove gets no notice: one without its MAC, and one a writer put in place of the proven one (the verification round's R-H-08, N-04)", async () => {
-    expect(await replacementNoticeAddress(ids.unproven, database)).toBeNull();
+  test("a notice carries no code: where Bench proved no address, it goes to the address on file, phase 1's or one a writer put in place of the proven one (F-H003-V1, 02-5)", async () => {
+    expect(await replacementNoticeAddress(ids.unproven, database)).toBe(
+      "unproven@notice.example"
+    );
     const [row] = await database
-      .select({ email: users.email, emailMac: users.emailMac })
+      .select({ email: users.email })
       .from(users)
       .where(eq(users.id, ids.settled));
     try {
@@ -567,19 +571,10 @@ run("this server's notice, against Postgres", () => {
         .update(users)
         .set({ email: "writer@notice.example" })
         .where(eq(users.id, ids.settled));
-      expect(await replacementNoticeAddress(ids.settled, database)).toBeNull();
-      // The settled member's MAC copied onto another member proves nothing there.
-      await database
-        .update(users)
-        .set({ email: row.email, emailMac: row.emailMac })
-        .where(eq(users.id, ids.unproven));
-      expect(await replacementNoticeAddress(ids.unproven, database)).toBeNull();
+      expect(await replacementNoticeAddress(ids.settled, database)).toBe(
+        "writer@notice.example"
+      );
     } finally {
-      // Addresses are unique: the copy goes first.
-      await database
-        .update(users)
-        .set({ email: "unproven@notice.example", emailMac: null })
-        .where(eq(users.id, ids.unproven));
       await database
         .update(users)
         .set({ email: row.email })

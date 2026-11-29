@@ -48,8 +48,9 @@ import { currentSessionId, getSessionUser } from "./session";
  *   per address and in all, together with the sign-up's mails): one that is
  *   held back counts as one that couldn't be sent.
  * - **The notice to the address that was replaced** leads to Bench's own
- *   address, with the undo link where there is one, and is not counted: it
- *   carries no code, and goes only to an address Bench proved.
+ *   address, with the undo link where there is one (only for an address
+ *   Bench proved), and is not counted: it carries no code, and goes to the
+ *   address on file that was replaced, proven or not (F-R-H-08-V1).
  * - **The undo** (POST /api/settings/email/undo) has no member's session:
  *   20 per browser in 10 minutes (`UNDO_LIMIT`).
  */
@@ -200,12 +201,12 @@ export function accountSettingsDependencies(
         database
       );
     },
-    confirmEmailChange: (memberId, code) =>
+    confirmEmailChange: (memberId, code, tellReplaced) =>
       confirmEmailChange(
         memberId,
         code,
         // The member's other sessions end with the change (decided 2026-11-25).
-        { now, keepSessionId: sessionId },
+        { now, keepSessionId: sessionId, tellReplaced },
         database
       ),
     cancelEmailChange: (memberId) =>

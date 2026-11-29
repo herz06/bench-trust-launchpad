@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { getPublicKey } from "@turnkey/crypto";
 import { fileErrorCode } from "../chain/keypair-bytes";
 import { serverEnv, type ServerEnv } from "./env";
+import { servedPathProblem } from "./server-keys";
 
 /**
  * Bench's API keys in its parent Turnkey organization (the verification
@@ -27,9 +28,12 @@ import { serverEnv, type ServerEnv } from "./env";
  *
  * Which process is which is Next's word: the server is the process Next
  * runs (NEXT_RUNTIME, env.ts: PROCESS_KIND). A key is checked as it loads:
- * the file must hold a P-256 private key (64 hex digits, Turnkey's form),
- * and its public half must be the one named beside it, or nothing is asked.
- * No message quotes a key or a file's text.
+ * the file may not lie where Next serves files (`public/`, a root
+ * `static/`, `.next/`; server-keys.ts: servedPathProblem, as for Bench's
+ * other keys: the follow-up round's 04-3), it must hold a P-256 private key
+ * (64 hex digits, Turnkey's form), and its public half must be the one
+ * named beside it, or nothing is asked. No message quotes a key or a
+ * file's text.
  */
 
 /** A Turnkey API key pair, loaded: its private half never leaves this process's memory. */
@@ -91,12 +95,20 @@ function checkedPair(
   return privateKey;
 }
 
-/** Reads a key file, quoting nothing of it. */
+/**
+ * Reads a key file, quoting nothing of it. One where Next serves files
+ * (`appRoot` the app's folder) is refused before it is read: Next would
+ * hand it to anyone who asks for it.
+ */
 async function keyFileText(
   path: string,
   name: string,
-  read: (path: string) => Promise<string>
+  read: (path: string) => Promise<string>,
+  appRoot: string
 ): Promise<string> {
+  const served = servedPathProblem(path, appRoot);
+  if (served)
+    throw new TurnkeyKeyError(`Turnkey's key is refused: ${name} ${served}`);
   try {
     return await read(path);
   } catch (error) {
@@ -106,10 +118,11 @@ async function keyFileText(
   }
 }
 
-/** Loads this process's Turnkey API key (see the top of this file). */
+/** Loads this process's Turnkey API key (see the top of this file). `appRoot`: the app's folder, the process's by default. */
 export async function loadTurnkeyApiKey(
   settings: TurnkeyKeySettings = serverEnv,
-  read: (path: string) => Promise<string> = (path) => readFile(path, "utf8")
+  read: (path: string) => Promise<string> = (path) => readFile(path, "utf8"),
+  appRoot: string = process.cwd()
 ): Promise<TurnkeyApiKey> {
   const production = settings.NODE_ENV === "production";
   if (
@@ -130,7 +143,8 @@ export async function loadTurnkeyApiKey(
         await keyFileText(
           settings.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH,
           "TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH",
-          read
+          read,
+          appRoot
         ),
         settings.TURNKEY_SCRIPT_API_PUBLIC_KEY,
         {
@@ -151,7 +165,8 @@ export async function loadTurnkeyApiKey(
     text = await keyFileText(
       settings.TURNKEY_API_PRIVATE_KEY_PATH,
       "TURNKEY_API_PRIVATE_KEY_PATH",
-      read
+      read,
+      appRoot
     );
   else if (settings.TURNKEY_API_PRIVATE_KEY && !production) {
     text = settings.TURNKEY_API_PRIVATE_KEY;
@@ -171,14 +186,15 @@ export async function loadTurnkeyApiKey(
 
 /**
  * The server's check of its Turnkey key at start (instrumentation.ts), as
- * for its other keys: in production the key file must load and be the pair
- * named, or the server serves nothing; elsewhere it is checked where one is
- * configured. The fake organization needs none. Says what it did, naming
- * no key.
+ * for its other keys: in production the key file must load, lie where Next
+ * serves no file, and be the pair named, or the server serves nothing;
+ * elsewhere it is checked where one is configured. The fake organization
+ * needs none. Says what it did, naming no key.
  */
 export async function checkTurnkeyKeyAtStart(
   settings: TurnkeyKeySettings & Pick<ServerEnv, "TURNKEY_FAKE"> = serverEnv,
-  read?: (path: string) => Promise<string>
+  read?: (path: string) => Promise<string>,
+  appRoot?: string
 ): Promise<"loaded" | "none" | "fake"> {
   if (settings.TURNKEY_FAKE) return "fake";
   const configured =
@@ -191,6 +207,6 @@ export async function checkTurnkeyKeyAtStart(
         )
       : Boolean(settings.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH));
   if (!configured) return "none";
-  await loadTurnkeyApiKey(settings, read);
+  await loadTurnkeyApiKey(settings, read, appRoot);
   return "loaded";
 }

@@ -20,6 +20,7 @@ import {
 import { serverMailer } from "./outside-runtime";
 import { createJobDayCeiling } from "./payer-budget";
 import { createSlotReader, RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
+import { checkDatabaseRoleAtStart } from "./server-keys-start";
 import { createAccountReader } from "./token-chain";
 import { databaseTrustLevels, type TrustLevelStore } from "./trust-levels";
 
@@ -72,11 +73,20 @@ export async function createLauncherDependencies(
 
 /**
  * The catch-up job's dependencies (scripts/settle-sales.ts): everything it
- * works on is listed from the chain.
+ * works on is listed from the chain. Made only once the database's role is
+ * checked, as the server checks it at start (server-keys-start.ts:
+ * checkDatabaseRoleAtStart; the follow-up round's 04-14): in production a
+ * job that connects as the tables' owner or a superuser, or whose database
+ * doesn't answer, rejects here and sends nothing. `checkDatabase`: tests
+ * pass their own.
  */
 export async function createSettleDependencies(
-  options: LauncherRuntimeOptions & { print(line: string): void }
+  options: LauncherRuntimeOptions & {
+    print(line: string): void;
+    checkDatabase?: () => Promise<unknown>;
+  }
 ): Promise<SettleDependencies> {
+  await (options.checkDatabase ?? (() => checkDatabaseRoleAtStart()))();
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
   return {
     ...(await createLauncherDependencies({ ...options, rpcUrl })),

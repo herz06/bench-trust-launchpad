@@ -213,9 +213,13 @@ describe("the routes' dependencies", () => {
     expect(await refusal(deps.startEmailChange(member, "nowhere", null))).toBe(
       "invalid_email"
     );
-    expect(await refusal(deps.confirmEmailChange(member, "48291"))).toBe(
-      "bad_request"
-    );
+    expect(
+      await refusal(
+        deps.confirmEmailChange(member, "48291", async () => {
+          throw new Error("a notice was asked for");
+        })
+      )
+    ).toBe("bad_request");
     expect(await refusal(deps.cancelEmailChange("not-an-id"))).toBe(
       "signed_out"
     );

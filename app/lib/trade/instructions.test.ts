@@ -411,3 +411,67 @@ describe("the member's other account of a token (round 2 of the second review's 
     ).toThrow(RangeError);
   });
 });
+
+describe("a buy into the member's other account (the verification round's R-H-04-V1; the follow-up round's 05-3)", () => {
+  /** A stand-in swap: what is around it is what is checked here. */
+  const swap: Instruction = {
+    programAddress: address(SYSTEM_PROGRAM),
+    accounts: [],
+    data: Uint8Array.from([0xee]),
+  };
+  const buy = {
+    trader,
+    side: "buy" as const,
+    amountIn: 1_000n,
+    minimumOut: 1n,
+    referralAccount: null,
+    wsol: { seed: "a", rent: 2_039_280n },
+  };
+  const revokes = (instructions: ReturnType<typeof plain>[]) =>
+    instructions.filter(
+      (one) => one.program === TOKEN_PROGRAM && one.data === "05"
+    );
+
+  test("one that is there already: the Token program's Revoke of it first (instruction 5), the wallet signing as its holder, so the chain refuses the trade unless the wallet holds it", async () => {
+    const account = await findReceiveAccount(address(WALLET), ref.mint);
+    const built = (
+      await wrapTradeSwap(
+        ref.mint,
+        { ...buy, buyInto: { account, open: null } },
+        swap
+      )
+    ).map(plain);
+    expect(built[0]).toEqual({
+      program: TOKEN_PROGRAM,
+      accounts: [writes(account), [WALLET, "signs"]],
+      data: "05",
+    });
+    // Then the trade's own wrapped-SOL account, the swap and its close.
+    expect(built).toHaveLength(6);
+    expect(built[4]).toEqual(plain(swap));
+    expect(revokes(built)).toHaveLength(1);
+  });
+
+  test("one the buy opens, or the associated account, is revoked by nobody: the wallet's own opening, or the creation's check of its holder, binds those", async () => {
+    const account = await findReceiveAccount(address(WALLET), ref.mint);
+    const opened = (
+      await wrapTradeSwap(
+        ref.mint,
+        {
+          ...buy,
+          buyInto: { account, open: { seed: receiveSeedOf(ref.mint) } },
+        },
+        swap
+      )
+    ).map(plain);
+    expect(revokes(opened)).toEqual([]);
+    expect(opened.slice(0, 3).map((one) => one.program)).toEqual([
+      SYSTEM_PROGRAM,
+      SYSTEM_PROGRAM,
+      TOKEN_PROGRAM,
+    ]);
+    const usual = (await wrapTradeSwap(ref.mint, buy, swap)).map(plain);
+    expect(usual[0].program).toBe(ASSOCIATED_TOKEN_PROGRAM);
+    expect(revokes(usual)).toEqual([]);
+  });
+});

@@ -1,5 +1,11 @@
 import "server-only";
-import { laneOf, type MailKind, type MailLane } from "./mail-kinds";
+import {
+  isSecurityMailKind,
+  laneOf,
+  type MailKind,
+  type MailLane,
+  type SecurityMailKind,
+} from "./mail-kinds";
 
 /**
  * Bench's mails, sent through Resend: the code that confirms an email
@@ -300,6 +306,9 @@ export function createMailer(deps: {
   };
 }
 
+/** What a count for one mail to one address said: counted; its kind's cap for the day reached; the address's share of it used up. */
+export type MailShareVerdict = "ok" | "cap" | "share";
+
 /** How many mails of a kind may go now; mail-caps.ts counts them in the database. */
 export type MailCounter = {
   /**
@@ -308,14 +317,28 @@ export type MailCounter = {
    * where the count can't be read.
    */
   take(kind: MailKind, count: number): Promise<number>;
+  /**
+   * Counts one mail of a security kind to `to` for today, where both its
+   * kind's cap and the address's share of it (mail-kinds.ts:
+   * MAIL_ADDRESS_SHARES) leave room, both at once or neither, and says
+   * which held it back. Rejects where the count can't be read.
+   */
+  takeFor(kind: SecurityMailKind, to: string): Promise<MailShareVerdict>;
 };
+
+/** What starts a line about a mail held back by its address's share: one address's day, not everyone's, so no alert. */
+const MAIL_SHARE_PREFIX = "[mail]";
 
 /**
  * Bench's mailer: each mail through the key of its kind's lane
  * (mail-kinds.ts: security mail through its own, everything else through
- * the other), and only within its kind's daily cap (`caps`; none, no cap).
- * A mail held back by its cap, or whose count can't be read, isn't sent:
- * one line with the prefix and its kind, never which mail. Never throws.
+ * the other), and only within its kind's daily cap (`caps`; none, no cap),
+ * and a security mail only within its address's share of that cap (the
+ * follow-up round's 05-2). A mail held back, or whose count can't be read,
+ * isn't sent, and `send` answers false: one line with its kind, never which
+ * mail or address. A cap reached, or a count that can't be read, stops a
+ * kind for everyone, so its line has the alert's prefix; a share used up is
+ * one address's matter (`[mail]`). Never throws.
  */
 export function createLaneMailer(deps: {
   lanes: Record<MailLane, BulkMailer>;
@@ -341,10 +364,59 @@ export function createLaneMailer(deps: {
       );
     return allowed;
   }
+  /** "not sent" for one mail; "2 of 5 not sent" for several. */
+  const notSentOf = (held: number, of: number) =>
+    of === 1 ? "not sent" : `${held} of ${of} not sent`;
+  /**
+   * The mails of a security kind that may go, each counted with its
+   * address, in the order given; those held back are said in one line per
+   * reason. A count that can't be read holds back the rest.
+   */
+  async function roomEach(
+    kind: SecurityMailKind,
+    mails: readonly Mail[]
+  ): Promise<Mail[]> {
+    if (!caps) return [...mails];
+    const going: Mail[] = [];
+    let capped = 0;
+    let shared = 0;
+    let unread = 0;
+    for (const [index, mail] of mails.entries()) {
+      let verdict: MailShareVerdict;
+      try {
+        verdict = await caps.takeFor(kind, mail.to);
+      } catch {
+        unread = mails.length - index;
+        break;
+      }
+      if (verdict === "ok") going.push(mail);
+      else if (verdict === "cap") capped++;
+      else shared++;
+    }
+    const of = mails.length;
+    if (unread > 0)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${notSentOf(unread, of)}: the day's count can't be read (${kind})`
+      );
+    if (capped > 0)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${notSentOf(capped, of)}: the day's cap is reached (${kind})`
+      );
+    if (shared > 0)
+      console.error(
+        `${MAIL_SHARE_PREFIX} ${notSentOf(shared, of)}: an address's share of the day is used up (${kind})`
+      );
+    return going;
+  }
+  /** The mails of `kind` among `mails` that may go (see above). */
+  const allowedOf = async (kind: MailKind, mails: readonly Mail[]) =>
+    isSecurityMailKind(kind)
+      ? roomEach(kind, mails)
+      : mails.slice(0, await room(kind, mails.length));
   return {
     async send(mail) {
       const kind = kindOf(mail);
-      if ((await room(kind, 1)) < 1) return false;
+      if ((await allowedOf(kind, [mail])).length < 1) return false;
       return lanes[laneOf(kind)].send(mail);
     },
     async sendEach(mails) {
@@ -356,9 +428,9 @@ export function createLaneMailer(deps: {
       }
       let taken = 0;
       for (const [kind, ofKind] of byKind) {
-        const allowed = await room(kind, ofKind.length);
-        if (allowed > 0)
-          taken += await lanes[laneOf(kind)].sendEach(ofKind.slice(0, allowed));
+        const going = await allowedOf(kind, ofKind);
+        if (going.length > 0)
+          taken += await lanes[laneOf(kind)].sendEach(going);
       }
       return taken;
     },
@@ -488,7 +560,9 @@ export function emailUndoUrl(appUrl: string, token: string): string {
  * code for that for 7 days while the member has their passkey, that a new
  * passkey works only 7 days after it was asked for, and that their passkey
  * stops it. It names neither the new address nor the member. `undo` is null
- * where no link goes with it (one sent for an earlier change still holds).
+ * where no link goes with it: one sent for an earlier change still holds, or
+ * Bench never proved this address (the undo would make it proven; the
+ * follow-up round's F-R-H-08-V1), and then the mail leads to Settings.
  */
 export function emailChangedMail(input: {
   to: string;

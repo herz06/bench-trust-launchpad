@@ -43,7 +43,12 @@
  *   is dropped, and the member keeps the address they had. Also an undo
  *   whose address another member has by now;
  * - `undo_expired` (410): an undo link that changes nothing any more (ran
- *   out after 7 days, used, or replaced).
+ *   out after 7 days, used, or replaced);
+ * - `notice_unavailable` (503): the mail to the address a change replaces
+ *   didn't go out, so the change wasn't made; the code still works (the
+ *   follow-up round's 05-2);
+ * - `changed_meanwhile` (409): the member's address changed while a change
+ *   was confirmed, so nothing was changed or counted: try again.
  */
 export type SettingsErrorCode =
   | "forbidden"
@@ -62,6 +67,8 @@ export type SettingsErrorCode =
   | "too_many_attempts"
   | "wrong_code"
   | "email_taken"
+  | "notice_unavailable"
+  | "changed_meanwhile"
   /** An email change needs a usable passkey's approval, for this address (it ran out, or none was sent). */
   | "passkey_needed"
   /** The approval wasn't by the member's usable passkey. */
@@ -87,8 +94,9 @@ export type AccountSettings = {
   email: string | null;
   /**
    * Whether Bench's own code confirmed it (app/lib/server/proven-email.ts):
-   * only then do a lost passkey's codes and Bench's security notices go
-   * there. An address from phase 1, or confirmed before 2026-11-28, isn't,
+   * only then do a lost passkey's codes go there. Notices, which carry no
+   * code, go to it, or to the address on file where none is proven (the
+   * follow-up round's F-H003-V1). An address from phase 1, or confirmed before 2026-11-28, isn't,
    * and is confirmed once more here (the same address can be sent).
    */
   emailProven: boolean;

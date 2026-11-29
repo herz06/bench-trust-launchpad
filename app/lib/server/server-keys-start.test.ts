@@ -4,7 +4,10 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { generateKeyPairSigner, type SignatureBytes } from "@solana/kit";
 import { register } from "../../../instrumentation";
+import { createSettleDependencies } from "./launcher-runtime";
+import { ServerKeyError } from "./server-keys";
 import {
   checkDatabaseRoleAtStart,
   databaseRoleProblems,
@@ -59,7 +62,7 @@ describe("the database role at start (N-25)", () => {
     ]);
   });
 
-  test("checked in production only; a role refused stops the server; a database that doesn't answer in time doesn't", async () => {
+  test("checked in production only; a role refused stops the server", async () => {
     let asked = 0;
     const read = async () => {
       asked++;
@@ -80,27 +83,131 @@ describe("the database role at start (N-25)", () => {
     ).rejects.toThrow(
       "The database connection's role is refused: it is a superuser"
     );
+  });
+
+  test("in production a database that doesn't answer in time, try after try, stops the process: it never serves or runs unchecked (the follow-up round's 04-14)", async () => {
     const error = spyOn(console, "error").mockImplementation(() => {});
+    const paused: number[] = [];
+    const retry = {
+      sleep: async (ms: number) => {
+        paused.push(ms);
+      },
+    };
     try {
+      // One that never answers: three tries, each given up after its time.
+      let asked = 0;
+      await expect(
+        checkDatabaseRoleAtStart(
+          { NODE_ENV: "production" },
+          () => {
+            asked++;
+            return new Promise(() => {});
+          },
+          20,
+          retry
+        )
+      ).rejects.toThrow(
+        "The database connection's role couldn't be read (3 tries): nothing runs until it is checked"
+      );
+      expect(asked).toBe(3);
+      expect(paused).toEqual([1_000, 1_000]);
+      // One that refuses the connection: the same.
+      await expect(
+        checkDatabaseRoleAtStart(
+          { NODE_ENV: "production" },
+          async () => {
+            throw new Error("connect ECONNREFUSED postgres://owner:pw@db");
+          },
+          20,
+          retry
+        )
+      ).rejects.toThrow(ServerKeyError);
+      // A line per try, naming no URL or error.
+      expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
+        "[start] the database's role couldn't be read (try 1 of 3)",
+        "[start] the database's role couldn't be read (try 2 of 3)",
+        "[start] the database's role couldn't be read (try 3 of 3)",
+        "[start] the database's role couldn't be read (try 1 of 3)",
+        "[start] the database's role couldn't be read (try 2 of 3)",
+        "[start] the database's role couldn't be read (try 3 of 3)",
+      ]);
+      // One that answers at the second try is checked, and its role decides.
+      let tries = 0;
       expect(
         await checkDatabaseRoleAtStart(
           { NODE_ENV: "production" },
-          () => new Promise(() => {}),
-          20
+          async () => {
+            if (++tries === 1) throw new Error("not yet");
+            return app;
+          },
+          20,
+          retry
         )
-      ).toBe("unread");
-      expect(
-        await checkDatabaseRoleAtStart({ NODE_ENV: "production" }, async () => {
-          throw new Error("ECONNREFUSED");
-        })
-      ).toBe("unread");
-      expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
-        "[start] the database's role couldn't be read: it is checked at the next start",
-        "[start] the database's role couldn't be read: it is checked at the next start",
-      ]);
+      ).toBe("checked");
+      tries = 0;
+      await expect(
+        checkDatabaseRoleAtStart(
+          { NODE_ENV: "production" },
+          async () => {
+            if (++tries === 1) throw new Error("not yet");
+            return { ...app, ownsUsers: true };
+          },
+          20,
+          retry
+        )
+      ).rejects.toThrow(
+        "The database connection's role is refused: it owns the tables (users)"
+      );
     } finally {
       error.mockRestore();
     }
+  });
+
+  test("the settle job checks it before anything else: a job whose check fails is never made, and sends nothing (04-14)", async () => {
+    /** A payer that never signs here: nothing is sent. */
+    const payer = {
+      address: (await generateKeyPairSigner()).address,
+      sign: async (): Promise<SignatureBytes> => {
+        throw new Error("nothing is signed here");
+      },
+    };
+    const refused = new ServerKeyError(
+      "The database connection's role is refused: it is a superuser"
+    );
+    let checked = 0;
+    await expect(
+      createSettleDependencies({
+        benchPayer: payer,
+        rpcUrl: "http://127.0.0.1:9",
+        print: () => {},
+        checkDatabase: async () => {
+          checked++;
+          throw refused;
+        },
+      })
+    ).rejects.toBe(refused);
+    expect(checked).toBe(1);
+    const deps = await createSettleDependencies({
+      benchPayer: payer,
+      rpcUrl: "http://127.0.0.1:9",
+      print: () => {},
+      checkDatabase: async () => {
+        checked++;
+      },
+    });
+    expect(checked).toBe(2);
+    expect(typeof deps.listClosedSales).toBe("function");
+    // Without one of its own, the job's is the server's: outside production
+    // it isn't made (these tests' NODE_ENV is "test").
+    expect(
+      typeof (
+        await createSettleDependencies({
+          benchPayer: payer,
+          rpcUrl: "http://127.0.0.1:9",
+          print: () => {},
+        })
+      ).listClosedSales
+    ).toBe("function");
   });
 
   const ADMIN_URL = process.env.TEST_DATABASE_URL;

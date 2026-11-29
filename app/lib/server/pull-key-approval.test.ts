@@ -17,7 +17,9 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findPullKeysPda,
   findTokenStatePda,
+  getPullKeysEncoder,
 } from "../../generated/bench";
 import {
   bytesToHex,
@@ -37,6 +39,7 @@ import {
   chainClock,
   handleKeyApprovalRequest,
   KEY_APPROVAL_STATUS,
+  pullKeyReader,
   storedPasskeyOf,
   tokenStateReader,
   type KeyApprovalHandlerDependencies,
@@ -112,6 +115,8 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     walletsRead: [] as string[],
     /** The wallets whose token was looked for (a first key only). */
     tokensRead: [] as string[],
+    /** The wallets whose pull key was looked for (a replacement only). */
+    pullKeysRead: [] as string[],
     allowed: [] as string[],
     /** Mails of a replacement's approval, and what was signed before each. */
     mailed: [] as { memberId: string; signedBefore: number }[],
@@ -142,6 +147,10 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     },
     ownsToken: async (wallet) => {
       noted.tokensRead.push(wallet);
+      return true;
+    },
+    hasPullKey: async (wallet) => {
+      noted.pullKeysRead.push(wallet);
       return true;
     },
     passkeyRows: async (memberId) => {
@@ -413,6 +422,57 @@ describe("POST /api/pull-keys/approval", () => {
     expect(failing.noted.signed).toEqual([]);
   });
 
+  // 01-7: a replacement needs a pull key to replace. One asked for a wallet
+  // without one is refused before its mail, so nobody uses up the day's
+  // replacement mails with nothing to replace.
+  test("a replacement for a wallet with no pull key on the chain: 409 no_pull_key, before any mail, and nothing signed; a first key doesn't ask (01-7)", async () => {
+    const none = world({ hasPullKey: async () => false });
+    const refused = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      none.deps
+    );
+    expect([refused.status, (await errorOf(refused))?.code]).toEqual([
+      409,
+      "no_pull_key",
+    ]);
+    expect(none.noted.mailed).toEqual([]);
+    expect(none.noted.signed).toEqual([]);
+    // Asked of the member's own wallet, and never for a first key.
+    const asked = world();
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("replacement", SIGN_IN)),
+          asked.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(asked.noted.pullKeysRead).toEqual([WALLET]);
+    const first = world();
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          first.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(first.noted.pullKeysRead).toEqual([]);
+    // A read that fails is no refusal: 503, nothing mailed or signed.
+    const failing = world({
+      hasPullKey: async () => {
+        throw new Error("no RPC");
+      },
+    });
+    const unavailable = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      failing.deps
+    );
+    expect(unavailable.status).toBe(503);
+    expect(failing.noted.mailed).toEqual([]);
+    expect(failing.noted.signed).toEqual([]);
+  });
+
   test("a replacement is mailed only once everything else held up: no mail for a refused key, an unreadable clock or no approval key", async () => {
     for (const [overrides, sent] of [
       [{}, body("replacement", keyOf(7))],
@@ -456,6 +516,7 @@ describe("POST /api/pull-keys/approval", () => {
       termsRead: [],
       walletsRead: [],
       tokensRead: [],
+      pullKeysRead: [],
       allowed: [],
       mailed: [],
     });
@@ -876,6 +937,11 @@ describe("every answer", () => {
         { mailReplacement: async () => "no_address" },
         body("replacement", SIGN_IN),
       ],
+      [
+        "no_pull_key",
+        { hasPullKey: async () => false },
+        body("replacement", SIGN_IN),
+      ],
       ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
       [
         "unavailable",
@@ -951,6 +1017,8 @@ describe("the rows the route reads", () => {
       "sessionUser: getSessionUser,",
       "acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),",
       "allow: allowPullKeyApproval,",
+      "ownsToken: tokenStateReader(serverEnv.SOLANA_RPC_URL),",
+      "hasPullKey: pullKeyReader(serverEnv.SOLANA_RPC_URL),",
       "passkeyRows: (memberId) => passkeyRowsOf(db, memberId),",
       "approvalKey: approvalSigner,",
       "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
@@ -1000,6 +1068,79 @@ describe("whether a wallet owns a token, on the server's RPC", () => {
     }
     const [state] = await findTokenStatePda({ owner: WALLET });
     expect(asked).toEqual([state, state, state]);
+  });
+});
+
+// The follow-up round's 01-7: a replacement only where there is a pull key.
+describe("whether a wallet has a pull key, on the server's RPC", () => {
+  test("its pull keys' account is on the chain, the program's own, of its kind, the wallet's, and holds a key: anything else is none", async () => {
+    const asked: unknown[] = [];
+    let value: unknown = null;
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      asked.push(request.params[0]);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { context: { slot: 1 }, value },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    /** The account as the program writes it, with what a case changes. */
+    const keys = (more: { owner?: string; keyCount?: number } = {}) =>
+      getPullKeysEncoder().encode({
+        owner: (more.owner ?? WALLET) as typeof WALLET,
+        keys: [
+          SIGN_IN,
+          new Uint8Array(33),
+          new Uint8Array(33),
+          new Uint8Array(33),
+        ],
+        keyCount: more.keyCount ?? 1,
+        counter: 3n,
+        recoveryKey: new Uint8Array(33),
+        recoveryStartedAt: 0n,
+        bump: 254,
+      });
+    const account = (owner: string, data: ArrayLike<number>) => ({
+      owner,
+      lamports: 2_000_000,
+      data: [Buffer.from(Uint8Array.from(data)).toString("base64"), "base64"],
+      executable: false,
+      rentEpoch: 0,
+      space: data.length,
+    });
+    const cases: Array<[unknown, boolean]> = [
+      [account(BENCH_PROGRAM_ADDRESS, keys()), true],
+      // Lamports someone sent to the address: no account of the program's.
+      [account("11111111111111111111111111111111", keys()), false],
+      [null, false],
+      // Of another kind or size, another wallet's, or holding no key.
+      [account(BENCH_PROGRAM_ADDRESS, keys().slice(0, -1)), false],
+      [
+        account(
+          BENCH_PROGRAM_ADDRESS,
+          Uint8Array.from(keys(), (byte, i) => (i === 0 ? byte ^ 1 : byte))
+        ),
+        false,
+      ],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ owner: APPROVAL_KEY })), false],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ keyCount: 0 })), false],
+    ];
+    try {
+      const has = pullKeyReader("http://127.0.0.1:8899");
+      for (const [answer, expected] of cases) {
+        value = answer;
+        expect(await has(WALLET)).toBe(expected);
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+    const [address] = await findPullKeysPda({ owner: WALLET });
+    expect(asked).toEqual(cases.map(() => address));
   });
 });
 
