@@ -18,7 +18,9 @@ import {
   ONBOARDING_LIMITS,
   onboardingDependencies,
 } from "./onboarding-runtime";
+import { limitersFollowSystemTime } from "./test-clock";
 import { TEST_APP_ORIGIN } from "./test-env";
+import { NO_MAIL_SERVER } from "./mail-domain";
 
 /**
  * The sign-up routes' wiring, as far as it goes without a database: the
@@ -31,13 +33,16 @@ const ACTIONS: OnboardingAction[] = ["state", "terms", "profile", "confirm"];
 
 let errors: string[];
 let spy: ReturnType<typeof spyOn>;
+let undoClock: () => void;
 beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
   errors = [];
   spy = spyOn(console, "error").mockImplementation((...line: unknown[]) => {
     errors.push(line.join(" "));
   });
 });
 afterEach(() => {
+  undoClock();
   spy.mockRestore();
   setSystemTime();
 });
@@ -153,6 +158,61 @@ describe("the routes' dependencies", () => {
       "bad_request"
     );
     expect(await deps.state("not-an-id")).toBeNull();
+  });
+});
+
+describe("an address whose domain has no mail server (the verification round's N-06)", () => {
+  test("is refused at the email step, in plain words, before the passkeys, the database or a mail are asked", async () => {
+    const asked: string[] = [];
+    const deps = onboardingDependencies({
+      // Nothing past the refusal may be reached.
+      database: new Proxy(
+        {},
+        {
+          get() {
+            throw new Error("the database was asked");
+          },
+        }
+      ) as never,
+      mailDomain: async (address) => {
+        asked.push(address);
+        return "no_mail";
+      },
+    });
+    const error = await deps
+      .startSignUp(
+        newMember(),
+        {
+          benchHandle: "lena.k",
+          name: "Lena K.",
+          email: "lena@nomail.example",
+        },
+        null
+      )
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(OnboardingError);
+    expect([
+      (error as OnboardingError).code,
+      (error as OnboardingError).status,
+      (error as OnboardingError).message,
+    ]).toEqual(["invalid_email", 400, NO_MAIL_SERVER]);
+    expect(asked).toEqual(["lena@nomail.example"]);
+  });
+
+  test("one DNS couldn't say anything of is taken, as one with a mail server", async () => {
+    for (const verdict of ["mail", "unknown"] as const) {
+      const deps = onboardingDependencies({ mailDomain: async () => verdict });
+      // Past the check: the sign-up's own rule refuses this one.
+      const error = await deps
+        .startSignUp(
+          newMember(),
+          { benchHandle: "lena.k", name: "Lena K.", email: "nowhere@" },
+          null
+        )
+        .catch((thrown: unknown) => thrown);
+      expect((error as OnboardingError).code).toBe("invalid_email");
+      expect((error as OnboardingError).message).not.toBe(NO_MAIL_SERVER);
+    }
   });
 });
 

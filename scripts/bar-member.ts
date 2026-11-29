@@ -24,6 +24,7 @@
  */
 import { db } from "../app/lib/server/db";
 import { serverEnv } from "../app/lib/server/env";
+import { checkDatabaseRoleAtStart } from "../app/lib/server/server-keys-start";
 import {
   barMember,
   barReport,
@@ -64,6 +65,9 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
   try {
+    // The database connection's role first, as the server checks it (the
+    // follow-up round's 04-14): in production nothing runs until it is read.
+    await checkDatabaseRoleAtStart();
     if (command === "lift") {
       const lifted = await liftBar(db, memberId);
       console.log(

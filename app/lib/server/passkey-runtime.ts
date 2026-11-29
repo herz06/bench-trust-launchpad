@@ -2,6 +2,7 @@ import "server-only";
 import { isIPv4, isIPv6 } from "node:net";
 import { cookies } from "next/headers";
 import { after } from "next/server";
+import { createBotCheck, type BotCheck } from "./bot-check";
 import {
   clientAddressOf,
   DEVELOPMENT_CLIENT_ADDRESS,
@@ -12,14 +13,12 @@ import { db } from "./db";
 import { serverEnv } from "./env";
 import { serverMailer } from "./outside-runtime";
 import {
-  addPasskey,
   confirmRecoveryCode,
   currentSignInStep,
   finishRecovery,
   finishWithFirstPasskey,
   finishWithPasskey,
   passkeyList,
-  removePasskey,
   requestRecoveryCode,
   settingsOptions,
   startSignInStep,
@@ -40,15 +39,17 @@ import {
 } from "./pending-sign-in";
 import { createRateLimiter, type RateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
-import { createSession, currentSessionId, getSessionUser } from "./session";
+import { createSession, getSessionUser } from "./session";
 import { turnkeyServer } from "./turnkey-server";
 import { beginXSignIn } from "./x-sign-in";
 
 /**
- * The passkey routes' dependencies for this server: Bench's database, the
+ * The passkey routes' dependencies for this server: Bench's database and
+ * its clock (database-clock.ts: the verification round's N-19), the
  * Turnkey organization (the fake one in dev builds), the server's mailer
  * (Resend, or a dev build's outbox), Next's `after` for notices, the
- * sign-in step's cookie, the session's member, and each route's limit.
+ * sign-in step's cookie, the session's member, the X step's bot check
+ * (`botCheckOf`; R-H-01), and each route's limit.
  *
  * Limits, per server instance (in memory, like every limit here): what
  * protects a member is counted in the database (wrong passkeys per step,
@@ -57,8 +58,9 @@ import { beginXSignIn } from "./x-sign-in";
  *
  * - `signInX`: 20 per browser in 10 minutes, and 60 a minute in all: each
  *   X sign-in asks Turnkey several times, and Turnkey's requests are shared
- *   by everyone. Those calls go through the server's Turnkey throttle,
- *   sign-ins first (turnkey-throttle.ts).
+ *   by everyone. Only a request whose bot check passed counts in all, so
+ *   junk can't fill it. Those calls go through the server's Turnkey
+ *   throttle, sign-ins first (turnkey-throttle.ts).
  * - `step`: 60 per browser in 10 minutes (a step's answers and reloads).
  * - `recovery`: 20 per browser in 10 minutes.
  * - `stopPage`: 20 per browser in 10 minutes. No count of everyone's: a
@@ -184,6 +186,52 @@ export function clientOf(
   );
 }
 
+/**
+ * The X step's bot check on this server (bot-check.ts): Cloudflare
+ * Turnstile with the settings' secret key, for Bench's own hostname. A dev
+ * build with dev mocks lets every sign-in through, as does a development
+ * server without the settings; a production server without them lets none
+ * through (env.ts refuses to start without them, once it names them).
+ */
+export function botCheckOf(
+  settings: {
+    secretKey: string | undefined;
+    devMocks: boolean;
+    production: boolean;
+    appOrigin: string;
+  } = {
+    secretKey: serverEnv.TURNSTILE_SECRET_KEY || undefined,
+    devMocks: serverEnv.DEV_MOCKS,
+    production: serverEnv.NODE_ENV === "production",
+    appOrigin: serverEnv.APP_ORIGIN,
+  }
+): BotCheck {
+  if (settings.devMocks) return async () => true;
+  if (!settings.secretKey) {
+    if (!settings.production) return async () => true;
+    return async () => {
+      console.error("[passkeys] bot check refused: not configured");
+      return false;
+    };
+  }
+  return createBotCheck({
+    secretKey: settings.secretKey,
+    hostname: new URL(settings.appOrigin).hostname,
+  });
+}
+
+let botCheck: BotCheck | undefined;
+
+/** The client's address as the proxies in front of Bench give it, for Cloudflare's check; null without one. */
+function clientAddress(request: Request): string | null {
+  return (
+    clientAddressOf(
+      request.headers,
+      serverEnv.CLIENT_ADDRESS ?? DEVELOPMENT_CLIENT_ADDRESS
+    ) ?? null
+  );
+}
+
 /** The flows' dependencies for this server. */
 export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies> {
   const [turnkey, mailer] = await Promise.all([
@@ -200,7 +248,7 @@ export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies
       }),
     allowCodeMail: (address) => allowCodeMail(address, "sign-in"),
     newCode: newRecoveryCode,
-    now: () => new Date(),
+    // No clock of its own: the flows read the database's (passkey-flows.ts: clockOf).
     rpId: serverEnv.PASSKEY_RP_ID,
     origin: serverEnv.PASSKEY_ORIGIN,
     appUrl: serverEnv.APP_URL,
@@ -216,6 +264,8 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     configured: serverEnv.SIGN_IN_CONFIGURED,
     allow: allowPasskeyRoute,
     clientOf,
+    botCheck: (token, request) =>
+      (botCheck ??= botCheckOf())(token, clientAddress(request)),
     async stepToken() {
       return (await cookies()).get(signInCookieName())?.value;
     },
@@ -236,7 +286,6 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
       const user = await getSessionUser();
       return user ? { id: user.id } : null;
     },
-    currentSessionId,
     async createSession(userId, expiresAt) {
       await createSession(userId, expiresAt, { endOthers: true });
     },
@@ -261,8 +310,6 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     list: async (userId) => passkeyList(await deps(), userId),
     options: async (userId, request) =>
       settingsOptions(await deps(), userId, request),
-    add: async (userId, input) => addPasskey(await deps(), userId, input),
-    remove: async (userId, input) => removePasskey(await deps(), userId, input),
     stop: async (userId, input) =>
       stopFromSettings(await deps(), userId, input),
   };

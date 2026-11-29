@@ -1,5 +1,6 @@
 import "server-only";
 import { benchPayer } from "./bench-payer";
+import { serverPayerBudget } from "./payer-budget";
 import type { ClaimFeesDependencies, ClaimFeesRpc } from "./claim-fees-relay";
 import { serverEnv } from "./env";
 import { createInFlight, createRateLimiter } from "./rate-limit";
@@ -70,6 +71,8 @@ export async function createClaimFeesDependencies(
     allow,
     inFlight: claimFeesInFlight,
     benchPayer: await benchPayer(),
+    // A relayed claim is paid within the day's budget (N-07).
+    payerBudget: serverPayerBudget(),
     rpc: createClaimFeesRpc(rpcUrl),
   };
 }

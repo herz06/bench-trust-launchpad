@@ -312,6 +312,7 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
     (saleDeps ??= {
       trustLevels: createMemoryTrustLevels(),
       accounts: createAccountReader(RPC!),
+      memberBarred: async () => false,
       memberIdForWallet: async (wallet) =>
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
           ?.id ?? null,

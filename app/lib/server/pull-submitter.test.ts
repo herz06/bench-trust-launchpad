@@ -14,6 +14,7 @@ import {
   createJitoPullSubmitter,
   createRpcPullSubmitter,
   JITO_MAINNET_BLOCK_ENGINE_URL,
+  MAX_HEIGHT_AHEAD,
   type BlockEngine,
   type PullRpc,
   type PullSubmission,
@@ -646,5 +647,105 @@ describe("Jito's block engine", () => {
         SUBMISSION.wire
       )
     ).toBe("refused");
+  });
+});
+
+describe("N-20 (C): a given height that is wrong", () => {
+  /**
+   * The world's chain with the server's RPC able to say whether the
+   * blockhash is still valid (it is for its minute), from a node at
+   * `validSlot`: a look held to a slot past it is no answer.
+   */
+  function asking(options: { behindFirst?: number } = {}) {
+    const w = world();
+    const looks: bigint[] = [];
+    let behind = options.behindFirst ?? 0;
+    const wrong: number[] = [];
+    const rpc: PullRpc = {
+      ...w.rpc,
+      async blockhashValid(blockhash, { minContextSlot }) {
+        expect(blockhash).toBe(SUBMISSION.blockhash);
+        looks.push(minContextSlot);
+        if (behind > 0) {
+          behind -= 1;
+          throw new Error("behind the slot");
+        }
+        return w.clock.now() < w.state.expiresAt;
+      },
+    };
+    const submitter = createRpcPullSubmitter(
+      { rpc },
+      { ...w.options, onWrongHeight: () => wrong.push(w.clock.now()) }
+    );
+    return { w, rpc, looks, wrong, submitter };
+  }
+  /** A browser RPC's lie: a real blockhash, with a height a block below the chain's. */
+  const tooLow: PullSubmission = { ...SUBMISSION, lastValidBlockHeight: 99n };
+
+  test("the chain past it while the blockhash is still valid: not expired, the blockhash decides, and the pull lands", async () => {
+    const a = asking();
+    a.w.state.onSend = () => {
+      a.w.state.landsAt ??= 10_000;
+    };
+    expect(await a.submitter.submit(tooLow)).toEqual({ status: "landed" });
+    // Asked at the slot the height was read at; said once.
+    expect(a.looks.length).toBeGreaterThan(0);
+    expect(new Set(a.looks)).toEqual(new Set([SLOT_PAST]));
+    expect(a.wrong).toEqual([2_000]);
+    // Offered again past the wrong height, until it landed.
+    expect(a.w.state.sends.filter((at) => at > 2_000).length).toBeGreaterThan(
+      0
+    );
+  });
+
+  test("then its own validity ends it: once the server's RPC says it can't land, the last look held to the slot says expired", async () => {
+    const a = asking();
+    expect(await a.submitter.submit(tooLow)).toEqual({ status: "expired" });
+    // Not before the blockhash's minute was over.
+    expect(a.w.clock.now()).toBeGreaterThanOrEqual(BLOCKHASH_LIFETIME_MS);
+    expect(a.w.state.floors.filter((floor) => floor !== undefined)).toEqual([
+      SLOT_PAST,
+    ]);
+    expect(a.wrong).toEqual([2_000]);
+  });
+
+  test("a validity look with no answer from a node far enough on is no verdict: looked at again, and the pull lands", async () => {
+    const a = asking({ behindFirst: 3 });
+    a.w.state.onSend = () => {
+      a.w.state.landsAt ??= 9_000;
+    };
+    expect(await a.submitter.submit(tooLow)).toEqual({ status: "landed" });
+    expect(a.looks.length).toBeGreaterThanOrEqual(4);
+  });
+
+  test("a given height far above the chain's is held to the server's height plus 151: the submission ends with its blockhash, not at its limit", async () => {
+    const w = world();
+    // The chain climbs a block every 400 ms; the blockhash is good to 250.
+    const heightAt = () => 100n + BigInt(Math.floor(w.clock.now() / 400));
+    const rpc: PullRpc = {
+      ...w.rpc,
+      async chainHeight() {
+        return { blockHeight: heightAt(), slot: SLOT_PAST + heightAt() };
+      },
+      async blockhashValid() {
+        return heightAt() <= 250n;
+      },
+    };
+    const outcome = await createRpcPullSubmitter({ rpc }, w.options).submit({
+      ...SUBMISSION,
+      lastValidBlockHeight: 1_000_000n,
+    });
+    expect(outcome).toEqual({ status: "expired" });
+    // About a minute: 156 blocks at 400 ms past the first height read.
+    expect(w.clock.now()).toBeLessThan(70_000);
+    expect(MAX_HEIGHT_AHEAD).toBe(151n);
+  });
+
+  test("a stub without the look decides by the height alone, as before", async () => {
+    const w = world();
+    expect(
+      await createRpcPullSubmitter({ rpc: w.rpc }, w.options).submit(tooLow)
+    ).toEqual({ status: "expired" });
+    expect(w.clock.now()).toBeLessThan(5_000);
   });
 });

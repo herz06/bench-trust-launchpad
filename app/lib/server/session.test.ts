@@ -26,8 +26,12 @@ import "./test-env";
 import type { Database } from "./db";
 import {
   deleteSession,
+  endMemberSessions,
+  endOtherSessions,
   findSessionUser,
   insertSession,
+  replaceSessions,
+  sessionEpochOf,
   sessionIdOf,
   sessionMacOf,
   unkeyedSessionIdOf,
@@ -87,6 +91,11 @@ run("Bench sessions against Postgres", () => {
 
   beforeEach(async () => {
     await owner`delete from sessions`;
+    // The epochs refuse deletes, for every role: cleared as a replica does. Test resets only.
+    await owner.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`delete from session_epochs`;
+    });
     await owner`delete from users`;
     [{ id: member }] =
       await owner`insert into users (x_user_id, x_handle) values ('x-lena', 'lena') returning id`;
@@ -208,7 +217,7 @@ run("Bench sessions against Postgres", () => {
       appDb
     );
     const [row] = await rowsOf(member);
-    expect(row.mac).toBe(sessionMacOf(row.id, member, row.expires_at));
+    expect(row.mac).toBe(sessionMacOf(row.id, member, row.expires_at, 0));
     for (const expiresAt of [
       new Date(Date.now() + 10 * 365 * DAY),
       new Date(row.expires_at.getTime() + 1),
@@ -235,7 +244,7 @@ run("Bench sessions against Postgres", () => {
     expect(row.createdAt.getTime()).toBe(before.createdAt.getTime());
     // It got its MAC in the move: bound to its member and expiry from then on.
     expect(row.mac).toBe(
-      sessionMacOf(sessionIdOf(before.token), member, before.expiresAt)
+      sessionMacOf(sessionIdOf(before.token), member, before.expiresAt, 0)
     );
     // From then on it is a keyed session like any other.
     expect((await findSessionUser(before.token, appDb))?.id).toBe(member);
@@ -310,6 +319,119 @@ run("Bench sessions against Postgres", () => {
       .where(eq(users.id, member));
     expect((await findSessionUser(keyed, appDb))?.id).toBe(member);
     expect((await findSessionUser(before.token, appDb))?.id).toBe(member);
+  });
+
+  // ---- N-24: what the member ended stays ended ---------------------------------------------------
+
+  test("a session the member signed out of, put back as it was, opens nothing (the verification round's N-24)", async () => {
+    const token = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    const [row] = await rowsOf(member);
+    await deleteSession(token, appDb);
+    expect(await sessionEpochOf(appDb, member)).toBe(1);
+    // As whoever has the app's database password and kept a copy of the row.
+    await clients[0]`
+      insert into sessions (id, user_id, expires_at, mac)
+      values (${row.id}, ${row.user_id}, ${row.expires_at.toISOString()}, ${row.mac})`;
+    expect(await findSessionUser(token, appDb)).toBeNull();
+    // The epoch can't be put back either: the database refuses it, for the app's role too.
+    await expect(
+      clients[0]`update session_epochs set epoch = 0 where user_id = ${member}`.then(
+        () => "written"
+      )
+    ).rejects.toThrow("only grows");
+    await expect(
+      clients[0]`delete from session_epochs where user_id = ${member}`.then(
+        () => "deleted"
+      )
+    ).rejects.toThrow("permission denied");
+  });
+
+  test("a sign-in ends the member's other sessions for good, and its own opens", async () => {
+    const earlier = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    const [old] = await rowsOf(member);
+    const fresh = await replaceSessions(
+      member,
+      new Date(Date.now() + 2 * DAY),
+      appDb
+    );
+    expect((await findSessionUser(fresh, appDb))?.id).toBe(member);
+    expect(await findSessionUser(earlier, appDb)).toBeNull();
+    await replaceRow(old.id, old);
+    expect(await findSessionUser(earlier, appDb)).toBeNull();
+    expect((await findSessionUser(fresh, appDb))?.id).toBe(member);
+  });
+
+  test("ending the others keeps the one asked for, with its id, expiry and start, under the new epoch", async () => {
+    const kept = await insertSession(member, new Date(Date.now() + DAY), appDb);
+    const other = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    const [before] = (await rowsOf(member)).filter(
+      (row) => row.id === sessionIdOf(kept)
+    );
+    const [otherRow] = (await rowsOf(member)).filter(
+      (row) => row.id === sessionIdOf(other)
+    );
+    await appDb.transaction((tx) =>
+      endOtherSessions(tx, member, sessionIdOf(kept))
+    );
+    expect((await findSessionUser(kept, appDb))?.id).toBe(member);
+    expect(await findSessionUser(other, appDb)).toBeNull();
+    const [after] = await rowsOf(member);
+    expect([after.id, after.expires_at.getTime()]).toEqual([
+      before.id,
+      before.expires_at.getTime(),
+    ]);
+    expect(after.mac).toBe(sessionMacOf(after.id, member, after.expires_at, 1));
+    await replaceRow(otherRow.id, otherRow);
+    expect(await findSessionUser(other, appDb)).toBeNull();
+    // Another member's session id names nothing kept here.
+    const [{ id: mallory }] =
+      await owner`insert into users (x_user_id, x_handle) values ('x-mallory', 'mallory') returning id`;
+    const hers = await insertSession(
+      mallory,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    await appDb.transaction((tx) =>
+      endOtherSessions(tx, member, sessionIdOf(hers))
+    );
+    expect(await findSessionUser(kept, appDb)).toBeNull();
+    expect((await findSessionUser(hers, appDb))?.id).toBe(mallory);
+  });
+
+  test("ending every session of a member's leaves another member's as it was", async () => {
+    const lenas = await insertSession(
+      member,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    const [{ id: mallory }] =
+      await owner`insert into users (x_user_id, x_handle) values ('x-mallory', 'mallory') returning id`;
+    const hers = await insertSession(
+      mallory,
+      new Date(Date.now() + DAY),
+      appDb
+    );
+    expect(await appDb.transaction((tx) => endMemberSessions(tx, member))).toBe(
+      1
+    );
+    expect(await findSessionUser(lenas, appDb)).toBeNull();
+    expect((await findSessionUser(hers, appDb))?.id).toBe(mallory);
+    expect([
+      await sessionEpochOf(appDb, member),
+      await sessionEpochOf(appDb, mallory),
+    ]).toEqual([1, 0]);
   });
 
   test("a cookie that can't be a token names no session", async () => {

@@ -13,20 +13,6 @@ pub struct PullKeyRegistered {
     pub key: [u8; PASSKEY_LEN],
 }
 
-#[event]
-pub struct PullKeyAdded {
-    pub owner: Pubkey,
-    pub key: [u8; PASSKEY_LEN],
-    pub counter: u64,
-}
-
-#[event]
-pub struct PullKeyRemoved {
-    pub owner: Pubkey,
-    pub key: [u8; PASSKEY_LEN],
-    pub counter: u64,
-}
-
 /// Bench emails the owner when one starts (`connections-and-approvals.md`, Wallet authority).
 #[event]
 pub struct PullKeyRecoveryStarted {

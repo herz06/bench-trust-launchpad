@@ -57,6 +57,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
   AuthorityType,
+  getApproveInstruction,
   getCreateAssociatedTokenIdempotentInstructionAsync,
   getSetAuthorityInstruction,
   getSyncNativeInstruction,
@@ -139,10 +140,12 @@ import { makeTrade } from "@/app/lib/trade/client";
 import { TradeSendError } from "@/app/lib/trade/send";
 import { createTradeNetwork } from "@/app/lib/trade/send";
 import {
+  findReceiveAccount,
   findTradeWsolAccount,
   findTraderAccounts,
   getTransferInstruction,
   newTradeWsolSeed,
+  receiveSeedOf,
   TRADE_FEE_LAMPORTS,
   tradeCosts,
   wrapTradeSwap,
@@ -1365,6 +1368,88 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
   );
 
   test(
+    "a buy into an account it doesn't open revokes it first: the chain refuses the whole trade where another wallet holds that account, whatever a listing said, and where the wallet holds it, a delegate on it is taken back before the tokens arrive (the follow-up round's 05-3)",
+    async () => {
+      const frank = await world.wallet(10n * SOL);
+      const gina = await world.wallet(10n * SOL);
+      // Gina holds an account of the mint: her associated one, after a buy.
+      await trade(gina, main, "buy", SOL / 100n);
+      const { tokens: ginas } = await findTraderAccounts(
+        gina.address,
+        main.mint
+      );
+      const ginasBefore = await world.tokenAccount(ginas);
+      expect(ginasBefore?.owner).toBe(gina.address);
+      const buy = async (
+        buyInto: NonNullable<TradeInput["buyInto"]>
+      ): Promise<Landed> => {
+        const state = await stateOf(frank.address, main);
+        return land(
+          await prebuilt(
+            frank,
+            await getTradeInstructionsFor(state.venue, state.pool, {
+              trader: frank,
+              side: "buy",
+              amountIn: SOL / 100n,
+              minimumOut: 1n,
+              referralAccount: null,
+              wsol: ownWsol(),
+              buyInto,
+            })
+          )
+        );
+      };
+
+      // A buy named into Gina's account, as a lying listing would have
+      // it: the Token program takes Frank's Revoke of it only from the
+      // account's holder (OwnerMismatch, its error 4), so nothing of the
+      // trade happens, and Frank pays the fee alone.
+      const frankBefore = await look(frank.address, main);
+      const refused = await buy({ account: ginas, open: null });
+      expect(instructionError(refused.err)?.code).toBe(4);
+      expect(await world.tokenAccount(ginas)).toEqual(ginasBefore);
+      expect((await look(frank.address, main)).sol).toBe(
+        frankBefore.sol - refused.fee
+      );
+
+      // Frank's receive address, opened by the buy where it is empty.
+      const receive = await findReceiveAccount(frank.address, main.mint);
+      const opened = await buy({
+        account: receive,
+        open: { seed: receiveSeedOf(main.mint) },
+      });
+      expect(opened.err).toBeNull();
+      const first = await world.tokenAccount(receive);
+      expect(first?.owner).toBe(frank.address);
+      expect((first?.amount ?? 0n) > 0n).toBe(true);
+
+      // A delegate on it, as a copied session could set one: the next buy
+      // into it takes the delegate back before the tokens arrive.
+      await world.send(frank, [
+        getApproveInstruction({
+          source: receive,
+          delegate: gina.address,
+          owner: frank,
+          amount: first?.amount ?? 0n,
+        }),
+      ]);
+      // A token account's delegate is an option at byte 72: 1 where it is set.
+      const delegateSet = async () => (await world.account(receive))?.data[72];
+      expect(await delegateSet()).toBe(1);
+      const again = await buy({ account: receive, open: null });
+      expect(again.err).toBeNull();
+      expect(await delegateSet()).toBe(0);
+      const second = await world.tokenAccount(receive);
+      expect(second?.owner).toBe(frank.address);
+      expect((second?.amount ?? 0n) > (first?.amount ?? 0n)).toBe(true);
+      console.log(
+        `[dlmm-e2e] a buy into another wallet's account failed at its Revoke with ${JSON.stringify(instructionError(refused.err))}; into the member's own, it landed and took a delegate back`
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
     "what tradeCosts leaves out is the wallet's own rent minimum: a fee that would cut into it stops the trade before any program runs; above it, the rent a trade lends its own wrapped-SOL account decides",
     async () => {
       // A wallet with tokens to sell: a sale of them needs the fee, and for
@@ -1936,9 +2021,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       }
       // The buy and the sale just past their slippage, the buy naming a
       // referral account that isn't there, the buy built on the SDK's rule,
-      // and the buy far past its slippage.
+      // the buy far past its slippage, and the buy into another wallet's
+      // account, refused at its Revoke (05-3).
       const failed = landedTrades.filter((made) => made.err !== null);
-      expect(failed).toHaveLength(5);
+      expect(failed).toHaveLength(6);
       expect([...measured.keys()].sort()).toEqual([
         "a first buy",
         "a later buy",

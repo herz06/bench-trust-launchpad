@@ -24,6 +24,7 @@ import {
   handleChangeDisplayName,
   handleConfirmEmailChange,
   handleStartEmailChange,
+  handleUndoEmailChange,
   type SettingsHandlerDependencies,
 } from "./account-settings-handlers";
 import { handleLogout } from "./auth-handlers";
@@ -60,12 +61,10 @@ import {
   type ProfileHandlerDependencies,
 } from "./profile-handlers";
 import {
-  handleAddPasskey,
   handlePasskeyOptions,
   handleRecoveryCode,
   handleRecoveryConfirm,
   handleRecoveryPasskey,
-  handleRemovePasskey,
   handleSignInCreate,
   handleSignInPasskey,
   handleSignInX,
@@ -75,12 +74,10 @@ import {
   type PasskeyRouteDependencies,
 } from "./passkey-handlers";
 import {
-  addPasskeyRequestSchema,
   assertionSchema,
   passkeyOptionsRequestSchema,
   recoveryConfirmRequestSchema,
   recoveryPasskeyRequestSchema,
-  removePasskeyRequestSchema,
   signInCreateRequestSchema,
   signInPasskeyRequestSchema,
   stopFromSettingsRequestSchema,
@@ -840,6 +837,9 @@ const SETTINGS: AccountSettings = {
   benchHandle: "lena.k",
   name: "Lena K.",
   email: "lena@old.example",
+  emailProven: true,
+  emailOnFile: false,
+  emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_794_400_600,
   resendAt: 1_794_400_060,
@@ -860,7 +860,7 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
       },
       confirmEmailChange: async () => {
         touches.sent += 1;
-        return { previousEmail: null };
+        return { previousEmail: null, undo: null };
       },
       cancelEmailChange: async () => {
         touches.sent += 1;
@@ -869,8 +869,53 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
         touches.sent += 1;
         return true;
       },
+      undoEmailChange: async () => {
+        touches.sent += 1;
+        return { replaced: null };
+      },
+      mailEmailChangedBack: async () => {
+        touches.sent += 1;
+        return true;
+      },
+      allowUndo: () => true,
     };
   }
+
+  test(
+    "undo: junk is a 4xx and changes nothing; a link's two parts reach the undo once",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({
+            member: fc.oneof(fc.uuid(), fc.string({ maxLength: 40 })),
+            token: fc.oneof(
+              fc.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+              fc.string({ maxLength: 50 })
+            ),
+          }),
+          (sent) =>
+            holds({
+              sent,
+              call: (request) => handleUndoEmailChange(request, deps(touches)),
+              path: "/api/settings/email/undo",
+              touches,
+              documented: (body) =>
+                hasExactly(body, ["member", "token"]) &&
+                typeof (body as { member: unknown }).member === "string" &&
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                  (body as { member: string }).member
+                ) &&
+                typeof (body as { token: unknown }).token === "string" &&
+                /^[A-Za-z0-9_-]{43}$/.test((body as { token: string }).token),
+              allowedTouches: () => ({ sent: 1 }),
+            })
+        ),
+        propertyOptions(200)
+      );
+    },
+    TIMEOUT_MS
+  );
 
   test(
     "name: junk is a 4xx and changes nothing",
@@ -1366,6 +1411,14 @@ describe("POST /api/pull-keys/approval", () => {
       acceptedTerms: async () => true,
       allow: () => true,
       memberWallet: async () => wallet.address,
+      ownsToken: async () => true,
+      // The wallet's pull key on the chain: an older one, not the sign-in
+      // passkey, which a replacement may then name.
+      pullKeysOf: async () => ({
+        keys: [Uint8Array.from(Buffer.from("02" + "11".repeat(32), "hex"))],
+        recoveryKey: new Uint8Array(33),
+        recoveryStartedAt: 0n,
+      }),
       passkeyRows: async () => [
         {
           id: "00000000-0000-4000-8000-000000000001",
@@ -1479,6 +1532,7 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
     const approvals = { signed: 0 };
     saleDeps = {
       accounts: chain.reader,
+      memberBarred: async () => false,
       memberIdForWallet: async (wallet) =>
         Object.entries(wallets).find(([, w]) => w === wallet)?.[0] ?? null,
       areConnected: async (a, b) =>
@@ -1735,25 +1789,25 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
   const list = {
     passkeys: [],
     replacement: null,
-    canAdd: true,
-    canRemove: false,
   };
   const signedIn = {
     userId: "6f0c6a4e-1f7e-4c55-9a39-7c2a0c3f1b11",
     sessionJwt: "jwt",
     expiresAt: new Date(0).toISOString(),
     replacement: null,
+    replaced: false,
   };
   const deps: PasskeyRouteDependencies = {
     sameOrigin: () => true,
     configured: true,
     allow: () => true,
     clientOf: () => "203.0.113.7",
+    // The bot check passes here: its own tests are bot-check.test.ts and passkey-handlers.test.ts.
+    botCheck: async () => true,
     stepToken: async () => "step-token",
     setStepToken: async () => {},
     clearStepToken: async () => {},
     member: async () => ({ id: signedIn.userId }),
-    currentSessionId: async () => null,
     createSession: async () => {},
     beginXSignIn: reached({
       userId: signedIn.userId,
@@ -1807,8 +1861,6 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
     stopFromPage: reached({ stopped: null }),
     list: reached(list),
     options: reached({ purpose: "stop" as const, options }),
-    add: reached(list),
-    remove: reached(list),
     stop: reached(list),
   };
 
@@ -1877,6 +1929,11 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
         code: fc.string({ minLength: 1, maxLength: 40 }),
         codeVerifier: fc.string({ minLength: 40, maxLength: 130 }),
         publicKey,
+        turnstileToken: fc.oneof(
+          fc.string({ minLength: 1, maxLength: 60 }),
+          fc.string({ maxLength: 0 }),
+          fc.integer()
+        ),
       },
       documented: (body) =>
         isObject(body) &&
@@ -1884,7 +1941,9 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
         typeof body.codeVerifier === "string" &&
         /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
         typeof body.publicKey === "string" &&
-        /^0[23][0-9a-f]{64}$/.test(body.publicKey),
+        /^0[23][0-9a-f]{64}$/.test(body.publicKey) &&
+        (body.turnstileToken === undefined ||
+          isText(body.turnstileToken, 1, 2048)),
     },
     {
       path: "/api/auth/passkey",
@@ -1942,26 +2001,12 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
       path: "/api/passkeys/options",
       handler: handlePasskeyOptions,
       fields: {
+        // An add and a removal are no purpose any more (one passkey per member).
         purpose: fc.constantFrom("add", "remove", "stop", "email", "other"),
         passkeyId: fc.oneof(fc.uuid(), fc.string({ maxLength: 10 })),
         email: fc.oneof(fc.emailAddress(), fc.string({ maxLength: 300 })),
       },
       documented: valid(passkeyOptionsRequestSchema),
-    },
-    {
-      path: "/api/passkeys/add",
-      handler: handleAddPasskey,
-      fields: { attestation, approval: fc.oneof(assertion, fc.constant(null)) },
-      documented: valid(addPasskeyRequestSchema),
-    },
-    {
-      path: "/api/passkeys/remove",
-      handler: handleRemovePasskey,
-      fields: {
-        passkeyId: fc.oneof(fc.uuid(), fc.string({ maxLength: 10 })),
-        approval: assertion,
-      },
-      documented: valid(removePasskeyRequestSchema),
     },
     {
       path: "/api/passkeys/stop",

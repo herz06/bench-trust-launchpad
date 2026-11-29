@@ -463,6 +463,101 @@ run("invites: sending, accepting, and what the page lists", () => {
       expect(await pairsOf("jonas", "kiko")).toHaveLength(1);
     });
 
+    test("a barred sender's invite (the verification round's N-26): no longer available, not listed or counted; the bar lifted, it is back as it was", async () => {
+      const sender = await addMember("barred_sender");
+      const invited = await addMember("barred_invitee");
+      const { requestId } = await sendInvite(
+        sender,
+        account("barred_invitee"),
+        { database: appDb }
+      );
+      const bar = (at: Date | null) =>
+        ownerDb
+          .update(users)
+          .set({ barredAt: at })
+          .where(eq(users.id, sender.id));
+      await bar(new Date());
+      const page = await connectionsOverview(
+        invited,
+        { received: 1_000, sent: 1_000, connected: 1_000 },
+        appDb
+      );
+      expect(page.totals.received).toBe(0);
+      expect(page.received).toEqual([]);
+      expect(
+        await refusal(acceptInvite(invited, requestId, { database: appDb }))
+      ).toEqual(["not_found", 404]);
+      expect(await pairsOf("barred_sender", "barred_invitee")).toHaveLength(0);
+      const [still] = await invitesBetween("barred_sender", "x_barred_invitee");
+      expect(still.status).toBe("pending");
+
+      await bar(null);
+      const back = await connectionsOverview(
+        invited,
+        { received: 1_000, sent: 1_000, connected: 1_000 },
+        appDb
+      );
+      expect(back.totals.received).toBe(1);
+      expect(
+        await acceptInvite(invited, requestId, { database: appDb })
+      ).toEqual({ otherMemberId: sender.id });
+    });
+
+    test("a bar and an accept don't cross: an accept that comes while the bar is being written waits for it, and is refused", async () => {
+      const sender = await addMember("bar_racer");
+      const invited = await addMember("bar_racer_invitee");
+      const { requestId } = await sendInvite(
+        sender,
+        account("bar_racer_invitee"),
+        { database: appDb }
+      );
+      const url = new URL(ADMIN_URL!);
+      url.pathname = `/${DATABASE_NAME}`;
+      const barring = postgres(url.toString(), { max: 1, onnotice: () => {} });
+      // The app's one connection: the accept runs on it.
+      const [{ pid: appPid }] = await app`select pg_backend_pid() as pid`;
+      let commit!: () => void;
+      const committed = new Promise<void>((resolve) => (commit = resolve));
+      let locked!: () => void;
+      const rowLocked = new Promise<void>((resolve) => (locked = resolve));
+      // As member-bar.ts bars: the row locked, the bar written, then commit.
+      const barred = barring.begin(async (sql) => {
+        await sql`select id from users where id = ${sender.id} for update`;
+        await sql`update users set barred_at = now() where id = ${sender.id}`;
+        locked();
+        await committed;
+      });
+      try {
+        await rowLocked;
+        const accepting = acceptInvite(invited, requestId, {
+          database: appDb,
+        }).then(
+          () => null,
+          (thrown: unknown) => thrown
+        );
+        // The accept waits on the sender's row (a row's lock is waited for
+        // as its writer's transaction id, which names no database).
+        for (let tries = 0; ; tries++) {
+          const [row] = await owner`
+            select count(*)::int as waiting from pg_locks
+            where not granted and pid = ${appPid}`;
+          if (row.waiting > 0) break;
+          if (tries > 500) throw new Error("The accept never waited");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        commit();
+        await barred;
+        const error = await accepting;
+        expect(error).toBeInstanceOf(InviteError);
+        expect((error as InviteError).code).toBe("not_found");
+        expect(await pairsOf("bar_racer", "bar_racer_invitee")).toHaveLength(0);
+      } finally {
+        commit();
+        await barred.catch(() => undefined);
+        await barring.end();
+      }
+    }, 20_000);
+
     test("an invite that phase 1 left ignored or withdrawn can't be accepted: only one that is pending", async () => {
       const sender = await addMember("gone_quiet");
       const invited = await addMember("late_reader");

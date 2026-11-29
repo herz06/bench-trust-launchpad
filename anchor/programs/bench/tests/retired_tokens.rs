@@ -131,18 +131,15 @@ fn what_doesn_t_touch_a_pool_still_works_for_a_retired_token() {
         ok(pad.env.send(&[close_ticket_ix(&payer.pubkey(), &ticket)], &[]));
         assert!(pad.ticket(&gone.pubkey()).is_none());
 
-        // The owner's pull keys: a key added, one removed, a recovery started
-        // and cancelled.
+        // The owner's pull key: a recovery started and cancelled.
         let owner = pad.owner.insecure_clone();
         let first = SoftPasskey::from_seed(OWNER_PASSKEY);
-        let second = SoftPasskey::from_seed("the owner's second passkey");
-        let third = SoftPasskey::from_seed("the owner's recovery passkey");
-        ok(pad.env.add(&owner, &first, &second));
-        ok(pad.env.remove(&owner, &second, &first.key()));
-        ok(pad.env.start_recovery(&owner, &third));
-        ok(pad.env.cancel_recovery(&owner.pubkey(), &second));
+        let replacement = SoftPasskey::from_seed("the owner's recovery passkey");
+        ok(pad.env.start_recovery(&owner, &replacement));
+        ok(pad.env.cancel_recovery(&owner.pubkey(), &first));
         let keys = pad.env.pull_keys(&owner.pubkey()).unwrap();
         assert_eq!(keys.recovery_key, [0u8; 33]);
+        assert_eq!(keys.registered(), &[first.key()]);
 
         // The sweep of Bench's share to the treasury.
         let treasury = pad.env.global().treasury;

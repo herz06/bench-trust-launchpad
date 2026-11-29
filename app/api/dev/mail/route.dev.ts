@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  * newest 50, newest first: where the code that confirms an email address is
  * read while trying out a sign-up.
  *
- *   GET /api/dev/mail → { mails: [{ to, subject, text, html }] }
+ *   GET /api/dev/mail → { mails: [{ to, subject, text, html, kind? }] }
  *
  * Real mails never appear here: with a key they go to Resend and are kept
  * nowhere. Production has no such route.

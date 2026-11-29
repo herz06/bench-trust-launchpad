@@ -24,10 +24,8 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findPullKeysPda,
-  parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
   parseRegisterPullKeyInstruction,
-  parseRemovePullKeyInstruction,
   parseStartPullKeyRecoveryInstruction,
 } from "../../generated/bench";
 import {
@@ -38,10 +36,8 @@ import {
   type SignedPasskeyApproval,
 } from "./encoding";
 import {
-  buildAddPullKeyTransaction,
   buildCancelPullKeyRecoveryTransaction,
   buildRegisterPullKeyTransaction,
-  buildRemovePullKeyTransaction,
   buildStartPullKeyRecoveryTransaction,
   computeUnitBudget,
   loadedDataBudget,
@@ -81,7 +77,7 @@ const context: PullKeyTransactionContext = {
 };
 
 const newKey = hexToBytes(vectors.passkey.publicKeyHex);
-const registeredKey = hexToBytes(vectors.keyChange.add.keyHex);
+const registeredKey = hexToBytes(vectors.keyChange.cancelRecovery.keyHex);
 const expiresAt = BigInt(vectors.pullKeyProof.expiresAt);
 /** Bench's approval of the key, as the route answers it: the program's golden Ed25519 instruction. */
 const benchApproval: BenchKeyApproval = {
@@ -198,37 +194,6 @@ describe("pull-key transactions", () => {
     });
   });
 
-  test("add: the registered key's approval two before, the new key's proof directly before", async () => {
-    const approval = signed(registeredKey, "ChromeExtra");
-    const proof = signed(newKey);
-    const decoded = decode(
-      await buildAddPullKeyTransaction(context, { newKey, approval, proof })
-    );
-    const parsed = parseAddPullKeyInstruction(
-      expectShape(decoded, [approval, proof], [benchPayer, owner])
-    );
-    expect(parsed.accounts.owner.address).toBe(owner);
-    expect(parsed.accounts.pullKeys.address).toBe(
-      (await findPullKeysPda({ owner }))[0]
-    );
-    expect(new Uint8Array(parsed.data.newKey)).toEqual(newKey);
-    expect(parsed.data.approval.clientData).toEqual({ __kind: "ChromeExtra" });
-    expect(parsed.data.proof.clientData).toEqual({ __kind: "Standard" });
-  });
-
-  test("remove: one approval, signed by bench_payer and the wallet", async () => {
-    const approval = signed(registeredKey);
-    const decoded = decode(
-      await buildRemovePullKeyTransaction(context, { key: newKey, approval })
-    );
-    const parsed = parseRemovePullKeyInstruction(
-      expectShape(decoded, [approval], [benchPayer, owner])
-    );
-    expect(parsed.accounts.owner.address).toBe(owner);
-    expect(new Uint8Array(parsed.data.key)).toEqual(newKey);
-    expect(parsed.data.approval.expiresAt).toBe(expiresAt);
-  });
-
   test("start recovery: Bench's approval of the replacement, its proof, signed by bench_payer and the wallet", async () => {
     const proof = signed(newKey);
     const decoded = decode(
@@ -246,7 +211,8 @@ describe("pull-key transactions", () => {
   });
 
   test("cancel recovery: one approval, and only bench_payer signs", async () => {
-    const approval = signed(registeredKey);
+    // Chrome's extra member in the client data, as some approvals carry it.
+    const approval = signed(registeredKey, "ChromeExtra");
     const decoded = decode(
       await buildCancelPullKeyRecoveryTransaction(context, { approval })
     );
@@ -257,6 +223,7 @@ describe("pull-key transactions", () => {
       (await findPullKeysPda({ owner }))[0]
     );
     expect(parsed.accounts.global.address).toBe((await findGlobalPda())[0]);
+    expect(parsed.data.approval.clientData).toEqual({ __kind: "ChromeExtra" });
     expect(decoded.compiled.staticAccounts).not.toContain(owner);
   });
 
@@ -285,11 +252,7 @@ describe("pull-key transactions", () => {
     };
     const before = measuredMessages.length;
     await expect(
-      buildAddPullKeyTransaction(context, {
-        newKey,
-        approval: huge,
-        proof: signed(newKey),
-      })
+      buildCancelPullKeyRecoveryTransaction(context, { approval: huge })
     ).rejects.toBeInstanceOf(TransactionTooLargeError);
     expect(measuredMessages.length).toBe(before);
   });
@@ -298,8 +261,7 @@ describe("pull-key transactions", () => {
 describe("the budget", () => {
   test("is measured on the version 1 message with provisory limits, before signing", async () => {
     const before = measuredMessages.length;
-    await buildRemovePullKeyTransaction(context, {
-      key: newKey,
+    await buildCancelPullKeyRecoveryTransaction(context, {
       approval: signed(registeredKey),
     });
     expect(measuredMessages.length).toBe(before + 1);
@@ -330,9 +292,9 @@ describe("the budget", () => {
         { cause: new Error("custom program error: 0x1771"), logs } as never
       );
     }) as unknown as EstimateResourceLimits;
-    const error = await buildRemovePullKeyTransaction(
+    const error = await buildCancelPullKeyRecoveryTransaction(
       { ...context, estimateResourceLimits: refusing },
-      { key: newKey, approval: signed(registeredKey) }
+      { approval: signed(registeredKey) }
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(TransactionSimulationError);
     expect((error as Error).message).toContain("custom program error: 0x1771");

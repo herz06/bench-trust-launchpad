@@ -1,8 +1,10 @@
 import "server-only";
 import { pendingSignIns, sessions, users } from "@bench-network/db";
-import { count, eq } from "drizzle-orm";
-import type { Database } from "./db";
+import { and, count, eq, isNotNull } from "drizzle-orm";
+import { db, type Database } from "./db";
 import { MEMBER_ID } from "./member-sql";
+import { endMemberSessions } from "./session-epochs";
+import { withTurnkeyMember } from "./turnkey-alerts";
 import type { TurnkeyApi } from "./turnkey-server";
 import { memberWalletDetails } from "./wallets";
 
@@ -16,6 +18,12 @@ import { memberWalletDetails } from "./wallets";
  *   and one made in the moment of the bar is refused anyway;
  * - loses the sign-in steps they had open, a lost passkey's request among
  *   them;
+ * - takes no new deposits into their own trusted sale: no approval is given
+ *   for a barred owner's token (`isMemberBarred`, for the deposit's checks
+ *   in trusted-sale-access.ts), while their depositors can still take their
+ *   SOL back (the verification round's N-26);
+ * - can't be connected with through an invite they sent before the bar: it
+ *   reads as no longer available, and it isn't listed (invites.ts);
  * - and their signing sessions at Turnkey are deleted, with the parent
  *   organization's key, where Turnkey lets that key do so. Turnkey's docs
  *   say the parent key alone can't act inside a member's sub-organization
@@ -65,6 +73,25 @@ export type BarResult = {
   signInStepsEnded: number;
   turnkey: TurnkeyOutcome;
 };
+
+/**
+ * Whether Bench barred the member `memberId` (an id that isn't a member's
+ * is no barred member). For the checks that turn a barred member's sale and
+ * invites away (the verification round's N-26). Reads the row as it is now;
+ * a bar that comes after counts from the next read.
+ */
+export async function isMemberBarred(
+  memberId: string,
+  database: Database = db
+): Promise<boolean> {
+  if (!MEMBER_ID.test(memberId)) return false;
+  const [barred] = await database
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, memberId), isNotNull(users.barredAt)))
+    .limit(1);
+  return Boolean(barred);
+}
 
 export class NoSuchMemberError extends Error {
   constructor() {
@@ -211,10 +238,10 @@ export async function barMember(
     const barredAt = member.barredAt ?? now;
     if (member.barredAt === null)
       await tx.update(users).set({ barredAt }).where(eq(users.id, memberId));
-    const ended = await tx
-      .delete(sessions)
-      .where(eq(sessions.userId, memberId))
-      .returning({ id: sessions.id });
+    // Every session ends, and the member's session epoch moves on, so no
+    // copy of an ended row opens anything (session.ts; the verification
+    // round's N-24).
+    const ended = await endMemberSessions(tx, memberId);
     const steps = await tx
       .delete(pendingSignIns)
       .where(eq(pendingSignIns.userId, memberId))
@@ -222,7 +249,7 @@ export async function barMember(
     return {
       barredAt,
       alreadyBarred: member.barredAt !== null,
-      benchSessions: ended.length,
+      benchSessions: ended,
       steps: steps.length,
     };
   });
@@ -231,12 +258,20 @@ export async function barMember(
   else {
     // In memory only: the sub-organization is never said.
     const wallet = await memberWalletDetails(memberId, deps.database);
+    const client = deps.turnkey;
     turnkey = wallet
-      ? await endTurnkeySessions(
-          deps.turnkey,
-          wallet.turnkeySubOrganizationId,
-          now,
-          dryRun
+      ? await withTurnkeyMember(
+          {
+            memberId,
+            subOrganizationId: wallet.turnkeySubOrganizationId,
+          },
+          () =>
+            endTurnkeySessions(
+              client,
+              wallet.turnkeySubOrganizationId,
+              now,
+              dryRun
+            )
         )
       : { kind: "not_asked", why: "no_wallet" };
   }
@@ -289,10 +324,10 @@ export async function liftBar(
       .update(users)
       .set({ barredAt: null })
       .where(eq(users.id, memberId));
-    const ended = await tx
-      .delete(sessions)
-      .where(eq(sessions.userId, memberId))
-      .returning({ id: sessions.id });
+    // Every session ends, and the member's session epoch moves on, so no
+    // copy of an ended row opens anything (session.ts; the verification
+    // round's N-24).
+    const ended = await endMemberSessions(tx, memberId);
     const steps = await tx
       .delete(pendingSignIns)
       .where(eq(pendingSignIns.userId, memberId))
@@ -300,7 +335,7 @@ export async function liftBar(
     return {
       memberId,
       wasBarred: true,
-      benchSessionsEnded: ended.length,
+      benchSessionsEnded: ended,
       signInStepsEnded: steps.length,
     };
   });

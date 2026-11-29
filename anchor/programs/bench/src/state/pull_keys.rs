@@ -5,16 +5,19 @@ use crate::{MAX_PULL_KEYS, PASSKEY_LEN, RECOVERY_DELAY};
 
 /// An owner's pull keys: the passkeys (compressed P-256 public keys) that can
 /// approve a pull of their liquidity, one account per owner wallet
-/// (`["pull_keys", wallet]`). Never empty once created.
+/// (`["pull_keys", wallet]`). Never empty once created. One key since
+/// 2026-11-28; an account from before may hold up to 4 until a replacement
+/// takes over.
 #[account]
 pub struct PullKeys {
     /// The owner's wallet (the member's Turnkey wallet).
     pub owner: Pubkey,
     /// Registered keys; the first `key_count` are in use, the rest are zero.
+    /// `register_pull_key` sets one, and a recovery's `settle` leaves one.
     pub keys: [[u8; PASSKEY_LEN]; MAX_PULL_KEYS],
     pub key_count: u8,
-    /// Increases with every key change and every pull. Each passkey approval
-    /// names its value, so an approval works only once.
+    /// Increases with every recovery started or cancelled and every pull. Each
+    /// passkey approval names its value, so an approval works only once.
     pub counter: u64,
     /// The replacement set by `start_pull_key_recovery`, while one is pending.
     pub recovery_key: [u8; PASSKEY_LEN],
@@ -47,7 +50,7 @@ impl PullKeys {
     }
 
     /// Applies a pending recovery whose 7 days have passed: the replacement
-    /// becomes the only key. Every instruction that uses the keys calls this
+    /// becomes the only key, whatever the account held before. Every instruction that uses the keys calls this
     /// first, so nobody has to send a separate transaction to finish a
     /// recovery. Returns the new key if it applied one.
     pub fn settle(&mut self, now: i64) -> Option<[u8; PASSKEY_LEN]> {
@@ -61,31 +64,6 @@ impl PullKeys {
         self.recovery_key = [0u8; PASSKEY_LEN];
         self.recovery_started_at = 0;
         Some(key)
-    }
-
-    pub fn add(&mut self, key: [u8; PASSKEY_LEN]) -> Result<()> {
-        require!(!self.is_registered(&key), BenchError::PullKeyAlreadyRegistered);
-        let count = usize::from(self.key_count);
-        require!(count < MAX_PULL_KEYS, BenchError::TooManyPullKeys);
-        self.keys[count] = key;
-        self.key_count += 1;
-        Ok(())
-    }
-
-    /// Removes a key, keeping the others in order. The last key stays.
-    pub fn remove(&mut self, key: &[u8; PASSKEY_LEN]) -> Result<()> {
-        let count = usize::from(self.key_count).min(MAX_PULL_KEYS);
-        let index = self.keys[..count]
-            .iter()
-            .position(|k| k == key)
-            .ok_or(BenchError::PullKeyNotRegistered)?;
-        require!(count > 1, BenchError::LastPullKey);
-        for i in index..count - 1 {
-            self.keys[i] = self.keys[i + 1];
-        }
-        self.keys[count - 1] = [0u8; PASSKEY_LEN];
-        self.key_count -= 1;
-        Ok(())
     }
 
     pub fn bump_counter(&mut self) -> Result<()> {

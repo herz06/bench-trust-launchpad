@@ -290,6 +290,20 @@ fn a_reveal_must_open_the_seal() {
     assert_eq!(pad.fill_book().unwrap().count, 1);
 }
 
+/// The first review's H073: with every order in, a batch naming one already
+/// revealed is skipped, as it is before the book is full, not refused.
+#[test]
+fn with_every_order_in_a_ticket_revealed_before_is_skipped() {
+    let (mut pad, wallets) = revealed(&[(SOL, NO_LIMIT), (2 * SOL, NO_LIMIT)]);
+    let book = pad.fill_book().unwrap();
+    assert_eq!(book.count, book.capacity);
+    let payer = pad.env.payer.insecure_clone();
+    let ix = pad.reveal_ix(&[wallets[0].pubkey()]);
+    let meta = ok(send_v1(&mut pad, &payer, &[ix]));
+    assert_eq!(events(&meta.logs), 0);
+    assert_eq!(pad.fill_book().unwrap().count, book.capacity);
+}
+
 #[test]
 fn a_reveal_takes_only_this_sale_s_tickets_and_only_before_the_fill() {
     let (mut pad, wallets) = {
@@ -610,6 +624,55 @@ fn a_refund_to_a_wallet_that_isn_t_plain_waits_and_stays() {
         assert_eq!(pad.ticket(&taken.pubkey()).unwrap().amount, refund, "{how:?}");
         assert_eq!(pad.env.svm.get_account(&taken.pubkey()).unwrap(), wallet, "{how:?}");
     }
+}
+
+/// The verification round's R-H015-V1: the payout writes a wallet only when
+/// the wallet's refund goes into it, so only then does it need the wallet
+/// writable. A wallet with no refund, or whose refund waits in its ticket,
+/// may come read-only, as the runtime passes a program's account. Here a
+/// program sits at the wallet's address: it isn't a plain wallet, so a
+/// refund would wait and its tokens are parked, and the batch lands. (Whether a cluster takes such an
+/// account as writable at all is the devnet check of the same finding.)
+#[test]
+fn the_wallet_needs_to_be_writable_only_when_its_refund_goes_into_it() {
+    let (mut pad, wallets) = launched(&[(SOL, 2 * SOL - SOL / 5), (SOL, NO_LIMIT), (SOL, NO_LIMIT)]);
+    let owed = pad.expected_payouts();
+    let (refunded, full, program) = (&wallets[0], &wallets[1], &wallets[2]);
+    assert!(owed[&refunded.pubkey()].1 > 0);
+    assert_eq!(owed[&full.pubkey()].1, 0);
+    let (_, threes) = pairs_for(&mut pad, &wallets);
+    let sender = stranger(&mut pad);
+    let read_only_wallet = |pad: &Launchpad, three: &Three| {
+        let mut ix = payout_ix(pad, std::slice::from_ref(three));
+        assert_eq!(ix.accounts[10].pubkey, three.1);
+        ix.accounts[10].is_writable = false;
+        ix
+    };
+
+    // Its refund goes into it: it must be writable.
+    let ix = read_only_wallet(&pad, &threes[0]);
+    fails_with(send_v1(&mut pad, &sender, &[ix]), 0, anchor_code(ErrorCode::ConstraintMut));
+    assert_eq!(pad.ticket(&refunded.pubkey()).unwrap().amount, SOL);
+
+    // Nothing comes back to it: read-only is fine, and it's paid.
+    let ix = read_only_wallet(&pad, &threes[1]);
+    ok(send_v1(&mut pad, &sender, &[ix]));
+    assert!(pad.ticket(&full.pubkey()).is_none());
+
+    // A program deployed at the wallet's address, passed read-only: its
+    // tokens wait in the payout vault, owed by its ticket.
+    let address = program.pubkey();
+    pad.env.svm.add_program(address, &cpi_probe_bytes()).unwrap();
+    assert!(pad.env.svm.get_account(&address).unwrap().executable);
+    let ix = read_only_wallet(&pad, &threes[2]);
+    ok(send_v1(&mut pad, &sender, &[ix]));
+    let ticket = pad.ticket(&address).unwrap();
+    assert_eq!(ticket.tokens_waiting(), Some(owed[&address].0));
+    assert!(pad.env.svm.get_account(&address).unwrap().executable);
+
+    // The refund that waited for the first wallet, now writable.
+    ok(payout(&mut pad, &sender, &threes[..1]));
+    assert!(pad.ticket(&refunded.pubkey()).is_none());
 }
 
 /// A wallet that made itself a nonce account it advances itself can take

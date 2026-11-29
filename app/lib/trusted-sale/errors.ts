@@ -79,6 +79,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_a_bench_token",
   "sale_not_open",
   "owner_unknown",
+  "owner_barred",
   "own_token",
   "not_connected",
   "not_own_wallet",
@@ -89,6 +90,8 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "simulation_failed",
   "wallet_not_plain",
   "token_account_handed_away",
+  "secret_published",
+  "over_budget",
 ]);
 
 /**
@@ -167,6 +170,9 @@ function refusalText(action: SaleAction, code: string): string {
         : "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now.";
     case "owner_unknown":
       return "Bench can't tell who owns this token, so nobody can deposit into its sale right now.";
+    // The owner is barred (the verification round's N-26); take-backs stay open.
+    case "owner_barred":
+      return "This trusted sale takes no deposits for now. You can still take a deposit back.";
     case "own_token":
       return "You can't deposit into your own trusted sale.";
     case "not_connected":
@@ -193,6 +199,15 @@ function refusalText(action: SaleAction, code: string): string {
     // someone else's). Only its holder now can give it back or close it.
     case "token_account_handed_away":
       return "Your account of this token is held by another wallet now, so a deposit can't open it. Only that wallet can hand it back or close it.";
+    // The sale opened again after a close that revealed this order: its
+    // old secret is public, and the prepare refuses it (the verification
+    // round's N03-X1).
+    case "secret_published":
+      return "This sale opened again since your last order. Reload the page, then set your level again.";
+    // Bench's payer has paid for as many deposits as its budget allows
+    // today (the verification round's N-07); take-backs are never held.
+    case "over_budget":
+      return "Bench has paid for as many deposits as it can today. Try again tomorrow; you can still take a deposit back.";
     case "relay_pending":
       return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
     case "approval_used":

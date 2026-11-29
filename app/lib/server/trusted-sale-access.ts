@@ -85,6 +85,12 @@ export type DepositAccessDependencies = {
   accounts: AccountReader;
   /** The member a wallet belongs to, through its keyed hash (wallets.ts). */
   memberIdForWallet(wallet: Address): Promise<string | null>;
+  /**
+   * Whether a member is barred (member-bar.ts: isMemberBarred): a barred
+   * owner's sale takes no deposits, while take-backs, which don't pass this
+   * gate, stay open (the verification round's N-26).
+   */
+  memberBarred(memberId: string): Promise<boolean>;
   /** Whether two members are connected (connections.ts). */
   areConnected(memberA: string, memberB: string): Promise<boolean>;
   /** Whether the member accepted Bench's terms as they stand now (onboarding.ts: hasAcceptedTerms with TERMS_VERSION). */
@@ -110,6 +116,8 @@ export type DepositRefusalCode =
   | "not_a_bench_token"
   | "sale_not_open"
   | "owner_unknown"
+  /** The token's owner is barred: their sale takes no deposits for now. */
+  | "owner_barred"
   | "own_token"
   | "not_connected"
   /** The request named a buyer wallet that isn't the member's own. */
@@ -131,6 +139,7 @@ export const DEPOSIT_REFUSAL_STATUS: Record<DepositRefusalCode, number> = {
   not_a_bench_token: 404,
   sale_not_open: 409,
   owner_unknown: 404,
+  owner_barred: 403,
   own_token: 403,
   not_connected: 403,
   not_own_wallet: 403,
@@ -322,6 +331,11 @@ export async function checkDepositAccess(
   const ownerId = await deps.memberIdForWallet(token.owner);
   if (!ownerId)
     return refuse("owner_unknown", "This token's owner isn't a member");
+  if (await deps.memberBarred(ownerId))
+    return refuse(
+      "owner_barred",
+      "This trusted sale takes no deposits for now"
+    );
 
   // 4. Not the owner.
   if (ownerId === member.id)

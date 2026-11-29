@@ -2,18 +2,21 @@ import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   getBase58Decoder,
+  type Address,
   type Base64EncodedWireTransaction,
   type Blockhash,
   type Signature,
 } from "@solana/kit";
 import {
   createRelayRpc,
+  createSlotReader,
   RELAY_BLOCKHASH_TIMEOUT_MS,
   RELAY_CONFIRM_TIMEOUT_MS,
   RELAY_POLL_INTERVAL_MS,
   RELAY_SEND_TIMEOUT_MS,
   RELAY_SIMULATE_TIMEOUT_MS,
   RELAY_STATUS_TIMEOUT_MS,
+  RelayBehindError,
   RelayTimeoutError,
 } from "./relay-rpc";
 
@@ -421,6 +424,30 @@ describe("the looks that follow a change after the answer", () => {
     }
   });
 
+  test("N-22: whether a blockhash can still land, with the slot the node answered at; held to a slot, a node behind it is no answer", async () => {
+    node(() => blockhashAnswer(false));
+    const rpc = createRelayRpc(SECRET_RPC_URL);
+    expect(await rpc.blockhashValidAt(BLOCKHASH)).toEqual({
+      valid: false,
+      slot: 100n,
+    });
+    // The node answers at slot 100: held to 100 it counts, held to 101 it
+    // says nothing.
+    expect(await rpc.blockhashValid(BLOCKHASH, { minContextSlot: 100n })).toBe(
+      false
+    );
+    const behind = await timed(
+      rpc.blockhashValid(BLOCKHASH, { minContextSlot: 101n })
+    );
+    expect(behind.error).toBeInstanceOf(RelayBehindError);
+    expect(calls).toHaveLength(3);
+    for (const call of calls)
+      expect(call).toMatchObject({
+        method: "isBlockhashValid",
+        params: [BLOCKHASH, { commitment: "confirmed" }],
+      });
+  });
+
   for (const behaviour of ["hangs", "ignores"] as const)
     test(`each look is given up at a poll's time, 10 seconds by default (a transport that ${behaviour === "hangs" ? "heeds" : "ignores"} the abort)`, async () => {
       node(() => behaviour);
@@ -479,5 +506,106 @@ describe("the looks that follow a change after the answer", () => {
       expect(result.error).toBeInstanceOf(Error);
       expect(result.error).not.toBeInstanceOf(RelayTimeoutError);
     }
+  });
+});
+
+describe("reads held to a slot (createSlotReader; N-17, N-23)", () => {
+  const ACCOUNT = "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Address;
+  const OWNER = "11111111111111111111111111111111" as Address;
+  const info = (slot: number) => ({
+    result: {
+      context: { slot },
+      value: {
+        data: ["AQID", "base64"],
+        executable: false,
+        lamports: 5,
+        owner: OWNER,
+        rentEpoch: 0,
+        space: 3,
+      },
+    },
+  });
+
+  test("one account and several, at confirmed, asking the node for the slot; the account as the chain has it", async () => {
+    node((method) =>
+      method === "getAccountInfo"
+        ? info(200)
+        : {
+            result: {
+              context: { slot: 200 },
+              value: [info(200).result.value, null],
+            },
+          }
+    );
+    const at = createSlotReader(SECRET_RPC_URL)(200n);
+    expect(await at.getAccount(ACCOUNT)).toEqual({
+      address: ACCOUNT,
+      owner: OWNER,
+      lamports: 5n,
+      executable: false,
+      data: new Uint8Array([1, 2, 3]),
+    });
+    expect(await at.getAccounts([ACCOUNT, OWNER])).toEqual([
+      {
+        address: ACCOUNT,
+        owner: OWNER,
+        lamports: 5n,
+        executable: false,
+        data: new Uint8Array([1, 2, 3]),
+      },
+      null,
+    ]);
+    expect(calls).toMatchObject([
+      {
+        method: "getAccountInfo",
+        params: [
+          ACCOUNT,
+          { encoding: "base64", commitment: "confirmed", minContextSlot: 200 },
+        ],
+      },
+      {
+        method: "getMultipleAccounts",
+        params: [
+          [ACCOUNT, OWNER],
+          { encoding: "base64", commitment: "confirmed", minContextSlot: 200 },
+        ],
+      },
+    ]);
+  });
+
+  test("a node behind the slot, also one that ignored the request's own minContextSlot, is no answer; a request refused for another reason is passed on", async () => {
+    node((method) =>
+      method === "getAccountInfo"
+        ? info(199)
+        : {
+            result: { context: { slot: 199 }, value: [null] },
+          }
+    );
+    const at = createSlotReader(SECRET_RPC_URL)(200n);
+    expect((await timed(at.getAccount(ACCOUNT))).error).toBeInstanceOf(
+      RelayBehindError
+    );
+    expect((await timed(at.getAccounts([ACCOUNT]))).error).toBeInstanceOf(
+      RelayBehindError
+    );
+    fetchSpy?.mockRestore();
+    node(() => ({ error: "down" }));
+    const refused = await timed(
+      createSlotReader(SECRET_RPC_URL)(200n).getAccount(ACCOUNT)
+    );
+    // Passed on as it came, as every reader's: its callers never log it.
+    expect(refused.error).toBeInstanceOf(Error);
+    expect(refused.error).not.toBeInstanceOf(RelayBehindError);
+  });
+
+  test("each read within its time limit", async () => {
+    node(() => "ignores");
+    const read = await timed(
+      createSlotReader(SECRET_RPC_URL, { timeoutMs: 50 })(1n).getAccount(
+        ACCOUNT
+      )
+    );
+    expect(read.error).toBeInstanceOf(RelayTimeoutError);
+    expect(read.ms).toBeLessThan(1_000);
   });
 });

@@ -10,11 +10,18 @@ import { afterAll, describe, expect, test } from "bun:test";
 // environment, and its parent.
 
 const SCRIPT = join(import.meta.dir, "..", "start-with-key-files.sh");
-const NAMES = [
+const KEYPAIR_NAMES = [
   "BENCH_PAYER_KEYPAIR",
   "APPROVAL_SIGNER_KEYPAIR",
   "METADATA_UPLOADER_KEYPAIR",
 ] as const;
+// Turnkey's API keys, the server's and the jobs' (the verification round's
+// R-H-07): 64 hex digits each, not a keypair file's array.
+const HEX_NAMES = [
+  "TURNKEY_API_PRIVATE_KEY",
+  "TURNKEY_SCRIPT_API_PRIVATE_KEY",
+] as const;
+const NAMES = [...KEYPAIR_NAMES, ...HEX_NAMES] as const;
 const HAS_SHM = existsSync("/dev/shm");
 const HAS_PROC = existsSync("/proc/self/environ");
 
@@ -72,6 +79,13 @@ function fakeKeyText(seed: number): string {
   );
 }
 
+/** A Turnkey API private key's text that is no one's key: 64 hex digits, another per seed. */
+function fakeHexKey(seed: number): string {
+  return Array.from({ length: 32 }, (_, i) =>
+    ((i * 53 + seed * 29 + 7) % 256).toString(16).padStart(2, "0")
+  ).join("");
+}
+
 function start(
   env: Record<string, string>,
   command: string[] = [process.execPath, "-e", REPORT],
@@ -121,6 +135,8 @@ describe("Railway's start command (scripts/start-with-key-files.sh)", () => {
       BENCH_PAYER_KEYPAIR: fakeKeyText(1),
       APPROVAL_SIGNER_KEYPAIR: fakeKeyText(2),
       METADATA_UPLOADER_KEYPAIR: fakeKeyText(3),
+      TURNKEY_API_PRIVATE_KEY: fakeHexKey(1),
+      TURNKEY_SCRIPT_API_PRIVATE_KEY: fakeHexKey(2).toUpperCase(),
     };
     const report = reportOf(texts);
     for (const name of NAMES) {
@@ -140,6 +156,13 @@ describe("Railway's start command (scripts/start-with-key-files.sh)", () => {
       expect(report.paths.BENCH_PAYER_KEYPAIR!).toStartWith(
         "/dev/shm/bench-keys."
       );
+    // Each by its own form's name.
+    expect(report.paths.TURNKEY_API_PRIVATE_KEY!).toEndWith(
+      "/TURNKEY_API_PRIVATE_KEY.hex"
+    );
+    expect(report.paths.BENCH_PAYER_KEYPAIR!).toEndWith(
+      "/BENCH_PAYER_KEYPAIR.json"
+    );
     // exec: the command took the script's place, so its parent is this test,
     // and it runs with the umask it was started with.
     expect(report.ppid).toBe(process.pid);
@@ -189,6 +212,47 @@ describe("Railway's start command (scripts/start-with-key-files.sh)", () => {
         "METADATA_UPLOADER_KEYPAIR doesn't hold a keypair file's text",
       ],
       [{ BENCH_PAYER_KEYPAIR: key }, [], "no command to start"],
+      // Turnkey's keys: 64 hex digits, nothing else.
+      [
+        { TURNKEY_API_PRIVATE_KEY: fakeHexKey(3).slice(1) },
+        null,
+        "TURNKEY_API_PRIVATE_KEY doesn't hold a Turnkey API private key (64 hex digits)",
+      ],
+      [
+        { TURNKEY_API_PRIVATE_KEY: `${fakeHexKey(3)}0` },
+        null,
+        "TURNKEY_API_PRIVATE_KEY doesn't hold a Turnkey API private key (64 hex digits)",
+      ],
+      [
+        { TURNKEY_SCRIPT_API_PRIVATE_KEY: `${fakeHexKey(4).slice(2)}zz` },
+        null,
+        "TURNKEY_SCRIPT_API_PRIVATE_KEY doesn't hold a Turnkey API private key (64 hex digits)",
+      ],
+      // Each variable's own form: a keypair's array isn't Turnkey's key, nor the other way.
+      [
+        { TURNKEY_API_PRIVATE_KEY: key },
+        null,
+        "TURNKEY_API_PRIVATE_KEY doesn't hold a Turnkey API private key (64 hex digits)",
+      ],
+      [
+        { APPROVAL_SIGNER_KEYPAIR: fakeHexKey(5) },
+        null,
+        "APPROVAL_SIGNER_KEYPAIR doesn't hold a keypair file's text",
+      ],
+      [
+        {
+          TURNKEY_API_PRIVATE_KEY: fakeHexKey(6),
+          TURNKEY_API_PRIVATE_KEY_PATH: "/x.hex",
+        },
+        null,
+        "TURNKEY_API_PRIVATE_KEY and TURNKEY_API_PRIVATE_KEY_PATH are both set",
+      ],
+      // A good Turnkey key first and a cut keypair last: no file for either.
+      [
+        { TURNKEY_API_PRIVATE_KEY: fakeHexKey(7), BENCH_PAYER_KEYPAIR: "[1,2" },
+        null,
+        "BENCH_PAYER_KEYPAIR doesn't hold a keypair file's text",
+      ],
     ];
     for (const [env, command, said] of cases) {
       const before = keyFolders();

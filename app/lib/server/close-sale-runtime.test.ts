@@ -5,7 +5,7 @@ import {
   type Base64EncodedWireTransaction,
   type Signature,
 } from "@solana/kit";
-import { createCloseSaleRpc } from "./close-sale-runtime";
+import { createCloseSaleRpc, launchLine } from "./close-sale-runtime";
 import { RelayTimeoutError } from "./relay-rpc";
 
 /**
@@ -209,5 +209,72 @@ describe("the close's RPC calls", () => {
     }
     expect(calls).toHaveLength(5);
     for (const call of calls) expect(call.signal?.aborted).toBe(true);
+  });
+});
+
+describe("the verification round: the close's RPC and the follow-up's lines", () => {
+  test("N-20 (C): whether the close's blockhash can still land, from a node at the slot asked for; one behind it is no answer", async () => {
+    node(() => ({ context: { slot: 700 }, value: true }));
+    const rpc = createCloseSaleRpc(SECRET_RPC_URL);
+    expect(
+      await rpc.blockhashValid!(BLOCKHASH as never, { minContextSlot: 700n })
+    ).toBe(true);
+    await expect(
+      rpc.blockhashValid!(BLOCKHASH as never, { minContextSlot: 701n })
+    ).rejects.toThrow("The node hasn't reached the slot the look was held to");
+    expect(calls.map((call) => call.method)).toEqual([
+      "isBlockhashValid",
+      "isBlockhashValid",
+    ]);
+  });
+
+  test("each launch failure has its line: orders out of the book and an untrusted store as alerts, by why; a sale over the follow-up's cap left to the settle job; counts only", () => {
+    const held = { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 };
+    const lines = [
+      launchLine({
+        status: "failed",
+        kind: "levels-missing",
+        revealHeld: true,
+        held: { ...held, missing: 2 },
+      }),
+      launchLine({
+        status: "failed",
+        kind: "levels-spoiled",
+        revealHeld: true,
+        held: { ...held, spoiled: 1 },
+      }),
+      launchLine({
+        status: "failed",
+        kind: "listing-mismatch",
+        revealHeld: true,
+        held: { ...held, unlisted: 1 },
+      }),
+      launchLine({
+        status: "failed",
+        kind: "simulation-failed",
+        revealHeld: true,
+        held: { ...held, unlanded: 1 },
+      }),
+      launchLine({ status: "failed", kind: "levels-unreadable" }),
+      launchLine({ status: "failed", kind: "over-cap" }),
+      launchLine({ status: "failed", kind: "cap-reached" }),
+      launchLine({ status: "failed", kind: "payer-short" }),
+      launchLine({
+        status: "failed",
+        kind: "read-back-failed",
+        checks: ["pool-creator"],
+      }),
+    ];
+    expect(lines).toEqual([
+      "[close-sale] [alert] sealed orders whose level Bench doesn't hold: 2; the launch waits for them",
+      "[close-sale] [alert] stored levels that don't open to their order: 1; the launch waits for them",
+      "[close-sale] [alert] the tickets listed and the orders in the book don't add up to the sale's depositors: the launch waits",
+      "[close-sale] [alert] a reveal didn't land (simulation-failed): the launch waits for it",
+      "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits",
+      "[close-sale] launch passed to the settle job: it needs more than a follow-up may spend",
+      "[close-sale] the follow-up's spending cap is reached: the settle job goes on",
+      "[close-sale] launch failed: payer-short",
+      "[close-sale] launch read-back failed: pool-creator",
+    ]);
   });
 });

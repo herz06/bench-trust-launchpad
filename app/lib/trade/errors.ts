@@ -80,7 +80,9 @@ export function tradeErrorMessageWith(
     case "failed":
       return `${refusal ?? "The trade was refused on the chain."} Only the network fee was paid.`;
     case "expired":
-      return "The trade didn't land in time and can't any more. Nothing was traded.";
+      // Retry sends this very trade again (send.ts: resendTrade), never a
+      // new one beside it.
+      return "The trade didn't land in time. Nothing was traded. Retry sends the same trade again.";
     case "unknown":
       return "The trade was sent, but it couldn't be followed from here. Look at your balance before you try again: it may still land.";
   }
@@ -89,7 +91,8 @@ export function tradeErrorMessageWith(
 /**
  * Whether the same trade may be tried again from the pop-up. Not after one
  * that was sent and could no longer be followed: it may still land, and a
- * second one beside it would trade twice.
+ * second one beside it would trade twice. After `expired` or `not_sent` a
+ * Retry sends the very same signed trade again (send.ts: sameTradeOnRetry).
  */
 export function tradeMayBeRetried(error: unknown): boolean {
   return !(error instanceof TradeSendError && error.failure === "unknown");

@@ -1,10 +1,14 @@
 import "server-only";
 import {
   createSolanaRpc,
+  getBase64Encoder,
+  type Address,
   type Base64EncodedWireTransaction,
+  type Blockhash,
   type Signature,
 } from "@solana/kit";
 import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
+import type { AccountReader, ChainAccount } from "./token-chain";
 
 /**
  * The relays' RPC calls against the server's RPC (SOLANA_RPC_URL, which may
@@ -181,6 +185,16 @@ export function createRelayRpc(
     ): ReturnType<RelayRpc["simulate"]>;
     /** The chain's block height at "confirmed", within a look's time (or the caller's, where shorter). */
     chainHeight(options?: { timeoutMs?: number }): Promise<ChainHeight>;
+    /**
+     * Whether a transaction with this blockhash can still land, at
+     * "confirmed", and the slot the node answered at: a verdict that it
+     * can't is held to that slot afterwards (pull-key-relay.ts:
+     * followSentChange; the verification round's N-22).
+     */
+    blockhashValidAt(
+      blockhash: Blockhash,
+      options?: { timeoutMs?: number }
+    ): Promise<{ valid: boolean; slot: bigint }>;
   } {
   const rpc = createSolanaRpc(rpcUrl);
   const confirmTimeoutMs = options.confirmTimeoutMs ?? RELAY_CONFIRM_TIMEOUT_MS;
@@ -302,13 +316,96 @@ export function createRelayRpc(
       );
       return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
     },
-    async blockhashValid(blockhash, { timeoutMs } = {}) {
-      const { value } = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>
-        rpc
-          .isBlockhashValid(blockhash, { commitment: "confirmed" })
-          .send({ abortSignal })
+    async blockhashValid(blockhash, { timeoutMs, minContextSlot } = {}) {
+      const { context, value } = await inTime(
+        lookTimeoutMs(timeoutMs),
+        (abortSignal) =>
+          rpc
+            .isBlockhashValid(blockhash, { commitment: "confirmed" })
+            .send({ abortSignal })
       );
+      // A node behind the slot asked for says nothing of where the chain is.
+      if (minContextSlot !== undefined && context.slot < minContextSlot)
+        throw new RelayBehindError();
       return value;
     },
+    async blockhashValidAt(blockhash, { timeoutMs } = {}) {
+      const { context, value } = await inTime(
+        lookTimeoutMs(timeoutMs),
+        (abortSignal) =>
+          rpc
+            .isBlockhashValid(blockhash, { commitment: "confirmed" })
+            .send({ abortSignal })
+      );
+      return { valid: value, slot: context.slot };
+    },
   };
+}
+
+/**
+ * Reads of the chain held to a slot (the verification round's N-17 and
+ * N-23): `at(minContextSlot)` reads at "confirmed" from a node that has
+ * reached that slot. A node behind it is no answer (`RelayBehindError`),
+ * also where it ignored the request's own `minContextSlot`, and so is a
+ * node that refused the request for it. Each read within RELAY_READ_TIMEOUT_MS
+ * (or `timeoutMs`). For what decides that something didn't happen after a
+ * verdict read at that slot: a node behind it may not show it yet.
+ */
+export function createSlotReader(
+  rpcUrl: string,
+  options: { timeoutMs?: number } = {}
+): (
+  minContextSlot: bigint
+) => Pick<AccountReader, "getAccount" | "getAccounts"> {
+  const rpc = createSolanaRpc(rpcUrl);
+  const timeoutMs = options.timeoutMs ?? RELAY_READ_TIMEOUT_MS;
+  const base64 = getBase64Encoder();
+  const chainAccount = (
+    address: Address,
+    value: {
+      owner: Address;
+      lamports: bigint;
+      executable: boolean;
+      data: readonly [string, string];
+    }
+  ): ChainAccount => ({
+    address,
+    owner: value.owner,
+    lamports: value.lamports,
+    executable: value.executable,
+    data: new Uint8Array(base64.encode(value.data[0])),
+  });
+  return (minContextSlot) => ({
+    async getAccount(address) {
+      const { context, value } = await inTime(timeoutMs, (abortSignal) =>
+        rpc
+          .getAccountInfo(address, {
+            encoding: "base64",
+            commitment: "confirmed",
+            minContextSlot,
+          })
+          .send({ abortSignal })
+      );
+      if (context.slot < minContextSlot) throw new RelayBehindError();
+      return value ? chainAccount(address, value) : null;
+    },
+    async getAccounts(addresses) {
+      if (addresses.length === 0) return [];
+      const { context, value } = await inTime(timeoutMs, (abortSignal) =>
+        rpc
+          .getMultipleAccounts([...addresses], {
+            encoding: "base64",
+            commitment: "confirmed",
+            minContextSlot,
+          })
+          .send({ abortSignal })
+      );
+      if (context.slot < minContextSlot) throw new RelayBehindError();
+      if (value.length !== addresses.length)
+        throw new Error("The node answered for other accounts");
+      return value.map((account, index) =>
+        account ? chainAccount(addresses[index], account) : null
+      );
+    },
+  });
 }

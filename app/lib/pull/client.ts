@@ -58,6 +58,7 @@ import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import { formatSolExact } from "../money";
 import {
   approvalExpiry,
+  approvalStart,
   derToLowS,
   findSigningKey,
   pullChallenge,
@@ -166,8 +167,10 @@ export type PullClientDeps = {
   /** Default: the member's Turnkey session (signTurnkeySolanaTransaction), as the owner. */
   signTransaction?: (wire: string) => Promise<string>;
   /**
-   * Milliseconds, for `deadline` only; tests inject. The approval's expiry
-   * follows the chain's clock (`input.chainTime`).
+   * Milliseconds, for `deadline`, and to hold the chain's clock to this
+   * device's: the approval's expiry counts from the earlier of the two
+   * (`input.chainTime`; ../pull-keys/encoding.ts: approvalStart). Tests
+   * inject.
    */
   now?: () => number;
   /** Picks Jito's tip account; tests inject. */
@@ -341,9 +344,20 @@ export async function pullLiquidity(
       0
     );
 
-  // 1. The passkey, over this pull's challenge.
+  // 1. The passkey, over this pull's challenge, its expiry counted from the
+  //    earlier of the chain's clock and this device's (N-20).
   deps.onStage?.("preparing");
-  const expiresAt = approvalExpiry(input.chainTime);
+  const start = approvalStart(
+    input.chainTime,
+    BigInt(Math.floor((deps.now ?? Date.now)() / 1000))
+  );
+  if (start === null)
+    throw new PullRequestError(
+      "clock_behind",
+      "This device's clock is behind the network's. Set it to the right time, then pull again.",
+      0
+    );
+  const expiresAt = approvalExpiry(start);
   const challenge = pullChallenge(
     config.programId,
     input.mint,

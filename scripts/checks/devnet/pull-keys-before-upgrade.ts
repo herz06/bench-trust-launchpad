@@ -27,7 +27,6 @@ import {
   PULL_KEYS_DISCRIMINATOR,
   getPullKeysDecoder,
 } from "../../../app/generated/bench/accounts/pullKeys";
-import { ADD_PULL_KEY_DISCRIMINATOR } from "../../../app/generated/bench/instructions/addPullKey";
 import { REGISTER_PULL_KEY_DISCRIMINATOR } from "../../../app/generated/bench/instructions/registerPullKey";
 import { START_PULL_KEY_RECOVERY_DISCRIMINATOR } from "../../../app/generated/bench/instructions/startPullKeyRecovery";
 import { BENCH_PROGRAM_ADDRESS } from "../../../app/generated/bench/programs/bench";
@@ -44,6 +43,16 @@ if (!url) {
 const rpc = createSolanaRpc(url);
 const args = process.argv.slice(2);
 const beforeArg = args.indexOf("--before");
+
+/**
+ * `add_pull_key`'s discriminator, `SHA-256("global:add_pull_key")[..8]`. The
+ * instruction was removed from the program on 2026-11-28 (one pull key per
+ * owner), and from the generated client with it, but transactions sent
+ * before still carry it.
+ */
+const ADD_PULL_KEY_DISCRIMINATOR = new Uint8Array([
+  5, 50, 116, 85, 246, 206, 180, 138,
+]);
 
 const CHANGES: Array<[string, ReadonlyUint8Array]> = [
   ["register_pull_key", REGISTER_PULL_KEY_DISCRIMINATOR],

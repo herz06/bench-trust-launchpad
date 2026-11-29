@@ -197,7 +197,10 @@ export function tradeWords(solUsd: number | null): TradeWords {
  *   second review's H-04): one another wallet holds now, or one with a
  *   delegate, who could move the tokens out at once. Revoke removes the
  *   delegate (revoke.ts). A close authority can close the account only
- *   once it is empty, so a buy into it goes through.
+ *   once it is empty, so a buy into it goes through. Where another wallet
+ *   holds the associated account, a buy goes into another account of the
+ *   member's instead (the verification round's R-H-04-V1; chain.ts:
+ *   TradeMember.buyInto), and the attempt says so: nothing is refused.
  * - **A sale the pool can't pay for.** At its lowest price a pool holds no
  *   SOL: nobody can sell until someone has bought. Above it a sale is filled
  *   whole or not at all, up to what the pool can pay.

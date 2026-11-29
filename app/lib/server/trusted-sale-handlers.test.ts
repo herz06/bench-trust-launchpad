@@ -91,6 +91,7 @@ async function tradeDeps(
   await deployPrograms(chain, { benchPayer: payer.address });
   return {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (address) =>
       address === OWNER
         ? OWNER_ID

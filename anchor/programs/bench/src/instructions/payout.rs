@@ -36,7 +36,8 @@ struct Paid<'info> {
 }
 
 /// Pays one batch. `ctx.remaining_accounts` come in threes `[ticket, wallet,
-/// destination]`, all writable; any other count fails with
+/// destination]`: the ticket and the destination writable, and the wallet
+/// writable when its refund goes into it; any other count fails with
 /// `OddPayoutAccounts`.
 ///
 /// Per three:
@@ -131,7 +132,7 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
                 continue;
             }
             require!(
-                ticket_info.is_writable && wallet.is_writable && destination.is_writable,
+                ticket_info.is_writable && destination.is_writable,
                 anchor_lang::error::ErrorCode::ConstraintMut
             );
             require!(wallet.key == &ticket.depositor, BenchError::WrongPayoutWallet);
@@ -149,6 +150,15 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
             let waits = refund > 0
                 && (!is_plain_wallet(wallet)
                     || wallet.lamports().saturating_add(refund) < wallet_minimum);
+            // The wallet is written only when its refund goes into it (step
+            // 4). A wallet the runtime keeps read-only, a program's account
+            // passed as writable, is never plain, so its refund waits in the
+            // ticket instead and the batch still lands (the verification
+            // round's R-H015-V1).
+            require!(
+                refund == 0 || waits || wallet.is_writable,
+                anchor_lang::error::ErrorCode::ConstraintMut
+            );
             // The wallet must still be the System Program's too: SPL Token
             // lets the signers of a multisig act for a holder that is a
             // Token-program account of a multisig's size, so a wallet made

@@ -2,15 +2,25 @@ import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
 import {
+  createSpendCap,
+  MAX_BLOCKHASHES_PER_SEND,
+  MIN_BLOCKHASH_LIFETIME_MS,
   PRIORITY_FEE_LIMIT_LAMPORTS,
   priorityFeeLamports,
   sendBenchTransaction,
   signBenchTransaction,
+  signingFeeLamports,
   simulateBenchTransaction,
+  SpendCapError,
   type BenchTransaction,
   type PriorityFee,
+  type SenderRpc,
 } from "./bench-sender";
-import { buildCreateTokenInstruction } from "./token-chain";
+import { RelayBehindError } from "./relay-rpc";
+import {
+  buildCreateTokenInstruction,
+  LAMPORTS_PER_SIGNATURE,
+} from "./token-chain";
 import {
   createFakeChain,
   createFakeSenderRpc,
@@ -71,7 +81,13 @@ async function setup(options: FakeSenderRpcOptions = {}) {
     transaction,
     clock,
     deps: { rpc, benchPayer },
-    options: { sleep: clock.sleep, now: clock.now },
+    // The fake chain's blockhashes run out within seconds of fake time: the
+    // tests of a height that does are below (N-15).
+    options: {
+      sleep: clock.sleep,
+      now: clock.now,
+      minBlockhashLifetimeMs: 0,
+    },
     landedAsked: () => landedAsked,
     answerLanded: (answer: boolean) => {
       landedAnswer = answer;
@@ -425,5 +441,164 @@ describe("the priority fee", () => {
     const simulated = await decodeCreateToken(s.rpc.simulations[0]);
     expect(simulated.config?.priorityFeeLamports).toBe(10_000n);
     expect(s.rpc.sends).toHaveLength(0);
+  });
+});
+
+describe("the verification round's N-15 and N-17: what a lying or lagging RPC can make bench_payer sign", () => {
+  test("a height past the blockhash within seconds isn't believed: nothing is signed again until the blockhash is 30 seconds old", async () => {
+    // Valid for one block: every height read after the first is past it.
+    const s = await setup({ landOnSend: 0, blockhashLifetime: 1 });
+    const outcome = await sendBenchTransaction(s.transaction, s.deps, {
+      ...s.options,
+      minBlockhashLifetimeMs: undefined,
+      timeoutMs: 90_000,
+    });
+    expect(outcome).toEqual({ status: "failed", kind: "timeout" });
+    expect(MIN_BLOCKHASH_LIFETIME_MS).toBe(30_000);
+    // Believed at 30 s and at 60 s: three signings in 90 s, not one every
+    // 2 s (45).
+    expect(s.rpc.blockhashes).toBe(3);
+    expect(s.benchPayer.signed.length).toBe(3);
+  });
+
+  test("at most 12 blockhashes for one transaction: then it ends as a timeout, whatever the time left", async () => {
+    const s = await setup({ landOnSend: 0, blockhashLifetime: 1 });
+    const outcome = await sendBenchTransaction(s.transaction, s.deps, {
+      ...s.options,
+      timeoutMs: 60 * 60_000,
+    });
+    expect(outcome).toEqual({ status: "failed", kind: "timeout" });
+    expect(MAX_BLOCKHASHES_PER_SEND).toBe(12);
+    expect(s.rpc.blockhashes).toBe(12);
+    expect(s.benchPayer.signed.length).toBe(12);
+  });
+
+  /**
+   * The fake chain behind a pooled RPC: the height comes with its slot
+   * (`HEIGHT_SLOT`), and a look held to it reaches a node behind it the
+   * first `behind` times.
+   */
+  const HEIGHT_SLOT = 4_242n;
+  async function pooled(behind: number) {
+    const s = await setup({ landOnSend: 0, blockhashLifetime: 1 });
+    const held: (bigint | undefined)[] = [];
+    const landedAt: ({ minContextSlot: bigint } | undefined)[] = [];
+    let left = behind;
+    const rpc: SenderRpc = {
+      ...s.rpc,
+      async chainHeight() {
+        return { blockHeight: await s.rpc.blockHeight(), slot: HEIGHT_SLOT };
+      },
+      async signatureStatus(signature, options) {
+        held.push(options?.minContextSlot);
+        if (options?.minContextSlot !== undefined && left > 0) {
+          left -= 1;
+          throw new RelayBehindError();
+        }
+        return await s.rpc.signatureStatus(signature);
+      },
+    };
+    return { s, rpc, held, landedAt };
+  }
+
+  test("the last status is asked of a node at the slot the height was read at: one behind it is no answer, and nothing is signed again until a node far enough on answers", async () => {
+    const { s, rpc, held } = await pooled(3);
+    const transaction: BenchTransaction = {
+      ...s.transaction,
+      landed: async (at) => {
+        expect(at).toEqual({ minContextSlot: HEIGHT_SLOT });
+        return true;
+      },
+    };
+    expect(
+      await sendBenchTransaction(transaction, { ...s.deps, rpc }, s.options)
+    ).toEqual({ status: "landed" });
+    // Three answers from behind, then one from a node far enough on.
+    expect(held.filter((slot) => slot === HEIGHT_SLOT)).toHaveLength(4);
+    expect(s.rpc.blockhashes).toBe(1);
+  });
+
+  test("landed() that fails says nothing: looked at again, never a reason to sign again", async () => {
+    const { s, rpc } = await pooled(0);
+    let asked = 0;
+    const transaction: BenchTransaction = {
+      ...s.transaction,
+      landed: async () => {
+        asked += 1;
+        if (asked < 4) throw new Error("a read that failed");
+        return true;
+      },
+    };
+    expect(
+      await sendBenchTransaction(transaction, { ...s.deps, rpc }, s.options)
+    ).toEqual({ status: "landed" });
+    expect(asked).toBe(4);
+    expect(s.rpc.blockhashes).toBe(1);
+    expect(s.benchPayer.signed.length).toBe(1);
+  });
+
+  test("a signature a node far enough on shows confirmed at the last look: confirmed, nothing signed again", async () => {
+    const s = await setup({ landOnSend: 1, blockhashLifetime: 1 });
+    const rpc: SenderRpc = {
+      ...s.rpc,
+      chainHeight: async () => ({
+        blockHeight: await s.rpc.blockHeight(),
+        slot: HEIGHT_SLOT,
+      }),
+      // The plain look misses it (a node behind); the one held to the slot sees it.
+      signatureStatus: async (signature, options) =>
+        options?.minContextSlot === undefined
+          ? null
+          : await s.rpc.signatureStatus(signature),
+    };
+    const outcome = await sendBenchTransaction(
+      s.transaction,
+      { ...s.deps, rpc },
+      s.options
+    );
+    expect(outcome.status).toBe("confirmed");
+    expect(s.rpc.blockhashes).toBe(1);
+  });
+
+  test("the spend cap: each signing's fee, at its round's priority fee, is taken before it is signed; one that doesn't fit is never signed", async () => {
+    const s = await setup({ landOnSend: 0, blockhashLifetime: 1 });
+    const fee: PriorityFee = { startLamports: 10_000n, maxLamports: 40_000n };
+    const transaction = { ...s.transaction, priorityFee: fee };
+    // Two signatures (bench_payer's and the mint's) and the priority fee.
+    expect(signingFeeLamports(transaction, 0)).toBe(
+      2n * LAMPORTS_PER_SIGNATURE + 10_000n
+    );
+    expect(signingFeeLamports(transaction, 3)).toBe(
+      2n * LAMPORTS_PER_SIGNATURE + 40_000n
+    );
+    // Room for the first three signings: 20,000 + 30,000 + 50,000.
+    const spend = createSpendCap(100_000n);
+    await expect(
+      sendBenchTransaction(transaction, { ...s.deps, spend }, s.options)
+    ).rejects.toBeInstanceOf(SpendCapError);
+    expect(s.benchPayer.signed.length).toBe(3);
+    expect(spend.spent()).toBe(100_000n);
+    expect(spend.fits(1n)).toBe(false);
+    // A simulation's signing counts too.
+    const simulated = createSpendCap(20_000n);
+    await simulateBenchTransaction(transaction, {
+      ...s.deps,
+      spend: simulated,
+    });
+    expect(simulated.spent()).toBe(20_000n);
+    await expect(
+      simulateBenchTransaction(transaction, { ...s.deps, spend: simulated })
+    ).rejects.toBeInstanceOf(SpendCapError);
+  });
+
+  test("a spend cap takes nothing it can't hold, and nothing below 0", () => {
+    const spend = createSpendCap(10n);
+    expect(spend.take(7n)).toBe(true);
+    expect(spend.take(4n)).toBe(false);
+    expect(spend.take(-1n)).toBe(false);
+    expect(spend.fits(3n)).toBe(true);
+    expect(spend.take(3n)).toBe(true);
+    expect(spend.spent()).toBe(10n);
+    expect(spend.maxLamports).toBe(10n);
   });
 });

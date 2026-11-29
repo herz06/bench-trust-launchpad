@@ -195,3 +195,45 @@ describe("the simulation the relay asks Bench's RPC for", () => {
     expect("watchedAfter" in alone.answer).toBe(false);
   });
 });
+
+describe("N-20 (C): whether the pull's blockhash can still land, held to a slot", () => {
+  const BLOCKHASH =
+    "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Parameters<
+      NonNullable<ReturnType<typeof createPullRpc>["blockhashValid"]>
+    >[0];
+
+  test("isBlockhashValid at confirmed; a node at the slot answers, one behind it is no answer", async () => {
+    const asked: { method: string; params: unknown[] }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      asked.push(body);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { context: { slot: 500 }, value: true },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      const rpc = createPullRpc("http://rpc.test");
+      expect(
+        await rpc.blockhashValid!(BLOCKHASH, { minContextSlot: 500n })
+      ).toBe(true);
+      await expect(
+        rpc.blockhashValid!(BLOCKHASH, { minContextSlot: 501n })
+      ).rejects.toThrow(
+        "The node hasn't reached the slot the look was held to"
+      );
+      expect(asked.map((request) => request.method)).toEqual([
+        "isBlockhashValid",
+        "isBlockhashValid",
+      ]);
+      expect(asked[0].params).toEqual([BLOCKHASH, { commitment: "confirmed" }]);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+});

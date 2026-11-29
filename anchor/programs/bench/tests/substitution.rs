@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 33 instructions a world is built where the
+//! For each of the program's 32 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -905,22 +905,6 @@ fn cases() -> Vec<Case> {
         let passkey = SoftPasskey::from_seed(OWNER_PASSKEY);
         let second = SoftPasskey::from_seed("a second passkey");
         let (before, ix, theirs) = match name {
-            "add_pull_key" => {
-                let (approval_ix, approval) = pad.env.approval(&passkey, &o, ADD, &second.key(), &Opts::default());
-                let (proof_ix, proof) = pad.env.proof(&second, &o, &second.key(), &Opts::default());
-                let ix = add_ix(&o, second.key(), approval.clone(), proof.clone());
-                let theirs = add_ix(&other.owner.pubkey(), second.key(), approval, proof);
-                (vec![approval_ix, proof_ix], ix, theirs)
-            }
-            "remove_pull_key" => {
-                ok(pad.env.add(&owner, &passkey, &second));
-                let other_owner = other.owner.insecure_clone();
-                ok(pad.env.add(&other_owner, &passkey, &second));
-                let (approval_ix, approval) = pad.env.approval(&passkey, &o, REMOVE, &second.key(), &Opts::default());
-                let ix = remove_ix(&o, second.key(), approval.clone());
-                let theirs = remove_ix(&other.owner.pubkey(), second.key(), approval);
-                (vec![approval_ix], ix, theirs)
-            }
             "start_pull_key_recovery" => {
                 let approval_ix = pad.env.key_approval_ix(&o, &second.key(), REPLACEMENT);
                 let (proof_ix, proof) = pad.env.proof(&second, &o, &second.key(), &Opts::default());
@@ -952,7 +936,7 @@ fn cases() -> Vec<Case> {
             rules: vec![],
         }
     };
-    for name in ["add_pull_key", "remove_pull_key", "start_pull_key_recovery", "cancel_pull_key_recovery"] {
+    for name in ["start_pull_key_recovery", "cancel_pull_key_recovery"] {
         cases.push(key_change(name));
     }
 

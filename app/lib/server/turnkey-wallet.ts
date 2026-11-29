@@ -19,8 +19,12 @@ import type { XIdentity } from "./x-oauth";
  * passkey was checked (x-sign-in.ts). So whoever holds the parent key and a
  * member's X login could open one without Bench, read-write, past the
  * passkey (the second review's H-07): the parent key's custody is the
- * wallets'. Names in Turnkey are generic, so its dashboard doesn't show who
- * owns a wallet, and Bench's copy is encrypted.
+ * wallets'. It is a file secret, never a variable in production, and the
+ * scripts and jobs use a key of their own (turnkey-api-key.ts; the
+ * verification round's R-H-07). Names in Turnkey are generic, but the X
+ * login on each member's user is `x:<X account id>`, which the parent key
+ * reads with the wallet (checkWalletWithTurnkey): whoever holds that key
+ * can pair every wallet with its X account. Bench's own copy is encrypted.
  */
 
 const PAGE_SIZE = 100;
@@ -70,9 +74,16 @@ type ApiKeyRecord = {
   /** How long the key lasts from its creation, in seconds; none for a key that never expires. */
   expirationSeconds?: string | null;
   createdAt?: { seconds?: string | number | null } | null;
-  credential?: { type?: string | null } | null;
+  credential?: {
+    type?: string | null;
+    /** The profile a login's key was made under (Turnkey: only for CREDENTIAL_TYPE_LOGIN). */
+    sessionProfileId?: string | null;
+  } | null;
   [field: string]: unknown;
 };
+
+/** The credential type Turnkey lists a login's session key under: `oauthLogin`'s, Bench's sessions. */
+export const LOGIN_CREDENTIAL = "CREDENTIAL_TYPE_LOGIN";
 
 /** Turnkey's user record: the fields the check reads by name, and the rest, which it looks through. */
 type UserRecord = {
@@ -140,10 +151,19 @@ const KNOWN_USER_LISTS: ReadonlySet<string> = new Set([
  * those outlive the sign-ins that end sessions). A key past its expiry
  * counts for nothing: Turnkey still lists it, and refuses it.
  *
- * `maxLiveKeys` (the X step, before a sign-in): each sign-in ends the
- * member's other sessions at Turnkey (`invalidateExisting`), so at most one
- * is live then; more means that didn't happen, or a key came another way,
- * and the sign-in stops (H-09).
+ * `maxLiveKeys` (the X step, before a sign-in, and the go-live sweep): each
+ * sign-in ends the member's other sessions at Turnkey (`invalidateExisting`),
+ * so at most one is live then; more means that didn't happen, or a key came
+ * another way, and the sign-in stops (H-09).
+ *
+ * `sessionProfileId` (the X step and the sweep; the verification round's
+ * N-18): a live key counts as a session only as Bench makes one, a login's
+ * key (CREDENTIAL_TYPE_LOGIN) made under Bench's profile. Any other live key
+ * is refused, whatever its type and however short its life: a plain API key
+ * made with CREATE_API_KEYS, a read-write session, a login without the
+ * profile, an older kind of session key. Each could act for the wallet
+ * without Bench's passkey check. Without it (an opening's check), the
+ * session keys are held to the rules above alone.
  *
  * Anything else could act for the wallet without Bench's passkey check.
  * Bench's sessions are signing-only, so none can add such a thing; this
@@ -152,7 +172,11 @@ const KNOWN_USER_LISTS: ReadonlySet<string> = new Set([
  */
 export function assertOnlyBenchCredentials(
   users: readonly UserRecord[] | undefined,
-  { now = Date.now(), maxLiveKeys }: { now?: number; maxLiveKeys?: number } = {}
+  {
+    now = Date.now(),
+    maxLiveKeys,
+    sessionProfileId,
+  }: { now?: number; maxLiveKeys?: number; sessionProfileId?: string } = {}
 ): void {
   const list = users ?? [];
   if (list.length !== 1)
@@ -203,6 +227,15 @@ export function assertOnlyBenchCredentials(
     if (EMAIL_OR_PHONE_KEYS.has(key.credential?.type ?? ""))
       throw new TurnkeyDriftError(
         "The sub-organization's user has an email or phone login"
+      );
+    if (
+      sessionProfileId !== undefined &&
+      (key.credential?.type !== LOGIN_CREDENTIAL ||
+        !sessionProfileId ||
+        key.credential?.sessionProfileId !== sessionProfileId)
+    )
+      throw new TurnkeyDriftError(
+        "The sub-organization's user has a live key that isn't one of Bench's sessions"
       );
     live++;
   }
@@ -370,7 +403,8 @@ export async function checkTurnkeyWallet(
   client: WalletClient,
   oidcToken: string,
   saved: WalletDetails,
-  now = Date.now()
+  now = Date.now(),
+  sessionProfileId: string = serverEnv.TURNKEY_SESSION_PROFILE_ID
 ): Promise<void> {
   const organizations = await findSubOrganizations(
     client,
@@ -402,13 +436,23 @@ export async function checkTurnkeyWallet(
       "The Turnkey wallet's Solana account isn't the member's"
     );
   }
-  // Before a sign-in: at most the one session the last sign-in left.
+  // Before a sign-in: at most the one session the last sign-in left, and
+  // that one Bench's own.
   assertOnlyBenchCredentials(
     (await client.getUsers({ organizationId })).users as
       UserRecord[] | undefined,
-    { now, maxLiveKeys: 1 }
+    { now, maxLiveKeys: 1, sessionProfileId }
   );
 }
+
+/** The drift check's rules for a check without a sign-in (`checkWalletWithTurnkey`). */
+export type WalletCheckOptions = {
+  now?: number;
+  /** At most this many live keys (the go-live sweep: 1, as at sign-in). */
+  maxLiveKeys?: number;
+  /** Live keys only as Bench's sessions are, under this profile (the sweep). */
+  sessionProfileId?: string;
+};
 
 /** How Turnkey records an X login's subject: `x:<numeric X user id>` (§4.2). */
 const X_SUBJECT_PREFIX = "x:";
@@ -443,10 +487,17 @@ function isXLogin(provider: OauthProviderRecord) {
  * with the wrong member there fails here. Read-only. Messages never name a
  * wallet, sub-organization or X account, since callers report them next to
  * a member id.
+ *
+ * The drift check's rules are `options`'. An opening's check takes the
+ * defaults: no count of live keys and no profile, so a token still opens
+ * for a member whose phase-1 session hasn't run out. The go-live sweep asks
+ * for sign-in's rules (`driftSweepRules`), so it names every member whom
+ * sign-in would refuse (the verification round's N-18).
  */
 export async function checkWalletWithTurnkey(
   client: WalletCheckClient,
-  { xUserId, wallet }: { xUserId: string; wallet: WalletDetails }
+  { xUserId, wallet }: { xUserId: string; wallet: WalletDetails },
+  options: WalletCheckOptions = {}
 ): Promise<void> {
   if (
     !xUserId ||
@@ -481,7 +532,7 @@ export async function checkWalletWithTurnkey(
       "The sub-organization's X login isn't the member's"
     );
   }
-  assertOnlyBenchCredentials(users as UserRecord[] | undefined);
+  assertOnlyBenchCredentials(users as UserRecord[] | undefined, options);
 
   const accounts = await allPages(
     async (after) =>

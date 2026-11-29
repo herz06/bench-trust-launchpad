@@ -56,6 +56,52 @@ export function emailStep(
     : { kind: "show", email: settings.email, expiredFor: sent?.to ?? null };
 }
 
+/**
+ * What the email panel says of the member's address, with `confirmAgain`
+ * where it offers to confirm one (the verification round's R-H-08 and
+ * R-H-08-V1; app/lib/server/proven-email.ts):
+ * - only an address Bench's own code confirmed is shown. One on file that
+ *   Bench hasn't confirmed (from phase 1, confirmed before 2026-11-28, or
+ *   put there by a writer of the database) isn't sent to the page at all
+ *   (`emailOnFile`): it may be a look-alike of the member's, so the member
+ *   types their address and confirms it with a code (the re-check round's
+ *   T-02-1-V1), and until then gets no code to replace the passkey;
+ *   notices, which carry no code, still go to the one on file (the
+ *   follow-up round's F-H003-V1);
+ * - one confirmed less than 7 days ago gets a lost passkey's code only from
+ *   then (while the member has their passkey, which a signed-in member has).
+ */
+export function addressNote(
+  settings: Pick<
+    AccountSettings,
+    "email" | "emailProven" | "emailOnFile" | "emailNewUntil"
+  >,
+  /** How the page writes a day, from an ISO time. */
+  day: (iso: string) => string
+): { text: string; confirmAgain: boolean } {
+  const { email } = settings;
+  // Never an address Bench hasn't proven, whatever an answer holds.
+  if (!email || !settings.emailProven)
+    return settings.emailOnFile
+      ? {
+          text: "Your account has an email address from before that Bench hasn't confirmed. Enter your email address and confirm it with a code: until then Bench sends no code to replace your passkey.",
+          confirmAgain: true,
+        }
+      : {
+          text: "No email address is confirmed for your account. Without one, your passkey can't be replaced if you lose it.",
+          confirmAgain: false,
+        };
+  const shown = `Your address: ${email}. It is never shown to others.`;
+  if (settings.emailNewUntil !== null)
+    return {
+      text: `${shown} It was confirmed less than 7 days ago, so it gets a code to replace your passkey from ${day(
+        new Date(settings.emailNewUntil * 1000).toISOString()
+      )}.`,
+      confirmAgain: false,
+    };
+  return { text: shown, confirmAgain: false };
+}
+
 /** What the form says under its field: what stays the member's address until the code is entered. */
 export function formNote(email: string | null): string {
   return email
@@ -102,6 +148,7 @@ export function readAgainAfter(code: string): boolean {
     code === "code_expired" ||
     code === "too_many_attempts" ||
     code === "email_taken" ||
+    code === "changed_meanwhile" ||
     code === "not_set_up" ||
     code === "mail_unavailable" ||
     code === "unavailable" ||
@@ -122,12 +169,13 @@ export function nameChanged(
 /**
  * What the Settings page says ends a session (the second review's H-09):
  * a sign-in on any device ends the others, signing key and all; signing
- * out, removing a passkey or changing the email ends only Bench's sessions
- * on the other devices, so a copy of a signing key someone took keeps
- * working until the member's next sign-in or the 30 days are over
+ * out, changing the email or a new passkey taking over (one passkey per
+ * member since 2026-11-28) ends only Bench's sessions on the other
+ * devices, so a copy of a signing key someone took keeps working until the
+ * member's next sign-in or the 30 days are over
  * (docs/connections-and-approvals.md, Wallet authority, item 1).
  */
 export const SESSIONS_NOTE: readonly string[] = [
   "You stay signed in on a device for up to 30 days. Signing in again, on any device, signs out every other one, its signing key included.",
-  "Signing out, removing a passkey or changing your email signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
+  "Signing out, changing your email, or a new passkey taking over from your old one signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
 ];

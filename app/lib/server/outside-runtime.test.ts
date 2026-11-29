@@ -198,7 +198,7 @@ describe("the mailer from other settings", () => {
     expect(await mailer.send(sent)).toBe(false);
     expect(devMailOutbox.newest()).not.toContainEqual(sent);
     expect(outside.calls).toEqual([]);
-    expect(errors).toEqual(["[mail] not sent: not_configured"]);
+    expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
   });
 
   test("a production build has no outbox, even with settings that ask for one", async () => {
@@ -218,7 +218,106 @@ describe("the mailer from other settings", () => {
     const sent = mail();
     expect(await (await made).send(sent)).toBe(false);
     expect(devMailOutbox.newest()).not.toContainEqual(sent);
-    expect(errors).toEqual(["[mail] not sent: not_configured"]);
+    expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
+  });
+});
+
+describe("the two keys (the verification round's N-06)", () => {
+  const SECURITY_KEY = "re_security-test-key";
+  const SECURITY_FROM = "Bench <security@runtime.example>";
+  /** The key and the sender of each request that went to Resend. */
+  const sentWith = () =>
+    outside.calls.map(({ init }) => [
+      (init.headers as Record<string, string>).Authorization,
+      (JSON.parse(init.body as string) as { from: string }).from,
+    ]);
+
+  test("security mail goes with its own key and sender, the rest with the other", async () => {
+    outside.answer = () => new Response(JSON.stringify({ id: "an-id" }));
+    const mailer = await createServerMailer({
+      RESEND_API_KEY: RESEND_KEY,
+      MAIL_FROM: FROM,
+      RESEND_SECURITY_API_KEY: SECURITY_KEY,
+      SECURITY_MAIL_FROM: SECURITY_FROM,
+      DEV_MOCKS: false,
+    });
+    expect(await mailer.send(mail())).toBe(true);
+    expect(
+      await mailer.send(
+        invitationMail({
+          to: "lena@runtime.example",
+          appUrl: serverEnv.APP_URL,
+        })
+      )
+    ).toBe(true);
+    expect(sentWith()).toEqual([
+      [`Bearer ${SECURITY_KEY}`, SECURITY_FROM],
+      [`Bearer ${RESEND_KEY}`, FROM],
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  test("outside production, without a security key, security mail takes the other key; in production it isn't sent", async () => {
+    outside.answer = () => new Response(JSON.stringify({ id: "an-id" }));
+    const dev = await createServerMailer({
+      RESEND_API_KEY: RESEND_KEY,
+      MAIL_FROM: FROM,
+      DEV_MOCKS: false,
+    });
+    expect(await dev.send(mail())).toBe(true);
+    expect(sentWith()).toEqual([[`Bearer ${RESEND_KEY}`, FROM]]);
+
+    outside.calls = [];
+    const before = process.env.NODE_ENV;
+    let made: Promise<Mailer>;
+    try {
+      Object.assign(process.env, { NODE_ENV: "production" });
+      made = createServerMailer({
+        RESEND_API_KEY: RESEND_KEY,
+        MAIL_FROM: FROM,
+        DEV_MOCKS: false,
+      });
+    } finally {
+      Object.assign(process.env, { NODE_ENV: before });
+    }
+    const production = await made;
+    expect(await production.send(mail())).toBe(false);
+    expect(
+      await production.send(
+        invitationMail({
+          to: "lena@runtime.example",
+          appUrl: serverEnv.APP_URL,
+        })
+      )
+    ).toBe(true);
+    expect(sentWith()).toEqual([[`Bearer ${RESEND_KEY}`, FROM]]);
+    expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
+  });
+
+  test("the daily caps are asked before a mail goes, a security mail's with its address: one held back is sent nowhere", async () => {
+    const asked: string[] = [];
+    const mailer = await createServerMailer(
+      { RESEND_API_KEY: RESEND_KEY, MAIL_FROM: FROM, DEV_MOCKS: false },
+      {
+        caps: {
+          take: async (kind) => {
+            asked.push(kind);
+            return 0;
+          },
+          takeFor: async (kind, to) => {
+            asked.push(`${kind} ${to}`);
+            return "cap";
+          },
+        },
+      }
+    );
+    const code = mail();
+    expect(await mailer.send(code)).toBe(false);
+    expect(asked).toEqual([`code ${code.to}`]);
+    expect(outside.calls).toEqual([]);
+    expect(errors).toEqual([
+      "[mail-alert] not sent: the day's cap is reached (code)",
+    ]);
   });
 });
 

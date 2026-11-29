@@ -387,6 +387,25 @@ fn the_bench_payer_cannot_be_the_zero_key_or_this_program() {
     assert!(!env.global().has_pending_bench_payer());
 }
 
+/// The payer and the approval key are never one key (the second review's
+/// H-26, the verification round's R-H003-V1), and nobody can confirm a
+/// published test key as the payer, since anyone could.
+#[test]
+fn the_bench_payer_cannot_be_the_approval_signer_or_a_published_key() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let approver = Keypair::new().pubkey();
+    ok(env.send(&[set_approval_signer_ix(&admin.pubkey(), &approver)], &[&admin]));
+    for refused in [approver, bench::PUBLISHED_TEST_KEYS[0]] {
+        fails_bench(
+            env.send(&[set_bench_payer_ix(&admin.pubkey(), &refused)], &[&admin]),
+            0,
+            BenchError::InvalidBenchPayer,
+        );
+    }
+    assert!(!env.global().has_pending_bench_payer());
+}
+
 #[test]
 fn no_token_until_the_bench_payer_is_set() {
     let mut env = Env::new();

@@ -50,7 +50,7 @@ describe("withdrawalErrorMessage", () => {
       "The withdrawal was refused on the chain. Only the network fee was paid."
     );
     expect(said("expired")).toBe(
-      "The withdrawal didn't land in time and can't any more. No SOL left your wallet."
+      "The withdrawal didn't land in time. No SOL left your wallet. Retry sends the same withdrawal again."
     );
     expect(said("unknown")).toBe(
       "The withdrawal was sent, but it couldn't be followed from here. Look at your balance before you try again: it may still land."

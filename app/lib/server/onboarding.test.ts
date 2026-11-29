@@ -20,6 +20,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import "./test-env";
+import { handleReadsAs } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
 import type { OnboardingErrorCode } from "../onboarding/types";
 import type { Database } from "./db";
@@ -52,6 +53,7 @@ import { serverEnv } from "./env";
 import { checkEmailApproval, settingsOptions } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { insertPasskey } from "./passkey-store";
+import { emailMacOf, pendingEmailMacOf } from "./proven-email";
 import { base64url, fromBase64url } from "../pull-keys/encoding";
 import {
   createSoftwareCredential,
@@ -73,6 +75,7 @@ const T0 = new Date("2026-11-11T12:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const SECOND = 1_000;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const unix = (date: Date) => date.getTime() / 1000;
 
 /** An older version of the terms: accepting it says nothing about the current one. */
@@ -113,21 +116,25 @@ describe("a code, and a refusal, without a database", () => {
   });
 
   test("a typed code is held against the stored hash in constant time", () => {
-    // Not something a test can time: the comparisons are node's own.
+    // Not something a test can time: the comparison is node's own.
     expect(moduleCode()).toContain(
-      "return sameText(stored, emailCodeHash(memberId, code));"
+      "sameText(stored, emailCodeHash(memberId, address, code))"
     );
-    expect(moduleCode()).toContain("return timingSafeEqual(");
+    // And never against a plain SHA-256 any more (02-1).
+    expect(moduleCode()).not.toContain("timingSafeEqual");
+    expect(moduleCode()).not.toContain("createHash");
   });
 
   /** Two members' ids: a code's hash is made for one of them. */
   const LENA = "6f1d2c3b-4a59-4e8f-9d7c-1b2a3c4d5e6f";
   const MIRA = "0e9d8c7b-6a59-4483-9271-605f4e3d2c1b";
+  /** The address a code was mailed to. */
+  const MAILED = "lena@example.com";
 
-  test("what is stored of a code is its keyed hash: an HMAC under the codes' own subkey, of the member and the code, never its SHA-256", () => {
+  test("what is stored of a code is its keyed hash: an HMAC under the codes' own subkey, of the member, the address and the code, never its SHA-256", () => {
     // Made here from the key as the server derives it (passkey-crypto.ts),
     // so a changed label or form shows: codes in flight would stop working.
-    const keyed = (memberId: string, code: string) =>
+    const keyed = (memberId: string, address: string, code: string) =>
       `k1.${createHmac(
         "sha256",
         Buffer.from(
@@ -140,46 +147,72 @@ describe("a code, and a refusal, without a database", () => {
           )
         )
       )
-        .update(`email:${memberId}:${code}`)
+        .update(JSON.stringify(["email", memberId, address, code]))
         .digest("base64url")}`;
     for (const code of ["123456", "000000"]) {
-      expect(emailCodeHash(LENA, code)).toBe(keyed(LENA, code));
-      expect(emailCodeHash(LENA, code)).not.toContain(
+      expect(emailCodeHash(LENA, MAILED, code)).toBe(keyed(LENA, MAILED, code));
+      expect(emailCodeHash(LENA, MAILED, code)).not.toContain(
         createHash("sha256").update(code).digest("hex")
       );
     }
-    expect(emailCodeHash(LENA, "123456")).not.toBe(
-      emailCodeHash(LENA, "123457")
+    expect(emailCodeHash(LENA, MAILED, "123456")).not.toBe(
+      emailCodeHash(LENA, MAILED, "123457")
     );
     // A member's id in capitals is the same member.
-    expect(emailCodeHash(LENA.toUpperCase(), "123456")).toBe(
-      emailCodeHash(LENA, "123456")
+    expect(emailCodeHash(LENA.toUpperCase(), MAILED, "123456")).toBe(
+      emailCodeHash(LENA, MAILED, "123456")
     );
   });
 
   test("a code's hash is bound to the member it was mailed for: one code gives another hash on every member's row (the passkey review's finding 8)", () => {
     // Codes mailed to accounts of one's own tell nothing of anyone else's.
-    expect(emailCodeHash(LENA, "123456")).not.toBe(
-      emailCodeHash(MIRA, "123456")
+    expect(emailCodeHash(LENA, MAILED, "123456")).not.toBe(
+      emailCodeHash(MIRA, MAILED, "123456")
     );
     expect(
-      emailCodeMatches(emailCodeHash(LENA, "123456"), LENA, "123456")
+      emailCodeMatches(
+        emailCodeHash(LENA, MAILED, "123456"),
+        LENA,
+        MAILED,
+        "123456"
+      )
     ).toBe(true);
     // A hash made for another member is no code of this one's, even the same digits.
     expect(
-      emailCodeMatches(emailCodeHash(MIRA, "123456"), LENA, "123456")
+      emailCodeMatches(
+        emailCodeHash(MIRA, MAILED, "123456"),
+        LENA,
+        MAILED,
+        "123456"
+      )
     ).toBe(false);
   });
 
-  test("a code mailed before keyed hashes still counts by its SHA-256, for the code it was mailed with only", () => {
+  test("a code's hash is bound to the address it was mailed to, exactly as written: another address, or the same written otherwise, takes no code (02-1)", () => {
+    const stored = emailCodeHash(LENA, MAILED, "123456");
+    expect(emailCodeMatches(stored, LENA, MAILED, "123456")).toBe(true);
+    for (const address of [
+      "writer@evil.example",
+      "Lena@example.com",
+      "lena@example.com ",
+      "lena@example.co",
+      "",
+    ])
+      expect(emailCodeMatches(stored, LENA, address, "123456")).toBe(false);
+    // The parts can't be shifted from one into the next.
+    expect(emailCodeHash(LENA, "a:1", "23456")).not.toBe(
+      emailCodeHash(LENA, "a", "1:23456")
+    );
+  });
+
+  test("a plain SHA-256 of a code is nobody's code any more, nor is any other stored text that isn't the keyed hash (02-1)", () => {
     const plain = (code: string) =>
       createHash("sha256").update(code).digest("hex");
-    const keyed = emailCodeHash(LENA, "123456");
-    expect(emailCodeMatches(keyed, LENA, "123456")).toBe(true);
-    expect(emailCodeMatches(plain("123456"), LENA, "123456")).toBe(true);
-    expect(emailCodeMatches(keyed, LENA, "654321")).toBe(false);
-    expect(emailCodeMatches(plain("123456"), LENA, "654321")).toBe(false);
+    const keyed = emailCodeHash(LENA, MAILED, "123456");
+    expect(emailCodeMatches(keyed, LENA, MAILED, "123456")).toBe(true);
+    expect(emailCodeMatches(keyed, LENA, MAILED, "654321")).toBe(false);
     for (const stored of [
+      plain("123456"),
       "",
       "123456",
       "k1.",
@@ -190,7 +223,7 @@ describe("a code, and a refusal, without a database", () => {
       plain("123456").slice(0, 62),
       `${plain("123456")}00`,
     ])
-      expect(emailCodeMatches(stored, LENA, "123456")).toBe(false);
+      expect(emailCodeMatches(stored, LENA, MAILED, "123456")).toBe(false);
   });
 
   test("a code lasts as long as its mail says, one goes out a minute, and five wrong guesses end it", () => {
@@ -276,7 +309,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
     return member;
   }
   /** A code's hash on a row as nothing here writes it, made for no member in particular. */
-  const someCodeHash = (code: string) => emailCodeHash(NOBODY, code);
+  const someCodeHash = (code: string) =>
+    emailCodeHash(NOBODY, "nobody@example.com", code);
   /** A member's row given a code's columns as nothing here writes them, its hash made for this member. */
   async function withCode(
     member: Member,
@@ -552,9 +586,14 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(await rowOf(member)).toEqual({
         ...before,
         benchHandle: "lena.k",
+        // When it was saved, and what it reads as (migration 0019).
+        benchHandleAt: T0,
+        benchHandleReadsAs: "lenak",
         name: "Lena K.",
         pendingEmail: "Lena@Example.com",
-        emailCodeHash: emailCodeHash(member.id, "048291"),
+        // Bench's own mark on the address it waits at (T-02-1-V1).
+        pendingEmailMac: pendingEmailMacOf(member.id, "Lena@Example.com", T0),
+        emailCodeHash: emailCodeHash(member.id, "Lena@Example.com", "048291"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
         emailCodeAttempts: 0,
@@ -740,6 +779,206 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(outbox).toEqual([]);
     });
 
+    test("a handle that reads as a held one is refused, however its dots, underscores, 0, 1, i and rn are written (decided 2026-11-28)", async () => {
+      await finished("lena_o", "lena.o@example.com");
+      await finished("maxim", "maxim@example.com");
+      // One only on its way, within its 7 days.
+      await started("billy");
+      const member = await ready("looker");
+      const before = await rowOf(member);
+      outbox.length = 0;
+      for (const handle of [
+        "lena0",
+        "l.e.n.a.o",
+        "LENA_0",
+        "rnaxim",
+        "max1m",
+        "bi1ly",
+        "bllly",
+      ]) {
+        statements.length = 0;
+        const refused = await startSignUp(
+          member.id,
+          { ...typed("looker"), benchHandle: handle },
+          deps(T0),
+          appDb
+        ).then(
+          () => null,
+          (error: unknown) => error as OnboardingError
+        );
+        expect([handle, refused?.code, refused?.status]).toEqual([
+          handle,
+          "handle_taken",
+          409,
+        ]);
+        expect(refused?.message).toBe(
+          "That handle reads like one that is taken. Choose another."
+        );
+        expect(writes(statements)).toEqual([]);
+      }
+      expect(await rowOf(member)).toEqual(before);
+      expect(outbox).toEqual([]);
+      // One that reads otherwise is free.
+      await startSignUp(
+        member.id,
+        { ...typed("looker"), benchHandle: "lena_p" },
+        deps(T0),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("lena_p");
+    });
+
+    test("what a handle reads as is the same here and in the database (migration 0019's generated column)", async () => {
+      const member = await ready("reader");
+      const letters = "abcilmnor01._";
+      // Every handle the rule could meet in a short form, and some long ones.
+      const handles = [
+        "rnrn",
+        "rrnn",
+        "i1l",
+        "o0o",
+        "m.rn",
+        "_.rn_",
+        "lena",
+        "admin",
+        "supp0rt",
+      ];
+      for (let seed = 1; handles.length < 200; seed++) {
+        let handle = "";
+        for (
+          let n = 0, x = seed;
+          n < 3 + (seed % 15);
+          n++, x = (x * 1103515245 + 12345) % 2 ** 31
+        )
+          handle += letters[x % letters.length];
+        handles.push(handle);
+      }
+      for (const handle of handles) {
+        await ownerDb
+          .update(users)
+          .set({ benchHandle: handle })
+          .where(eq(users.id, member.id));
+        const { benchHandleReadsAs } = await rowOf(member);
+        expect([handle, benchHandleReadsAs]).toEqual([
+          handle,
+          handleReadsAs(handle),
+        ]);
+      }
+    });
+
+    test("one of Bench's own words is nobody's however it is written: refused before the database is asked", async () => {
+      const member = await ready("wordsmith");
+      for (const handle of [
+        "adm1n",
+        "supp0rt",
+        "s.u.p.p.o.r.t",
+        "be_nch",
+        "rne",
+      ]) {
+        statements.length = 0;
+        expect(
+          await refusal(
+            startSignUp(
+              member.id,
+              { ...typed("wordsmith"), benchHandle: handle },
+              deps(T0),
+              appDb
+            )
+          )
+        ).toEqual(["handle_taken", 409]);
+        expect(statements).toEqual([]);
+      }
+    });
+
+    test("members who already hold look-alike handles keep them, and send their own again", async () => {
+      // As phase 1 may have left them: two handles that read alike.
+      const one = await ready("pair_one", { benchHandle: "kate_o" });
+      const two = await ready("pair_two", { benchHandle: "kate0" });
+      for (const member of [one, two]) {
+        const own = (await rowOf(member)).benchHandle!;
+        await startSignUp(
+          member.id,
+          { ...typed(member.handle), benchHandle: own },
+          deps(T0),
+          appDb
+        );
+        expect((await rowOf(member)).benchHandle).toBe(own);
+      }
+    });
+
+    test("an unfinished sign-up holds its handle 7 days after it saved it; then the handle is free, and theirs goes", async () => {
+      const holder = await started("dawdler", T0);
+      const member = await ready("eager");
+      // Within the 7 days: taken.
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("eager"), benchHandle: "dawdler" },
+            deps(at(7 * DAY - 1)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      expect((await rowOf(holder)).benchHandle).toBe("dawdler");
+      // At the 7 days: freed, and the new member's.
+      await startSignUp(
+        member.id,
+        { ...typed("eager"), benchHandle: "dawdler" },
+        deps(at(7 * DAY)),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("dawdler");
+      expect((await rowOf(member)).benchHandleAt).toEqual(at(7 * DAY));
+      const freed = await rowOf(holder);
+      expect([freed.benchHandle, freed.benchHandleAt]).toEqual([null, null]);
+      // Its code stays: the member signing up picks another handle and goes on.
+      expect(freed.pendingEmail).toBe("dawdler@example.com");
+    });
+
+    test("a finished member's handle is never freed, however long ago it was saved", async () => {
+      const holder = await finished("settled_long", "settled.long@example.com");
+      const member = await ready("late_comer");
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("late_comer"), benchHandle: "settled_long" },
+            deps(at(400 * DAY)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      expect((await rowOf(holder)).benchHandle).toBe("settled_long");
+    });
+
+    test("a handle saved before migration 0019 dates from its row's last change", async () => {
+      // As an unfinished sign-up of phase 1 left it: no time of its own.
+      const holder = await ready("old_dawdler", {
+        benchHandle: "old_dawdler",
+        updatedAt: at(-DAY),
+      });
+      expect((await rowOf(holder)).benchHandleAt).toBeNull();
+      const member = await ready("old_eager");
+      expect(
+        await refusal(
+          startSignUp(
+            member.id,
+            { ...typed("old_eager"), benchHandle: "old_dawdler" },
+            deps(at(5 * DAY)),
+            appDb
+          )
+        )
+      ).toEqual(["handle_taken", 409]);
+      await startSignUp(
+        member.id,
+        { ...typed("old_eager"), benchHandle: "old_dawdler" },
+        deps(at(6 * DAY)),
+        appDb
+      );
+      expect((await rowOf(member)).benchHandle).toBe("old_dawdler");
+    });
+
     test("one's own saved handle, sent again, is fine: with another name and address once a minute has passed", async () => {
       const member = await started("again");
       outbox.length = 0;
@@ -757,7 +996,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         benchHandle: "again",
         name: "Another Name",
         pendingEmail: "another@example.com",
-        emailCodeHash: emailCodeHash(member.id, "111111"),
+        emailCodeHash: emailCodeHash(
+          member.id,
+          "another@example.com",
+          "111111"
+        ),
       });
       expect(outbox.map((mail) => mail.to)).toEqual(["another@example.com"]);
       // And another handle in place of the saved one, which is then free again.
@@ -823,7 +1066,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       expect(await rowOf(member)).toMatchObject({
         benchHandle: "hasty_other",
         pendingEmail: "other@example.com",
-        emailCodeHash: emailCodeHash(member.id, "222222"),
+        emailCodeHash: emailCodeHash(member.id, "other@example.com", "222222"),
         emailCodeSentAt: at(EMAIL_CODE_RESEND_MS),
         emailCodeExpiresAt: at(EMAIL_CODE_RESEND_MS + EMAIL_CODE_TTL_MS),
       });
@@ -889,7 +1132,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         const member = await ready(handle, columns);
         await startSignUp(member.id, typed(handle), deps(T0, "222222"), appDb);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash(member.id, "222222")
+          emailCodeHash(member.id, `${handle}@example.com`, "222222")
         );
       }
     });
@@ -923,6 +1166,8 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         expect(await rowOf(member)).toEqual({
           ...before,
           benchHandle: handle,
+          benchHandleAt: T0,
+          benchHandleReadsAs: handleReadsAs(handle),
           name: `The ${handle}`,
           // The five columns of a code, as they were before one was issued.
           pendingEmail: null,
@@ -939,7 +1184,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           confirmationCodeMail({ to: `${handle}@example.com`, code: "222222" }),
         ]);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash(member.id, "222222")
+          emailCodeHash(member.id, `${handle}@example.com`, "222222")
         );
       }
     });
@@ -950,7 +1195,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       // stored (as a second request's would be, once a minute has passed).
       const newer = {
         pendingEmail: "newer@example.com",
-        emailCodeHash: emailCodeHash(member.id, "777777"),
+        emailCodeHash: emailCodeHash(member.id, "newer@example.com", "777777"),
         emailCodeExpiresAt: at(2 * MINUTE + EMAIL_CODE_TTL_MS),
         emailCodeSentAt: at(2 * MINUTE),
         emailCodeAttempts: 2,
@@ -1040,7 +1285,9 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       // The same columns written, each with the member's own values: the
       // same code's hash among them, made for each member.
       const [freeRow, takenRow] = [await rowOf(free), await rowOf(taken)];
-      expect(takenRow.emailCodeHash).toBe(emailCodeHash(taken.id, "111111"));
+      expect(takenRow.emailCodeHash).toBe(
+        emailCodeHash(taken.id, "occupied@example.com", "111111")
+      );
       expect(takenRow.emailCodeHash).not.toBe(freeRow.emailCodeHash);
       const takenAsFree: typeof freeRow = {
         ...takenRow,
@@ -1054,8 +1301,10 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         lastLoginAt: freeRow.lastLoginAt,
         createdAt: freeRow.createdAt,
         benchHandle: "asks_free",
+        benchHandleReadsAs: "asksfree",
         pendingEmail: "free@example.com",
-        emailCodeHash: emailCodeHash(free.id, "111111"),
+        pendingEmailMac: pendingEmailMacOf(free.id, "free@example.com", T0),
+        emailCodeHash: emailCodeHash(free.id, "free@example.com", "111111"),
       };
       expect(takenAsFree).toEqual(freeRow);
     });
@@ -1182,7 +1431,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           confirmationCodeMail({ to: `${member.handle}@example.com`, code }),
         ]);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash(member.id, code)
+          emailCodeHash(member.id, `${member.handle}@example.com`, code)
         );
       }
     });
@@ -1234,8 +1483,13 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         ...before,
         email: "Ines@Example.com",
         emailVerifiedAt: at(3 * MINUTE),
+        // Proven: Bench's own code confirmed it (proven-email.ts), at the
+        // address's next epoch (F-R-H-08-V2).
+        emailEpoch: 1,
+        emailMac: emailMacOf(member.id, "Ines@Example.com", at(3 * MINUTE), 1),
         onboardedAt: at(3 * MINUTE),
         pendingEmail: null,
+        pendingEmailMac: null,
         emailCodeHash: null,
         emailCodeExpiresAt: null,
         emailCodeAttempts: 0,
@@ -1277,7 +1531,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       // Rows as nothing here writes them: each lacks one part of a code.
       const whole = (member: Member) => ({
         pendingEmail: "partial@example.com",
-        emailCodeHash: emailCodeHash(member.id, "111111"),
+        emailCodeHash: emailCodeHash(
+          member.id,
+          "partial@example.com",
+          "111111"
+        ),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
       });
@@ -1390,7 +1648,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       );
     });
 
-    test("a stored text that is no hash of the code is nobody's code, and a code phase 1 mailed still confirms", async () => {
+    test("a stored text that is no hash of the code for this member and this address is nobody's code, a code phase 1 stored as its SHA-256 included (02-1)", async () => {
       // Rows as nothing here writes them.
       const stored = (emailCodeHash: string) => ({
         pendingEmail: "stored@example.com",
@@ -1401,21 +1659,36 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       const plain = createHash("sha256").update("111111").digest("hex");
       // Of the same code, for another member: the one whose row it was copied from.
       const elsewhere = await started("hash_elsewhere", T0, "111111");
+      const STORED = "stored@example.com";
       const hashes: [string, (member: Member) => string][] = [
         ["hash_text", () => "not-a-hash"],
         ["hash_empty", () => ""],
-        ["hash_short", (m) => emailCodeHash(m.id, "111111").slice(0, -2)],
-        ["hash_long", (m) => `${emailCodeHash(m.id, "111111")}00`],
-        ["hash_capitals", (m) => emailCodeHash(m.id, "111111").toUpperCase()],
+        [
+          "hash_short",
+          (m) => emailCodeHash(m.id, STORED, "111111").slice(0, -2),
+        ],
+        ["hash_long", (m) => `${emailCodeHash(m.id, STORED, "111111")}00`],
+        [
+          "hash_capitals",
+          (m) => emailCodeHash(m.id, STORED, "111111").toUpperCase(),
+        ],
         // The code itself, as a writer that forgot to hash it would leave it.
         ["hash_plain", () => "111111"],
         // Another code's hash.
-        ["hash_other", (m) => emailCodeHash(m.id, "222222")],
+        ["hash_other", (m) => emailCodeHash(m.id, STORED, "222222")],
         // The code's hash made for another member (the passkey review's finding 8).
-        ["hash_other_member", () => emailCodeHash(elsewhere.id, "111111")],
+        [
+          "hash_other_member",
+          () => emailCodeHash(elsewhere.id, STORED, "111111"),
+        ],
+        // The code's hash made for another address (02-1).
+        [
+          "hash_other_address",
+          (m) => emailCodeHash(m.id, "elsewhere@example.com", "111111"),
+        ],
       ];
       expect((await rowOf(elsewhere)).emailCodeHash).toBe(
-        emailCodeHash(elsewhere.id, "111111")
+        emailCodeHash(elsewhere.id, "hash_elsewhere@example.com", "111111")
       );
       for (const [handle, text] of hashes) {
         const member = await withCode(await ready(handle), (member) =>
@@ -1430,11 +1703,159 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           onboardedAt: null,
         });
       }
-      // A code mailed before keyed hashes, as phase 1 stores it: its SHA-256.
-      // It still counts for its 10 minutes (the second review's H-31).
+      // A code as phase 1 stored it, its plain SHA-256: nobody's code any more
+      // (02-1). A writer with a copy of the sign-up's session would plant one
+      // of a code of its own choosing.
       const phase1 = await ready("hash_phase1", stored(plain));
-      await confirm(phase1, "111111");
-      expect((await rowOf(phase1)).onboardedAt).toEqual(T0);
+      expect(await refusal(confirm(phase1, "111111"))).toEqual([
+        "wrong_code",
+        400,
+      ]);
+      expect(await rowOf(phase1)).toMatchObject({
+        email: null,
+        emailMac: null,
+        onboardedAt: null,
+        emailCodeAttempts: 1,
+      });
+    });
+
+    test("a writer who points the waiting address elsewhere after its code went out confirms nothing: the code is the address's (02-1, F-N-04-V1)", async () => {
+      const member = await started(
+        "sign_up_swapped",
+        T0,
+        "111111",
+        "sign.up@mine.example"
+      );
+      const mailed = await rowOf(member);
+      // As the app's role, without the server's key: the member types the
+      // code mailed to the address their passkey approved, after a writer put
+      // another address, or the same one written otherwise, in its place.
+      for (const address of ["writer@evil.example", "Sign.Up@Mine.Example"]) {
+        await appDb
+          .update(users)
+          .set({ pendingEmail: address })
+          .where(eq(users.id, member.id));
+        expect(await refusal(confirm(member, "111111", at(MINUTE)))).toEqual([
+          "wrong_code",
+          400,
+        ]);
+      }
+      expect(await rowOf(member)).toMatchObject({
+        email: null,
+        emailMac: null,
+        onboardedAt: null,
+      });
+      // An earlier code's hash of the member's, written back with another
+      // address, a new expiry and no wrong tries: nothing either.
+      await appDb
+        .update(users)
+        .set({
+          pendingEmail: "writer@evil.example",
+          emailCodeHash: mailed.emailCodeHash,
+          emailCodeExpiresAt: at(DAY + EMAIL_CODE_TTL_MS),
+          emailCodeSentAt: at(DAY),
+          emailCodeAttempts: 0,
+        })
+        .where(eq(users.id, member.id));
+      expect(await refusal(confirm(member, "111111", at(DAY)))).toEqual([
+        "wrong_code",
+        400,
+      ]);
+      expect((await rowOf(member)).onboardedAt).toBeNull();
+      // Put back as it was mailed, the code confirms the address it went to.
+      await appDb
+        .update(users)
+        .set({ pendingEmail: "sign.up@mine.example" })
+        .where(eq(users.id, member.id));
+      await confirm(member, "111111", at(DAY));
+      expect(await rowOf(member)).toMatchObject({
+        email: "sign.up@mine.example",
+        onboardedAt: at(DAY),
+      });
+    });
+
+    // The re-check round's T-02-1-V1: the dialog names the address a code
+    // waits at, and sends it a new code. Only one Bench wrote there with its
+    // code counts.
+    test("a waiting address a writer plants without Bench's mark is none: the member's state names no address and no code, so the dialog has nothing to send a new code to (T-02-1-V1)", async () => {
+      const member = await started(
+        "sign_up_planted",
+        T0,
+        "111111",
+        "planted.real@example.example"
+      );
+      const real = await rowOf(member);
+      expect(real.pendingEmailMac).toBe(
+        pendingEmailMacOf(member.id, "planted.real@example.example", T0)
+      );
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { pendingEmail: "planted.real@example.example" }
+      );
+      const other = await ready("sign_up_planted_other");
+      // As the app's role, without the server's key: a waiting address of
+      // the writer's, with no mark, a made-up one, or the mark of another
+      // member, of another address or of another send time.
+      for (const pendingEmailMac of [
+        null,
+        "k1.made-up",
+        pendingEmailMacOf(other.id, "writer@evil.example", T0),
+        real.pendingEmailMac,
+        pendingEmailMacOf(member.id, "writer@evil.example", at(SECOND)),
+      ]) {
+        await appDb
+          .update(users)
+          .set({
+            pendingEmail: "writer@evil.example",
+            pendingEmailMac,
+            emailCodeHash: someCodeHash("123456"),
+            emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
+            emailCodeSentAt: T0,
+          })
+          .where(eq(users.id, member.id));
+        const state = await onboardingState(member.id, at(MINUTE), appDb);
+        expect(state).toMatchObject({
+          onboarded: false,
+          pendingEmail: null,
+          codeExpiresAt: null,
+          resendAt: null,
+        });
+        expect(JSON.stringify(state)).not.toContain("evil");
+      }
+      // Bench's own again: named.
+      await appDb
+        .update(users)
+        .set({
+          pendingEmail: real.pendingEmail,
+          pendingEmailMac: real.pendingEmailMac,
+        })
+        .where(eq(users.id, member.id));
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { pendingEmail: "planted.real@example.example" }
+      );
+    });
+
+    test("a finished sign-up can't be opened again: a writer can't clear onboarded_at, so the sign-up's dialog never comes back to offer an address (T-02-1-V1)", async () => {
+      const member = await finished("sign_up_closed", "closed@example.com");
+      const before = await rowOf(member);
+      // As the app's role, without the server's key, with a waiting address
+      // of the writer's beside it or not: the database refuses, for every
+      // role (migration 0019's member trigger).
+      for (const more of [{}, { pendingEmail: "writer@evil.example" }]) {
+        const refused = await appDb
+          .update(users)
+          .set({ onboardedAt: null, ...more })
+          .where(eq(users.id, member.id))
+          .then(
+            () => null,
+            (error: { code?: string; cause?: { code?: string } }) =>
+              error.cause?.code ?? error.code
+          );
+        expect(refused).toBe("23001");
+      }
+      expect(await rowOf(member)).toEqual(before);
+      expect(await onboardingState(member.id, at(MINUTE), appDb)).toMatchObject(
+        { onboarded: true, pendingEmail: null }
+      );
     });
 
     test("a member who has finished can't confirm again, with any code", async () => {
@@ -1494,6 +1915,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         ...before,
         // The code is over: its five columns are as before one was issued.
         pendingEmail: null,
+        pendingEmailMac: null,
         emailCodeHash: null,
         emailCodeExpiresAt: null,
         emailCodeSentAt: null,
@@ -1675,7 +2097,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           email: null,
           onboardedAt: null,
           pendingEmail: "renewed@example.com",
-          emailCodeHash: emailCodeHash(member.id, "222222"),
+          emailCodeHash: emailCodeHash(
+            member.id,
+            "renewed@example.com",
+            "222222"
+          ),
           emailCodeAttempts: 1,
         });
         expect(outbox.map((mail) => mail.to)).toEqual(["renewed@example.com"]);
@@ -1731,13 +2157,19 @@ run("signing up: the terms, a handle and a confirmed email", () => {
     /**
      * Phase 1's four statements, as packages/db/src/permanence.test.ts
      * records them in `onboard`: the code, the profile, a wrong guess, the
-     * confirmation.
+     * confirmation. Since migration 0019 the profile's also writes when the
+     * handle was saved (it is freed 7 days later if the sign-up never
+     * finishes), the code the waiting address's MAC (T-02-1-V1), and the
+     * confirmation the address's MAC and epoch, clearing the waiting one's
+     * (proven-email.ts): the same statements otherwise, and the same
+     * `where`.
      */
     const phase1 = () => ({
       code: ownerDb
         .update(users)
         .set({
           pendingEmail: "member@example.com",
+          pendingEmailMac: "waiting-mac",
           emailCodeHash: "code-hash",
           emailCodeExpiresAt: new Date(T0.getTime() + 600_000),
           emailCodeSentAt: T0,
@@ -1748,7 +2180,12 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .toSQL().sql,
       profile: ownerDb
         .update(users)
-        .set({ benchHandle: "member_b", name: "member", updatedAt: new Date() })
+        .set({
+          benchHandle: "member_b",
+          benchHandleAt: T0,
+          name: "member",
+          updatedAt: new Date(),
+        })
         .where(whereNotOnboarded)
         .toSQL().sql,
       wrongGuess: ownerDb
@@ -1761,8 +2198,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .set({
           email: "member@example.com",
           emailVerifiedAt: T0,
+          emailMac: "mac",
+          emailEpoch: 1,
           onboardedAt: T0,
           pendingEmail: null,
+          pendingEmailMac: null,
           emailCodeHash: null,
           emailCodeExpiresAt: null,
           emailCodeAttempts: 0,
@@ -1772,9 +2212,10 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         .returning({ id: users.id })
         .toSQL().sql,
     });
-    /** A row without a code: its five columns as before one was issued. */
+    /** A row without a code: its five columns as before one was issued, and no waiting address's MAC. */
     const noCode = {
       pendingEmail: null,
+      pendingEmailMac: null,
       emailCodeHash: null,
       emailCodeExpiresAt: null,
       emailCodeSentAt: null,
@@ -1782,7 +2223,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       updatedAt: T0,
     };
 
-    test("the handle, the code, a wrong guess and the confirmation are phase 1's statements", async () => {
+    test("the handle, the code, a wrong guess and the confirmation are phase 1's statements, with the handle's time and the address's MAC and epoch", async () => {
       const member = await ready("by_the_book");
       statements.length = 0;
       await startSignUp(
@@ -1804,7 +2245,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       ]);
       // The same `where` in three of them, and the count by the id alone.
       expect(expected.code).toEndWith(
-        'where ("users"."id" = $7 and "users"."onboarded_at" is null)'
+        'where ("users"."id" = $8 and "users"."onboarded_at" is null)'
       );
       expect(expected.wrongGuess).toBe(
         'update "users" set "email_code_attempts" = "users"."email_code_attempts" + 1 where "users"."id" = $1'
@@ -1840,10 +2281,11 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         null,
         null,
         null,
+        null,
         0,
         T0.toISOString(),
         member.id,
-        emailCodeHash(member.id, "111111"),
+        emailCodeHash(member.id, "taken_back@example.com", "111111"),
       ]);
 
       await finished("taken_back_holder", "taken.back@example.com");
@@ -1998,7 +2440,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         for (const secret of [
           "unlucky@example.com",
           "The unlucky",
-          emailCodeHash(member.id, "111111"),
+          emailCodeHash(member.id, "unlucky@example.com", "111111"),
           member.id,
           "pending_email",
         ])
@@ -2018,7 +2460,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         );
         for (const secret of [
           "unlucky_clear@example.com",
-          emailCodeHash(other.id, "222222"),
+          emailCodeHash(other.id, "unlucky_clear@example.com", "222222"),
           other.id,
           "pending_email",
         ])
@@ -2215,37 +2657,48 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       ).toBe(false);
     });
 
-    test("a code is waiting only while every part of it is there, and never for a member who has finished", async () => {
+    test("a code is waiting only while every part of it is there, Bench's mark on its address included, and never for a member who has finished (T-02-1-V1)", async () => {
       const whole = {
         pendingEmail: "parts@example.com",
         emailCodeHash: someCodeHash("111111"),
         emailCodeExpiresAt: at(EMAIL_CODE_TTL_MS),
         emailCodeSentAt: T0,
       };
+      /** The mark Bench writes with a code it mails to `parts@example.com` at T0. */
+      const marked = async (member: { id: string }) =>
+        ownerDb
+          .update(users)
+          .set({
+            pendingEmailMac: pendingEmailMacOf(
+              member.id,
+              "parts@example.com",
+              T0
+            ),
+          })
+          .where(eq(users.id, member.id));
       const none = { pendingEmail: null, codeExpiresAt: null, resendAt: null };
       for (const [handle, columns] of [
         ["parts_no_address", { ...whole, pendingEmail: null }],
         ["parts_no_hash", { ...whole, emailCodeHash: null }],
         ["parts_no_expiry", { ...whole, emailCodeExpiresAt: null }],
         ["parts_finished", { ...whole, onboardedAt: T0 }],
+        // A code without the time it was sent: Bench's mark covers that
+        // time, and Bench writes it with every code.
+        ["parts_unsent", { ...whole, emailCodeSentAt: null }],
       ] as const) {
         const member = await addMember(handle, columns);
+        await marked(member);
         expect(await onboardingState(member.id, T0, appDb)).toMatchObject(none);
       }
+      // Every part, but no mark of Bench's on the address: a writer's.
+      const unmarked = await addMember("parts_unmarked", whole);
+      expect(await onboardingState(unmarked.id, T0, appDb)).toMatchObject(none);
       const member = await addMember("parts_whole", whole);
+      await marked(member);
       expect(await onboardingState(member.id, T0, appDb)).toMatchObject({
         pendingEmail: "parts@example.com",
         codeExpiresAt: unix(T0) + 600,
         resendAt: unix(T0) + 60,
-      });
-      // A code without the time it was sent holds nobody up: long since.
-      const unsent = await addMember("parts_unsent", {
-        ...whole,
-        emailCodeSentAt: null,
-      });
-      expect(await onboardingState(unsent.id, T0, appDb)).toMatchObject({
-        pendingEmail: "parts@example.com",
-        resendAt: 60,
       });
     });
 
@@ -2269,7 +2722,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       const sent = JSON.stringify(state);
       for (const secret of [
         member.id,
-        emailCodeHash(member.id, "111111"),
+        emailCodeHash(member.id, "private@example.com", "111111"),
         "sealed-wallet",
         "lookup-hash",
         "x_private",
@@ -2491,7 +2944,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         const code = codeMailedTo(address);
         codes.push(code);
         expect((await rowOf(member)).emailCodeHash).toBe(
-          emailCodeHash(member.id, code)
+          emailCodeHash(member.id, address, code)
         );
 
         // At once again: not yet, and no second mail.
@@ -2905,7 +3358,7 @@ run("signing up: the terms, a handle and a confirmed email", () => {
             settingsStep = settingsOptions(
               { ...flows, database: secondDb },
               member.id,
-              { purpose: "add" }
+              { purpose: "stop" }
             ).finally(() => {
               settingsDone = true;
             });

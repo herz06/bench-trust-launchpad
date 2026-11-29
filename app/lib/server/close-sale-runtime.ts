@@ -6,12 +6,18 @@ import type {
   LaunchOutcome,
 } from "./close-sale-relay";
 import { serverEnv } from "./env";
-import { followClose, isLive, type LauncherDependencies } from "./launcher";
+import {
+  followClose,
+  isLive,
+  type LauncherDependencies,
+  type LaunchFailure,
+} from "./launcher";
 import { createLauncherDependencies } from "./launcher-runtime";
 import { createRpcPullSubmitter, type PullRpc } from "./pull-submitter";
 import { createInFlight, createRateLimiter } from "./rate-limit";
 import {
   createRelayRpc,
+  createSlotReader,
   RELAY_READ_TIMEOUT_MS,
   type RelayRpcOptions,
 } from "./relay-rpc";
@@ -75,6 +81,9 @@ export function createCloseSaleRpc(
     chainHeight: () => relay.chainHeight(),
     signatureStatus: (signature, options) =>
       relay.signatureStatus(signature, options),
+    // Before the sender calls a close run out (pull-submitter.ts; N-20).
+    blockhashValid: (blockhash, options) =>
+      relay.blockhashValid(blockhash, options),
     send: relay.send,
   };
 }
@@ -149,19 +158,10 @@ export function createCloseFollowUp(
     const work = followUp
       .then(({ settled }) => settled)
       .then(({ launch, payout }) => {
-        // A reveal that didn't land, or a level store that can't be trusted,
-        // holds every order of the sale: a person looks at once (the go-live
+        // An order out of the book, or a level store that can't be trusted,
+        // holds the sale's fill: a person looks at once (the go-live
         // monitoring pages on lines marked "[alert]").
-        if (launch.status === "failed")
-          console.error(
-            launch.kind === "read-back-failed"
-              ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
-              : launch.revealHeld
-                ? `[close-sale] [alert] a reveal didn't land (${launch.kind}): the launch waits for it`
-                : launch.kind === "levels-unreadable"
-                  ? "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits"
-                  : `[close-sale] launch failed: ${launch.kind}`
-          );
+        if (launch.status === "failed") console.error(launchLine(launch));
         if (payout && payout.status !== "complete")
           console.error(
             `[close-sale] payout ${payout.status}${payout.status === "failed" ? `: ${payout.kind}` : ""}`
@@ -185,6 +185,30 @@ export function createCloseFollowUp(
   };
 }
 
+/** The follow-up's line for a launch that failed: kinds and counts, never a wallet, a mint or a signature. */
+export function launchLine(launch: LaunchFailure): string {
+  if (launch.kind === "read-back-failed")
+    return `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`;
+  if (launch.kind === "levels-unreadable")
+    return "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits";
+  if (launch.kind === "over-cap")
+    return "[close-sale] launch passed to the settle job: it needs more than a follow-up may spend";
+  if (launch.kind === "cap-reached")
+    return "[close-sale] the follow-up's spending cap is reached: the settle job goes on";
+  if (!launch.revealHeld) return `[close-sale] launch failed: ${launch.kind}`;
+  // Orders out of the book (the verification round's N-13 and N-14).
+  switch (launch.kind) {
+    case "levels-missing":
+      return `[close-sale] [alert] sealed orders whose level Bench doesn't hold: ${launch.held?.missing ?? 0}; the launch waits for them`;
+    case "levels-spoiled":
+      return `[close-sale] [alert] stored levels that don't open to their order: ${launch.held?.spoiled ?? 0}; the launch waits for them`;
+    case "listing-mismatch":
+      return "[close-sale] [alert] the tickets listed and the orders in the book don't add up to the sale's depositors: the launch waits";
+    default:
+      return `[close-sale] [alert] a reveal didn't land (${launch.kind}): the launch waits for it`;
+  }
+}
+
 /**
  * The dependencies of `prepareCloseSale` and `relayCloseSale`, with the
  * route's rate limit. The relay hands a signed close to the sender: the same
@@ -199,12 +223,24 @@ export async function createCloseSaleDependencies(
   const rpc = createCloseSaleRpc(rpcUrl);
   return {
     accounts: createAccountReader(rpcUrl, { timeoutMs: RELAY_READ_TIMEOUT_MS }),
+    // The token after a height verdict, held to its slot (N-23).
+    accountsAt: createSlotReader(rpcUrl),
     memberWallet: (memberId) => memberWallet(memberId),
     allow,
     inFlight: closeSaleInFlight,
     benchPayer: await benchPayer(),
     rpc,
-    sender: createRpcPullSubmitter({ rpc }),
+    sender: createRpcPullSubmitter(
+      { rpc },
+      {
+        // The blockhash outlived the height prepare gave (N-20): a client
+        // that changed it. Followed by the blockhash instead.
+        onWrongHeight: () =>
+          console.error(
+            "[close-sale] a close's last valid height was below the chain's while its blockhash was valid: followed by the blockhash"
+          ),
+      }
+    ),
     launch,
   };
 }

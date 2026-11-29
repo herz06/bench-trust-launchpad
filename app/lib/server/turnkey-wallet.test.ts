@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import "./test-env";
 import { serverEnv } from "./env";
+import { driftSweepRules } from "./turnkey-drift-sweep";
 import {
   assertOnlyBenchCredentials,
   checkTurnkeyWallet,
@@ -190,7 +191,10 @@ describe("checkTurnkeyWallet: Turnkey's record against the saved wallet", () => 
         seconds: String((now - startedDaysAgo * DAY) / 1000),
         nanos: "0",
       },
-      credential: { type: "CREDENTIAL_TYPE_LOGIN" },
+      credential: {
+        type: "CREDENTIAL_TYPE_LOGIN",
+        sessionProfileId: serverEnv.TURNKEY_SESSION_PROFILE_ID,
+      },
     });
     // One live, and others long expired, which Turnkey still lists.
     await checkTurnkeyWallet(
@@ -223,6 +227,65 @@ describe("checkTurnkeyWallet: Turnkey's record against the saved wallet", () => 
         )
       ).rejects.toThrow("more than one live session");
     }
+  });
+
+  test("before a sign-in, the one live key must be Bench's session: a login under Bench's profile, nothing else (the verification round's N-18)", async () => {
+    const now = Date.UTC(2026, 10, 28);
+    const live = (credential: Record<string, unknown>) => ({
+      apiKeyName: "a key",
+      expirationSeconds: "3600",
+      createdAt: { seconds: String(now / 1000 - 60), nanos: "0" },
+      credential,
+    });
+    const profile = serverEnv.TURNKEY_SESSION_PROFILE_ID;
+    expect(profile).toBeTruthy();
+    await checkTurnkeyWallet(
+      fakeClient({
+        organizations: ["org-1"],
+        apiKeys: [
+          live({ type: "CREDENTIAL_TYPE_LOGIN", sessionProfileId: profile }),
+        ],
+      }).client,
+      oidcToken,
+      saved,
+      now
+    );
+    for (const credential of [
+      // A login without Bench's profile: read-write.
+      { type: "CREDENTIAL_TYPE_LOGIN" },
+      { type: "CREDENTIAL_TYPE_LOGIN", sessionProfileId: "another-profile" },
+      { type: "CREDENTIAL_TYPE_LOGIN", sessionProfileId: "" },
+      // A plain API key, as CREATE_API_KEYS makes one: root's power.
+      { type: "CREDENTIAL_TYPE_API_KEY_P256" },
+      { type: "CREDENTIAL_TYPE_API_KEY_ED25519" },
+      { type: "CREDENTIAL_TYPE_READ_WRITE_SESSION_KEY_P256" },
+      { type: "CREDENTIAL_TYPE_OAUTH_KEY_P256", sessionProfileId: profile },
+      {},
+    ])
+      await expect(
+        checkTurnkeyWallet(
+          fakeClient({ organizations: ["org-1"], apiKeys: [live(credential)] })
+            .client,
+          oidcToken,
+          saved,
+          now
+        )
+      ).rejects.toThrow("a live key that isn't one of Bench's sessions");
+    // An expired one of any kind counts for nothing.
+    await checkTurnkeyWallet(
+      fakeClient({
+        organizations: ["org-1"],
+        apiKeys: [
+          {
+            ...live({ type: "CREDENTIAL_TYPE_API_KEY_P256" }),
+            createdAt: { seconds: String(now / 1000 - 7200), nanos: "0" },
+          },
+        ],
+      }).client,
+      oidcToken,
+      saved,
+      now
+    );
   });
 });
 
@@ -287,6 +350,51 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
 
   const check = (client: WalletCheckClient, details = saved, id = xUserId) =>
     checkWalletWithTurnkey(client, { xUserId: id, wallet: details });
+
+  test("an opening's check takes the session keys' basic rules; the go-live sweep's are sign-in's (the verification round's N-18)", async () => {
+    const now = Date.now();
+    const key = (credential: Fields, minutesAgo = 1) => ({
+      apiKeyName: "a key",
+      expirationSeconds: "2592000",
+      createdAt: { seconds: String(Math.floor(now / 1000) - minutesAgo * 60) },
+      credential,
+    });
+    const profile = "bench-profile";
+    const bench = key({
+      type: "CREDENTIAL_TYPE_LOGIN",
+      sessionProfileId: profile,
+    });
+    // A phase-1 kind of session, short enough to pass the basic rules.
+    const phaseOne = key({ type: "CREDENTIAL_TYPE_OAUTH_KEY_P256" });
+    const withKeys = (...apiKeys: Fields[]) =>
+      checkClient({
+        users: [
+          { oauthProviders: [xLogin()], apiKeys } as {
+            oauthProviders: Fields[];
+          },
+        ],
+      }).client;
+    const sweep = (client: WalletCheckClient) =>
+      checkWalletWithTurnkey(
+        client,
+        { xUserId, wallet: saved },
+        { now, ...driftSweepRules(profile) }
+      );
+    // An opening: a phase-1 session doesn't stop it, nor do two keys.
+    await check(withKeys(phaseOne));
+    await check(withKeys(bench, phaseOne));
+    // The sweep names both, as sign-in would refuse them.
+    await sweep(withKeys(bench));
+    await expect(sweep(withKeys(phaseOne))).rejects.toThrow(
+      "a live key that isn't one of Bench's sessions"
+    );
+    await expect(sweep(withKeys(bench, bench))).rejects.toThrow(
+      "more than one live session"
+    );
+    await expect(sweep(withKeys(bench, phaseOne))).rejects.toBeInstanceOf(
+      TurnkeyDriftError
+    );
+  });
 
   test("passes when Turnkey places exactly the saved wallet with this X login, reading only", async () => {
     const { client, calls } = checkClient({});

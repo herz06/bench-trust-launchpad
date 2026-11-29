@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import "./test-env";
 import fc from "fast-check";
 import { propertyOptions } from "../property-testing";
@@ -9,6 +9,7 @@ import {
   allowTrustedSaleRelay,
   createInFlight,
   createRateLimiter,
+  monotonicNow,
   pullKeyRelayInFlight,
   RATE_LIMIT_MAX_KEYS,
   trustedSaleRelayInFlight,
@@ -102,6 +103,53 @@ describe("rate limit", () => {
     expect(allow("b")).toBe(true);
     now += 60_000;
     expect(allow("a")).toBe(true);
+  });
+});
+
+describe("the limiters' clock (the verification round's N-09)", () => {
+  test("is the monotonic one: a wall clock stepped forward or back changes no window", () => {
+    const HOUR = 60 * 60_000;
+    const realNow = Date.now();
+    // The wall clock is watched before the limiter is made, so a limiter
+    // that read it would read this one.
+    const wall = spyOn(Date, "now").mockReturnValue(realNow);
+    try {
+      const limiter = createRateLimiter(1, HOUR);
+      expect(limiter("member")).toBe(true);
+      expect(limiter("member")).toBe(false);
+      // Two hours ahead, then a day back: the window opened above still runs.
+      wall.mockReturnValue(realNow + 2 * HOUR);
+      expect(limiter("member")).toBe(false);
+      wall.mockReturnValue(realNow - 24 * HOUR);
+      expect(limiter("member")).toBe(false);
+      expect(limiter("other")).toBe(true);
+    } finally {
+      wall.mockRestore();
+    }
+  });
+
+  test("its windows end by the monotonic clock", () => {
+    const HOUR = 60 * 60_000;
+    const start = performance.now();
+    const clock = spyOn(performance, "now").mockReturnValue(start);
+    try {
+      const limiter = createRateLimiter(1, HOUR);
+      expect(limiter("member")).toBe(true);
+      expect(limiter("member")).toBe(false);
+      clock.mockReturnValue(start + HOUR);
+      expect(limiter("member")).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("monotonicNow never goes back", () => {
+    let last = monotonicNow();
+    for (let i = 0; i < 1_000; i++) {
+      const next = monotonicNow();
+      expect(next).toBeGreaterThanOrEqual(last);
+      last = next;
+    }
   });
 });
 

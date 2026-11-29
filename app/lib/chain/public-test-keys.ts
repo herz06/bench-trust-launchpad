@@ -14,4 +14,13 @@ export const PUBLIC_TEST_KEYS: ReadonlyMap<string, string> = new Map([
     "4dDBCqVaMzpkbdqsrF4Jb4hq3FGBAP5ezGm96VBK3RC2",
     "the program's golden test vectors' approval key",
   ],
+  [
+    // The program's own tests (LiteSVM) sign their approvals with it. Its
+    // secret is SHA-256 of the seed "bench-test-approval-key", in
+    // anchor/programs/bench/tests/common/mod.rs (test_approver). The
+    // program refuses only the golden vectors' key on the chain
+    // (PUBLISHED_TEST_KEYS), since its own tests name this one there.
+    "EMSj6N3L9ru4hpvWFpT7tdvm9fA5X6Wm9AQJ9hHmV6SX",
+    "the program tests' approval key",
+  ],
 ]);

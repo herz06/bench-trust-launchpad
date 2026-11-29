@@ -59,12 +59,15 @@ export type PullKeys = {
   discriminator: ReadonlyUint8Array;
   /** The owner's wallet (the member's Turnkey wallet). */
   owner: Address;
-  /** Registered keys; the first `key_count` are in use, the rest are zero. */
+  /**
+   * Registered keys; the first `key_count` are in use, the rest are zero.
+   * `register_pull_key` sets one, and a recovery's `settle` leaves one.
+   */
   keys: Array<ReadonlyUint8Array>;
   keyCount: number;
   /**
-   * Increases with every key change and every pull. Each passkey approval
-   * names its value, so an approval works only once.
+   * Increases with every recovery started or cancelled and every pull. Each
+   * passkey approval names its value, so an approval works only once.
    */
   counter: bigint;
   /** The replacement set by `start_pull_key_recovery`, while one is pending. */
@@ -77,12 +80,15 @@ export type PullKeys = {
 export type PullKeysArgs = {
   /** The owner's wallet (the member's Turnkey wallet). */
   owner: Address | HasAddress;
-  /** Registered keys; the first `key_count` are in use, the rest are zero. */
+  /**
+   * Registered keys; the first `key_count` are in use, the rest are zero.
+   * `register_pull_key` sets one, and a recovery's `settle` leaves one.
+   */
   keys: Array<ReadonlyUint8Array>;
   keyCount: number;
   /**
-   * Increases with every key change and every pull. Each passkey approval
-   * names its value, so an approval works only once.
+   * Increases with every recovery started or cancelled and every pull. Each
+   * passkey approval names its value, so an approval works only once.
    */
   counter: number | bigint;
   /** The replacement set by `start_pull_key_recovery`, while one is pending. */

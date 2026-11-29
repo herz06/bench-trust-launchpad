@@ -15,7 +15,12 @@ import {
   getBase64Encoder,
   signBytes,
 } from "@solana/kit";
-import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findPullKeysPda,
+  findTokenStatePda,
+  getPullKeysEncoder,
+} from "../../generated/bench";
 import {
   bytesToHex,
   KEY_APPROVAL_LIFETIME,
@@ -34,8 +39,12 @@ import {
   chainClock,
   handleKeyApprovalRequest,
   KEY_APPROVAL_STATUS,
+  pullKeyReader,
+  registeredPullKeys,
   storedPasskeyOf,
+  tokenStateReader,
   type KeyApprovalHandlerDependencies,
+  type PullKeysOnChain,
 } from "./pull-key-approval";
 import { createRateLimiter } from "./rate-limit";
 
@@ -88,6 +97,18 @@ function row(
 // Keys with letters in their hex: an upper-case key is another text.
 const SIGN_IN = keyOf(0xab);
 const SECOND = keyOf(0xcd);
+/** The pull key the wallet registers on the chain by default: the member's old passkey, none of their sign-in ones. */
+const REGISTERED = keyOf(0x11);
+/** A wallet's pull keys' account as the chain holds it: `keys` registered, no replacement waiting. */
+const onChainOf = (
+  keys: Uint8Array[],
+  more: Partial<PullKeysOnChain> = {}
+): PullKeysOnChain => ({
+  keys,
+  recoveryKey: new Uint8Array(33),
+  recoveryStartedAt: 0n,
+  ...more,
+});
 
 /** A member who finished signing up. */
 const SIGNED_UP = {
@@ -106,6 +127,10 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     rowsRead: [] as string[],
     termsRead: [] as string[],
     walletsRead: [] as string[],
+    /** The wallets whose token was looked for (a first key only). */
+    tokensRead: [] as string[],
+    /** The wallets whose pull key was looked for (a replacement only). */
+    pullKeysRead: [] as string[],
     allowed: [] as string[],
     /** Mails of a replacement's approval, and what was signed before each. */
     mailed: [] as { memberId: string; signedBefore: number }[],
@@ -133,6 +158,14 @@ function world(overrides: Partial<KeyApprovalHandlerDependencies> = {}) {
     memberWallet: async (memberId) => {
       noted.walletsRead.push(memberId);
       return memberId === MEMBER ? WALLET : null;
+    },
+    ownsToken: async (wallet) => {
+      noted.tokensRead.push(wallet);
+      return true;
+    },
+    pullKeysOf: async (wallet) => {
+      noted.pullKeysRead.push(wallet);
+      return onChainOf([REGISTERED]);
     },
     passkeyRows: async (memberId) => {
       noted.rowsRead.push(memberId);
@@ -272,45 +305,52 @@ describe("POST /api/pull-keys/approval", () => {
     }
   });
 
-  test("a passkey added in Settings less than 6 days ago: 409 passkey_held, nothing mailed or signed; after them, approved (H-05)", async () => {
+  test("no hold: the member's passkey is approved however new, the one made at sign-up and a replacement that took effect alike (one passkey per member, 2026-11-28)", async () => {
+    for (const step of ["first_key", "replacement"] as const)
+      for (const made of [
+        row(SIGN_IN, "active", { createdAt: NOW }),
+        row(SIGN_IN, "active", {
+          createdAt: new Date(NOW.getTime() - 7 * DAY),
+          activatesAt: NOW,
+          announcedAt: new Date(NOW.getTime() - 7 * DAY),
+        }),
+      ]) {
+        const { deps, noted, rows } = world();
+        rows.splice(0, rows.length, made);
+        expect(
+          (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps))
+            .status
+        ).toBe(200);
+        expect(noted.signed).toHaveLength(1);
+      }
+  });
+
+  test("a replacement written down as active before its date is no sign-in passkey yet: 409, nothing mailed or signed (the verification round's N-04)", async () => {
     for (const step of ["first_key", "replacement"] as const) {
       const { deps, noted, rows } = world();
-      const added = keyOf(0x51);
-      rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
+      const early = keyOf(0x51);
+      // What a writer of the database can do: the passkey in use marked
+      // replaced, the announced replacement marked active, days early.
+      rows.splice(
+        0,
+        rows.length,
+        row(SIGN_IN, "replaced"),
+        row(early, "active", {
+          createdAt: new Date(NOW.getTime() - 2 * DAY),
+          activatesAt: new Date(NOW.getTime() + 5 * DAY),
+          announcedAt: new Date(NOW.getTime() - 2 * DAY),
+        })
       );
       const response = await handleKeyApprovalRequest(
-        post(body(step, added)),
+        post(body(step, early)),
         deps
       );
       expect([response.status, (await errorOf(response))?.code]).toEqual([
         409,
-        "passkey_held",
+        "not_sign_in_passkey",
       ]);
       expect([noted.signed, noted.mailed]).toEqual([[], []]);
-      // The member's older passkeys are approved as ever.
-      expect(
-        (await handleKeyApprovalRequest(post(body(step, SIGN_IN)), deps)).status
-      ).toBe(200);
-      // Six days after it was added, it is too.
-      const later = world({ now: () => new Date(NOW.getTime() + DAY) });
-      later.rows.push(
-        row(added, "active", { createdAt: new Date(NOW.getTime() - 5 * DAY) })
-      );
-      expect(
-        (await handleKeyApprovalRequest(post(body(step, added)), later.deps))
-          .status
-      ).toBe(200);
     }
-  });
-
-  test("the member's first passkey is never held, however new", async () => {
-    const { deps, rows } = world();
-    rows.splice(0, rows.length, row(SIGN_IN, "active", { createdAt: NOW }));
-    expect(
-      (await handleKeyApprovalRequest(post(body("first_key", SIGN_IN)), deps))
-        .status
-    ).toBe(200);
   });
 
   test("a replacement whose mail to the member doesn't go out: 503 unavailable, and nothing signed (H-06)", async () => {
@@ -332,15 +372,216 @@ describe("POST /api/pull-keys/approval", () => {
       expect(noted.signed).toEqual([]);
       expect(JSON.stringify(errors)).not.toContain("own words");
     }
-    // A member without a confirmed address has none to be told at: approved.
+    // A member without a confirmed address can't be told of it: nothing is
+    // approved (the verification round's N-22, kept by the re-check round's
+    // 01-5), in words that say what to do.
     const { deps, noted } = world({
       mailReplacement: async () => "no_address",
     });
+    const response = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      deps
+    );
+    expect([response.status, await errorOf(response)]).toEqual([
+      409,
+      {
+        code: "no_address",
+        message:
+          "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first",
+      },
+    ]);
+    expect(noted.signed).toEqual([]);
+  });
+
+  // The re-check round's 01-1: a replacement by the key the wallet's account
+  // registers already is no replacement. Refused before its mail, so an
+  // owner asking for their own key again and again spends nobody's mails.
+  test("a replacement by a key the wallet's account registers already: 409 already_registered, before any mail, and nothing signed (01-1)", async () => {
+    // The member's sign-in passkey is the wallet's pull key already, alone
+    // or beside another; the program would refuse it
+    // (PullKeyAlreadyRegistered).
+    for (const keys of [[SIGN_IN], [REGISTERED, SIGN_IN]]) {
+      const { deps, noted } = world({
+        pullKeysOf: async () => onChainOf(keys),
+      });
+      const response = await handleKeyApprovalRequest(
+        post(body("replacement", SIGN_IN)),
+        deps
+      );
+      expect([response.status, await errorOf(response)]).toEqual([
+        409,
+        {
+          code: "already_registered",
+          message:
+            "That passkey approves pulls for your wallet already: there is nothing to replace",
+        },
+      ]);
+      expect([noted.mailed, noted.signed]).toEqual([[], []]);
+    }
+    expect(errors).toEqual([
+      "[pull-keys] approval refused: already_registered",
+      "[pull-keys] approval refused: already_registered",
+    ]);
+    // A first key isn't held to the account: it asks for none.
+    const first = world({ pullKeysOf: async () => onChainOf([SIGN_IN]) });
     expect(
-      (await handleKeyApprovalRequest(post(body("replacement", SIGN_IN)), deps))
-        .status
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          first.deps
+        )
+      ).status
     ).toBe(200);
-    expect(noted.signed).toHaveLength(1);
+    expect(first.noted.pullKeysRead).toEqual([]);
+  });
+
+  test("the account as the program sees it at the chain's clock: a replacement whose 7 days are over stands alone; one that waits may be started again (01-1)", async () => {
+    const asked = async (onChain: PullKeysOnChain, key = SIGN_IN) => {
+      const { deps, noted } = world({ pullKeysOf: async () => onChain });
+      const response = await handleKeyApprovalRequest(
+        post(body("replacement", key)),
+        deps
+      );
+      return {
+        status: response.status,
+        code: (response.status === 200 ? undefined : await errorOf(response))
+          ?.code,
+        mailed: noted.mailed.length,
+      };
+    };
+    const startedAt = CHAIN_NOW - 7n * 86_400n;
+    // The member's passkey waits as the replacement: its 7 days are over by
+    // the chain's clock, so the program holds it as the only key.
+    const matured = onChainOf([REGISTERED], {
+      recoveryKey: SIGN_IN,
+      recoveryStartedAt: startedAt,
+    });
+    expect(await asked(matured)).toEqual({
+      status: 409,
+      code: "already_registered",
+      mailed: 0,
+    });
+    // ... and the old key no longer is: another passkey of the member's is
+    // a replacement again.
+    expect(await asked(matured, SECOND)).toMatchObject({
+      status: 200,
+      mailed: 1,
+    });
+    // A second before its 7 days are over it still waits: starting it again
+    // restarts its 7 days, as the page offers.
+    expect(
+      await asked(
+        onChainOf([REGISTERED], {
+          recoveryKey: SIGN_IN,
+          recoveryStartedAt: startedAt + 1n,
+        })
+      )
+    ).toMatchObject({ status: 200, mailed: 1 });
+    // The rule itself: the account's keys, or the matured replacement alone.
+    expect(registeredPullKeys(matured, CHAIN_NOW)).toEqual([SIGN_IN]);
+    expect(registeredPullKeys(matured, CHAIN_NOW - 1n)).toEqual([REGISTERED]);
+    expect(registeredPullKeys(onChainOf([REGISTERED]), CHAIN_NOW)).toEqual([
+      REGISTERED,
+    ]);
+  });
+
+  // The verification round's N-07: Bench pays a first key's account, which
+  // only an owner needs.
+  test("a first key for a member whose wallet owns no token: 409 no_token, nothing signed; a replacement doesn't ask", async () => {
+    const none = world({ ownsToken: async () => false });
+    const refused = await handleKeyApprovalRequest(
+      post(body("first_key", SIGN_IN)),
+      none.deps
+    );
+    expect([refused.status, (await errorOf(refused))?.code]).toEqual([
+      409,
+      "no_token",
+    ]);
+    expect(none.noted.signed).toEqual([]);
+    // Asked of the member's own wallet, and never for a replacement.
+    const asked = world();
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          asked.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(asked.noted.tokensRead).toEqual([WALLET]);
+    const replacing = world({ ownsToken: async () => false });
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("replacement", SIGN_IN)),
+          replacing.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(replacing.noted.tokensRead).toEqual([]);
+    // A read that fails is no refusal: 503, nothing signed.
+    const failing = world({
+      ownsToken: async () => {
+        throw new Error("no RPC");
+      },
+    });
+    const unavailable = await handleKeyApprovalRequest(
+      post(body("first_key", SIGN_IN)),
+      failing.deps
+    );
+    expect(unavailable.status).toBe(503);
+    expect(failing.noted.signed).toEqual([]);
+  });
+
+  // 01-7: a replacement needs a pull key to replace. One asked for a wallet
+  // without one is refused before its mail, so nobody uses up the day's
+  // replacement mails with nothing to replace.
+  test("a replacement for a wallet with no pull key on the chain: 409 no_pull_key, before any mail, and nothing signed; a first key doesn't ask (01-7)", async () => {
+    const none = world({ pullKeysOf: async () => null });
+    const refused = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      none.deps
+    );
+    expect([refused.status, (await errorOf(refused))?.code]).toEqual([
+      409,
+      "no_pull_key",
+    ]);
+    expect(none.noted.mailed).toEqual([]);
+    expect(none.noted.signed).toEqual([]);
+    // Asked of the member's own wallet, and never for a first key.
+    const asked = world();
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("replacement", SIGN_IN)),
+          asked.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(asked.noted.pullKeysRead).toEqual([WALLET]);
+    const first = world();
+    expect(
+      (
+        await handleKeyApprovalRequest(
+          post(body("first_key", SIGN_IN)),
+          first.deps
+        )
+      ).status
+    ).toBe(200);
+    expect(first.noted.pullKeysRead).toEqual([]);
+    // A read that fails is no refusal: 503, nothing mailed or signed.
+    const failing = world({
+      pullKeysOf: async () => {
+        throw new Error("no RPC");
+      },
+    });
+    const unavailable = await handleKeyApprovalRequest(
+      post(body("replacement", SIGN_IN)),
+      failing.deps
+    );
+    expect(unavailable.status).toBe(503);
+    expect(failing.noted.mailed).toEqual([]);
+    expect(failing.noted.signed).toEqual([]);
   });
 
   test("a replacement is mailed only once everything else held up: no mail for a refused key, an unreadable clock or no approval key", async () => {
@@ -385,6 +626,8 @@ describe("POST /api/pull-keys/approval", () => {
       rowsRead: [],
       termsRead: [],
       walletsRead: [],
+      tokensRead: [],
+      pullKeysRead: [],
       allowed: [],
       mailed: [],
     });
@@ -532,8 +775,7 @@ describe("POST /api/pull-keys/approval", () => {
           409,
           {
             code: "not_sign_in_passkey",
-            message:
-              "Bench approves only one of your sign-in passkeys for pulls",
+            message: "Bench approves only your sign-in passkey for pulls",
           },
         ]);
       }
@@ -796,17 +1038,27 @@ describe("every answer", () => {
         { memberWallet: async () => null },
         body("first_key", SIGN_IN),
       ],
-      ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
       [
-        "passkey_held",
-        {
-          passkeyRows: async () => [
-            row(SIGN_IN, "active"),
-            row(keyOf(0x61), "active", { createdAt: NOW }),
-          ],
-        },
-        body("first_key", keyOf(0x61)),
+        "no_token",
+        { ownsToken: async () => false },
+        body("first_key", SIGN_IN),
       ],
+      [
+        "no_address",
+        { mailReplacement: async () => "no_address" },
+        body("replacement", SIGN_IN),
+      ],
+      [
+        "no_pull_key",
+        { pullKeysOf: async () => null },
+        body("replacement", SIGN_IN),
+      ],
+      [
+        "already_registered",
+        { pullKeysOf: async () => onChainOf([SIGN_IN]) },
+        body("replacement", SIGN_IN),
+      ],
+      ["not_sign_in_passkey", {}, body("first_key", keyOf(7))],
       [
         "unavailable",
         {
@@ -881,6 +1133,8 @@ describe("the rows the route reads", () => {
       "sessionUser: getSessionUser,",
       "acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),",
       "allow: allowPullKeyApproval,",
+      "ownsToken: tokenStateReader(serverEnv.SOLANA_RPC_URL),",
+      "pullKeysOf: pullKeyReader(serverEnv.SOLANA_RPC_URL),",
       "passkeyRows: (memberId) => passkeyRowsOf(db, memberId),",
       "approvalKey: approvalSigner,",
       "chainTime: chainClock(serverEnv.SOLANA_RPC_URL),",
@@ -888,6 +1142,146 @@ describe("the rows the route reads", () => {
     ])
       expect(source).toContain(wiring);
     expect(source).not.toContain("lockedPasskeys(");
+  });
+});
+
+// The verification round's N-07: a first key only for an owner.
+describe("whether a wallet owns a token, on the server's RPC", () => {
+  test("its token state is on the chain and the program's own: anything else is no token", async () => {
+    const asked: unknown[] = [];
+    let value: unknown = null;
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      asked.push(request.params[0]);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { context: { slot: 1 }, value },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    const account = (owner: string) => ({
+      owner,
+      lamports: 2_000_000,
+      data: ["", "base64"],
+      executable: false,
+      rentEpoch: 0,
+      space: 0,
+    });
+    try {
+      const owns = tokenStateReader("http://127.0.0.1:8899");
+      value = account(BENCH_PROGRAM_ADDRESS);
+      expect(await owns(WALLET)).toBe(true);
+      value = account("11111111111111111111111111111111");
+      expect(await owns(WALLET)).toBe(false);
+      value = null;
+      expect(await owns(WALLET)).toBe(false);
+    } finally {
+      globalThis.fetch = real;
+    }
+    const [state] = await findTokenStatePda({ owner: WALLET });
+    expect(asked).toEqual([state, state, state]);
+  });
+});
+
+// The follow-up round's 01-7: a replacement only where there is a pull key;
+// and the re-check round's 01-1: by none of the keys registered there.
+describe("a wallet's pull keys, on the server's RPC", () => {
+  test("its pull keys' account is on the chain, the program's own, of its kind, the wallet's, and holds a key: its registered keys and a waiting replacement; anything else is none", async () => {
+    const asked: unknown[] = [];
+    let value: unknown = null;
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      asked.push(request.params[0]);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { context: { slot: 1 }, value },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    const WAITING = keyOf(0x77);
+    const STARTED = 1_790_000_000n;
+    /** The account as the program writes it, with what a case changes. */
+    const keys = (
+      more: {
+        owner?: string;
+        keyCount?: number;
+        recoveryKey?: Uint8Array;
+        recoveryStartedAt?: bigint;
+      } = {}
+    ) =>
+      getPullKeysEncoder().encode({
+        owner: (more.owner ?? WALLET) as typeof WALLET,
+        keys: [SIGN_IN, SECOND, new Uint8Array(33), new Uint8Array(33)],
+        keyCount: more.keyCount ?? 1,
+        counter: 3n,
+        recoveryKey: more.recoveryKey ?? new Uint8Array(33),
+        recoveryStartedAt: more.recoveryStartedAt ?? 0n,
+        bump: 254,
+      });
+    const account = (owner: string, data: ArrayLike<number>) => ({
+      owner,
+      lamports: 2_000_000,
+      data: [Buffer.from(Uint8Array.from(data)).toString("base64"), "base64"],
+      executable: false,
+      rentEpoch: 0,
+      space: data.length,
+    });
+    const none = new Uint8Array(33);
+    const cases: Array<[unknown, PullKeysOnChain | null]> = [
+      [
+        account(BENCH_PROGRAM_ADDRESS, keys()),
+        { keys: [SIGN_IN], recoveryKey: none, recoveryStartedAt: 0n },
+      ],
+      // The first `key_count` keys, and a replacement that waits.
+      [
+        account(
+          BENCH_PROGRAM_ADDRESS,
+          keys({
+            keyCount: 2,
+            recoveryKey: WAITING,
+            recoveryStartedAt: STARTED,
+          })
+        ),
+        {
+          keys: [SIGN_IN, SECOND],
+          recoveryKey: WAITING,
+          recoveryStartedAt: STARTED,
+        },
+      ],
+      // Lamports someone sent to the address: no account of the program's.
+      [account("11111111111111111111111111111111", keys()), null],
+      [null, null],
+      // Of another kind or size, another wallet's, or holding no key.
+      [account(BENCH_PROGRAM_ADDRESS, keys().slice(0, -1)), null],
+      [
+        account(
+          BENCH_PROGRAM_ADDRESS,
+          Uint8Array.from(keys(), (byte, i) => (i === 0 ? byte ^ 1 : byte))
+        ),
+        null,
+      ],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ owner: APPROVAL_KEY })), null],
+      [account(BENCH_PROGRAM_ADDRESS, keys({ keyCount: 0 })), null],
+    ];
+    try {
+      const read = pullKeyReader("http://127.0.0.1:8899");
+      for (const [answer, expected] of cases) {
+        value = answer;
+        expect(await read(WALLET)).toEqual(expected);
+      }
+    } finally {
+      globalThis.fetch = real;
+    }
+    const [address] = await findPullKeysPda({ owner: WALLET });
+    expect(asked).toEqual(cases.map(() => address));
   });
 });
 

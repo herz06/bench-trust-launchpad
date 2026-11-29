@@ -124,10 +124,7 @@ export function approveWithOptions(
   return approveChallenge(options, fromBase64url(options.challenge));
 }
 
-/**
- * Signs `challenge` with one of the passkeys `options` allow: for an add,
- * whose approval signs `addApprovalChallenge` (wire.ts), computed here.
- */
+/** Signs `challenge` with the passkey `options` allow. */
 export async function approveChallenge(
   options: ApprovalOptionsJSON,
   challenge: Uint8Array

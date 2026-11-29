@@ -5,13 +5,50 @@ import {
   CLIENT_ADDRESS_RULE,
   parseClientAddressSource,
 } from "./client-address";
+import {
+  DEFAULT_MAIL_DAILY_CAPS,
+  isMailKind,
+  type MailKind,
+} from "./mail-kinds";
+import {
+  DEFAULT_PAYER_BUDGET,
+  DEFAULT_SETTLE_DAILY_MAX_LAMPORTS,
+  isPayerSpendKind,
+  type PayerAllowance,
+  type PayerSpendKind,
+} from "./payer-kinds";
 
 /**
  * The server's settings, validated on first use (as in phase 1's env.ts), so
  * `next build` works without them. Phase 1's wallet-crypto.ts, kept unchanged,
  * reads WALLET_ENCRYPTION_KEY and DEV_MOCKS from here. `.env.example` lists
  * every variable.
+ *
+ * - **A production build runs as production** (the verification round's
+ *   N-25): Next writes NODE_ENV into the build (`next build` inlines
+ *   `process.env.NODE_ENV` as "production"), and a production build started
+ *   with another NODE_ENV, as a host whose variables were copied from a dev
+ *   file would, doesn't start, rather than run with dev rules: dev mocks,
+ *   no address header, no keys, unsigned cookies.
+ * - **Turnkey's parent key is a file** (R-H-07): TURNKEY_API_PRIVATE_KEY_PATH,
+ *   as Bench's other server keys are; the key itself in a variable,
+ *   TURNKEY_API_PRIVATE_KEY, only on a dev machine. On Railway the start
+ *   command writes the file (scripts/start-with-key-files.sh).
+ * - **Scripts and jobs have a key of their own** (R-H-07):
+ *   TURNKEY_SCRIPT_API_PUBLIC_KEY and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH,
+ *   another Turnkey API user's. Next's server, which Next marks
+ *   (NEXT_RUNTIME), takes the server's key and refuses the scripts'; a
+ *   process Next doesn't run (a job, a script) refuses the server's in
+ *   production, and asks Turnkey with the scripts' (turnkey-api-key.ts). The
+ *   two public keys may never be one.
  */
+
+/**
+ * NODE_ENV as the build has it: Next writes the word into its server
+ * bundles, so in a production build this is "production" whatever the
+ * process is told. Under node or bun, with no build, it is the process's.
+ */
+const BUILT_NODE_ENV = process.env.NODE_ENV;
 
 const optionalString = z
   .string()
@@ -101,6 +138,102 @@ const requestsPerSecond = optionalString.pipe(
     .optional()
 );
 
+/**
+ * Why the browser's RPC (PUBLIC_SOLANA_RPC_URL) can't be served, for its
+ * scheme, or null (the verification round's N-05): Bench's provider, over
+ * https; http only for an RPC on this machine, outside production. A page
+ * served over https can't reach an http RPC anyway, and production names
+ * one that every visitor reaches.
+ */
+function publicRpcSchemeProblem(
+  publicRpc: string,
+  production: boolean
+): string | null {
+  const url = urlOf(publicRpc);
+  if (!url) return null; // refused as no URL already
+  if (url.protocol === "https:") return null;
+  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))
+    return production
+      ? "must be https in production: it is every visitor's RPC"
+      : null;
+  return production
+    ? "must be https in production: it is every visitor's RPC"
+    : "must be https (http only for an RPC on this machine)";
+}
+
+/**
+ * `name=value` pairs separated by commas ("code=500,notice=800"): each name
+ * once. Null for a list that isn't written so.
+ */
+function namedValues(value: string): Map<string, string> | null {
+  const pairs = new Map<string, string>();
+  for (const part of value.split(",")) {
+    const match = /^\s*([a-z_]+)\s*=\s*([^=,\s]+)\s*$/.exec(part);
+    if (!match || pairs.has(match[1])) return null;
+    pairs.set(match[1], match[2]);
+  }
+  return pairs;
+}
+
+/** Lamports for SOL written as a decimal ("25", "0.05"); null for anything else. */
+function solAmount(value: string): bigint | null {
+  const match = /^(\d{1,9})(?:\.(\d{1,9}))?$/.exec(value);
+  if (!match) return null;
+  return (
+    BigInt(match[1]) * 1_000_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"))
+  );
+}
+
+/** How MAIL_DAILY_CAPS is written, said when it isn't. */
+const MAIL_DAILY_CAPS_RULE =
+  "kind=count pairs separated by commas (code=2000,closing_soon=10000): kinds from code, recovery_code, replacement, notice, invitation, closing_soon, level_public; counts whole, 0 to 1000000";
+
+/** How PAYER_BUDGET_SOL is written, said when it isn't. */
+const PAYER_BUDGET_RULE =
+  "kind=day/member pairs in SOL separated by commas (deposit=25/0.05): kinds from token_opening, deposit, first_pull_key, pull_key_change, fee_claim; a member's amount at most the day's";
+
+/** Every kind's cap a day: the defaults, with what MAIL_DAILY_CAPS names in their place. Null for a value that isn't one. */
+function mailDailyCaps(
+  value: string | undefined
+): Record<MailKind, number> | null {
+  const caps = { ...DEFAULT_MAIL_DAILY_CAPS };
+  if (value === undefined) return caps;
+  const pairs = namedValues(value);
+  if (!pairs) return null;
+  for (const [kind, count] of pairs) {
+    if (!isMailKind(kind) || !/^\d{1,7}$/.test(count)) return null;
+    const cap = Number(count);
+    if (cap > 1_000_000) return null;
+    caps[kind] = cap;
+  }
+  return caps;
+}
+
+/** Every kind's allowance: the defaults, with what PAYER_BUDGET_SOL names in their place. Null for a value that isn't one. */
+function payerBudget(
+  value: string | undefined
+): Record<PayerSpendKind, PayerAllowance> | null {
+  const budget = { ...DEFAULT_PAYER_BUDGET };
+  if (value === undefined) return budget;
+  const pairs = namedValues(value);
+  if (!pairs) return null;
+  for (const [kind, amounts] of pairs) {
+    if (!isPayerSpendKind(kind)) return null;
+    const [day, member, ...rest] = amounts.split("/");
+    if (rest.length > 0 || member === undefined) return null;
+    const dayLamports = solAmount(day);
+    const memberLamports = solAmount(member);
+    if (
+      dayLamports === null ||
+      memberLamports === null ||
+      memberLamports > dayLamports
+    )
+      return null;
+    budget[kind] = { day: dayLamports, member: memberLamports };
+  }
+  return budget;
+}
+
 const runtimeEnvSchema = z
   .object({
     /**
@@ -160,8 +293,16 @@ const runtimeEnvSchema = z
     /** Turnkey: the X login, members' wallets and their browsers' signing sessions. */
     TURNKEY_API_URL: optionalString.pipe(z.url().optional()),
     TURNKEY_ORGANIZATION_ID: optionalString,
+    /** The server's API key pair in Bench's parent organization: its public half, and its private half as a file. */
     TURNKEY_API_PUBLIC_KEY: optionalString,
+    TURNKEY_API_PRIVATE_KEY_PATH: optionalString,
+    /** The server's private key itself, in the variable: a dev machine only; refused in production. */
     TURNKEY_API_PRIVATE_KEY: optionalString,
+    /** The scripts' and jobs' own API key pair, another Turnkey user's (turnkey-api-key.ts). */
+    TURNKEY_SCRIPT_API_PUBLIC_KEY: optionalString,
+    TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: optionalString,
+    /** Set by Next for the processes it runs ("nodejs"): what tells the server from a job. */
+    NEXT_RUNTIME: optionalString,
     /**
      * The session profile every member's signing session is made under: it
      * may only sign transactions, and delete its own key at sign-out
@@ -220,6 +361,40 @@ const runtimeEnvSchema = z
     /** Who Bench's mails come from, as Resend takes it: `Bench <hello@bench.markets>`. */
     MAIL_FROM: optionalString,
     /**
+     * Resend's API key for security mail alone (mail-kinds.ts: codes, a lost
+     * passkey's code and notices, a pull key's replacement, a change of
+     * address), the verification round's N-06: another Resend team's than
+     * RESEND_API_KEY, so that a flood of other mail can't use up its quota.
+     * Required in production, and never RESEND_API_KEY's value. Outside
+     * production, without it, security mail takes RESEND_API_KEY.
+     */
+    RESEND_SECURITY_API_KEY: optionalString,
+    /** Who security mail comes from, where its team sends from another domain; MAIL_FROM by default. */
+    SECURITY_MAIL_FROM: optionalString,
+    /** Mails a day of each kind, for every server together (mail-kinds.ts): `code=2000,closing_soon=10000`; the defaults otherwise. */
+    MAIL_DAILY_CAPS: optionalString,
+    /**
+     * Cloudflare Turnstile, the bot check on X's sign-in (the verification
+     * round's R-H-01; bot-check.ts): the site key the page shows the widget
+     * with, and the secret the server checks its token with. Required in
+     * production; left empty in development, there is no check.
+     */
+    TURNSTILE_SITE_KEY: optionalString,
+    TURNSTILE_SECRET_KEY: optionalString,
+    /**
+     * What Bench's payer may pay for members in a day, by kind
+     * (payer-kinds.ts): `deposit=50/0.05`, the day's total and a member's
+     * amount in SOL; the defaults otherwise.
+     */
+    PAYER_BUDGET_SOL: optionalString,
+    /**
+     * The most the settle job may count in a day, in SOL, over all its runs
+     * (payer-kinds.ts; decided 2026-11-28): 40 by default in production.
+     * Outside production there is none unless it is set: a local chain's
+     * tests and rehearsals have no day to keep.
+     */
+    SETTLE_SALES_DAILY_MAX_SOL: optionalString,
+    /**
      * twitterapi.io's API key: finding an X account by its handle, so that an
      * invite is addressed to the account's id (x-directory.ts;
      * docs/connections-and-approvals.md, section 1). A secret, like the
@@ -245,7 +420,17 @@ const runtimeEnvSchema = z
     ),
   })
   .transform((env, context) => {
-    const devMocks = env.BENCH_DEV_MOCKS && env.NODE_ENV !== "production";
+    const built = builtNodeEnvFor.current;
+    // A production build says production, whatever it was told (N-25).
+    if (built === "production" && env.NODE_ENV !== "production")
+      context.addIssue({
+        code: "custom",
+        path: ["NODE_ENV"],
+        message:
+          "must be production: this is a production build, which never runs with dev rules",
+      });
+    const production = env.NODE_ENV === "production" || built === "production";
+    const devMocks = env.BENCH_DEV_MOCKS && !production;
     if (env.BENCH_DEV_MOCKS && env.NODE_ENV === "production") {
       context.addIssue({
         code: "custom",
@@ -302,6 +487,123 @@ const runtimeEnvSchema = z
         message: publicRpc,
       });
     }
+    // Bench's provider as every visitor's RPC, over https (N-05).
+    const publicScheme =
+      env.PUBLIC_SOLANA_RPC_URL &&
+      publicRpcSchemeProblem(env.PUBLIC_SOLANA_RPC_URL, production);
+    if (publicScheme) {
+      context.addIssue({
+        code: "custom",
+        path: ["PUBLIC_SOLANA_RPC_URL"],
+        message: publicScheme,
+      });
+    }
+    // Security mail goes through a key of its own (N-06).
+    if (
+      env.RESEND_SECURITY_API_KEY &&
+      env.RESEND_SECURITY_API_KEY === env.RESEND_API_KEY
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["RESEND_SECURITY_API_KEY"],
+        message:
+          "must be another key than RESEND_API_KEY: security mail has a key of its own",
+      });
+    const mailCaps = mailDailyCaps(env.MAIL_DAILY_CAPS);
+    if (!mailCaps)
+      context.addIssue({
+        code: "custom",
+        path: ["MAIL_DAILY_CAPS"],
+        message: MAIL_DAILY_CAPS_RULE,
+      });
+    const budget = payerBudget(env.PAYER_BUDGET_SOL);
+    if (!budget)
+      context.addIssue({
+        code: "custom",
+        path: ["PAYER_BUDGET_SOL"],
+        message: PAYER_BUDGET_RULE,
+      });
+    const settleDailyMax =
+      env.SETTLE_SALES_DAILY_MAX_SOL === undefined
+        ? DEFAULT_SETTLE_DAILY_MAX_LAMPORTS
+        : solAmount(env.SETTLE_SALES_DAILY_MAX_SOL);
+    if (settleDailyMax === null || settleDailyMax === 0n)
+      context.addIssue({
+        code: "custom",
+        path: ["SETTLE_SALES_DAILY_MAX_SOL"],
+        message: "an amount of SOL above 0 (20, 2.5)",
+      });
+    // Turnkey over https: the server's stamped requests and the X tokens
+    // in them cross no network in the clear (the verification round's
+    // N-18); http only on this machine, outside production.
+    if (env.TURNKEY_API_URL) {
+      const url = new URL(env.TURNKEY_API_URL);
+      if (
+        url.protocol !== "https:" &&
+        !(
+          url.protocol === "http:" &&
+          LOOPBACK_HOSTS.has(url.hostname) &&
+          !production
+        )
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["TURNKEY_API_URL"],
+          message:
+            "must be https (http only on this machine, outside production)",
+        });
+    }
+    // Turnkey's API keys (R-H-07): which process holds which, and never one key for both.
+    const inServer = Boolean(env.NEXT_RUNTIME);
+    if (env.TURNKEY_API_PRIVATE_KEY && env.TURNKEY_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY"],
+        message:
+          "and TURNKEY_API_PRIVATE_KEY_PATH are both set: set only the path",
+      });
+    if (production && env.TURNKEY_API_PRIVATE_KEY)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY"],
+        message:
+          "must not be set in production: the key is a file, named by TURNKEY_API_PRIVATE_KEY_PATH",
+      });
+    if (production && inServer && env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH"],
+        message:
+          "must not be set for the server: the scripts' key is theirs alone",
+      });
+    if (production && !inServer && env.TURNKEY_API_PRIVATE_KEY_PATH)
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_API_PRIVATE_KEY_PATH"],
+        message:
+          "must not be set for a job or script: they use TURNKEY_SCRIPT_API_PUBLIC_KEY and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH",
+      });
+    if (
+      env.TURNKEY_SCRIPT_API_PUBLIC_KEY &&
+      env.TURNKEY_API_PUBLIC_KEY &&
+      env.TURNKEY_SCRIPT_API_PUBLIC_KEY.toLowerCase() ===
+        env.TURNKEY_API_PUBLIC_KEY.toLowerCase()
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PUBLIC_KEY"],
+        message: "must be another key than the server's TURNKEY_API_PUBLIC_KEY",
+      });
+    if (
+      Boolean(env.TURNKEY_SCRIPT_API_PUBLIC_KEY) !==
+      Boolean(env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_SCRIPT_API_PUBLIC_KEY"],
+        message:
+          "and TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH go together: set both or neither",
+      });
     if (
       env.WALLET_ENCRYPTION_KEY &&
       Buffer.from(env.WALLET_ENCRYPTION_KEY, "base64").length !== 32
@@ -321,14 +623,22 @@ const runtimeEnvSchema = z
         APP_URL: env.APP_URL,
         TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID,
         TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY,
-        TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY,
+        // The server's own key file; a job's key is asked for when it calls Turnkey.
+        ...(inServer
+          ? { TURNKEY_API_PRIVATE_KEY_PATH: env.TURNKEY_API_PRIVATE_KEY_PATH }
+          : {}),
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
         TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
         BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
         RESEND_API_KEY: env.RESEND_API_KEY,
+        RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
+        TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
+        TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
         TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
+        // Every visitor's RPC: Bench's provider, named (N-05).
+        PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL,
       };
       for (const [key, value] of Object.entries(required)) {
         if (!value) {
@@ -370,7 +680,6 @@ const runtimeEnvSchema = z
       ? {
           TURNKEY_ORGANIZATION_ID: FAKE_TURNKEY_ORGANIZATION_ID,
           TURNKEY_API_PUBLIC_KEY: "",
-          TURNKEY_API_PRIVATE_KEY: "",
           TURNKEY_X_OAUTH2_CREDENTIAL_ID: FAKE_X_CREDENTIAL_ID,
           TURNKEY_X_CLIENT_ID: FAKE_X_CLIENT_ID,
           TURNKEY_SESSION_PROFILE_ID: FAKE_SESSION_PROFILE_ID,
@@ -378,14 +687,36 @@ const runtimeEnvSchema = z
       : {
           TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID ?? "",
           TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY ?? "",
-          TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY ?? "",
           TURNKEY_X_OAUTH2_CREDENTIAL_ID:
             env.TURNKEY_X_OAUTH2_CREDENTIAL_ID ?? "",
           TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID ?? "",
           TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID ?? "",
         };
+    const keys = fake
+      ? {
+          TURNKEY_API_PRIVATE_KEY: "",
+          TURNKEY_API_PRIVATE_KEY_PATH: "",
+          TURNKEY_SCRIPT_API_PUBLIC_KEY: "",
+          TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH: "",
+        }
+      : {
+          TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY ?? "",
+          TURNKEY_API_PRIVATE_KEY_PATH: env.TURNKEY_API_PRIVATE_KEY_PATH ?? "",
+          TURNKEY_SCRIPT_API_PUBLIC_KEY:
+            env.TURNKEY_SCRIPT_API_PUBLIC_KEY ?? "",
+          TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH:
+            env.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH ?? "",
+        };
+    const hasApiKey = Boolean(
+      keys.TURNKEY_API_PRIVATE_KEY ||
+      keys.TURNKEY_API_PRIVATE_KEY_PATH ||
+      keys.TURNKEY_SCRIPT_API_PRIVATE_KEY_PATH
+    );
     return {
       ...turnkey,
+      ...keys,
+      /** Which Turnkey key this process takes (turnkey-api-key.ts): the server's in Next's server, the scripts' elsewhere. */
+      PROCESS_KIND: (inServer ? "server" : "script") as "server" | "script",
       TURNKEY_FAKE: fake,
       TURNKEY_SERVER_REQUESTS_PER_SECOND:
         env.TURNKEY_SERVER_REQUESTS_PER_SECOND ??
@@ -393,7 +724,8 @@ const runtimeEnvSchema = z
       TURNKEY_JOB_REQUESTS_PER_SECOND:
         env.TURNKEY_JOB_REQUESTS_PER_SECOND ?? DEFAULT_JOB_REQUESTS_PER_SECOND,
       /** Sign-in with X works only with every Turnkey setting in place, or the fake org. */
-      SIGN_IN_CONFIGURED: fake || Object.values(turnkey).every(Boolean),
+      SIGN_IN_CONFIGURED:
+        fake || (Object.values(turnkey).every(Boolean) && hasApiKey),
       TURNKEY_API_URL: fake
         ? `${appUrl}/api/dev/turnkey`
         : (env.TURNKEY_API_URL ?? "https://api.turnkey.com").replace(
@@ -426,6 +758,19 @@ const runtimeEnvSchema = z
       /** Empty without a key: a dev build then keeps its mails in an outbox. */
       RESEND_API_KEY: env.RESEND_API_KEY ?? "",
       MAIL_FROM: env.MAIL_FROM ?? "",
+      /** Empty without one: outside production security mail then takes RESEND_API_KEY (outside-runtime.ts). */
+      RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY ?? "",
+      SECURITY_MAIL_FROM: env.SECURITY_MAIL_FROM ?? env.MAIL_FROM ?? "",
+      MAIL_DAILY_CAPS: mailCaps ?? { ...DEFAULT_MAIL_DAILY_CAPS },
+      /** Empty without them: no bot check (development only; production requires both). */
+      TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY ?? "",
+      TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY ?? "",
+      PAYER_BUDGET: budget ?? { ...DEFAULT_PAYER_BUDGET },
+      /** Null outside production unless SETTLE_SALES_DAILY_MAX_SOL is set: no ceiling then. */
+      SETTLE_SALES_DAILY_MAX_LAMPORTS:
+        env.SETTLE_SALES_DAILY_MAX_SOL === undefined && !production
+          ? null
+          : (settleDailyMax ?? DEFAULT_SETTLE_DAILY_MAX_LAMPORTS),
       /** Empty without a key: no X account can be looked up, except the fake login's. */
       TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
@@ -442,10 +787,20 @@ export type ServerEnv = z.infer<typeof runtimeEnvSchema>;
 
 let parsed: ServerEnv | undefined;
 
-/** Validates settings (the process environment by default). Exported for tests. */
+/** The build's NODE_ENV for the parse under way (`parseServerEnv`'s `built`). */
+const builtNodeEnvFor: { current: string | undefined } = {
+  current: BUILT_NODE_ENV,
+};
+
+/**
+ * Validates settings (the process environment by default). Exported for
+ * tests, which may say what the build's NODE_ENV is (`built`).
+ */
 export function parseServerEnv(
-  source: Record<string, string | undefined> = process.env
+  source: Record<string, string | undefined> = process.env,
+  { built = BUILT_NODE_ENV }: { built?: string } = {}
 ): ServerEnv {
+  builtNodeEnvFor.current = built;
   const result = runtimeEnvSchema.safeParse(source);
   if (!result.success) {
     // Names and reasons only, never values.

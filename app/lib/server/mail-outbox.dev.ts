@@ -40,12 +40,13 @@ function kept(): Mail[] {
   return (globalOutbox[DEV_MAIL_OUTBOX_KEY] ??= []);
 }
 
-/** A mail and nothing else: whatever more the object passed as one holds stays out. */
-const copyOf = ({ to, subject, text, html }: Mail): Mail => ({
+/** A mail and nothing else: whatever more the object passed as one holds stays out. Its kind, where it has one, is kept (mail-kinds.ts). */
+const copyOf = ({ to, subject, text, html, kind }: Mail): Mail => ({
   to,
   subject,
   text,
   html,
+  ...(kind ? { kind } : {}),
 });
 
 export const devMailOutbox: { add(mail: Mail): void; newest(): Mail[] } = {

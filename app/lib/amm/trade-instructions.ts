@@ -81,9 +81,13 @@ export async function getTradeInstructionsFor(
       input.trader.address,
       input.wsol.seed
     ),
-    // A buy pays into the associated account; a sale sells from the one
-    // the trade names, if it names one.
-    tokenAccount: input.side === "sell" ? input.tokenAccount : undefined,
+    // A buy pays into the associated account, or into the member's other
+    // account where another wallet holds that one (R-H-04-V1); a sale
+    // sells from the one the trade names, if it names one.
+    tokenAccount:
+      input.side === "sell"
+        ? input.tokenAccount
+        : (input.buyInto?.account ?? undefined),
   });
   return wrapTradeSwap(venue.mint, input, swap);
 }

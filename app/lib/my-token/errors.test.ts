@@ -88,7 +88,7 @@ describe("how a failed action ended", () => {
     ).toEqual({
       kind: "device",
       sentence:
-        "That passkey isn't one of yours: pick another one. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey isn't yours: use your own. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     });
     // A device's own words never come through.
     expect(
@@ -329,6 +329,17 @@ describe("what the owner is told", () => {
     );
   });
 
+  test("a claim past Bench's payer budget for the day (N-07): refused before sending, said plainly, nothing claimed", () => {
+    const error = failed("claim", "confirming", claim("over_budget", 503));
+    expect(myTokenFailureOf(error)).toEqual({
+      kind: "refused",
+      code: "over_budget",
+    });
+    expect(myTokenErrorMessage(error)).toBe(
+      "Bench has paid for as many claims as it can today. Your fees stay where they are: claim them tomorrow. Nothing was claimed."
+    );
+  });
+
   test("a close that ran out each time it was sent: sent, but nothing changed", () => {
     const told = myTokenErrorMessage(
       failed("close", "confirming", close("expired"))
@@ -445,6 +456,19 @@ describe("whether the pop-up offers to try again", () => {
         "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again. Nothing was pulled."
       );
     }
+  });
+
+  // The verification round's N-20: the chain's clock, as the browser's RPC
+  // answers it, far ahead of the device's.
+  test("a device clock behind the network's: refused while preparing, nothing pulled", () => {
+    const error = failed("pull", "preparing", pull("clock_behind", 0));
+    expect(myTokenFailureOf(error)).toEqual({
+      kind: "refused",
+      code: "clock_behind",
+    });
+    expect(myTokenErrorMessage(error)).toBe(
+      "This device's clock is behind the network's, so the passkey's approval would run out before the pull lands. Set the clock to the right time, then press Pull again. Nothing was pulled."
+    );
   });
 
   test("after a wallet that didn't sign, or Bench out of reach before anything was sent", () => {

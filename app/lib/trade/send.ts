@@ -143,17 +143,66 @@ export type TradeFailure =
   | "expired"
   | "unknown";
 
+/**
+ * A trade as the wallet signed it (the verification round's N-05): what a
+ * Retry sends again, byte for byte, after the trade ended as `expired` or
+ * `not_sent` (`resendTrade`). One signature can land only once, so sending
+ * it again can never trade twice, where a new trade beside it could, if
+ * the node that said it expired or wasn't taken holds it all the same.
+ */
+export type SignedTrade = {
+  wallet: Address;
+  wire: Base64EncodedWireTransaction;
+  signature: Signature;
+  /** The last block height its blockhash lands in, as the node said when it was built. */
+  lastValidBlockHeight: bigint;
+  /** It went privately through Jito first: it goes that way again. */
+  privately: boolean;
+};
+
 export class TradeSendError extends Error {
   constructor(
     readonly failure: TradeFailure,
     /** The number of the program's own error, where one refused the trade. */
     readonly programError: number | null = null,
     /** The transaction, where one was sent. */
-    readonly signature: Signature | null = null
+    readonly signature: Signature | null = null,
+    /**
+     * The signed trade, where it ended as `expired` or `not_sent`: what a
+     * Retry sends again instead of a new trade (`resendTrade`).
+     */
+    readonly signed: SignedTrade | null = null
   ) {
     super(`The trade ended as ${failure}`);
     this.name = "TradeSendError";
   }
+}
+
+/** The signed trade a Retry sends again, where `error` left one (`TradeSendError.signed`); else null. */
+export function signedTradeOf(error: unknown): SignedTrade | null {
+  return error instanceof TradeSendError ? error.signed : null;
+}
+
+/**
+ * `wire` with every signature zeroed: the copy a node is asked to simulate
+ * (the verification round's N-05). Asked with `sigVerify: false`, the node
+ * checks no signature, and runs the message, which is unchanged; but a
+ * signed transaction handed over for a simulation is one anybody who reads
+ * it can send, seconds before Jito would have it alone.
+ */
+export function withoutSignatures(
+  wire: Base64EncodedWireTransaction
+): Base64EncodedWireTransaction {
+  const transaction = getTransactionDecoder().decode(
+    getBase64Encoder().encode(wire)
+  );
+  const zeroed = Object.fromEntries(
+    Object.keys(transaction.signatures).map((signer) => [signer, null])
+  ) as typeof transaction.signatures;
+  return getBase64EncodedWireTransaction({
+    ...transaction,
+    signatures: zeroed,
+  });
 }
 
 /**
@@ -216,10 +265,12 @@ export type TradeNetwork = {
   head(): Promise<{ slot: bigint; blockHeight: bigint }>;
   /**
    * Simulates a signed transaction as it is, on the chain at "confirmed":
-   * with its own blockhash, and without checking its signature again.
-   * Resolves with what it failed with (`err` is null where it would go
-   * through); rejects where the simulation couldn't be run. A private
-   * trade is asked after this way on every round (sendTrade).
+   * with its own blockhash, and without checking its signature again: a
+   * copy with its signatures zeroed is what the node gets
+   * (`withoutSignatures`). Resolves with what it failed with (`err` is
+   * null where it would go through); rejects where the simulation couldn't
+   * be run. A private trade is asked after this way on every round
+   * (sendTrade).
    */
   simulateSigned(wire: Base64EncodedWireTransaction): Promise<{ err: unknown }>;
 };
@@ -309,8 +360,10 @@ export function createTradeNetwork(
       return { slot: info.absoluteSlot, blockHeight: info.blockHeight };
     },
     async simulateSigned(wire) {
+      // Its copy without signatures: the node runs the same message, and
+      // never holds the trade as signed (N-05).
       const { value } = await rpc
-        .simulateTransaction(wire, {
+        .simulateTransaction(withoutSignatures(wire), {
           encoding: "base64",
           commitment: "confirmed",
           // The transaction as it was signed: a blockhash the chain has
@@ -468,6 +521,17 @@ function sameBytes(
   return true;
 }
 
+/** What following a signed trade needs (`sendTrade`, `resendTrade`). */
+export type TradeFollowDeps = {
+  network: TradeNetwork;
+  /** Told where the trade stands, as it gets there. */
+  onStage?(stage: TradeStage): void;
+  /** Default: a timer. */
+  sleep?(ms: number): Promise<void>;
+  /** Default: the wall clock. */
+  now?(): number;
+};
+
 /**
  * Sends one trade (see above). Resolves with its signature once it is
  * confirmed; rejects with a `TradeSendError` otherwise.
@@ -478,16 +542,9 @@ function sameBytes(
  * signs nothing, since the wallet's signature comes from `sign`.
  */
 export async function sendTrade(
-  deps: {
-    network: TradeNetwork;
+  deps: TradeFollowDeps & {
     /** Signs a wire transaction with the member's wallet (turnkey/client.ts: signWithTurnkey). */
     sign(wallet: Address, transaction: Uint8Array): Promise<Uint8Array>;
-    /** Told where the trade stands, as it gets there. */
-    onStage?(stage: TradeStage): void;
-    /** Default: a timer. */
-    sleep?(ms: number): Promise<void>;
-    /** Default: the wall clock. */
-    now?(): number;
   },
   input: {
     wallet: Address;
@@ -500,9 +557,6 @@ export async function sendTrade(
   }
 ): Promise<Signature> {
   const { network } = deps;
-  const sleep =
-    deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const now = deps.now ?? Date.now;
   const trader = createNoopSigner(input.wallet);
 
   deps.onStage?.("simulating");
@@ -562,11 +616,92 @@ export async function sendTrade(
     throw new TradeSendError("not_signed");
   }
 
+  return followTrade(
+    deps,
+    {
+      wallet: input.wallet,
+      wire: signed,
+      signature,
+      lastValidBlockHeight,
+      privately: Boolean(input.privately),
+    },
+    input.privately ?? null
+  );
+}
+
+/**
+ * Sends a trade that was signed before once more, byte for byte, and
+ * follows it as `sendTrade` does (the verification round's N-05): a
+ * Retry after the trade ended as `expired` or `not_sent`
+ * (`TradeSendError.signed`). Nothing is built, simulated or signed: if its
+ * blockhash has run out, it ends the same way again, and a new trade is
+ * the member's own press of the button. It goes privately again where it
+ * did and `privately` is given; the normal way otherwise.
+ */
+export async function resendTrade(
+  deps: TradeFollowDeps,
+  trade: SignedTrade,
+  privately: PrivateSend | null = null
+): Promise<Signature> {
+  return followTrade(deps, trade, trade.privately ? privately : null);
+}
+
+/**
+ * One trade as the pop-up runs it, again on each Retry (the verification
+ * round's N-05): the first run makes it (`make`); after a run that ended as
+ * `expired` or `not_sent`, the next sends that same signed trade again
+ * (`resend`), never a new one beside it, which could land too where the
+ * node's word was wrong; after any other ending, or none, the next run
+ * makes a new one.
+ */
+export function sameTradeOnRetry<Deps>(
+  make: (deps: Deps) => Promise<Signature>,
+  resend: (deps: Deps, trade: SignedTrade) => Promise<Signature>
+): (deps: Deps) => Promise<Signature> {
+  let again: SignedTrade | null = null;
+  return async (deps) => {
+    const pending = again;
+    try {
+      const signature = await (pending ? resend(deps, pending) : make(deps));
+      again = null;
+      return signature;
+    } catch (error) {
+      again = signedTradeOf(error);
+      throw error;
+    }
+  };
+}
+
+/**
+ * Hands a signed trade to the network, the normal way or privately, and
+ * follows it to its outcome (see above). Where it ends as `expired` or
+ * `not_sent`, the error carries it, for a Retry to send again.
+ */
+async function followTrade(
+  deps: TradeFollowDeps,
+  trade: SignedTrade,
+  privately: PrivateSend | null
+): Promise<Signature> {
+  const { network } = deps;
+  const sleep =
+    deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = deps.now ?? Date.now;
+  const { wire: signed, signature, lastValidBlockHeight } = trade;
+  /** An ending after which the very same trade may be sent again. */
+  const again = (
+    failure: "expired" | "not_sent",
+    programError: number | null
+  ) =>
+    new TradeSendError(
+      failure,
+      programError,
+      failure === "expired" ? signature : null,
+      trade
+    );
+
   deps.onStage?.("sending");
   /** Jito's offers, for a trade that goes privately; null for the normal way. */
-  const jito = input.privately
-    ? jitoOffers(input.privately.engine, signed, now)
-    : null;
+  const jito = privately ? jitoOffers(privately.engine, signed, now) : null;
   if (jito) {
     jito.first();
   } else {
@@ -579,7 +714,7 @@ export async function sendTrade(
           // The first answer of all: nothing has left the node. (It
           // simulates once more before it takes a transaction.)
           if (attempt === 1)
-            throw new TradeSendError("not_sent", programErrorOf(error.reason));
+            throw again("not_sent", programErrorOf(error.reason));
           // After a send that went unanswered the node may hold the
           // transaction already, and refuse it for that. What became of it
           // is on the chain.
@@ -594,7 +729,7 @@ export async function sendTrade(
   deps.onStage?.("confirming");
   const startedAt = now();
   /** How long a private trade is Jito's alone (measured from its first offers, just made). */
-  const windowMs = input.privately?.windowMs ?? PRIVATE_WINDOW_MS;
+  const windowMs = privately?.windowMs ?? PRIVATE_WINDOW_MS;
   /**
    * A private trade's normal send: whether the browser's RPC may hold the
    * trade too (until then only Jito can land it), how often it was handed
@@ -661,8 +796,7 @@ export async function sendTrade(
         // Unseen, or its status couldn't be read: a round of the grace is
         // gone. It is waited out in full either way.
         grace.roundsLeft -= 1;
-        if (grace.roundsLeft <= 0)
-          throw new TradeSendError("not_sent", grace.programError);
+        if (grace.roundsLeft <= 0) throw again("not_sent", grace.programError);
         await sleep(TRADE_POLL_MS);
         continue;
       }
@@ -690,8 +824,7 @@ export async function sendTrade(
       seen.slot >= pastTheEndAt
         ? unseenPastTheEnd + 1
         : 0;
-    if (unseenPastTheEnd >= EXPIRED_AFTER)
-      throw new TradeSendError("expired", null, signature);
+    if (unseenPastTheEnd >= EXPIRED_AFTER) throw again("expired", null);
     if (now() - startedAt >= TRADE_FOLLOW_MS)
       throw new TradeSendError("unknown", null, signature);
     if (jito && offering) {

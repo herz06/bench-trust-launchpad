@@ -277,8 +277,7 @@ pub fn key_change_preimage(
     .concat()
 }
 
-pub const ADD: u8 = 1;
-pub const REMOVE: u8 = 2;
+/// The one key change a registered key approves (`KEY_CHANGE_CANCEL_RECOVERY`).
 pub const CANCEL: u8 = 3;
 
 // ------------------------------------------------------------------ assertions
@@ -539,6 +538,25 @@ impl Env {
         Some(PullKeys::try_deserialize(&mut account.data.as_slice()).unwrap())
     }
 
+    /// Writes `owner`'s registered pull keys directly, as an account from
+    /// before 2026-11-28 may hold several (devnet's owners could add keys
+    /// then). The account must exist; its counter and any pending recovery
+    /// stay as they are.
+    pub fn write_pull_keys(&mut self, owner: &Pubkey, keys: &[[u8; 33]]) {
+        assert!(!keys.is_empty() && keys.len() <= bench::MAX_PULL_KEYS);
+        let address = pull_keys_pda(owner);
+        let mut account = self.svm.get_account(&address).unwrap();
+        let mut pull_keys = PullKeys::try_deserialize(&mut account.data.as_slice()).unwrap();
+        pull_keys.keys = [[0u8; 33]; bench::MAX_PULL_KEYS];
+        pull_keys.keys[..keys.len()].copy_from_slice(keys);
+        pull_keys.key_count = keys.len() as u8;
+        let mut data = Vec::new();
+        pull_keys.try_serialize(&mut data).unwrap();
+        assert_eq!(data.len(), account.data.len());
+        account.data = data;
+        self.svm.set_account(address, account).unwrap();
+    }
+
     pub fn global(&self) -> bench::Global {
         let account = self.svm.get_account(&global_pda()).unwrap();
         bench::Global::try_deserialize(&mut account.data.as_slice()).unwrap()
@@ -699,21 +717,6 @@ impl Env {
         self.send(&[approval_ix, proof_ix, ix], &[owner])
     }
 
-    pub fn add(&mut self, owner: &Keypair, approver: &SoftPasskey, new: &SoftPasskey) -> TxResult {
-        let o = owner.pubkey();
-        let (approval_ix, approval) = self.approval(approver, &o, ADD, &new.key(), &Opts::default());
-        let (proof_ix, proof) = self.proof(new, &o, &new.key(), &Opts::default());
-        let ix = add_ix(&o, new.key(), approval, proof);
-        self.send(&[approval_ix, proof_ix, ix], &[owner])
-    }
-
-    pub fn remove(&mut self, owner: &Keypair, approver: &SoftPasskey, key: &[u8; 33]) -> TxResult {
-        let o = owner.pubkey();
-        let (approval_ix, approval) = self.approval(approver, &o, REMOVE, key, &Opts::default());
-        let ix = remove_ix(&o, *key, approval);
-        self.send(&[approval_ix, ix], &[owner])
-    }
-
     /// A replacement: Bench's approval, the replacement's proof, then the start.
     pub fn start_recovery(&mut self, owner: &Keypair, new: &SoftPasskey) -> TxResult {
         let o = owner.pubkey();
@@ -782,41 +785,16 @@ pub fn register_ix(payer: &Pubkey, owner: &Pubkey, key: [u8; 33], proof: Passkey
     }
 }
 
-fn change_accounts(owner: &Pubkey) -> Vec<AccountMeta> {
-    bench::accounts::ChangePullKeys {
-        owner: *owner,
-        global: global_pda(),
-        pull_keys: pull_keys_pda(owner),
-        instructions: INSTRUCTIONS_SYSVAR_ID,
-    }
-    .to_account_metas(None)
-}
-
-pub fn add_ix(owner: &Pubkey, new_key: [u8; 33], approval: PasskeyApproval, proof: PasskeyApproval) -> Instruction {
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: change_accounts(owner),
-        data: bench::instruction::AddPullKey {
-            new_key,
-            approval,
-            proof,
-        }
-        .data(),
-    }
-}
-
-pub fn remove_ix(owner: &Pubkey, key: [u8; 33], approval: PasskeyApproval) -> Instruction {
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: change_accounts(owner),
-        data: bench::instruction::RemovePullKey { key, approval }.data(),
-    }
-}
-
 pub fn start_recovery_ix(owner: &Pubkey, new_key: [u8; 33], proof: PasskeyApproval) -> Instruction {
     Instruction {
         program_id: PROGRAM_ID,
-        accounts: change_accounts(owner),
+        accounts: bench::accounts::StartPullKeyRecovery {
+            owner: *owner,
+            global: global_pda(),
+            pull_keys: pull_keys_pda(owner),
+            instructions: INSTRUCTIONS_SYSVAR_ID,
+        }
+        .to_account_metas(None),
         data: bench::instruction::StartPullKeyRecovery { new_key, proof }.data(),
     }
 }

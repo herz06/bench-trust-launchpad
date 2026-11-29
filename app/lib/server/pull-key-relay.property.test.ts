@@ -22,10 +22,8 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findPullKeysPda,
-  getAddPullKeyInstruction,
   getCancelPullKeyRecoveryInstruction,
   getRegisterPullKeyInstruction,
-  getRemovePullKeyInstruction,
   getStartPullKeyRecoveryInstruction,
   type ClientDataArgs,
 } from "@/app/generated/bench";
@@ -103,7 +101,8 @@ const SYSVAR_INSTRUCTIONS = address(
 );
 const SYSTEM = address("11111111111111111111111111111111");
 
-type Kind = "register" | "add" | "remove" | "start" | "cancel";
+/** The three changes since one pull key per owner (2026-11-28). */
+type Kind = "register" | "start" | "cancel";
 
 /** The chain's clock, as the relay reads it: Bench's approval must be current by it. */
 const NOW = 1_899_999_000n;
@@ -142,24 +141,6 @@ const KINDS: Record<
       SYSVAR_INSTRUCTIONS,
       SYSTEM,
     ],
-  },
-  add: {
-    name: "add_pull_key",
-    passkeys: 2,
-    walletSigns: true,
-    benchApproval: null,
-    key: true,
-    approvals: 2,
-    accounts: (c) => [c.wallet, c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
-  },
-  remove: {
-    name: "remove_pull_key",
-    passkeys: 1,
-    walletSigns: true,
-    benchApproval: null,
-    key: true,
-    approvals: 1,
-    accounts: (c) => [c.wallet, c.global, c.pullKeys, SYSVAR_INSTRUCTIONS],
   },
   start: {
     name: "start_pull_key_recovery",
@@ -602,7 +583,7 @@ const benchApprovalOdd = fc.oneof(
 
 /** What may vary in a member's own change: which, its keys and approvals, the checks, the budget, the blockhash. */
 const changeOfTheirs = fc.record({
-  kind: fc.constantFrom<Kind>("register", "add", "remove", "start", "cancel"),
+  kind: fc.constantFrom<Kind>("register", "start", "cancel"),
   // A compressed key's first byte: only such a key gets Bench's approval.
   key: bytes(33).map((key) => {
     key[0] = 2 + (key[0] & 1);
@@ -670,7 +651,7 @@ async function benchApprovalFor(
 
 async function build(input: ChangeOfTheirs): Promise<Uint8Array> {
   const owner = createNoopSigner(member.address);
-  const [first, second] = input.approvals;
+  const [first] = input.approvals;
   // The program's accounts given, so that no address is derived per case.
   const { global, pullKeys } = expected;
   const instruction = {
@@ -682,23 +663,6 @@ async function build(input: ChangeOfTheirs): Promise<Uint8Array> {
         pullKeys,
         key: input.key,
         proof: first,
-      }),
-    add: () =>
-      getAddPullKeyInstruction({
-        owner,
-        global,
-        pullKeys,
-        newKey: input.key,
-        approval: first,
-        proof: second,
-      }),
-    remove: () =>
-      getRemovePullKeyInstruction({
-        owner,
-        global,
-        pullKeys,
-        key: input.key,
-        approval: first,
       }),
     start: () =>
       getStartPullKeyRecoveryInstruction({

@@ -21,6 +21,15 @@ export type RateLimiterOptions = {
   clearInterval?: (timer: { unref?(): unknown }) => void;
 };
 
+/**
+ * The limiters' clock by default: the process's monotonic one, in
+ * milliseconds (the verification round's N-09, as turnkey-throttle.ts has
+ * it). The wall clock can be stepped back (NTP after a suspend, a moved
+ * VM), and every window open at the step would then last as much longer:
+ * a full shared window, such as everyone's X sign-ins, for everyone.
+ */
+export const monotonicNow = (): number => performance.now();
+
 /** A limiter: whether `key` may go once more now (asking counts). */
 export type RateLimiter = ((key: string) => boolean) & {
   /** How many keys it holds now. */
@@ -50,7 +59,7 @@ export type RateLimiter = ((key: string) => boolean) & {
 export function createRateLimiter(
   limit: number,
   windowMs: number,
-  now: () => number = Date.now,
+  now: () => number = monotonicNow,
   options: RateLimiterOptions = {}
 ): RateLimiter {
   const maxKeys = options.maxKeys ?? RATE_LIMIT_MAX_KEYS;

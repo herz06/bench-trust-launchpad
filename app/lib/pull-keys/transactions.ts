@@ -1,5 +1,5 @@
 /**
- * The five pull-key transactions, built in the browser and sent unsigned to
+ * The three pull-key transactions, built in the browser and sent unsigned to
  * Bench's relay (`POST /api/pull-keys/relay`), which adds the member's and
  * `bench_payer`'s signatures. Shape (as the relay checks it):
  *
@@ -8,9 +8,9 @@
  *   limit), measured by simulation plus headroom; no ComputeBudget instructions
  * - for register and start recovery, Bench's approval of the new key first
  *   (an Ed25519 check, since 2026-11-26: POST /api/pull-keys/approval)
- * - the secp256r1 check(s), then exactly one Bench instruction:
- *   register 1 (the new key's proof), add 2 (a registered key's approval, then
- *   the new key's proof), remove / start recovery / cancel recovery 1
+ * - one secp256r1 check, then exactly one Bench instruction: the new key's
+ *   proof for register and start recovery, a registered key's approval for
+ *   cancel recovery (adding and removing keys were removed on 2026-11-28)
  * - signers: `bench_payer` and the owner's wallet, or only `bench_payer` to cancel
  *
  * The signers are no-op signers, so every signature stays empty here.
@@ -39,10 +39,8 @@ import {
 import {
   BENCH_PROGRAM_ADDRESS,
   findPullKeysPda,
-  getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
   getRegisterPullKeyInstructionAsync,
-  getRemovePullKeyInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
 } from "../../generated/bench";
 import {
@@ -227,49 +225,10 @@ export function buildRegisterPullKeyTransaction(
   );
 }
 
-/** Another key: a registered key's approval (two before), then the new key's proof (directly before). */
-export function buildAddPullKeyTransaction(
-  context: PullKeyTransactionContext,
-  input: {
-    newKey: Uint8Array;
-    approval: SignedPasskeyApproval;
-    proof: SignedPasskeyApproval;
-  }
-): Promise<Base64EncodedWireTransaction> {
-  return build(
-    context,
-    () =>
-      getAddPullKeyInstructionAsync({
-        owner: createNoopSigner(context.owner),
-        newKey: input.newKey,
-        approval: input.approval.approval,
-        proof: input.proof.approval,
-      }),
-    [input.approval, input.proof]
-  );
-}
-
-/** Removes a key, approved by any registered key (the removed one included). */
-export function buildRemovePullKeyTransaction(
-  context: PullKeyTransactionContext,
-  input: { key: Uint8Array; approval: SignedPasskeyApproval }
-): Promise<Base64EncodedWireTransaction> {
-  return build(
-    context,
-    () =>
-      getRemovePullKeyInstructionAsync({
-        owner: createNoopSigner(context.owner),
-        key: input.key,
-        approval: input.approval.approval,
-      }),
-    [input.approval]
-  );
-}
-
 /**
- * Every passkey lost: the wallet, with Bench's approval of the replacement
- * (first) and its proof (directly before), sets a replacement, which takes
- * effect after 7 days.
+ * A new pull key, for a lost passkey or a new device: the wallet, with
+ * Bench's approval of the replacement (first) and its proof (directly
+ * before), sets a replacement, which takes effect after 7 days.
  */
 export function buildStartPullKeyRecoveryTransaction(
   context: PullKeyTransactionContext,

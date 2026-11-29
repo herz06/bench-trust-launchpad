@@ -29,6 +29,7 @@ import {
   startEmailChange,
 } from "@/app/lib/settings/client";
 import {
+  addressNote,
   codeNote,
   emailStep,
   expiredNote,
@@ -154,11 +155,18 @@ export function NamePanel() {
  * panel shows is Bench's last answer (app/lib/settings/screen.ts): the
  * code's step names the address the code went to, never the form's.
  *
- * Sending a code, a new one too, is approved with one of the member's
- * passkeys first (app/lib/passkeys/settings-client.ts: approveEmailChange):
- * the email is the way back to an account whose passkeys are lost. While a
- * new passkey waits to replace theirs, that approval stops it, and the form
- * says so before it is sent.
+ * Sending a code, a new one too, is approved with the member's passkey
+ * first (app/lib/passkeys/settings-client.ts: approveEmailChange): the
+ * email is the way back to an account whose passkey is lost. While a new
+ * passkey waits to replace theirs, that approval stops it, and the form
+ * says so before it is sent. An address Bench's own code didn't confirm
+ * (phase 1's, or one confirmed before 2026-11-28) gets no code to replace
+ * the passkey until it is confirmed once more: the panel offers that, with
+ * an empty field the member types their address into
+ * (app/lib/settings/screen.ts: addressNote). Bench never sends the page such
+ * an address, and the field is never filled in with anything Bench sent: a
+ * writer of the database could have put a look-alike on file (the re-check
+ * round's T-02-1-V1). Leaving the form empties the field.
  */
 export function EmailPanel() {
   const { settings, error, keep, readAgain } = useAccountSettings();
@@ -186,6 +194,7 @@ export function EmailPanel() {
       </div>
     );
   const step = emailStep(settings, editing, now);
+  const shownAddress = addressNote(settings, localFormats.day);
   const approval = emailApproval(passkeys.list, localFormats);
   // Whatever went wrong last, in whichever step the panel is on now: a
   // refusal that reads the settings again can move it to another one.
@@ -297,9 +306,7 @@ export function EmailPanel() {
       {step.kind === "show" && (
         <>
           <p className="note" style={{ margin: 0 }}>
-            {step.email
-              ? `Your address: ${step.email}. It is never shown to others.`
-              : "No email address is confirmed for your account."}
+            {shownAddress.text}
           </p>
           {step.expiredFor !== null && !problem && (
             <p className="note" style={{ margin: 0 }} role="status">
@@ -308,6 +315,23 @@ export function EmailPanel() {
           )}
           {shownProblem}
           <div className="st-acts">
+            {shownAddress.confirmAgain && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  // An empty field: the member types their address, and its
+                  // code proves it. Nothing Bench sent is filled in
+                  // (T-02-1-V1).
+                  setAddress("");
+                  setEditing(true);
+                  setProblem("");
+                  setNote("");
+                }}
+              >
+                Confirm it
+              </button>
+            )}
             <button
               type="button"
               className="btn"
@@ -348,6 +372,8 @@ export function EmailPanel() {
               className="btn"
               disabled={pending}
               onClick={() => {
+                // Nothing typed waits for the next time the form opens.
+                setAddress("");
                 setEditing(false);
                 setProblem("");
               }}

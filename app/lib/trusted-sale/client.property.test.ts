@@ -85,7 +85,12 @@ import { checkPrepared, TrustedSaleRequestError } from "./client";
  * Since the second review's H-11 a deposit opens the member's own token
  * account of the token first, paid by their wallet: the member asks for two
  * instructions, that creation (no slot free: another wallet's or token's
- * account would spend the member's SOL on it) and the deposit.
+ * account would spend the member's SOL on it) and the deposit. Since
+ * 2026-11-28 Bench leaves the creation out where the account exists (the
+ * verification round's R-H-04-V1), and the deposit alone harms the member
+ * no more: where the account is missing after all, the payout keeps their
+ * tokens waiting for a claim. So a deposit is no harm in either shape
+ * (`alsoAsked`).
  */
 
 const SYSTEM = address("11111111111111111111111111111111");
@@ -436,7 +441,9 @@ async function prepare(input: PreparedOne) {
     notMember: deposit ? [1] : [],
   };
   const asked: readonly Asked[] = deposit ? [opens, action] : [action];
-  return { wire, asked, mint };
+  // The other shape the member's deposit may take: without the creation.
+  const alsoAsked: readonly Asked[] | null = deposit ? [action] : null;
+  return { wire, asked, alsoAsked, mint };
 }
 
 /**
@@ -478,10 +485,18 @@ describe("the browser's check of a prepared deposit or withdrawal, against a wro
       async () => {
         await fc.assert(
           fc.asyncProperty(preparedOne, arbitrary, async (input, change) => {
-            const { wire: prepared, asked, mint } = await prepare(input);
+            const {
+              wire: prepared,
+              asked,
+              alsoAsked,
+              mint,
+            } = await prepare(input);
             const wire = applyChange(prepared, change, context);
+            const asAsked = harms(wire, wallet, asked);
             const harm =
-              harms(wire, wallet, asked) ?? sealHarm(wire, input, mint);
+              (asAsked && alsoAsked
+                ? harms(wire, wallet, alsoAsked)
+                : asAsked) ?? sealHarm(wire, input, mint);
             const outcome = await check(wire, input, mint);
             const changed = !sameBytes(wire, prepared);
             survey.count(

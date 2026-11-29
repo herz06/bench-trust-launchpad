@@ -1,13 +1,23 @@
 import "./test-env";
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { parseServerEnv } from "./env";
 import {
   allowPasskeyRoute,
+  botCheckOf,
   clientKey,
   clientOf,
   PASSKEY_LIMITS,
   SIGN_INS_PER_MINUTE,
 } from "./passkey-runtime";
+import { limitersFollowSystemTime } from "./test-clock";
 
 /**
  * The passkey routes' limits and who counts as one browser
@@ -17,7 +27,14 @@ import {
 
 const MINUTE = 60_000;
 
+// The limiters run on the monotonic clock (rate-limit.ts): it follows the
+// test's clock while these tests move it (test-clock.ts).
+let undoClock: () => void;
+beforeEach(() => {
+  undoClock = limitersFollowSystemTime();
+});
 afterEach(() => {
+  undoClock();
   setSystemTime();
 });
 
@@ -202,5 +219,50 @@ describe("the limits", () => {
     expect(allowPasskeyRoute("credential-b", "stopCredential")).toBe(true);
     setSystemTime(new Date("2026-12-01T13:10:00Z"));
     expect(allowPasskeyRoute("credential-a", "stopCredential")).toBe(true);
+  });
+});
+
+describe("the X step's bot check on this server (the verification round's R-H-01)", () => {
+  const settings = {
+    secretKey: undefined as string | undefined,
+    devMocks: false,
+    production: true,
+    appOrigin: "https://bench.markets",
+  };
+
+  test("a dev build with dev mocks lets every sign-in through", async () => {
+    const check = botCheckOf({ ...settings, devMocks: true, secretKey: "s" });
+    expect(await check(undefined, null)).toBe(true);
+  });
+
+  test("a development server without the settings lets every sign-in through", async () => {
+    const check = botCheckOf({ ...settings, production: false });
+    expect(await check(undefined, null)).toBe(true);
+  });
+
+  test("a production server without the settings lets none through, and says so in the log", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const check = botCheckOf(settings);
+      expect(await check("token", "203.0.113.7")).toBe(false);
+      expect(logged.mock.calls).toEqual([
+        ["[passkeys] bot check refused: not configured"],
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test("with the settings, a sign-in without a token is refused before Cloudflare is asked", async () => {
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const check = botCheckOf({ ...settings, secretKey: "secret" });
+      expect(await check(undefined, "203.0.113.7")).toBe(false);
+      expect(logged.mock.calls).toEqual([
+        ["[passkeys] bot check refused: missing"],
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

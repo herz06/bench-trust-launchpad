@@ -28,6 +28,10 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  *                                     passkey of the member's
  *   POST /api/settings/email/confirm  { code }: confirm the new address
  *   POST /api/settings/email/cancel   {}: drop a change that is waiting
+ *   POST /api/settings/email/undo     { member, token }: change a confirmed
+ *                                     change back, with the link mailed to
+ *                                     the address it replaced (signed out
+ *                                     too)
  *
  * - **Every one is the signed-in member's own.** Who that is comes from
  *   their session and from nothing a browser sends.
@@ -45,11 +49,19 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  *   (app/lib/onboarding/rules.ts), and passed on as those rules keep it.
  *   Text that can't be a code is refused as a bad request and never counted
  *   as a wrong guess.
- * - **Once a new address is confirmed, the address it replaced is told**
- *   (mailer.ts: emailChangedMail): after the change is committed, never
- *   before, and only where there was an address. A notice that didn't go
- *   out changes nothing: the answer is the same, and one fixed line notes
- *   it.
+ * - **Before a new address is confirmed, the address it replaces is told**
+ *   (mailer.ts: emailChangedMail), proven or not (the follow-up round's
+ *   F-R-H-08-V1), with the link that changes it back for 7 days only where
+ *   Bench proved it (the verification round's R-H-08-V1), and the change
+ *   stands only once that mail went out (05-2): one that didn't changes
+ *   nothing, the code still works, and the answer is `notice_unavailable`
+ *   (account-settings.ts: confirmEmailChange). Once a change is undone, the
+ *   address it had put there is told (`emailChangedBackMail`), after the
+ *   undo; one that didn't go out changes nothing there.
+ * - **The undo is no member's session:** whoever holds the link's token,
+ *   mailed to the replaced address alone, may use it, once, within its
+ *   days; it is limited per browser (`allowUndo`), and its body is read
+ *   with the usual cap.
  * - **A POST that went through answers the member's settings as they stand
  *   now,** so the page needs no second request. Written out field by field:
  *   nothing else a dependency handed over can follow.
@@ -62,6 +74,9 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  */
 
 export type SettingsAction = "state" | "name" | "email" | "confirm" | "cancel";
+
+/** A confirmed change's undo link, as the replaced address's mail carries it (account-settings.ts: EmailUndo). */
+export type EmailUndoLink = { member: string; token: string; until: Date };
 
 /** The member who asks, as these routes need them. */
 export type SettingsMember = {
@@ -84,14 +99,34 @@ export type SettingsHandlerDependencies = {
     email: string,
     approval: AssertionJSON | null
   ): Promise<void>;
-  /** Answers the address the new one replaced; null if the member had none. */
+  /**
+   * Confirms the change, after telling the address it replaces with
+   * `tellReplaced` (account-settings.ts: confirmEmailChange): the change
+   * stands only once that mail went out. Answers the address replaced,
+   * proven or not, null if none, and the undo link its mail carried (only
+   * for a proven one).
+   */
   confirmEmailChange(
     memberId: string,
-    code: string
-  ): Promise<{ previousEmail: string | null }>;
+    code: string,
+    tellReplaced: (to: string, undo: EmailUndoLink | null) => Promise<boolean>
+  ): Promise<{ previousEmail: string | null; undo: EmailUndoLink | null }>;
   cancelEmailChange(memberId: string): Promise<void>;
-  /** Mails the address that was replaced that the account's address was changed. Whether the mail went out. Never throws. */
-  mailEmailChanged(to: string): Promise<boolean>;
+  /**
+   * Mails the address that was replaced that the account's address was
+   * changed, with the undo link where there is one. Whether the mail went
+   * out. Never throws.
+   */
+  mailEmailChanged(to: string, undo: EmailUndoLink | null): Promise<boolean>;
+  /** The undo of a change, by the link's member and token (account-settings.ts: undoEmailChange). */
+  undoEmailChange(
+    member: string,
+    token: string
+  ): Promise<{ replaced: string | null }>;
+  /** Mails the address an undone change had put there that it was changed back. Never throws. */
+  mailEmailChangedBack(to: string): Promise<boolean>;
+  /** Whether this browser may use an undo link once more now (per client address). Asking counts. */
+  allowUndo(request: Request): boolean;
 };
 
 const PRIVATE = { "cache-control": "private, no-store" };
@@ -124,6 +159,11 @@ const emailSchema = z.strictObject({
 const confirmSchema = z.strictObject({ code: z.string().max(64) });
 // Nothing: whose change is dropped is the session's to say.
 const cancelSchema = z.strictObject({});
+// The undo link's two parts, as its page reads them from the link.
+const undoSchema = z.strictObject({
+  member: z.uuid(),
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
 
 /** A member's settings, as the routes send them: these fields, and nothing else that came with them. */
 function settingsOf(settings: AccountSettings): AccountSettings {
@@ -131,6 +171,9 @@ function settingsOf(settings: AccountSettings): AccountSettings {
     benchHandle: settings.benchHandle,
     name: settings.name,
     email: settings.email,
+    emailProven: settings.emailProven,
+    emailOnFile: settings.emailOnFile,
+    emailNewUntil: settings.emailNewUntil,
     pendingEmail: settings.pendingEmail,
     codeExpiresAt: settings.codeExpiresAt,
     resendAt: settings.resendAt,
@@ -194,24 +237,6 @@ async function handle(
       "Your settings aren't available right now. Please try again."
     );
   }
-}
-
-/**
- * Tells the address that was replaced, once the change is committed. The
- * change stands whatever becomes of the notice: one that didn't go out is
- * noted as a fixed line without the address (the mailer has noted why).
- */
-async function tellReplacedAddress(
-  deps: SettingsHandlerDependencies,
-  to: string
-): Promise<void> {
-  let sent = false;
-  try {
-    sent = (await deps.mailEmailChanged(to)) === true;
-  } catch {
-    // A mailer never throws (mailer.ts). One that did sent nothing.
-  }
-  if (!sent) console.error("[settings] notice not sent");
 }
 
 /** GET /api/settings (see above). */
@@ -278,9 +303,12 @@ export function handleConfirmEmailChange(
         "bad_request",
         "Enter the six-digit code from the mail"
       );
-    const { previousEmail } = await deps.confirmEmailChange(memberId, code);
-    // The change is committed: whatever follows, the notice comes first.
-    if (previousEmail !== null) await tellReplacedAddress(deps, previousEmail);
+    // The address it replaces is told before the change is made, and the
+    // change stands only once that mail went out (the follow-up round's
+    // 05-2): `notice_unavailable` otherwise.
+    await deps.confirmEmailChange(memberId, code, (to, undo) =>
+      deps.mailEmailChanged(to, undo)
+    );
     return settingsResponse(deps, memberId);
   });
 }
@@ -299,4 +327,64 @@ export function handleCancelEmailChange(
     await deps.cancelEmailChange(memberId);
     return settingsResponse(deps, memberId);
   });
+}
+
+/**
+ * POST /api/settings/email/undo (see above): no session asked, only the
+ * link's member and token. Answers `{ undone: true }`; the member's sessions
+ * have ended, so no settings follow.
+ */
+export async function handleUndoEmailChange(
+  request: Request,
+  deps: SettingsHandlerDependencies
+): Promise<Response> {
+  try {
+    if (!deps.sameOrigin(request))
+      return errorResponse(
+        403,
+        "forbidden",
+        "Send settings requests from Bench's own page"
+      );
+    if (!deps.allowUndo(request))
+      return errorResponse(
+        429,
+        "rate_limited",
+        "Too many requests. Try again later."
+      );
+    const requestBody = await readJsonBody(request);
+    if (requestBody.tooLarge) return bodyTooLarge();
+    const parsed = undoSchema.safeParse(requestBody.value);
+    if (!parsed.success)
+      return errorResponse(
+        410,
+        "undo_expired",
+        "This link doesn't change anything any more. Sign in to Bench and look at your settings."
+      );
+    const { replaced } = await deps.undoEmailChange(
+      parsed.data.member,
+      parsed.data.token
+    );
+    // Undone: the address it had put there is told, whatever becomes of that mail.
+    if (replaced !== null) {
+      let sent = false;
+      try {
+        sent = (await deps.mailEmailChangedBack(replaced)) === true;
+      } catch {
+        // A mailer never throws (mailer.ts). One that did sent nothing.
+      }
+      if (!sent) console.error("[settings] notice not sent");
+    }
+    return Response.json({ undone: true }, { headers: PRIVATE });
+  } catch (error) {
+    if (error instanceof SettingsError) {
+      console.error(`[settings] undo refused: ${error.code}`);
+      return errorResponse(error.status, error.code, error.message);
+    }
+    console.error("[settings] undo failed");
+    return errorResponse(
+      503,
+      "unavailable",
+      "Your settings aren't available right now. Please try again."
+    );
+  }
 }

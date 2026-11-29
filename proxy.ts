@@ -20,10 +20,14 @@ import {
  *   Next built ahead would carry no nonce, and its scripts wouldn't run.
  * - **Not for /api, static files or the router's prefetches.** The routes
  *   answer JSON, and a body is read only by its route, with a cap
- *   (app/lib/server/read-body.ts): where the proxy runs, Next copies up to
- *   10 MB of every request's body for it first. The framing headers of
- *   next.config.ts cover what the proxy doesn't; on a page, this header
- *   replaces theirs, and says frame-ancestors 'none' too.
+ *   (app/lib/server/read-body.ts). Where the proxy runs, Next copies a
+ *   request's body for it first: 1 byte at the most since the verification
+ *   round's N-09 (next.config.ts: PROXY_BODY_COPY_BYTES; it was 10 MiB), so
+ *   a POST to a page holds no memory, only its connection; the edge refuses
+ *   methods other than GET and HEAD on pages (the go-live list). The
+ *   framing and security headers of next.config.ts cover every answer; on
+ *   a page, this header replaces their Content-Security-Policy, and says
+ *   frame-ancestors 'none' too.
  */
 export function proxy(request: NextRequest): NextResponse {
   const nonce = newNonce();

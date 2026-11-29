@@ -11,7 +11,9 @@
  *   passkey passes (or a first passkey is made), and only then does the
  *   server register it with Turnkey and the browser store Turnkey's
  *   session token (app/lib/passkeys/sign-in-steps.ts has the steps);
- * - signing: `signWithTurnkey`, through signer.ts;
+ * - signing: `signWithTurnkey`, through signer.ts; Turnkey's refusals for
+ *   its rate or quota are reported to Bench (refusal-report.ts; the
+ *   verification round's N-01);
  * - sign-out: Bench's session ends and the key is deleted.
  * One session key name, so one signing session per browser.
  *
@@ -59,7 +61,9 @@ import {
   type AuthConfig,
 } from "./pending-login";
 import { browserPasskeyNote } from "../passkeys/settings-client";
+import { reportTurnkeyRefusal } from "./refusal-report";
 import { signTurnkeySolanaTransaction } from "./signer";
+import { takeBotCheckToken } from "../passkeys/bot-check-token";
 
 export const TURNKEY_SESSION_KEY = "bench-turnkey";
 
@@ -341,6 +345,9 @@ export async function finishXSignIn(search: string): Promise<SignInStep> {
         code: checked.code,
         codeVerifier: pending.codeVerifier,
         publicKey: pending.publicKey,
+        // Cloudflare's bot check, solved on this page before X's answer is
+        // sent (the verification round's R-H-01; passkey-runtime.ts).
+        turnstileToken: takeBotCheckToken(),
       },
       readSignInStep
     );
@@ -499,7 +506,7 @@ export async function signWithTurnkey(
       fetchWallets: () => client.fetchWallets(),
       signTransaction: (params) => client.signTransaction(params),
     },
-    { expectedAddress, transaction }
+    { expectedAddress, transaction, onRefusal: reportTurnkeyRefusal }
   );
 }
 

@@ -93,6 +93,7 @@ import {
 import { createMemoryTrustLevels } from "./trust-levels";
 import type { DepositRequester } from "./trusted-sale-access";
 import {
+  DEPOSIT_EXPIRY_MARGIN,
   relayTrustedSaleTransaction,
   TrustedSaleError,
   type TrustedSaleDependencies,
@@ -399,10 +400,12 @@ const no = (why: string): Verdict => ({ allowed: false, why });
  * transaction a cluster can take, paid by Bench's payer, its budget set and
  * within the action's caps and nothing else in its config, and either
  * - exactly [the member's token account's creation, Ed25519 check,
- *   presale_deposit]: the creation the associated token program's idempotent
- *   one (data [1]) of the member's own associated token account of the
- *   deposit's token, paid by the member's wallet, the account writable
- *   (since the second review's H-11); the check one signature by Bench's
+ *   presale_deposit], or [Ed25519 check, presale_deposit] without the
+ *   creation (where the account is there: the verification round's
+ *   R-H-04-V1): the creation, where there is one, the associated token
+ *   program's idempotent one (data [1]) of the member's own associated token
+ *   account of the deposit's token, paid by the member's wallet, the account
+ *   writable (since the second review's H-11); the check one signature by Bench's
  *   approval key, valid, over an approval for this program, the member's
  *   own wallet and a token, expiring between now and 900 seconds from now;
  *   a token the member may deposit into (a Bench token whose sale is open,
@@ -459,8 +462,9 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   /** A deposit's: the member's token account, and the mint it is of. */
   let opened: { ata: Address; mint: Address } | null = null;
   if (deposit) {
-    if (ixs.length !== 3) return no("deposit instructions");
-    const [creation, check] = ixs;
+    if (ixs.length !== 3 && ixs.length !== 2) return no("deposit instructions");
+    const creation = ixs.length === 3 ? ixs[0] : null;
+    const check = ixs[ixs.length - 2];
     if (accounts[check.program] !== ED25519_PROGRAM) return no("no approval");
     if (check.accounts.length) return no("approval with accounts");
     const approval = readCheck(check.data);
@@ -472,7 +476,12 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     if (!terms) return no("approval message");
     if (terms.program !== BENCH_PROGRAM_ADDRESS) return no("approval program");
     if (terms.wallet !== wallet) return no("approval wallet");
-    if (terms.expiresAt < NOW || terms.expiresAt > NOW + MAX_LIFETIME)
+    // At least the margin left (the verification round's N-21): this chain
+    // has no clock of its own, so the server's decides.
+    if (
+      terms.expiresAt < NOW + DEPOSIT_EXPIRY_MARGIN ||
+      terms.expiresAt > NOW + MAX_LIFETIME
+    )
       return no("approval time");
     if (
       terms.seal.every((byte) => byte === 0) ||
@@ -497,33 +506,36 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
     const order = held.get(toHex(terms.seal));
     if (!order || order.mint !== terms.mint || order.wallet !== wallet)
       return no("a seal Bench doesn't hold for this order");
-    // The member's own token account of this token, paid by their wallet.
-    const ata = await ataOf(terms.mint, wallet);
-    if (accounts[creation.program] !== ASSOCIATED_TOKEN_PROGRAM)
-      return no("no token account's creation");
-    if (creation.data.length !== 1 || creation.data[0] !== 1)
-      return no("not the idempotent creation");
-    const created = creation.accounts.map((index) => accounts[index]);
-    const wantCreated = [
-      wallet,
-      ata,
-      wallet,
-      terms.mint,
-      SYSTEM,
-      TOKEN_PROGRAM,
-    ];
-    if (
-      created.length !== wantCreated.length ||
-      created.some((account, i) => account !== wantCreated[i])
-    )
-      return no("another token account's creation");
-    // The wallet pays the account's rent: it signs (below) and is writable.
-    if (
-      !isWritable(tx, accounts.indexOf(ata)) ||
-      !isWritable(tx, accounts.indexOf(wallet))
-    )
-      return no("the token account or the wallet read-only");
-    opened = { ata, mint: terms.mint };
+    // The member's own token account of this token, paid by their wallet,
+    // where the deposit creates it.
+    if (creation) {
+      const ata = await ataOf(terms.mint, wallet);
+      if (accounts[creation.program] !== ASSOCIATED_TOKEN_PROGRAM)
+        return no("no token account's creation");
+      if (creation.data.length !== 1 || creation.data[0] !== 1)
+        return no("not the idempotent creation");
+      const created = creation.accounts.map((index) => accounts[index]);
+      const wantCreated = [
+        wallet,
+        ata,
+        wallet,
+        terms.mint,
+        SYSTEM,
+        TOKEN_PROGRAM,
+      ];
+      if (
+        created.length !== wantCreated.length ||
+        created.some((account, i) => account !== wantCreated[i])
+      )
+        return no("another token account's creation");
+      // The wallet pays the account's rent: it signs (below) and is writable.
+      if (
+        !isWritable(tx, accounts.indexOf(ata)) ||
+        !isWritable(tx, accounts.indexOf(wallet))
+      )
+        return no("the token account or the wallet read-only");
+      opened = { ata, mint: terms.mint };
+    }
     const state = await stateOf(keys[owner].address);
     want = [
       wallet,
@@ -564,14 +576,9 @@ async function allowed(wire: Uint8Array, member: Name): Promise<Verdict> {
   const allowedAccounts = new Set<Address>([
     ...want,
     BENCH_PROGRAM_ADDRESS,
+    ...(deposit ? [address(ED25519_PROGRAM)] : []),
     ...(deposit && opened
-      ? [
-          address(ED25519_PROGRAM),
-          ASSOCIATED_TOKEN_PROGRAM,
-          TOKEN_PROGRAM,
-          opened.mint,
-          opened.ata,
-        ]
+      ? [ASSOCIATED_TOKEN_PROGRAM, TOKEN_PROGRAM, opened.mint, opened.ata]
       : []),
   ]);
   if (accounts.some((account) => !allowedAccounts.has(account)))
@@ -625,6 +632,7 @@ function bench() {
     NAMES.find((name) => ID[name] === id) ?? null;
   const deps: TrustedSaleDependencies = {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (wallet) => idOf(wallet),
     areConnected: async (a, b) => {
       const [x, y] = [nameOfId(a), nameOfId(b)];
@@ -763,7 +771,8 @@ function transactions(oddOnes: fc.Arbitrary<Odd>) {
         "all 0xFF" as const,
         "tokens waiting" as const
       ),
-      expiresIn: fc.bigInt({ min: 0n, max: MAX_LIFETIME }),
+      // An approval the relay takes has at least the margin left (N-21).
+      expiresIn: fc.bigInt({ min: DEPOSIT_EXPIRY_MARGIN, max: MAX_LIFETIME }),
       late: fc.bigInt({ min: 1n, max: 100n }),
       computeUnitLimit: fc.integer({ min: 1, max: WITHDRAW_CU_CAP }),
       loaded: fc.integer({ min: 1, max: LOADED_CAP }),

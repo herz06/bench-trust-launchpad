@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -37,14 +38,47 @@ export const users = pgTable(
     email: text(),
     /** When `email` was confirmed with a code. Members from before codes existed were backfilled. */
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+    /**
+     * Phase 2 (migration 0019; the verification round's N-04 and R-H-08): a MAC over the member's
+     * id, `email`, `email_verified_at` and `email_epoch` under a key derived from
+     * WALLET_ENCRYPTION_KEY (app/lib/server/passkey-crypto.ts, `bench-email-v1`), written when
+     * Bench's own code confirmed the address. Codes go only to an address whose MAC holds: one
+     * written without the key (a database writer's, or phase 1's backfill) is no proven address.
+     * Security notices, which carry no code, go to the address on file where none is proven.
+     */
+    emailMac: text("email_mac"),
+    /**
+     * Phase 2 (migration 0019; the follow-up round's F-R-H-08-V2): the address's epoch, which every
+     * confirmation of an address and every undo moves on by one, and which `email_mac` covers, so a
+     * proof read earlier and written back holds no more. A trigger lets it only move on, one at a
+     * time, for every role.
+     */
+    emailEpoch: integer("email_epoch").default(0).notNull(),
+    /**
+     * Phase 2 (migration 0019; R-H-08-V1): the address a confirmed change replaced, for 7 days, and
+     * the keyed hash of the undo link mailed to it (bound to the member, that address and the
+     * deadline), so whoever reads that mailbox can change the address back.
+     */
+    emailUndoAddress: text("email_undo_address"),
+    emailUndoHash: text("email_undo_hash"),
+    emailUndoUntil: timestamp("email_undo_until", { withTimezone: true }),
     /** Address a confirmation code was sent to, while onboarding is in progress. */
     pendingEmail: text("pending_email"),
     /**
-     * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id and the code under
-     * a key derived from WALLET_ENCRYPTION_KEY (app/lib/server/onboarding.ts: emailCodeHash), so a
-     * read of the database doesn't give the code, and one code gives another hash on every member's
-     * row. A code mailed before keyed hashes (by phase 1, or by phase 2 before migration 0018) is
-     * its plain SHA-256, and is still compared so for its 10 minutes. The code itself is never
+     * Phase 2 (migration 0019; the re-check round's T-02-1-V1): a MAC over the member's id,
+     * `pending_email` and `email_code_sent_at` under a key derived from WALLET_ENCRYPTION_KEY
+     * (app/lib/server/proven-email.ts, `bench-pending-email-v1`), written with every code Bench mails
+     * to a waiting address and cleared with the code. A waiting address is shown, or sent a new
+     * code, only where it holds: one written without the key is no waiting address.
+     */
+    pendingEmailMac: text("pending_email_mac"),
+    /**
+     * The current confirmation code's keyed hash: HMAC-SHA256 of the member's id, the address it was
+     * mailed to (`pending_email`) and the code under a key derived from WALLET_ENCRYPTION_KEY
+     * (app/lib/server/onboarding.ts: emailCodeHash), so a read of the database doesn't give the
+     * code, one code gives another hash on every member's row, and a `pending_email` changed after
+     * the code went out confirms nothing (the follow-up round's 02-1). A plain SHA-256, as phase 1
+     * and phase 2 before migration 0018 stored codes, is nobody's code. The code itself is never
      * stored.
      */
     emailCodeHash: text("email_code_hash"),
@@ -54,6 +88,20 @@ export const users = pgTable(
     emailCodeAttempts: integer("email_code_attempts").default(0).notNull(),
     /** Native Bench handle, lowercase. Filled in during onboarding. */
     benchHandle: text("bench_handle"),
+    /**
+     * Phase 2 (migration 0019): when the sign-up saved `bench_handle`. A handle held by a sign-up
+     * that never confirmed its email is freed 7 days after this (app/lib/server/onboarding.ts).
+     */
+    benchHandleAt: timestamp("bench_handle_at", { withTimezone: true }),
+    /**
+     * Phase 2 (migration 0019): what the handle reads as (app/lib/onboarding/rules.ts:
+     * handleReadsAs): dots and underscores dropped, "rn" read as "m", 0 as o, and 1 and i as l. A
+     * new handle that reads as one held already is refused. Not unique: phase 1's members may hold
+     * such pairs already, and keep them.
+     */
+    benchHandleReadsAs: text("bench_handle_reads_as").generatedAlwaysAs(
+      sql`translate(replace(regexp_replace(lower(bench_handle), '[._]', '', 'g'), 'rn', 'm'), '01i', 'oll')`,
+    ),
     /** Display name. Filled in during onboarding. */
     name: text(),
     /**
@@ -96,6 +144,7 @@ export const users = pgTable(
     uniqueIndex("users_bench_handle_unique").on(table.benchHandle),
     uniqueIndex("users_email_lower_unique").on(sql`lower(${table.email})`),
     index("users_x_handle_index").on(table.xHandle),
+    index("users_bench_handle_reads_as_index").on(table.benchHandleReadsAs),
   ],
 );
 
@@ -488,6 +537,9 @@ export const passkeys = pgTable(
     check("passkeys_announced", sql`${table.announcedAt} is null or ${table.activatesAt} is not null`),
     // One replacement waits at a time: starting again cancels the one before.
     uniqueIndex("passkeys_one_pending").on(table.userId).where(sql`${table.state} = 'pending'`),
+    // One passkey per member (decided 2026-11-28; migration 0019): a new one comes only as a
+    // replacement, which takes effect by replacing the one before.
+    uniqueIndex("passkeys_one_active").on(table.userId).where(sql`${table.state} = 'active'`),
     index("passkeys_user_id_index").on(table.userId),
   ],
 );
@@ -502,7 +554,11 @@ export const passkeys = pgTable(
 export const pendingSignIns = pgTable(
   "pending_sign_ins",
   {
-    /** SHA-256 of the cookie's token, hex. */
+    /**
+     * The cookie's token's keyed hash (HMAC-SHA256 under a key derived from WALLET_ENCRYPTION_KEY,
+     * `bench-step-id-v1`, app/lib/server/pending-sign-in.ts) since migration 0019; its plain SHA-256
+     * before, which nothing finds any more.
+     */
     id: text().primaryKey(),
     userId: uuid("user_id")
       .notNull()
@@ -527,6 +583,14 @@ export const pendingSignIns = pgTable(
     codeSentAt: timestamp("code_sent_at", { withTimezone: true }),
     codeAttempts: integer("code_attempts").default(0).notNull(),
     codeConfirmedAt: timestamp("code_confirmed_at", { withTimezone: true }),
+    /**
+     * Phase 2 (migration 0019; the verification round's N-04): a MAC over the step's id, member,
+     * step, `code_confirmed_at` and `expires_at` under a key derived from WALLET_ENCRYPTION_KEY
+     * (`bench-step-confirm-v1`), written when the member's code was right. A lost passkey's new
+     * passkey is taken only from a step whose MAC holds: a confirmation written without the key
+     * confirms nothing.
+     */
+    confirmationMac: text("confirmation_mac"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: createdAt(),
   },
@@ -602,6 +666,42 @@ export const recoveryCodeEvents = pgTable(
     check("recovery_code_events_kind", sql`${table.kind} in ('sent', 'wrong')`),
     index("recovery_code_events_user_at_index").on(table.userId, table.at),
   ],
+);
+
+/**
+ * Phase 2 (migration 0019; the verification round's N-19): a member's lost-passkey code, one at a
+ * time. It is the member's, not one sign-in step's: any of their steps can take a code that was
+ * mailed in its 10 minutes, so whoever else holds their X account and asks for codes only mails
+ * the member codes the member can use. Its keyed hash is bound to the member and to when it was
+ * sent (app/lib/server/pending-sign-in.ts: recoveryCodeHash); five wrong tries end it, across
+ * steps. A right code is taken once: the row goes.
+ */
+export const recoveryCodes = pgTable("recovery_codes", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  codeHash: text("code_hash").notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  attempts: integer().default(0).notNull(),
+});
+
+/**
+ * Phase 2 (migration 0019; the verification round's N-24): a member's session epoch, which every
+ * session row's MAC covers (app/lib/server/session.ts); 0 for a member without a row. Ending the
+ * member's sessions adds one, so a row deleted then and put back as it was opens nothing. A trigger
+ * lets it only grow and never go, for every role. A table of its own, not a column of `users`: it
+ * changes where the member's passkeys are locked, which must not wait on their row.
+ */
+export const sessionEpochs = pgTable(
+  "session_epochs",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "restrict" }),
+    epoch: integer().default(0).notNull(),
+  },
+  (table) => [check("session_epochs_epoch", sql`${table.epoch} >= 0`)],
 );
 
 /**
@@ -693,3 +793,51 @@ export const unkeyedSessions = pgTable("unkeyed_sessions", {
     .primaryKey()
     .references(() => sessions.id, { onDelete: "cascade" }),
 });
+
+/**
+ * Phase 2, round 3 (migration 0020; the verification round's N-06, the follow-up round's 05-2): how many
+ * of Bench's mails of each kind went out on a day, UTC by the database's clock, for every server together
+ * (`scope` "all"), and of each security kind to one address (`scope` the address's keyed hash, "a." and an
+ * HMAC under the server's key, never the address). A mail is counted before it goes, and only while its
+ * kind's cap for the day and its address's share of it leave room (app/lib/server/mail-caps.ts; the
+ * kinds, caps and shares: app/lib/server/mail-kinds.ts). An address's rows older than a week are deleted.
+ * No address, nothing of a mail.
+ */
+export const mailDayCounts = pgTable(
+  "mail_day_counts",
+  {
+    day: date({ mode: "string" }).notNull(),
+    /** The mail's kind (mail-kinds.ts). */
+    kind: text().notNull(),
+    /** "all", or an address's keyed hash (mail-caps.ts). */
+    scope: text().notNull(),
+    sent: integer().default(0).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.day, table.kind, table.scope] }),
+    check("mail_day_counts_sent", sql`${table.sent} >= 0`),
+  ],
+);
+
+/**
+ * Phase 2, round 3 (migration 0020; the verification round's N-07): what Bench's payer paid on a day,
+ * UTC by the database's clock, by kind: for everyone (`scope` "all"), per member (`scope` their id),
+ * and the settle job's day (kind "settle_job", scope "job"). Counted before the payer signs, and only
+ * while the day's allowance leaves room (app/lib/server/payer-budget.ts; the kinds and allowances:
+ * app/lib/server/payer-kinds.ts). Lamports and a member's id: no wallet, no token.
+ */
+export const payerDaySpend = pgTable(
+  "payer_day_spend",
+  {
+    day: date({ mode: "string" }).notNull(),
+    /** What the payer paid for (payer-kinds.ts). */
+    kind: text().notNull(),
+    /** "all", a member's id, or "job". */
+    scope: text().notNull(),
+    lamports: bigint({ mode: "bigint" }).default(0n).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.day, table.kind, table.scope] }),
+    check("payer_day_spend_lamports", sql`${table.lamports} >= 0`),
+  ],
+);

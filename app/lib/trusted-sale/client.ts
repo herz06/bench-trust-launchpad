@@ -395,13 +395,19 @@ export async function checkPrepared(
   ]);
 
   // The instruction of the program's that does it, with nothing beside it
-  // but, for a deposit, the creation of the member's own token account and
-  // the check of Bench's approval.
+  // but, for a deposit, the check of Bench's approval and, where the
+  // member's own token account of the token isn't there yet, its creation
+  // first. Since 2026-11-28 Bench leaves the creation out where the account
+  // exists (the verification round's R-H-04-V1), as the relay takes it: a
+  // deposit without it, where the account is missing after all, still
+  // lands, and the payout keeps the member's tokens waiting for a claim.
   let action;
   if (asked.action === "deposit") {
-    if (instructions.length !== 3)
+    if (instructions.length !== 3 && instructions.length !== 2)
       throw wrong("it holds other instructions than the deposit");
-    const [creation, check, depositIx] = instructions;
+    const creation = instructions.length === 3 ? instructions[0] : null;
+    const check = instructions[instructions.length - 2];
+    const depositIx = instructions[instructions.length - 1];
     // The member's own token account of this token, paid by their own
     // wallet: [payer, the account, owner, mint, System Program, SPL Token],
     // the idempotent creation (1), which does nothing where it is there.
@@ -413,16 +419,17 @@ export async function checkPrepared(
       SYSTEM_PROGRAM_ADDRESS,
       TOKEN_PROGRAM_ADDRESS,
     ];
-    const metas = creation.accounts ?? [];
+    const metas = creation?.accounts ?? [];
     if (
-      creation.programAddress !== ASSOCIATED_TOKEN_PROGRAM_ADDRESS ||
-      !sameBytes(creation.data ?? new Uint8Array(), CREATE_IDEMPOTENT) ||
-      metas.length !== opens.length ||
-      metas.some((meta, index) => meta.address !== opens[index]) ||
-      // Paid by the wallet, which signs and pays; the account written.
-      !isSignerRole(metas[0].role) ||
-      !isWritableRole(metas[0].role) ||
-      !isWritableRole(metas[1].role)
+      creation &&
+      (creation.programAddress !== ASSOCIATED_TOKEN_PROGRAM_ADDRESS ||
+        !sameBytes(creation.data ?? new Uint8Array(), CREATE_IDEMPOTENT) ||
+        metas.length !== opens.length ||
+        metas.some((meta, index) => meta.address !== opens[index]) ||
+        // Paid by the wallet, which signs and pays; the account written.
+        !isSignerRole(metas[0].role) ||
+        !isWritableRole(metas[0].role) ||
+        !isWritableRole(metas[1].role))
     )
       throw wrong(
         "it doesn't open your own token account of this token, paid by your wallet"
@@ -548,8 +555,10 @@ export async function checkPrepared(
   // Its expiry and its key are the program's to check: a wrong one fails on
   // the chain, and moves nothing.
   if (asked.action === "deposit") {
+    // The check of Bench's approval stands just before the deposit, with
+    // the creation of the token account before it or not.
     const approval = approvalMessageOf(
-      instructions[1].data ?? new Uint8Array()
+      instructions[instructions.length - 2].data ?? new Uint8Array()
     );
     if (!approval) throw wrong("its approval can't be read");
     const terms = readApprovalMessage(approval);

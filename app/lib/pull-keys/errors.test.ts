@@ -33,10 +33,10 @@ const notApproved = (code: string, status = 409) =>
   new KeyApprovalError(code, SECRET, status);
 const unreached = () => new TypeError("Failed to fetch");
 const failed = (stage: PasskeyStage | null, cause: unknown) =>
-  new PasskeyActionError("add", stage, cause);
+  new PasskeyActionError("replace", stage, cause);
 /** The program's refusal as a simulation's logs carry it. */
 const programLogs = (name: string) => [
-  "Program log: Instruction: AddPullKey",
+  "Program log: Instruction: StartPullKeyRecovery",
   `Program log: AnchorError occurred. Error Code: ${name}. Error Number: 6009. Error Message: ${SECRET}.`,
 ];
 /**
@@ -77,15 +77,15 @@ describe("running a change", () => {
     );
     expect(seen).toEqual(["preparing", "signing", "confirming"]);
     const cause = unreached();
-    const error = await runPasskeyAction("remove", async (onStage) => {
+    const error = await runPasskeyAction("cancel", async (onStage) => {
       onStage("preparing");
       throw cause;
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PasskeyActionError);
-    expect(error).toMatchObject({ action: "remove", stage: "preparing" });
+    expect(error).toMatchObject({ action: "cancel", stage: "preparing" });
     expect((error as PasskeyActionError).cause).toBe(cause);
-    const early = await runPasskeyAction("add", async () => {
-      throw own("too_many");
+    const early = await runPasskeyAction("replace", async () => {
+      throw own("already_registered");
     }).catch((caught: unknown) => caught);
     expect(early).toMatchObject({ stage: null });
   });
@@ -97,10 +97,9 @@ describe("how a failed change ended", () => {
       "already_set_up",
       "already_registered",
       "not_set_up",
-      "too_many",
-      "last_passkey",
-      "not_registered",
       "no_replacement",
+      // The chain's clock far ahead of the device's (the verification round's N-20).
+      "clock_behind",
       // A first key or a replacement without a sign-in passkey.
       "not_sign_in_passkey",
       // Bench's payer from the chain: unread, or another than the config's
@@ -173,7 +172,7 @@ describe("how a failed change ended", () => {
     ).toEqual({
       kind: "device",
       sentence:
-        "That passkey doesn't approve pulls for this wallet: pick one that does, as listed under Passkeys for pulls. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey doesn't approve pulls for this wallet: pick the one you sign in with. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     });
   });
 
@@ -271,7 +270,7 @@ describe("what the member is told", () => {
       "confirming",
     ];
     const causes = [
-      own("not_registered"),
+      own("already_registered"),
       answered("wrong_wallet", 403),
       answered("send_failed", 502),
       answered("simulation_failed", 422, programLogs("Unheard")),
@@ -285,11 +284,11 @@ describe("what the member is told", () => {
   });
 
   test("a refusal says why, and that nothing was changed", () => {
-    expect(passkeyErrorMessage(failed(null, own("last_passkey")))).toBe(
-      "The only passkey can't be removed. Nothing was changed."
+    expect(passkeyErrorMessage(failed(null, own("no_replacement")))).toBe(
+      "No replacement is waiting. Nothing was changed."
     );
-    expect(passkeyErrorMessage(failed(null, own("too_many")))).toBe(
-      "A wallet has at most 4 passkeys. Nothing was changed."
+    expect(passkeyErrorMessage(failed(null, own("clock_behind")))).toBe(
+      "This device's clock is behind the network's, so the passkey's approval would run out before the change lands. Set the clock to the right time, then try again. Nothing was changed."
     );
     // A sign-in passkey that is a pull key already.
     expect(passkeyErrorMessage(failed(null, own("already_registered")))).toBe(
@@ -317,10 +316,10 @@ describe("what the member is told", () => {
       passkeyErrorMessage(
         failed(
           "confirming",
-          answered("simulation_failed", 422, programLogs("LastPullKey"))
+          answered("simulation_failed", 422, programLogs("NoRecoveryPending"))
         )
       )
-    ).toBe("The only passkey can't be removed. Nothing was changed.");
+    ).toBe("No replacement is waiting. Nothing was changed.");
     expect(
       passkeyErrorMessage(
         failed("preparing", simulation(programLogs("Unheard")))
@@ -396,17 +395,39 @@ describe("what the member is told", () => {
     const told = (cause: unknown, stage: PasskeyStage | null = "preparing") =>
       passkeyErrorMessage(failed(stage, cause));
     expect(told(notApproved("not_sign_in_passkey"))).toBe(
-      "Bench approves only one of your sign-in passkeys for pulls. Nothing was changed."
+      "Bench approves only your sign-in passkey for pulls. Nothing was changed."
     );
     // The same words where this page refuses before asking anyone.
     expect(told(own("not_sign_in_passkey"), null)).toBe(
-      "Bench approves only one of your sign-in passkeys for pulls. Nothing was changed."
+      "Bench approves only your sign-in passkey for pulls. Nothing was changed."
     );
+    // A first key only for an owner (N-07), a replacement only where Bench
+    // can mail it to a confirmed address (N-22, kept by the re-check
+    // round's 01-5).
+    expect(told(notApproved("no_token"))).toBe(
+      "A passkey approves pulls once you have a token on Bench. Nothing was changed."
+    );
+    expect(told(notApproved("no_address"))).toBe(
+      "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first. Nothing was changed."
+    );
+    expect(told(notApproved("no_pull_key"))).toBe(
+      "No passkey approves pulls for your wallet yet, so there is none to replace. Nothing was changed."
+    );
+    // A replacement by the key the wallet registers already (the re-check
+    // round's 01-1): another try can't get past it.
+    expect(told(notApproved("already_registered"))).toBe(
+      "That passkey approves pulls for your wallet already, so there is nothing to replace. Nothing was changed."
+    );
+    expect(
+      passkeyMayBeRetried(
+        failed("preparing", notApproved("already_registered"))
+      )
+    ).toBe(false);
     expect(told(notApproved("not_set_up", 403))).toBe(
       "Finish signing up first: accept the terms and confirm your email address. Nothing was changed."
     );
     expect(told(notApproved("unavailable", 503))).toBe(
-      "Bench can't approve passkeys for pulls right now. Try again in a minute. Nothing was changed."
+      "Bench can't approve passkeys for pulls right now. Try again later. Nothing was changed."
     );
     expect(told(notApproved("wrong_approval", 200))).toBe(
       "Bench's approval didn't fit this passkey, so your wallet signed nothing. Nothing was changed."
@@ -426,11 +447,6 @@ describe("what the member is told", () => {
     );
     expect(told(answered("approval_unavailable", 503), "confirming")).toBe(
       "Bench couldn't check its approval of the passkey right now. Try again in a minute. Nothing was changed."
-    );
-    // A passkey inside its 6-day hold: the approval route's refusal (the
-    // second review's H-05).
-    expect(told(notApproved("passkey_held", 409))).toBe(
-      "This passkey approves nothing until 6 days after it was added. Use one of your other passkeys. Nothing was changed."
     );
     // The relay's margin before a passkey approval runs out (H-15): a
     // refusal before anything was sent, which another try gets past.
@@ -509,11 +525,11 @@ describe("whether the pop-up offers to try again", () => {
   });
 
   test("not after a refusal that stands", () => {
-    expect(may(null, own("last_passkey"))).toBe(false);
-    expect(may("preparing", own("not_registered"))).toBe(false);
+    expect(may(null, own("no_replacement"))).toBe(false);
+    expect(may("preparing", own("already_registered"))).toBe(false);
     expect(may("confirming", answered("not_in_network", 403))).toBe(false);
     expect(may("confirming", answered("rate_limited", 429))).toBe(false);
-    expect(may("preparing", simulation(programLogs("LastPullKey")))).toBe(
+    expect(may("preparing", simulation(programLogs("NoRecoveryPending")))).toBe(
       false
     );
     expect(may("preparing", simulation(programLogs("Unheard")))).toBe(false);

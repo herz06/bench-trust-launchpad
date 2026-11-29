@@ -815,6 +815,44 @@ fn an_approval_works_once_and_only_for_this_pull() {
     assert_eq!(pad.record().unwrap().pulls, 1);
 }
 
+/// A replacement of the owner's key (`start_pull_key_recovery`) takes over
+/// the pull after 7 days, applied by the pull itself (`approve_pull` settles
+/// first): until then the old key pulls and the replacement can't; from then
+/// on the replacement pulls and the old key can't. Since 2026-11-28 this is
+/// the only way an owner's new passkey becomes their pull key.
+#[test]
+fn a_replacement_takes_over_the_pull_after_seven_days() {
+    let (mut pad, _) = traded(SOL, SOL);
+    let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.insecure_clone();
+    let o = owner.pubkey();
+    let old = SoftPasskey::from_seed(OWNER_PASSKEY);
+    let new = SoftPasskey::from_seed("the owner's new phone's passkey");
+    ok(pad.env.start_recovery(&owner, &new));
+    let started = pad.env.now();
+    let pull_by = |pad: &mut Launchpad, passkey: &SoftPasskey| {
+        let counter = pad.env.pull_keys(&o).unwrap().counter;
+        let (check, approval) = pad.pull_approval_at(passkey, &pad.mint, counter, &Opts::default());
+        let ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
+        send_v1_signed(pad, &payer, &[&owner], &[check, ix])
+    };
+
+    // A second before: the replacement can't pull yet; the old key can.
+    pad.env.set_time(started + RECOVERY_DELAY - 1);
+    fails_bench(pull_by(&mut pad, &new), 1, BenchError::UnknownPasskey);
+    ok(pull_by(&mut pad, &old));
+    assert!(pad.env.pull_keys(&o).unwrap().recovery_pending());
+
+    // At 7 days: the old key can't any more, and the replacement pulls.
+    pad.env.set_time(started + RECOVERY_DELAY);
+    fails_bench(pull_by(&mut pad, &old), 1, BenchError::UnknownPasskey);
+    ok(pull_by(&mut pad, &new));
+    let pull_keys = pad.env.pull_keys(&o).unwrap();
+    assert_eq!(pull_keys.registered(), &[new.key()]);
+    assert!(!pull_keys.recovery_pending());
+    assert_eq!(pad.record().unwrap().pulls, 2);
+}
+
 #[test]
 fn chrome_s_extra_member_is_accepted() {
     let (mut pad, _) = traded(SOL, SOL);

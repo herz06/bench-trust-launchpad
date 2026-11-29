@@ -3,12 +3,17 @@ import { verifySessionJwtSignature } from "@turnkey/crypto";
 import { Turnkey, type TurnkeyApiClient } from "@turnkey/sdk-server";
 import { z } from "zod";
 import { serverEnv } from "./env";
+import { loadTurnkeyApiKey } from "./turnkey-api-key";
 import { serverTurnkeyThrottle, type TurnkeyLane } from "./turnkey-throttle";
 
 /**
  * Turnkey as Bench's server uses it: the X login through Turnkey's OAuth 2.0
  * proxy, each member's sub-organization and wallet, and the signing session
  * for the member's browser. Bench's server never signs for a member.
+ *
+ * Asked with this process's API key (turnkey-api-key.ts; the verification
+ * round's R-H-07): the server's in Next's server, the scripts' in a job or
+ * script, each loaded from its file and checked once per process.
  */
 
 /** The Turnkey API calls the server makes, with the parent organization's API key. */
@@ -70,19 +75,25 @@ async function fetchXProfileFromX(bearerToken: string): Promise<XProfile> {
   return xMeSchema.parse(await response.json()).data;
 }
 
-let real: TurnkeyServer | undefined;
+let real: Promise<TurnkeyServer> | undefined;
 
-function realTurnkeyServer(): TurnkeyServer {
-  real ??= {
-    api: new Turnkey({
-      apiBaseUrl: serverEnv.TURNKEY_API_URL,
-      defaultOrganizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
-      apiPublicKey: serverEnv.TURNKEY_API_PUBLIC_KEY,
-      apiPrivateKey: serverEnv.TURNKEY_API_PRIVATE_KEY,
-    }).apiClient(),
-    verifySessionSignature: (token) => verifySessionJwtSignature(token),
-    fetchXProfile: fetchXProfileFromX,
-  };
+function realTurnkeyServer(): Promise<TurnkeyServer> {
+  real ??= loadTurnkeyApiKey()
+    .then((key) => ({
+      api: new Turnkey({
+        apiBaseUrl: serverEnv.TURNKEY_API_URL,
+        defaultOrganizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+        apiPublicKey: key.publicKey,
+        apiPrivateKey: key.privateKey,
+      }).apiClient(),
+      verifySessionSignature: (token: string) =>
+        verifySessionJwtSignature(token),
+      fetchXProfile: fetchXProfileFromX,
+    }))
+    .catch((error: unknown) => {
+      real = undefined; // a fixed setting works on the next call
+      throw error;
+    });
   return real;
 }
 

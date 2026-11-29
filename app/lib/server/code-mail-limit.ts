@@ -1,5 +1,5 @@
 import "server-only";
-import { createRateLimiter } from "./rate-limit";
+import { createRateLimiter, monotonicNow } from "./rate-limit";
 
 /**
  * How many mails with a sign-up code go out, per server instance (in
@@ -13,7 +13,11 @@ import { createRateLimiter } from "./rate-limit";
  *
  * - **per address** (compared without its case): 5 in an hour, whoever
  *   asks;
- * - **in all:** 1,000 in an hour.
+ * - **in all:** 200 in an hour (the verification round's N-06; it was
+ *   1,000). Every server together also stops at the day's cap of codes,
+ *   counted in the database (mail-caps.ts: 2,000 a day by default); this
+ *   one keeps a burst from taking a day's room in an hour, at about 4,800
+ *   a day per server at the most.
  *
  * A mail that is held back counts as one that didn't go out: the member
  * reads that it couldn't be sent, and the code is taken back
@@ -28,7 +32,7 @@ const HOUR = 60 * 60_000;
 
 export const CODE_MAIL_LIMITS = {
   perAddress: { limit: 5, windowMs: HOUR },
-  inAll: { limit: 1_000, windowMs: HOUR },
+  inAll: { limit: 200, windowMs: HOUR },
 };
 
 /** Whether a mail with a code may go out now, or which count holds it back. */
@@ -43,7 +47,7 @@ export function createCodeMailLimit(
     perAddress: { limit: number; windowMs: number };
     inAll: { limit: number; windowMs: number };
   } = CODE_MAIL_LIMITS,
-  now: () => number = Date.now
+  now: () => number = monotonicNow
 ): (address: string) => CodeMailVerdict {
   const perAddress = createRateLimiter(
     limits.perAddress.limit,
@@ -77,7 +81,10 @@ const signInCount = createCodeMailLimit();
  * Whether one more mail with a code may go to `address` now. Asking
  * counts. A mail that is held back is logged as a fixed line under the
  * caller's own word (`[onboarding]` for the sign-up, `[settings]` for a
- * change of address, `[sign-in]` for a lost passkey's code), naming the count and nothing else.
+ * change of address, `[sign-in]` for a lost passkey's code), naming the
+ * count and nothing else; held back by the count for all, it is a mail
+ * that wasn't sent for everyone, so the line starts with the mail alert's
+ * prefix (mailer.ts: MAIL_ALERT_PREFIX).
  */
 export function allowCodeMail(
   address: string,
@@ -85,6 +92,8 @@ export function allowCodeMail(
 ): boolean {
   const verdict = (caller === "sign-in" ? signInCount : count)(address);
   if (verdict === "ok") return true;
-  console.error(`[${caller}] code mail held back: ${verdict}`);
+  console.error(
+    `${verdict === "overall_limit" ? "[mail-alert] " : ""}[${caller}] code mail held back: ${verdict}`
+  );
   return false;
 }

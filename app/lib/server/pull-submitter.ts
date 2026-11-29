@@ -34,7 +34,11 @@ import { inTime } from "./relay-rpc";
  *   is behind answers a lower height, so it can only delay that verdict,
  *   never bring it forward; until it comes, the bytes are offered again.
  *   Whether a block took them before is then read from a node that has
- *   reached the slot the height was read at.
+ *   reached the slot the height was read at. The height comes from whoever
+ *   gave the blockhash (the owner's browser for a pull): before any verdict
+ *   the server's RPC is asked whether the blockhash itself can still land,
+ *   at that slot, and while it can, nothing is called run out (the
+ *   verification round's N-20).
  * - Whether it landed is read from the chain (the signature's status on the
  *   server's RPC), never from what the sender was told.
  * - An offer whose answer failed may still have reached the node or Jito
@@ -58,8 +62,11 @@ export type PullSubmission = {
    * The last block height at which the blockhash is valid, as the
    * `getLatestBlockhash` that gave it answered (the owner's browser for a
    * pull, Bench's prepare for a close): no block above it takes the
-   * transaction. A wrong one hurts only whoever gave it: too low, and the
-   * submission ends early; too high, and it runs to its limit.
+   * transaction. It only says when to ask (the verification round's N-20):
+   * past it, the blockhash's own validity is asked of the server's RPC
+   * before the submission is called run out, so one too low doesn't end it
+   * early; and it is held to the server's own height plus
+   * MAX_HEIGHT_AHEAD, so one too high doesn't hold it to its limit.
    */
   lastValidBlockHeight: bigint;
 };
@@ -120,6 +127,17 @@ export type PullRpc = {
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
   /** The chain's block height at "confirmed", and the slot it was read at. */
   chainHeight(): Promise<{ blockHeight: bigint; slot: bigint }>;
+  /**
+   * Whether a transaction with this blockhash can still land, at
+   * "confirmed", from a node at least at `minContextSlot`: one behind it is
+   * no answer, and throws (relay-rpc.ts: RelayBehindError). Asked before a
+   * submission is called run out (N-20). A stub without it decides by the
+   * height alone, as before.
+   */
+  blockhashValid?(
+    blockhash: Blockhash,
+    options: { minContextSlot: bigint }
+  ): Promise<boolean>;
   /** The plain path only: sent as it is, without a preflight and without the node's own retries. */
   send(transaction: Base64EncodedWireTransaction): Promise<void>;
 };
@@ -147,7 +165,23 @@ export type SubmitOptions = {
   expiryCheckIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * Called once where the given height was wrong: the chain was past it and
+   * the blockhash still valid (N-20). The close logs it; a pull logs
+   * nothing, since nothing at Bench may show that one is being tried
+   * (docs/creator-withdrawal-model.md, Pull without warning 3).
+   */
+  onWrongHeight?: () => void;
 };
+
+/**
+ * A blockhash's last valid height is the height it was issued at plus 150
+ * (Agave's MAX_PROCESSING_AGE), and it was issued no later than now: a
+ * given height more than this far above the server's own is held to it
+ * (N-20). One block of room for a browser's node a block ahead of the
+ * server's.
+ */
+export const MAX_HEIGHT_AHEAD = 151n;
 
 /**
  * If the cluster has seen the pull by then but not confirmed it, its
@@ -220,6 +254,14 @@ async function follow(
   let rpcFailures = 0;
   let nextOffer = started;
   let nextExpiryCheck = started + expiryCheckIntervalMs;
+  /**
+   * When to ask whether it can still land: the given height, held to the
+   * server's first reading plus MAX_HEIGHT_AHEAD (N-20).
+   */
+  let askFrom = submission.lastValidBlockHeight;
+  let heldToServer = false;
+  /** The given height was wrong (the blockhash outlived it): from then on its own validity decides. */
+  let byValidity = false;
 
   /** `call`, given up once the submission's time is up. */
   const bounded = <T>(call: () => Promise<T>): Promise<T> =>
@@ -250,11 +292,35 @@ async function follow(
     const status = await ask(() => rpc.signatureStatus(submission.signature));
     if (status?.confirmed) return landed(status);
 
-    // 2. Can it still land? Only a height past the blockhash's says no.
+    // 2. Can it still land? Only a height past the blockhash's says no, and
+    //    the blockhash itself, where the server's RPC can be asked (N-20).
     if (now() >= nextExpiryCheck) {
       nextExpiryCheck = now() + expiryCheckIntervalMs;
       const height = await ask(() => rpc.chainHeight());
-      if (height && height.blockHeight > submission.lastValidBlockHeight) {
+      if (height && !heldToServer) {
+        heldToServer = true;
+        const most = height.blockHeight + MAX_HEIGHT_AHEAD;
+        if (askFrom > most) askFrom = most;
+      }
+      let verdict = height ? byValidity || height.blockHeight > askFrom : false;
+      if (height && verdict && rpc.blockhashValid) {
+        const blockhashValid = rpc.blockhashValid;
+        // Past the given height: the blockhash's own validity, from a node
+        // that has reached the slot the height was read at.
+        const valid = await ask(() =>
+          blockhashValid(submission.blockhash, {
+            minContextSlot: height.slot,
+          })
+        );
+        if (valid === true && !byValidity) {
+          // The given height was wrong: the blockhash decides from now on.
+          byValidity = true;
+          options.onWrongHeight?.();
+        }
+        // Still valid, or no answer from a node far enough on: no verdict.
+        verdict = valid === false;
+      }
+      if (height && verdict) {
         if (!sent()) return { status: "not-sent", reason: held };
         // No block can take it anymore. Whether one did is read from a node
         // that has reached the slot past the last one that could.

@@ -9,6 +9,11 @@
  * valid, and every other signature slot must be as it was (bench_payer's still
  * empty, for Bench's relay to fill). The client is a parameter, so tests and
  * the end-to-end test use a fake one.
+ *
+ * Turnkey's refusals for its rate or its signing quota (./refusals.ts; the
+ * verification round's N-01) become a refusal the member can read
+ * ("busy", "quota"), and are reported to Bench (`onRefusal`): Bench's
+ * server never sees these calls, which go from the browser to Turnkey.
  */
 import {
   getPublicKeyFromAddress,
@@ -20,6 +25,11 @@ import {
   type Transaction,
 } from "@solana/kit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import {
+  turnkeyRefusal,
+  type BrowserTurnkeyCall,
+  type TurnkeyRefusal,
+} from "./refusals";
 
 export type TurnkeyAccount = { address: string; addressFormat: string };
 
@@ -35,7 +45,26 @@ export type TurnkeySigningClient<A extends TurnkeyAccount = TurnkeyAccount> = {
 };
 
 export type TurnkeySigningErrorCode =
-  "no_session" | "wrong_wallet" | "bad_signature" | "changed_transaction";
+  | "no_session"
+  | "wrong_wallet"
+  | "bad_signature"
+  | "changed_transaction"
+  /** Turnkey refused for its rate: everyone's, for a moment. */
+  | "busy"
+  /** Turnkey refused for the monthly signing quota. */
+  | "quota";
+
+/** What the member reads when Turnkey refuses for its rate or its quota. */
+export const REFUSAL_MESSAGES: Record<TurnkeyRefusal, string> = {
+  rate: "Turnkey is busy right now. Wait a minute, then try again.",
+  quota: "Turnkey isn't signing for Bench right now. Try again later.",
+};
+
+/** Where a refusal of Turnkey's is told to Bench (./refusal-report.ts). */
+export type RefusalListener = (
+  refusal: TurnkeyRefusal,
+  call: BrowserTurnkeyCall
+) => void;
 
 export class TurnkeySigningError extends Error {
   constructor(
@@ -125,20 +154,56 @@ export async function checkSignedTransaction(
   return bytes;
 }
 
+/**
+ * `call` to Turnkey; a refusal for the rate or the quota is told to
+ * `onRefusal` and thrown as one the member can read, anything else as it was.
+ */
+async function asking<T>(
+  call: BrowserTurnkeyCall,
+  run: () => Promise<T>,
+  onRefusal: RefusalListener | undefined
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const refusal = turnkeyRefusal(error);
+    if (!refusal) throw error;
+    try {
+      onRefusal?.(refusal, call);
+    } catch {
+      // Telling Bench is best effort; the member's answer comes first.
+    }
+    throw new TurnkeySigningError(
+      refusal === "rate" ? "busy" : "quota",
+      REFUSAL_MESSAGES[refusal]
+    );
+  }
+}
+
 /** Signs a wire transaction with the member's Turnkey wallet, then checks the result. */
 export async function signTurnkeySolanaTransaction<A extends TurnkeyAccount>(
   client: TurnkeySigningClient<A>,
   {
     expectedAddress,
     transaction,
-  }: { expectedAddress: Address; transaction: ReadonlyUint8Array },
+    onRefusal,
+  }: {
+    expectedAddress: Address;
+    transaction: ReadonlyUint8Array;
+    /** Told of Turnkey's refusals for its rate or quota (./refusal-report.ts). */
+    onRefusal?: RefusalListener;
+  },
   now = Date.now()
 ): Promise<Uint8Array> {
   const session = await client.getSession();
   if (!session || session.expiry * 1000 <= now) {
     throw new TurnkeySigningError("no_session", "Sign in with X again to sign");
   }
-  const wallets = await client.fetchWallets();
+  const wallets = await asking(
+    "fetchWallets",
+    () => client.fetchWallets(),
+    onRefusal
+  );
   const walletAccount = wallets
     .flatMap((wallet) => wallet.accounts)
     .find(
@@ -152,11 +217,16 @@ export async function signTurnkeySolanaTransaction<A extends TurnkeyAccount>(
       "This browser's Turnkey session doesn't hold your Bench wallet. Sign in with X again."
     );
   }
-  const signedHex = await client.signTransaction({
-    walletAccount,
-    unsignedTransaction: bytesToHex(new Uint8Array(transaction)),
-    transactionType: "TRANSACTION_TYPE_SOLANA",
-  });
+  const signedHex = await asking(
+    "signTransaction",
+    () =>
+      client.signTransaction({
+        walletAccount,
+        unsignedTransaction: bytesToHex(new Uint8Array(transaction)),
+        transactionType: "TRANSACTION_TYPE_SOLANA",
+      }),
+    onRefusal
+  );
   let returned: Uint8Array;
   try {
     if (typeof signedHex !== "string" || !/^([0-9a-f]{2})+$/i.test(signedHex))

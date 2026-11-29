@@ -203,6 +203,8 @@ describe("the limits per member", () => {
 
 describe("the mails of a press", () => {
   const APP = "https://bench.example";
+  /** The sale, read again before the mails go: open still. */
+  const OPEN = async () => true;
 
   function mailing(mailer: () => Promise<BulkMailer>) {
     const tasks: (() => Promise<void>)[] = [];
@@ -231,7 +233,7 @@ describe("the mails of a press", () => {
   test("nothing before the answer is out; then one mail to each address, all of them the same", async () => {
     const { mailer, sent } = bulk((mails) => mails.length);
     const { mail, tasks } = mailing(async () => mailer);
-    mail(["mira@member.example", "jonas@member.example"]);
+    mail(["mira@member.example", "jonas@member.example"], OPEN);
     expect(sent).toEqual([]);
     expect(tasks).toHaveLength(1);
     await tasks[0]();
@@ -247,13 +249,14 @@ describe("the mails of a press", () => {
   test("mails that didn't go out are counted in the log, never named", async () => {
     const { mailer } = bulk(() => 1);
     const { mail, tasks } = mailing(async () => mailer);
-    mail([
-      "mira@member.example",
-      "jonas@member.example",
-      "kiko@member.example",
-    ]);
+    mail(
+      ["mira@member.example", "jonas@member.example", "kiko@member.example"],
+      OPEN
+    );
     await tasks[0]();
-    expect(errors).toEqual(["[closing-soon] 2 of 3 mails not sent"]);
+    expect(errors).toEqual([
+      "[mail-alert] [closing-soon] 2 of 3 mails not sent",
+    ]);
   });
 
   test("a host that can't keep work alive after the answer: the mails start at once, one fixed line, and nothing thrown", async () => {
@@ -265,7 +268,7 @@ describe("the mails of a press", () => {
       mailer: async () => mailer,
       appUrl: APP,
     });
-    expect(() => mail(["mira@member.example"])).not.toThrow();
+    expect(() => mail(["mira@member.example"], OPEN)).not.toThrow();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sent.map((mails) => mails.map((m) => m.to))).toEqual([
       ["mira@member.example"],
@@ -273,13 +276,44 @@ describe("the mails of a press", () => {
     expect(errors).toEqual(["[closing-soon] mails can't be kept alive"]);
   });
 
+  test("the sale is read again just before the mails go: one not open any more mails nobody (N-27)", async () => {
+    const { mailer, sent } = bulk((mails) => mails.length);
+    const { mail, tasks } = mailing(async () => mailer);
+    let reads = 0;
+    mail(["mira@member.example", "jonas@member.example"], async () => {
+      reads += 1;
+      return false;
+    });
+    // Not before the answer is out.
+    expect(reads).toBe(0);
+    await tasks[0]();
+    expect(reads).toBe(1);
+    expect(sent).toEqual([]);
+    expect(errors).toEqual([
+      "[closing-soon] the sale isn't open any more: 2 mails not sent",
+    ]);
+  });
+
+  test("a sale that can't be read again mails nobody: said with the mail alert's prefix, counts only", async () => {
+    const { mailer, sent } = bulk((mails) => mails.length);
+    const { mail, tasks } = mailing(async () => mailer);
+    mail(["mira@member.example"], async () => {
+      throw new Error("fetch failed: https://rpc.example/?api-key=secret");
+    });
+    await tasks[0]();
+    expect(sent).toEqual([]);
+    expect(errors).toEqual([
+      "[mail-alert] [closing-soon] 1 mails held: the sale couldn't be read again",
+    ]);
+  });
+
   test("no mailer: one fixed line, and nothing thrown", async () => {
     const { mail, tasks } = mailing(async () => {
       throw new Error("RESEND_API_KEY=re_secret is broken");
     });
-    mail(["mira@member.example"]);
+    mail(["mira@member.example"], OPEN);
     await tasks[0]();
-    expect(errors).toEqual(["[closing-soon] mails: no mailer"]);
+    expect(errors).toEqual(["[mail-alert] [closing-soon] mails: no mailer"]);
   });
 });
 

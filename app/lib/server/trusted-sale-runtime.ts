@@ -3,16 +3,19 @@ import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { TERMS_VERSION } from "../onboarding/terms";
 import { toHex } from "../trusted-sale/seal";
 import { approvalSigner } from "./approval-signer";
+import { isMemberBarred } from "./member-bar";
 import { benchPayer } from "./bench-payer";
 import { asOneReader, sharedPacedSender } from "./chain-history";
 import { areConnected } from "./connections";
 import { serverEnv } from "./env";
-import { listUnpaidTickets } from "./launch-chain";
+import { listUnpaidTickets, readTokenState } from "./launch-chain";
 import { hasAcceptedTerms } from "./onboarding";
 import { allowTrustedSaleReseal, trustedSaleRelayInFlight } from "./rate-limit";
+import { serverPayerBudget } from "./payer-budget";
 import { createRelayRpc, RELAY_READ_TIMEOUT_MS } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { createLevelPruner } from "./trust-level-pruning";
+import { findBenchToken } from "./trusted-sale-access";
 import { databaseTrustLevels } from "./trust-levels";
 import type {
   TrustedSaleDependencies,
@@ -76,10 +79,14 @@ export async function createTrustedSaleDependencies(
   const rpcUrl = serverEnv.SOLANA_RPC_URL;
   const payer = await benchPayer();
   const levels = databaseTrustLevels();
+  // Each read within its time limit (the second review's H-33).
+  const accounts = createAccountReader(rpcUrl, {
+    timeoutMs: RELAY_READ_TIMEOUT_MS,
+  });
   return {
-    // Each read within its time limit (the second review's H-33).
-    accounts: createAccountReader(rpcUrl, { timeoutMs: RELAY_READ_TIMEOUT_MS }),
+    accounts,
     memberIdForWallet: (wallet) => memberIdForWallet(wallet),
+    memberBarred: (memberId) => isMemberBarred(memberId),
     areConnected: (memberA, memberB) => areConnected(memberA, memberB),
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     memberWallet: (memberId) => memberWallet(memberId),
@@ -94,23 +101,33 @@ export async function createTrustedSaleDependencies(
     approvalKey: approvalSigner,
     trustLevels: levels,
     // A sale's levels no ticket holds, pruned after a deposit's prepare
-    // (H-20): its tickets listed through the server's line for its RPC.
+    // (H-20): its tickets listed through the server's line for its RPC, and
+    // its depositors read after that, which the listing must match (the
+    // verification round's R-H-13-V1 and N-16).
     pruneLevels: createLevelPruner({
       store: levels,
-      heldSeals: async (mint) =>
-        new Set(
-          (
-            await listUnpaidTickets(
-              rpcUrl,
-              mint,
-              BENCH_PROGRAM_ADDRESS,
-              asOneReader(sharedPacedSender(rpcUrl))
-            )
-          ).map((ticket) => toHex(ticket.seal))
-        ),
+      listing: async (mint) => {
+        const tickets = await listUnpaidTickets(
+          rpcUrl,
+          mint,
+          BENCH_PROGRAM_ADDRESS,
+          asOneReader(sharedPacedSender(rpcUrl))
+        );
+        const token = await findBenchToken(accounts, mint);
+        const state = token
+          ? await readTokenState(accounts, token.owner)
+          : null;
+        return {
+          seals: new Set(tickets.map((ticket) => toHex(ticket.seal))),
+          tickets: tickets.length,
+          depositors: state && state.mint === mint ? state.depositors : -1,
+        };
+      },
       keepAlive: options.keepAlive,
     }),
     // Every request within its time limit, the blockhash for prepare too.
     rpc: createRelayRpc(rpcUrl),
+    // A relayed deposit is paid within the day's budget (N-07).
+    payerBudget: serverPayerBudget(),
   };
 }

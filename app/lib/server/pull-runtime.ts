@@ -67,8 +67,9 @@ export type PullRpcOptions = Pick<
  * never put its errors in a log or an answer). Every call has a time limit
  * of its own (relay-rpc.ts: inTime; the second review's H-33): the
  * simulation and the send 15 seconds, a look at a status or at the chain's
- * height 10, the leader schedule 5. A status look can be held to a slot: a
- * node behind it answers nothing (RelayBehindError).
+ * height 10, the leader schedule 5. A status look, and a look at whether
+ * the pull's blockhash is still valid, can be held to a slot: a node behind
+ * it answers nothing (RelayBehindError).
  */
 export function createPullRpc(
   rpcUrl: string,
@@ -151,6 +152,16 @@ export function createPullRpc(
       );
       return { blockHeight: info.blockHeight, slot: info.absoluteSlot };
     },
+    async blockhashValid(blockhash, { minContextSlot }) {
+      const { context, value } = await inTime(statusMs, (abortSignal) =>
+        rpc
+          .isBlockhashValid(blockhash, { commitment: "confirmed" })
+          .send({ abortSignal })
+      );
+      // A node behind that slot says nothing of where the chain is now.
+      if (context.slot < minContextSlot) throw new RelayBehindError();
+      return value;
+    },
     async send(transaction) {
       await inTime(sendMs, (abortSignal) =>
         rpc
@@ -176,7 +187,12 @@ export function createPullRpc(
   };
 }
 
-/** The submitter for a cluster's path. */
+/**
+ * The submitter for a cluster's path. A given height that was wrong (N-20:
+ * pull-submitter.ts, `onWrongHeight`) isn't logged: nothing at Bench may
+ * show that a pull is being tried (docs/creator-withdrawal-model.md, Pull
+ * without warning 3).
+ */
 export function createPullSubmitter(
   path: "plain" | "jito",
   rpc: PullRpc & LeaderRpc

@@ -509,6 +509,28 @@ run("trust levels, in the database, as the app's role", () => {
     );
   });
 
+  test("N-16 (b): the pruning's hour is the database's clock, the one that stamped the row: a server clock hours ahead deletes nothing stored a moment ago", async () => {
+    const fresh = await orderOf();
+    const old = await orderOf({ wallet: OTHER });
+    for (const order of [fresh, old]) await storeTrustLevel(database, order);
+    await owner`update trust_levels set created_at = created_at - make_interval(secs => ${(UNUSED_LEVEL_KEPT_MS + 60_000) / 1000}) where seal = ${toHex(old.seal)}`;
+    const realNow = Date.now;
+    // This server's clock three hours ahead of the database's.
+    Date.now = () => realNow() + 3 * UNUSED_LEVEL_KEPT_MS;
+    let pruned: number;
+    try {
+      pruned = await databaseTrustLevels(database).pruneUnused(MINT, new Set());
+    } finally {
+      Date.now = realNow;
+    }
+    expect(pruned).toBe(1);
+    expect(
+      (await owner`select seal from trust_levels`).map((row) =>
+        String(row.seal)
+      )
+    ).toEqual([toHex(fresh.seal)]);
+  });
+
   test("two prepares of one order at once store it once, and both succeed", async () => {
     const order = await orderOf();
     await Promise.all(

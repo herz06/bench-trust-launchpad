@@ -1,5 +1,6 @@
 "use client";
 
+import { address } from "@solana/kit";
 import {
   useEffect,
   useReducer,
@@ -8,13 +9,27 @@ import {
   useSyncExternalStore,
   type FormEvent,
 } from "react";
+import { setBotCheckToken } from "@/app/lib/passkeys/bot-check-token";
 import { passkeysAvailable } from "@/app/lib/passkeys/browser";
 import {
+  pullKeyFollowUp,
+  pullKeyFollowUpText,
+  type PullKeyFollowUp,
+} from "@/app/lib/passkeys/pull-key-follow-up";
+import { takeReplaceIntent } from "@/app/lib/passkeys/replace-intent";
+import {
+  browserPasskeyNote,
+  fetchPasskeyList,
   stopOptionsAhead,
   stopWaitingReplacement,
 } from "@/app/lib/passkeys/settings-client";
-import { passkeySettingsMessage } from "@/app/lib/passkeys/settings-panel";
 import {
+  localFormats,
+  passkeySettingsMessage,
+  signInPart,
+} from "@/app/lib/passkeys/settings-panel";
+import {
+  fromX,
   RECOVERY_CODE_HINT,
   recoveryCodeOf,
   refusalOf,
@@ -29,6 +44,23 @@ import {
   type SignInParagraph,
   type SignInView,
 } from "@/app/lib/passkeys/sign-in-steps";
+import {
+  turnstileSiteKey,
+  turnstileToken,
+} from "@/app/lib/passkeys/turnstile-widget";
+import { createPullChainReader, readPullKeysState } from "@/app/lib/pull/chain";
+import {
+  fetchPasskeyConfig,
+  startReplacement,
+  type PasskeyConfig,
+} from "@/app/lib/pull-keys/client";
+import {
+  passkeyErrorMessage,
+  passkeyMayBeRetried,
+  runPasskeyAction,
+} from "@/app/lib/pull-keys/errors";
+import { existingPasskey, knownPasskeysOf } from "@/app/lib/pull-keys/panel";
+import { fetchMe } from "@/app/lib/session/client";
 import { freshStopOptions } from "@/app/lib/passkeys/stop-page";
 import type { AssertionOptionsJSON, SignedIn } from "@/app/lib/passkeys/wire";
 import {
@@ -54,6 +86,7 @@ import {
   StepCard,
   StepLoader,
 } from "./step-card";
+import { useTransactionPopup } from "./transaction-popup-provider";
 
 const subscribe = () => () => {};
 const serverHost = () => "bench.markets";
@@ -75,11 +108,67 @@ function Paragraph({ paragraph }: { paragraph: SignInParagraph }) {
   );
 }
 
+/** What the end of a sign-in with a new passkey needs to offer the pull key's replacement. */
+type PullKeyOffer = {
+  followUp: Extract<PullKeyFollowUp, { kind: "start" }>;
+  config: PasskeyConfig;
+  wallet: string;
+};
+
+/** How long the end of a sign-in looks at the pull key before it goes on: Settings and My Token offer it too. */
+const PULL_KEY_LOOK_MS = 10_000;
+
+/**
+ * Whether the signed-in owner's pull key must follow their new passkey
+ * (pull-key-follow-up.ts), read from Bench (the member, their passkey) and
+ * the chain (their wallet's keys). null for nothing to offer, or what
+ * couldn't be read in time.
+ */
+async function lookAtPullKey(): Promise<PullKeyOffer | null> {
+  const look = async (): Promise<PullKeyOffer | null> => {
+    const me = await fetchMe();
+    if (!me?.network || !me.wallet) return null;
+    const [list, config] = await Promise.all([
+      fetchPasskeyList(),
+      fetchPasskeyConfig(),
+    ]);
+    const passkey =
+      signInPart(list, browserPasskeyNote.known(), null).rows[0] ?? null;
+    const state = await readPullKeysState(
+      createPullChainReader(config.rpcUrl),
+      config.programId,
+      address(me.wallet)
+    );
+    const followUp = pullKeyFollowUp(state, passkey, Date.now());
+    return followUp.kind === "start"
+      ? { followUp, config, wallet: me.wallet }
+      : null;
+  };
+  try {
+    return await Promise.race([
+      look(),
+      new Promise<null>((resolve) =>
+        window.setTimeout(() => resolve(null), PULL_KEY_LOOK_MS)
+      ),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The sign-in's steps after X (app/lib/passkeys/sign-in-steps.ts says what
- * each shows): the passkey, a first passkey, a lost passkey's code and its
- * replacement, and a waiting replacement after signing in. X sends the
- * member to the callback page, which draws this.
+ * each shows): the passkey, a first passkey, a new passkey's code and its
+ * replacement, a waiting replacement after signing in, and, after a sign-in
+ * with a new passkey, its pull key's replacement. X sends the member to the
+ * callback page, which draws this.
+ *
+ * - **The bot check** (Cloudflare Turnstile; the verification round's
+ *   R-H-01): where the address carries X's answer, the widget runs first,
+ *   in the box under the card, and its token goes with X's answer to Bench
+ *   (bot-check-token.ts).
+ * - **"Replace my passkey"** from Settings comes here after X, and the
+ *   passkey's step opens on the replacement (replace-intent.ts).
  *
  * A passkey prompt opens straight from the press, with nothing awaited
  * before it: Safari opens one only while the press counts as the
@@ -89,6 +178,9 @@ function Paragraph({ paragraph }: { paragraph: SignInParagraph }) {
  */
 export function SignInStepsView() {
   const [page, dispatch] = useReducer(signInAfter, SIGN_IN_START);
+  const popup = useTransactionPopup();
+  const botBox = useRef<HTMLDivElement | null>(null);
+  const pullKeyOffer = useRef<PullKeyOffer | null>(null);
   const [code, setCode] = useState("");
   const [now, setNow] = useState(0);
   const supported = useSyncExternalStore(
@@ -119,13 +211,23 @@ export function SignInStepsView() {
       return;
     }
     const search = window.location.search;
-    openSignIn(search)
+    const replace = takeReplaceIntent();
+    (async () => {
+      // X's answer goes to Bench with the bot check's token (R-H-01).
+      if (fromX(search)) {
+        const siteKey = await turnstileSiteKey();
+        if (siteKey && botBox.current)
+          setBotCheckToken(await turnstileToken(botBox.current, siteKey));
+      }
+      return openSignIn(search);
+    })()
       .then((opening) => {
         if (opening.kind === "step") {
           dispatch({
             kind: "opened",
             step: opening.step,
             returnTo: opening.returnTo,
+            replace,
           });
           return;
         }
@@ -208,11 +310,44 @@ export function SignInStepsView() {
     }
   }
 
-  /** Bench opened the session: stored here, then on, unless a replacement waits to be shown. */
+  /**
+   * Bench opened the session: stored here, then on, unless a replacement
+   * waits to be shown, or the passkey that signed in replaced the one
+   * before and the owner's pull key is looked at first.
+   */
   async function signedIn(answer: SignedIn) {
     const returnTo = await completeSignIn(answer);
     dispatch({ kind: "signed_in", signedIn: answer, returnTo });
-    if (!answer.replacement) window.location.replace(returnTo);
+    if (answer.replacement) return;
+    if (answer.replaced) {
+      await followPullKey(returnTo);
+      return;
+    }
+    window.location.replace(returnTo);
+  }
+
+  /**
+   * After a sign-in with a new passkey: the owner's pull key, if it isn't
+   * that passkey, is offered to follow it (pull-key-follow-up.ts); never
+   * started without a press. Nothing to offer, or nothing read in time, and
+   * the page goes on: Settings and My Token offer it too.
+   */
+  async function followPullKey(returnTo: string) {
+    dispatch({ kind: "pull_key_checking" });
+    const offer = await lookAtPullKey();
+    pullKeyOffer.current = offer;
+    if (!offer) {
+      forgetSignIn();
+      window.location.replace(returnTo);
+      return;
+    }
+    dispatch({
+      kind: "pull_key_offer",
+      text:
+        pullKeyFollowUpText(offer.followUp, (seconds) =>
+          localFormats.moment(new Date(seconds * 1000).toISOString())
+        ) ?? "",
+    });
   }
 
   /** Leaves the page; no step of this tab is left behind. */
@@ -308,9 +443,64 @@ export function SignInStepsView() {
         }
         return;
       case "continue":
+        // A new passkey's pull key is looked at once, after its notice.
+        if (
+          screen.at === "signed_in" &&
+          screen.replaced &&
+          screen.pullKey === null
+        ) {
+          void followPullKey(page.returnTo);
+          return;
+        }
         forgetSignIn();
         window.location.replace(page.returnTo);
         return;
+      case "start_pull_key": {
+        const offer = pullKeyOffer.current;
+        if (!offer || inFlight.current) return;
+        inFlight.current = true;
+        dispatch({ kind: "pull_key_starting" });
+        const { followUp, config, wallet } = offer;
+        popup
+          .run({
+            label: "Make your passkey approve pulls",
+            run: (reached) =>
+              runPasskeyAction(
+                "replace",
+                async (onStage) =>
+                  startReplacement(
+                    {
+                      config,
+                      wallet: address(wallet),
+                      // The keys as the chain has them this moment: the approval names their counter.
+                      state: await readPullKeysState(
+                        createPullChainReader(config.rpcUrl),
+                        config.programId,
+                        address(wallet)
+                      ),
+                      knownPasskeys: knownPasskeysOf([followUp.passkey]),
+                      existing: existingPasskey(followUp.passkey),
+                    },
+                    { onStage }
+                  ),
+                reached
+              ),
+            explain: passkeyErrorMessage,
+            mayRetry: passkeyMayBeRetried,
+          })
+          .then(
+            () => dispatch({ kind: "pull_key_started" }),
+            (cause: unknown) =>
+              dispatch({
+                kind: "pull_key_refused",
+                message: passkeyErrorMessage(cause),
+              })
+          )
+          .finally(() => {
+            inFlight.current = false;
+          });
+        return;
+      }
       case "retry":
         dispatch({ kind: "retrying" });
         resumeSignIn()
@@ -333,13 +523,17 @@ export function SignInStepsView() {
   }
 
   return (
-    <SignInCard
-      view={view}
-      code={code}
-      codeDisabled={page.screen.at === "step" && page.screen.busy !== null}
-      onCode={setCode}
-      onPress={press}
-    />
+    <>
+      <SignInCard
+        view={view}
+        code={code}
+        codeDisabled={page.screen.at === "step" && page.screen.busy !== null}
+        onCode={setCode}
+        onPress={press}
+      />
+      {/* Cloudflare Turnstile's widget: it shows itself only when it needs the member. */}
+      <div ref={botBox} className="mt-4 flex justify-center" />
+    </>
   );
 }
 

@@ -18,18 +18,14 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
-  ADD_PULL_KEY_DISCRIMINATOR,
   BENCH_PROGRAM_ADDRESS,
   CANCEL_PULL_KEY_RECOVERY_DISCRIMINATOR,
   REGISTER_PULL_KEY_DISCRIMINATOR,
-  REMOVE_PULL_KEY_DISCRIMINATOR,
   START_PULL_KEY_RECOVERY_DISCRIMINATOR,
   findGlobalPda,
   findPullKeysPda,
-  getAddPullKeyInstructionDataDecoder,
   getCancelPullKeyRecoveryInstructionDataDecoder,
   getRegisterPullKeyInstructionDataDecoder,
-  getRemovePullKeyInstructionDataDecoder,
   getStartPullKeyRecoveryInstructionDataDecoder,
 } from "@/app/generated/bench";
 import {
@@ -49,6 +45,8 @@ import {
   readApprovalInstruction,
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
+import type { PayerBudget } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 
 /**
  * Relays a member's pull-key transaction (docs/connections-and-approvals.md,
@@ -56,15 +54,18 @@ import type { MessageSigner } from "./bench-payer";
  * pull-key change for the member's own wallet, simulates it as the member
  * signed it, and only then adds bench_payer's signature, sends and confirms
  * it. Bench pays the fee and rent, so the check is strict: nothing else can
- * ride along on Bench's payer. One change per member goes through at a time.
+ * ride along on Bench's payer. The changes are three: an owner's first key,
+ * a replacement of it, and a replacement's cancel (one pull key per owner
+ * since 2026-11-28; adding and removing keys were removed from the program).
+ * One change per member goes through at a time.
  * A change it handed on without seeing it land can be followed afterwards
  * (`followSentChange`).
  *
  * The first key and a replacement carry Bench's approval of the new key
  * (since 2026-11-26, the audit's findings H003 and H002): an Ed25519
  * instruction by Bench's approval key directly before the key's proof,
- * which POST /api/pull-keys/approval gives only for one of the member's
- * sign-in passkeys (pull-key-approval.ts). The relay holds it to what the
+ * which POST /api/pull-keys/approval gives only for the member's sign-in
+ * passkey (pull-key-approval.ts). The relay holds it to what the
  * program checks, as the trusted-sale relay holds a deposit's
  * (trusted-sale-relay.ts): Bench's key, this program, the member's wallet,
  * this key and this step, current by the chain's clock, and signed.
@@ -113,11 +114,7 @@ export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 2 * 1024 * 1024;
 export const PASSKEY_EXPIRY_MARGIN = 30n;
 
 export type PullKeyAction =
-  | "registerPullKey"
-  | "addPullKey"
-  | "removePullKey"
-  | "startPullKeyRecovery"
-  | "cancelPullKeyRecovery";
+  "registerPullKey" | "startPullKeyRecovery" | "cancelPullKeyRecovery";
 
 /**
  * Why a pull-key change didn't go through. Once a transaction is signed and
@@ -170,6 +167,7 @@ export type RelayErrorCode =
   | "passkey_approval_expired"
   | "simulation_failed"
   | "simulation_unavailable"
+  | "over_budget"
   | "send_failed"
   | "not_confirmed"
   | "failed_on_chain";
@@ -192,6 +190,7 @@ export const STATUS: Record<RelayErrorCode, number> = {
   passkey_approval_expired: 400,
   simulation_failed: 422,
   simulation_unavailable: 503,
+  over_budget: 503,
   send_failed: 502,
   not_confirmed: 504,
   failed_on_chain: 422,
@@ -259,7 +258,7 @@ type Shape = {
   /**
    * The first key and a replacement: Bench's approval, first in the
    * transaction, must name this step and the key the instruction's data
-   * registers. Null for the changes a registered key approves.
+   * registers. Null for the cancel, which a registered key approves.
    */
   benchApproval: {
     step: KeyApprovalStep;
@@ -268,7 +267,7 @@ type Shape = {
   data: () => Decoder<unknown>;
   /**
    * The expiries of the passkey approvals the instruction's data carries:
-   * a registered key's approval, a new key's proof, or both. Each must stay
+   * a new key's proof, or a registered key's approval. Each must stay
    * current at least PASSKEY_EXPIRY_MARGIN seconds past the chain's clock
    * (the second review's H-15).
    */
@@ -276,13 +275,6 @@ type Shape = {
   /** The instruction's accounts, in order. */
   accounts: (expected: ExpectedAccounts) => readonly Address[];
 };
-
-const keyChangeAccounts = (e: ExpectedAccounts) => [
-  e.wallet,
-  e.global,
-  e.pullKeys,
-  INSTRUCTIONS_SYSVAR_ADDRESS,
-];
 
 const SHAPES: readonly Shape[] = [
   {
@@ -309,32 +301,6 @@ const SHAPES: readonly Shape[] = [
     ],
   },
   {
-    action: "addPullKey",
-    discriminator: ADD_PULL_KEY_DISCRIMINATOR,
-    passkeySignatures: 2,
-    ownerSigns: true,
-    benchApproval: null,
-    data: getAddPullKeyInstructionDataDecoder,
-    passkeyExpiries: (data) => {
-      const { approval, proof } =
-        getAddPullKeyInstructionDataDecoder().decode(data);
-      return [approval.expiresAt, proof.expiresAt];
-    },
-    accounts: keyChangeAccounts,
-  },
-  {
-    action: "removePullKey",
-    discriminator: REMOVE_PULL_KEY_DISCRIMINATOR,
-    passkeySignatures: 1,
-    ownerSigns: true,
-    benchApproval: null,
-    data: getRemovePullKeyInstructionDataDecoder,
-    passkeyExpiries: (data) => [
-      getRemovePullKeyInstructionDataDecoder().decode(data).approval.expiresAt,
-    ],
-    accounts: keyChangeAccounts,
-  },
-  {
     action: "startPullKeyRecovery",
     discriminator: START_PULL_KEY_RECOVERY_DISCRIMINATOR,
     passkeySignatures: 1,
@@ -349,7 +315,12 @@ const SHAPES: readonly Shape[] = [
       getStartPullKeyRecoveryInstructionDataDecoder().decode(data).proof
         .expiresAt,
     ],
-    accounts: keyChangeAccounts,
+    accounts: (e) => [
+      e.wallet,
+      e.global,
+      e.pullKeys,
+      INSTRUCTIONS_SYSVAR_ADDRESS,
+    ],
   },
   {
     action: "cancelPullKeyRecovery",
@@ -689,7 +660,7 @@ export type RelayDependencies = {
    * The address of Bench's approval key (approval-signer.ts:
    * approvalSigner), which must have signed the approval a first key and a
    * replacement carry. Asked only for those two, once the transaction is
-   * checked: adding, removing and cancelling never wait on it.
+   * checked: a cancel never waits on it.
    */
   approvalSigner(): Promise<Address>;
   /**
@@ -737,13 +708,21 @@ export type RelayDependencies = {
    * they stand now: Bench pays the rent of a first passkey's account, so it
    * sets one up only after both steps (decided 2026-11-12). Asked before a
    * first passkey only (`registerPullKey`), once the transaction is checked
-   * and before anything is signed, simulated or sent. Adding or removing a
-   * passkey, and starting or stopping a replacement, protect a pull: nothing
-   * is asked for them. A database that can't be read throws, which is no
+   * and before anything is signed, simulated or sent. Starting or stopping a
+   * replacement protects a pull: nothing is asked for it. A database that
+   * can't be read throws, which is no
    * refusal. The route passes this for signed-in members; without it nothing
    * is asked (dev members).
    */
   isSetUp?: (memberId: string) => Promise<boolean>;
+  /**
+   * Bench's payer budget (the verification round's N-07; payer-budget.ts):
+   * asked once the change passed its simulation and before Bench's payer
+   * signs, for a first key (its account's rent and fees) and a replacement
+   * (its fees). Never for a cancel, which protects a pull. Without it
+   * nothing is asked (tests that don't need it).
+   */
+  payerBudget?: Pick<PayerBudget, "reserve">;
   programAddress?: Address;
 };
 
@@ -837,6 +816,39 @@ async function chainNowOf(
 }
 
 /** The relay itself, for the member's own `wallet` (relayPullKeyTransaction). */
+/**
+ * Asks Bench's payer budget for what this change costs Bench's payer
+ * (N-07): `over_budget` where the day's total or the member's own amount
+ * leaves no room, or the budget can't be read. A cancel isn't asked.
+ */
+async function payForChange(
+  action: PullKeyAction,
+  memberId: string,
+  budget: Pick<PayerBudget, "reserve">
+): Promise<void> {
+  const ask =
+    action === "registerPullKey"
+      ? { kind: "first_pull_key" as const, lamports: PAYER_COSTS.firstPullKey }
+      : action === "startPullKeyRecovery"
+        ? {
+            kind: "pull_key_change" as const,
+            lamports: PAYER_COSTS.pullKeyChange,
+          }
+        : null;
+  if (!ask) return;
+  let verdict: string;
+  try {
+    verdict = await budget.reserve(ask.kind, memberId, ask.lamports);
+  } catch {
+    verdict = "unreadable";
+  }
+  if (verdict !== "ok")
+    throw new RelayError(
+      "over_budget",
+      "Bench has paid for as many pull-key changes as it can today; nothing was signed"
+    );
+}
+
 async function relayOwnChange(
   request: { memberId: string; transaction: string },
   wallet: Address,
@@ -923,6 +935,9 @@ async function relayOwnChange(
     );
   }
 
+  if (deps.payerBudget)
+    await payForChange(action, request.memberId, deps.payerBudget);
+
   const payerSignature = await deps.benchPayer.sign(
     new Uint8Array(transaction.messageBytes)
   );
@@ -993,11 +1008,26 @@ export type RelayStatusRpc = {
       minContextSlot?: bigint;
     }
   ): Promise<{ confirmed: boolean; err: unknown } | null>;
-  /** Whether a transaction with this blockhash can still land, at "confirmed". */
+  /**
+   * Whether a transaction with this blockhash can still land, at
+   * "confirmed". With `minContextSlot`, an answer from a node behind it is
+   * no answer: it throws (relay-rpc.ts: RelayBehindError).
+   */
   blockhashValid(
     blockhash: Blockhash,
-    options?: { timeoutMs?: number }
+    options?: { timeoutMs?: number; minContextSlot?: bigint }
   ): Promise<boolean>;
+  /**
+   * The same, with the slot the node answered at (relay-rpc.ts). With it, the
+   * last look after a "no longer valid" is held to that slot: a node behind
+   * it may not have the block that took the change yet (the verification
+   * round's N-22, as H-17 did for the pull and the close). Without it (a
+   * stub), the last look is a single one, held to nothing.
+   */
+  blockhashValidAt?(
+    blockhash: Blockhash,
+    options?: { timeoutMs?: number }
+  ): Promise<{ valid: boolean; slot: bigint }>;
 };
 
 /** How long a change that may still land is followed, in all: about two minutes. */
@@ -1010,6 +1040,12 @@ export const FOLLOW_POLL_INTERVAL_MS = 5_000;
  * have that block yet.
  */
 export const FOLLOW_EXPIRY_GRACE_MS = 2_500;
+/**
+ * After a "no longer valid", a last look that got no answer from a node far
+ * enough on, or saw the change without its confirmation, is made again this
+ * much later, while there is time.
+ */
+export const FOLLOW_LAST_LOOK_INTERVAL_MS = 1_000;
 
 /**
  * Where a change that may still land ended up:
@@ -1025,9 +1061,16 @@ export type FollowOutcome =
 /**
  * Follows a change the relay handed to the RPC without seeing it land: looks
  * at its signature's status every 5 seconds until it is confirmed, or its
- * blockhash is no longer valid. Then one last look, 2.5 seconds later and in
+ * blockhash is no longer valid. Then a last look, 2.5 seconds later and in
  * the node's history too, says whether it landed. After about two minutes in
  * all (`FOLLOW_LIMIT_MS`) it gives up, whatever the RPC said by then.
+ *
+ * The last look is held to the slot at which the blockhash was seen no
+ * longer valid (the verification round's N-22): only a node that has reached
+ * it can say that no block took the change. A node behind it is no answer,
+ * and so is a change seen without its confirmation: the last look is made
+ * again every second while there is time, and ends "unknown" when there is
+ * none.
  *
  * Every request is limited to the time that is left: no request outlasts
  * the two minutes. A look that fails or gets no answer says nothing about
@@ -1066,26 +1109,46 @@ export async function followSentChange(
   const ended = (status: { err: unknown }): FollowOutcome =>
     status.err ? "failed_on_chain" : "landed";
 
+  /** The blockhash's validity, and the slot a node said so at where the RPC tells it. */
+  const validity = (
+    timeoutMs: number
+  ): Promise<{ valid: boolean; slot: bigint | undefined }> =>
+    rpc.blockhashValidAt
+      ? rpc.blockhashValidAt(change.blockhash, { timeoutMs })
+      : rpc
+          .blockhashValid(change.blockhash, { timeoutMs })
+          .then((valid) => ({ valid, slot: undefined }));
+
   for (;;) {
     const status = await look((timeoutMs) =>
       rpc.signatureStatus(change.signature, { timeoutMs })
     );
     if (status?.confirmed) return ended(status);
-    const valid = await look((timeoutMs) =>
-      rpc.blockhashValid(change.blockhash, { timeoutMs })
-    );
-    if (valid === false) {
-      // No block can take it any more. Whether one did is asked once more.
+    const valid = await look(validity);
+    if (valid?.valid === false) {
+      // No block can take it any more. Whether one did is asked of a node
+      // that has reached the slot that said so.
+      const at = valid.slot;
       await sleep(Math.max(0, Math.min(FOLLOW_EXPIRY_GRACE_MS, left())));
-      const last = await look((timeoutMs) =>
-        rpc.signatureStatus(change.signature, {
-          searchHistory: true,
-          timeoutMs,
-        })
-      );
-      if (last?.confirmed) return ended(last);
-      // Seen but not confirmed, or no answer: what became of it isn't known.
-      return last === null ? "expired" : "unknown";
+      for (;;) {
+        const last = await look((timeoutMs) =>
+          rpc.signatureStatus(change.signature, {
+            searchHistory: true,
+            timeoutMs,
+            ...(at === undefined ? {} : { minContextSlot: at }),
+          })
+        );
+        if (last?.confirmed) return ended(last);
+        if (last === null) return "expired";
+        // Held to nothing (a stub without the slot): one look, as before.
+        // Seen but not confirmed, or no answer: what became of it isn't
+        // known.
+        if (at === undefined) return "unknown";
+        // A node behind that slot, no answer, or seen but not confirmed:
+        // looked at again while there is time.
+        if (left() <= FOLLOW_LAST_LOOK_INTERVAL_MS) return "unknown";
+        await sleep(FOLLOW_LAST_LOOK_INTERVAL_MS);
+      }
     }
     // Another round, if there is time for it.
     if (left() <= FOLLOW_POLL_INTERVAL_MS) return "unknown";

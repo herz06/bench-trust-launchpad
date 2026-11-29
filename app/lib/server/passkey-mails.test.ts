@@ -1,10 +1,12 @@
 import "./test-env";
 import { describe, expect, test } from "bun:test";
 import {
+  emailChangedBackMail,
+  emailChangedMail,
+  emailUndoUrl,
   mailTime,
-  passkeyAddedMail,
-  passkeyRemovedMail,
   passkeyRequestedMail,
+  passkeySetUpMail,
   passkeyStoppedMail,
   recoveryCodeMail,
 } from "./mailer";
@@ -12,12 +14,14 @@ import {
 const APP = "https://bench.markets";
 
 describe("the passkey mails", () => {
-  test("a lost passkey's code is in the mail, never in its subject", () => {
+  test("a new passkey's code is in the mail, never in its subject", () => {
     const mail = recoveryCodeMail({ to: "lena@example.com", code: "48151623" });
+    expect(mail.subject).toBe("Your Bench code to replace your passkey");
     expect(mail.subject).not.toContain("48151623");
     expect(mail.text).toContain("48151623");
     expect(mail.html).toContain("48151623");
-    expect(mail.text).toContain("7 days later");
+    expect(mail.text).toContain("7 days later and then replaces your passkey");
+    expect(mail.text).toContain("for a lost one or a new device");
   });
 
   test("a requested passkey says when it works, and leads to the stop page", () => {
@@ -32,32 +36,54 @@ describe("the passkey mails", () => {
     expect(mail.html).toContain(`href="${APP}/passkey/stop"`);
     // It warns that the stop page never asks for X or a code.
     expect(mail.text).toContain("never asks for your X login or a code");
+    // One passkey: it replaces the member's, which stops it.
+    expect(mail.text).toContain("replaces your passkey");
+    expect(mail.text).toContain("stop it now with your passkey");
   });
 
-  test("an added passkey approves nothing for 6 days, says from when, and how to remove it", () => {
-    const from = new Date("2026-12-04T15:04:00Z");
-    const mail = passkeyAddedMail({
-      to: "lena@example.com",
-      appUrl: APP,
-      first: false,
-      approvesFrom: from,
-    });
-    expect(mail.subject).toBe("A passkey was added to your Bench account");
-    expect(mail.text).toContain("It signs in at once");
-    expect(mail.text).toContain("for 6 days it approves nothing");
-    expect(mail.text).toContain(`It approves from ${mailTime(from)}.`);
+  test("a first passkey's mail says what it means, and what to do if it wasn't the member", () => {
+    const mail = passkeySetUpMail({ to: "lena@example.com", appUrl: APP });
+    expect(mail.subject).toBe("A passkey was set up for your Bench account");
     expect(mail.text).toContain(
-      "remove it in Settings, under Passkeys, with one of your other passkeys"
+      "each new sign-in on Bench asks for X and your passkey"
     );
-    expect(mail.text).toContain(`${APP}/settings`);
+    expect(mail.text).toContain("someone holds your X account");
     expect(mail.html).toContain(`href="${APP}/settings"`);
-    // The first one isn't held, and says nothing of it.
-    const first = passkeyAddedMail({
-      to: "lena@example.com",
+  });
+
+  test("a changed address's mail carries the undo link and its deadline, or Settings where none goes with it", () => {
+    const until = new Date("2026-12-05T10:00:00Z");
+    const url = emailUndoUrl(`${APP}/`, "member-id.token");
+    expect(url).toBe(`${APP}/email/undo#member-id.token`);
+    const mail = emailChangedMail({
+      to: "old@example.com",
       appUrl: APP,
-      first: true,
+      undo: { url, until },
     });
-    expect(first.text).not.toContain("7 days");
+    expect(mail.text).toContain(`change it back until ${mailTime(until)}`);
+    expect(mail.text).toContain("That signs every device out of Bench");
+    expect(mail.text).toContain(url);
+    expect(mail.html).toContain(`href="${url}"`);
+    expect(mail.text).toContain(
+      "The new address gets no code for that for 7 days while you have your passkey"
+    );
+    // Without a link (one sent earlier still holds): Settings.
+    const plain = emailChangedMail({
+      to: "old@example.com",
+      appUrl: APP,
+      undo: null,
+    });
+    expect(plain.text).not.toContain("/email/undo");
+    expect(plain.html).toContain(`href="${APP}/settings"`);
+  });
+
+  test("a changed-back address's mail goes to the address the change had put there, and names neither", () => {
+    const mail = emailChangedBackMail({ to: "new@example.com", appUrl: APP });
+    expect(mail.subject).toBe(
+      "The email address of your Bench account was changed back"
+    );
+    expect(mail.text).toContain("every device was signed out of Bench");
+    expect(mail.text).not.toContain("@");
   });
 
   test("times are written in UTC", () => {
@@ -69,14 +95,13 @@ describe("the passkey mails", () => {
   test("every notice names no key, no wallet and no member, and escapes what it shows", () => {
     for (const mail of [
       passkeyStoppedMail({ to: "a@example.com", requestedAt: new Date(0) }),
-      passkeyAddedMail({ to: "a@example.com", appUrl: APP, first: true }),
-      passkeyAddedMail({
+      passkeySetUpMail({ to: "a@example.com", appUrl: `${APP}/"<x>` }),
+      emailChangedBackMail({ to: "a@example.com", appUrl: `${APP}/"<x>` }),
+      emailChangedMail({
         to: "a@example.com",
-        appUrl: APP,
-        first: false,
-        approvesFrom: new Date(0),
+        appUrl: `${APP}/"<x>`,
+        undo: { url: `${APP}/"<x>`, until: new Date(0) },
       }),
-      passkeyRemovedMail({ to: "a@example.com", appUrl: APP }),
       passkeyRequestedMail({
         to: "a@example.com",
         appUrl: `${APP}/"<x>`,

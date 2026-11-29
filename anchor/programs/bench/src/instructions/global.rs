@@ -16,7 +16,7 @@ use crate::events::{
     AdminProposed, AdminSet, ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet,
 };
 use crate::state::Global;
-use crate::GLOBAL_SEED;
+use crate::{GLOBAL_SEED, PUBLISHED_TEST_KEYS};
 
 pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: Vec<u8>) -> Result<()> {
     let global = &mut ctx.accounts.global;
@@ -49,10 +49,18 @@ pub fn handle_set_passkey_origin(ctx: Context<SetPasskeyOrigin>, passkey_origin:
 /// Bench's payer: never a sysvar, a builtin program, an address only a program
 /// can sign for, or another account Solana passes read-only, any of which would
 /// stop every withdrawal and payout (they refund rent to the payer). This
-/// program's own address is refused here, since its keypair exists.
+/// program's own address is refused here, since its keypair exists, and so
+/// are the approval signer (the payer signs every transaction it pays for,
+/// so a shared key would make each approval its own; the second review's
+/// H-26, the verification round's R-H003-V1) and the published test keys,
+/// which anyone can sign with.
 pub fn handle_set_bench_payer(ctx: Context<SetBenchPayer>, bench_payer: Pubkey) -> Result<()> {
+    let global = &ctx.accounts.global;
     require!(
-        bench_payer != Pubkey::default() && bench_payer != crate::ID,
+        bench_payer != Pubkey::default()
+            && bench_payer != crate::ID
+            && bench_payer != global.approval_signer
+            && !PUBLISHED_TEST_KEYS.contains(&bench_payer),
         BenchError::InvalidBenchPayer
     );
     ctx.accounts.global.pending_bench_payer = bench_payer;
@@ -95,12 +103,22 @@ pub fn handle_accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
     Ok(())
 }
 
+/// The approval signer can't be the all-zero key, this program's own address
+/// (its keypair exists), Bench's payer, the current one or one named and not
+/// confirmed yet (the payer signs every transaction it pays for, so a shared
+/// key would make each approval its own), or a published test key (the
+/// verification round's R-H003-V1).
 pub fn handle_set_approval_signer(
     ctx: Context<SetApprovalSigner>,
     approval_signer: Pubkey,
 ) -> Result<()> {
+    let global = &ctx.accounts.global;
     require!(
-        approval_signer != Pubkey::default(),
+        approval_signer != Pubkey::default()
+            && approval_signer != crate::ID
+            && approval_signer != global.bench_payer
+            && approval_signer != global.pending_bench_payer
+            && !PUBLISHED_TEST_KEYS.contains(&approval_signer),
         BenchError::InvalidApprovalSigner
     );
     ctx.accounts.global.approval_signer = approval_signer;

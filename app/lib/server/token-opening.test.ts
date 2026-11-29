@@ -410,6 +410,59 @@ describe("opening a member's token", () => {
   });
 });
 
+describe("Bench's payer budget for openings (the verification round's N-07)", () => {
+  test("asked once every check has passed, before anything is uploaded or sent; a refusal opens nothing", async () => {
+    const w = await world();
+    await w.addMember("alice", 31);
+    const asked: string[] = [];
+    const refused = await openToken("alice", {
+      ...w.deps,
+      payFor: async (member) => {
+        asked.push(member.id);
+        // Every check came first: Turnkey was asked.
+        expect(w.turnkey.calls).toHaveLength(1);
+        return false;
+      },
+    });
+    expect(refused).toEqual({ status: "failed", kind: "over-budget" });
+    expect(asked).toEqual(["alice"]);
+    expect(w.storage.uploads).toHaveLength(0);
+    expect(w.rpc.simulations.length + w.rpc.sends.length).toBe(0);
+
+    // One that can't be read pays nothing either.
+    const unread = await openToken("alice", {
+      ...w.deps,
+      payFor: async () => {
+        throw new Error("connect ECONNREFUSED");
+      },
+    });
+    expect(unread.status === "failed" && unread.kind).toBe("over-budget");
+    expect(w.rpc.sends).toHaveLength(0);
+
+    // Within it, the token opens.
+    expect(
+      await openToken("alice", { ...w.deps, payFor: async () => true })
+    ).toEqual({ status: "opened" });
+  });
+
+  test("not asked where nothing would be paid: a token already open, or a check that refuses", async () => {
+    const w = await world();
+    await w.addMember("alice", 31);
+    await w.addMember("bob", 32, false);
+    expect(await openToken("alice", w.deps)).toEqual({ status: "opened" });
+    const payFor = async () => {
+      throw new Error("the budget was asked");
+    };
+    expect(await openToken("alice", { ...w.deps, payFor })).toEqual({
+      status: "already-open",
+    });
+    expect(await openToken("bob", { ...w.deps, payFor })).toEqual({
+      status: "failed",
+      kind: "no-connection",
+    });
+  });
+});
+
 describe("the hook for a new connection", () => {
   test("opens whichever of the two has no token", async () => {
     const w = await world();

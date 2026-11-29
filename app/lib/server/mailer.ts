@@ -1,4 +1,11 @@
 import "server-only";
+import {
+  isSecurityMailKind,
+  laneOf,
+  type MailKind,
+  type MailLane,
+  type SecurityMailKind,
+} from "./mail-kinds";
 
 /**
  * Bench's mails, sent through Resend: the code that confirms an email
@@ -21,10 +28,16 @@ import "server-only";
  *   a notice must not be lost because two mails went out together. A
  *   second 429 is a mail that wasn't sent.
  * - **The log says that a mail wasn't sent and why, never which mail.** One
- *   fixed line per failure (`[mail] not sent: rejected 422`): a word of this
- *   module's and, where Resend answered, its status as a number. What Resend
- *   or the network said is dropped, since it could repeat the key, the
- *   address or the mail itself, and a mail can carry a code.
+ *   fixed line per failure (`[mail-alert] not sent: rejected 422`): a word of
+ *   this module's and, where Resend answered, its status as a number. What
+ *   Resend or the network said is dropped, since it could repeat the key,
+ *   the address or the mail itself, and a mail can carry a code. Every
+ *   such line starts with `[mail-alert]` (MAIL_ALERT_PREFIX), which the
+ *   monitoring pages on (the verification round's N-06).
+ * - **Two keys, by the mail's kind** (`createLaneMailer`; mail-kinds.ts):
+ *   security mail through its own Resend key, everything else through the
+ *   other, and each kind within its daily cap, counted for every server
+ *   together (mail-caps.ts).
  * - **Many mails at once go through Resend's batch endpoint** (`sendEach`):
  *   up to 100 in a request, each its own mail to its own address, one
  *   request after the other, so a large fan-out takes few of the team's
@@ -36,6 +49,9 @@ import "server-only";
  *   other 99 (Resend's docs name no way to take a batch's valid mails and
  *   leave its invalid ones).
  */
+
+/** What every line about a mail that wasn't sent starts with: the monitoring's word (N-06). */
+export const MAIL_ALERT_PREFIX = "[mail-alert]";
 
 /** Resend's API for sending one mail. */
 export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
@@ -53,7 +69,18 @@ export const MAIL_RETRY_WAIT_MS = 1_000;
 /** The longest wait after a 429, whatever it asks for: someone is waiting for the answer. */
 export const MAIL_RETRY_MAX_WAIT_MS = 2_000;
 
-export type Mail = { to: string; subject: string; text: string; html: string };
+export type Mail = {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  /**
+   * What kind of mail it is (mail-kinds.ts): which key it goes through and
+   * which daily cap it counts against. Without one it is a security notice
+   * (`notice`).
+   */
+  kind?: MailKind;
+};
 
 export type Mailer = {
   /**
@@ -101,7 +128,7 @@ const drop = (response: Response) =>
 
 /** Notes that a mail wasn't sent, and answers so. */
 function notSent(failure: Failure): false {
-  console.error(`[mail] not sent: ${failure}`);
+  console.error(`${MAIL_ALERT_PREFIX} not sent: ${failure}`);
   return false;
 }
 
@@ -109,7 +136,7 @@ function notSent(failure: Failure): false {
 const batchNotSent =
   (size: number) =>
   (failure: Failure): false => {
-    console.error(`[mail] batch of ${size} not sent: ${failure}`);
+    console.error(`${MAIL_ALERT_PREFIX} batch of ${size} not sent: ${failure}`);
     return false;
   };
 
@@ -279,6 +306,137 @@ export function createMailer(deps: {
   };
 }
 
+/** What a count for one mail to one address said: counted; its kind's cap for the day reached; the address's share of it used up. */
+export type MailShareVerdict = "ok" | "cap" | "share";
+
+/** How many mails of a kind may go now; mail-caps.ts counts them in the database. */
+export type MailCounter = {
+  /**
+   * Counts up to `count` mails of `kind` for today, as far as its cap
+   * leaves room, and answers how many that was (0 to `count`). Rejects
+   * where the count can't be read.
+   */
+  take(kind: MailKind, count: number): Promise<number>;
+  /**
+   * Counts one mail of a security kind to `to` for today, where both its
+   * kind's cap and the address's share of it (mail-kinds.ts:
+   * MAIL_ADDRESS_SHARES) leave room, both at once or neither, and says
+   * which held it back. Rejects where the count can't be read.
+   */
+  takeFor(kind: SecurityMailKind, to: string): Promise<MailShareVerdict>;
+};
+
+/** What starts a line about a mail held back by its address's share: one address's day, not everyone's, so no alert. */
+const MAIL_SHARE_PREFIX = "[mail]";
+
+/**
+ * Bench's mailer: each mail through the key of its kind's lane
+ * (mail-kinds.ts: security mail through its own, everything else through
+ * the other), and only within its kind's daily cap (`caps`; none, no cap),
+ * and a security mail only within its address's share of that cap (the
+ * follow-up round's 05-2). A mail held back, or whose count can't be read,
+ * isn't sent, and `send` answers false: one line with its kind, never which
+ * mail or address. A cap reached, or a count that can't be read, stops a
+ * kind for everyone, so its line has the alert's prefix; a share used up is
+ * one address's matter (`[mail]`). Never throws.
+ */
+export function createLaneMailer(deps: {
+  lanes: Record<MailLane, BulkMailer>;
+  caps: MailCounter | null;
+}): BulkMailer {
+  const { lanes, caps } = deps;
+  const kindOf = (mail: Mail): MailKind => mail.kind ?? "notice";
+  /** How many of `count` mails of `kind` may go; each one held back is said, in one line. */
+  async function room(kind: MailKind, count: number): Promise<number> {
+    if (!caps) return count;
+    let allowed: number;
+    try {
+      allowed = Math.max(0, Math.min(count, await caps.take(kind, count)));
+    } catch {
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${count === 1 ? "not sent" : `${count} not sent`}: the day's count can't be read (${kind})`
+      );
+      return 0;
+    }
+    if (allowed < count)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${count === 1 ? "not sent" : `${count - allowed} of ${count} not sent`}: the day's cap is reached (${kind})`
+      );
+    return allowed;
+  }
+  /** "not sent" for one mail; "2 of 5 not sent" for several. */
+  const notSentOf = (held: number, of: number) =>
+    of === 1 ? "not sent" : `${held} of ${of} not sent`;
+  /**
+   * The mails of a security kind that may go, each counted with its
+   * address, in the order given; those held back are said in one line per
+   * reason. A count that can't be read holds back the rest.
+   */
+  async function roomEach(
+    kind: SecurityMailKind,
+    mails: readonly Mail[]
+  ): Promise<Mail[]> {
+    if (!caps) return [...mails];
+    const going: Mail[] = [];
+    let capped = 0;
+    let shared = 0;
+    let unread = 0;
+    for (const [index, mail] of mails.entries()) {
+      let verdict: MailShareVerdict;
+      try {
+        verdict = await caps.takeFor(kind, mail.to);
+      } catch {
+        unread = mails.length - index;
+        break;
+      }
+      if (verdict === "ok") going.push(mail);
+      else if (verdict === "cap") capped++;
+      else shared++;
+    }
+    const of = mails.length;
+    if (unread > 0)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${notSentOf(unread, of)}: the day's count can't be read (${kind})`
+      );
+    if (capped > 0)
+      console.error(
+        `${MAIL_ALERT_PREFIX} ${notSentOf(capped, of)}: the day's cap is reached (${kind})`
+      );
+    if (shared > 0)
+      console.error(
+        `${MAIL_SHARE_PREFIX} ${notSentOf(shared, of)}: an address's share of the day is used up (${kind})`
+      );
+    return going;
+  }
+  /** The mails of `kind` among `mails` that may go (see above). */
+  const allowedOf = async (kind: MailKind, mails: readonly Mail[]) =>
+    isSecurityMailKind(kind)
+      ? roomEach(kind, mails)
+      : mails.slice(0, await room(kind, mails.length));
+  return {
+    async send(mail) {
+      const kind = kindOf(mail);
+      if ((await allowedOf(kind, [mail])).length < 1) return false;
+      return lanes[laneOf(kind)].send(mail);
+    },
+    async sendEach(mails) {
+      // Each kind in its own lane and within its own cap, in the order given.
+      const byKind = new Map<MailKind, Mail[]>();
+      for (const mail of mails) {
+        const kind = kindOf(mail);
+        byKind.set(kind, [...(byKind.get(kind) ?? []), mail]);
+      }
+      let taken = 0;
+      for (const [kind, ofKind] of byKind) {
+        const going = await allowedOf(kind, ofKind);
+        if (going.length > 0)
+          taken += await lanes[laneOf(kind)].sendEach(going);
+      }
+      return taken;
+    },
+  };
+}
+
 /** A text as it stands inside HTML, in an element or a quoted attribute. */
 function escapeHtml(value: string): string {
   return value
@@ -327,7 +485,7 @@ export function confirmationCodeMail(input: {
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "code" };
 }
 
 /** Tells a member that an invitation is waiting, without saying from whom: they sign in to see. */
@@ -356,7 +514,7 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "invitation" };
 }
 
 /**
@@ -368,7 +526,7 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
  * links to Bench's own address alone: the same mail for every connection.
  */
 export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
-  return noticeMail({
+  const mail = noticeMail({
     to: input.to,
     subject: "A connection is closing their trusted sale soon",
     preview: "Sign in to Bench to see who.",
@@ -380,6 +538,7 @@ export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
     button: { label: "Open Connections", href: input.appUrl },
     footer: "You get this email because you are connected with them on Bench.",
   });
+  return { ...mail, kind: "closing_soon" };
 }
 
 /** Bench's Settings page, under Bench's address: where both notices below lead. */
@@ -387,34 +546,55 @@ function settingsUrl(appUrl: string): string {
   return `${appUrl.endsWith("/") ? appUrl.slice(0, -1) : appUrl}/settings`;
 }
 
+/** Bench's page that changes an address back, under Bench's address, with the undo link's token. */
+export function emailUndoUrl(appUrl: string, token: string): string {
+  return `${appUrl.endsWith("/") ? appUrl.slice(0, -1) : appUrl}/email/undo#${token}`;
+}
+
 /**
  * Tells the address a member's account had until now that the account's
- * email address was changed, and what to do if that wasn't them. Whoever
- * changed it may also ask for a new passkey: the mail warns of that, says
- * that a new passkey works only 7 days later, and that any passkey they
- * still have stops it on the stop page, signed out too. It names neither the
- * new address nor the member.
+ * email address was changed, and what to do if that wasn't them: change it
+ * back with the link, for 7 days (the verification round's R-H-08-V1;
+ * account-settings.ts: undoEmailChange), or look at Settings. Whoever changed
+ * it may also ask for a new passkey: the mail says the new address gets no
+ * code for that for 7 days while the member has their passkey, that a new
+ * passkey works only 7 days after it was asked for, and that their passkey
+ * stops it. It names neither the new address nor the member. `undo` is null
+ * where no link goes with it: one sent for an earlier change still holds, or
+ * Bench never proved this address (the undo would make it proven; the
+ * follow-up round's F-R-H-08-V1), and then the mail leads to Settings.
  */
-export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
-  const { to } = input;
+export function emailChangedMail(input: {
+  to: string;
+  appUrl: string;
+  undo: { url: string; until: Date } | null;
+}): Mail {
+  const { to, undo } = input;
   const link = settingsUrl(input.appUrl);
   const warning =
-    "Whoever changed it may also ask for a new passkey for your account. A new passkey works only 7 days after it was asked for, and any passkey you still have stops it: on the Settings page, or on Bench's stop page when you are signed out.";
+    "Whoever changed it may also ask for a new passkey for your account. The new address gets no code for that for 7 days while you have your passkey, a new passkey works only 7 days after it was asked for, and your passkey stops it: on the Settings page, or on Bench's stop page when you are signed out.";
+  const notYou = undo
+    ? `If that wasn't you, change it back until ${mailTime(undo.until)}. That signs every device out of Bench`
+    : "If that wasn't you, sign in to Bench and look at your settings";
+  const preview = undo ? "If that wasn't you, change it back." : `${notYou}.`;
   const subject = "The email address of your Bench account was changed";
   const text = [
     "The email address of your Bench account was changed. This is the address it had before.",
     "",
-    `If that wasn't you, sign in to Bench and look at your settings: ${link}`,
+    `${notYou}: ${undo ? undo.url : link}`,
     "",
     warning,
     "",
     "If you changed it yourself, there is nothing you need to do.",
   ].join("\n");
+  const button = undo
+    ? { label: "Change it back", href: undo.url }
+    : { label: "Open Settings", href: link };
   const html = `<!DOCTYPE html>
 <html>
   <body style="${PAGE_STYLE}">
     <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
-    <div style="display:none;max-height:0;overflow:hidden;opacity:0">If that wasn&#39;t you, sign in to Bench and look at your settings.</div>
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(preview)}</div>
     <div style="max-width:480px;margin:0 auto;padding:40px 24px">
       <div style="${CARD_STYLE}">
         <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Your email address was changed</h1>
@@ -422,12 +602,12 @@ export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
           The email address of your Bench account was changed. This is the address it had before.
         </p>
         <p style="margin:0 0 12px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
-          If that wasn&#39;t you, sign in to Bench and look at your settings.
+          ${escapeHtml(notYou)}.
         </p>
         <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
           ${escapeHtml(warning)}
         </p>
-        <a href="${escapeHtml(link)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">Open Settings</a>
+        <a href="${escapeHtml(button.href)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">${button.label}</a>
       </div>
       <p style="${FOOTER_STYLE}">If you changed it yourself, there is nothing you need to do.</p>
     </div>
@@ -437,13 +617,38 @@ export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
 }
 
 /**
- * Tells a member that a replacement of their passkeys was started
- * (docs/connections-and-approvals.md, Wallet authority, item 4): that it
- * takes effect 7 days after it started, that until then every passkey they
- * still have keeps working, and that if they didn't start it, they stop it
- * by signing in to Bench and using any passkey they still have on the
- * Settings page, where the mail leads. It names nobody, and holds no key
- * and no wallet.
+ * Tells the address a change put on an account that the account's address
+ * was changed back, with the link mailed to the address before it
+ * (account-settings.ts: undoEmailChange), and that every device was signed
+ * out. If the member made the change because the old mailbox isn't theirs
+ * any more, this is how they learn it. Names neither address.
+ */
+export function emailChangedBackMail(input: {
+  to: string;
+  appUrl: string;
+}): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: "The email address of your Bench account was changed back",
+    preview: "With the link sent to the address it had before.",
+    heading: "Your email address was changed back",
+    paragraphs: [
+      "The email address of your Bench account was changed back to the one it had before, with the link Bench sent there, and every device was signed out of Bench. This address gets no more mail from Bench about your account.",
+      "If that wasn't you, someone may read your old mailbox: sign in to Bench and change your address again, with your passkey.",
+    ],
+    button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
+    footer: "If you changed it back yourself, there is nothing you need to do.",
+  });
+}
+
+/**
+ * Tells a member that a replacement of the passkey that approves their
+ * pulls was started (docs/connections-and-approvals.md, Wallet authority,
+ * item 4): that it takes effect 7 days after it started, that until then
+ * the passkey that approves pulls now keeps working, and that if they
+ * didn't start it, they stop it by signing in to Bench and using that
+ * passkey on the Settings page, where the mail leads. It names nobody, and
+ * holds no key and no wallet.
  */
 export function passkeyReplacementMail(input: {
   to: string;
@@ -451,11 +656,11 @@ export function passkeyReplacementMail(input: {
 }): Mail {
   const { to } = input;
   const link = settingsUrl(input.appUrl);
-  const subject = "A replacement of your Bench passkeys was started";
+  const subject = "A replacement of your Bench passkey for pulls was started";
   const text = [
-    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started. Until then, every passkey you still have keeps working.",
+    "A replacement of the passkey that approves your pulls was started on Bench. It takes effect 7 days after it was started. Until then, the passkey that approves your pulls now keeps working.",
     "",
-    `If you didn't start it, sign in to Bench and stop it on the Settings page with any passkey you still have: ${link}`,
+    `If you didn't start it, sign in to Bench and stop it on the Settings page with that passkey: ${link}`,
     "",
     "If you started the replacement yourself, there is nothing you need to do.",
   ].join("\n");
@@ -463,15 +668,15 @@ export function passkeyReplacementMail(input: {
 <html>
   <body style="${PAGE_STYLE}">
     <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
-    <div style="display:none;max-height:0;overflow:hidden;opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with a passkey you still have.</div>
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with the passkey that approves your pulls.</div>
     <div style="max-width:480px;margin:0 auto;padding:40px 24px">
       <div style="${CARD_STYLE}">
-        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">A replacement of your passkeys was started</h1>
+        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">A replacement of your passkey for pulls was started</h1>
         <p style="margin:0 0 12px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
-          A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started. Until then, every passkey you still have keeps working.
+          A replacement of the passkey that approves your pulls was started on Bench. It takes effect 7 days after it was started. Until then, the passkey that approves your pulls now keeps working.
         </p>
         <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
-          If you didn&#39;t start it, sign in to Bench and stop it on the Settings page with any passkey you still have.
+          If you didn&#39;t start it, sign in to Bench and stop it on the Settings page with that passkey.
         </p>
         <a href="${escapeHtml(link)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">Open Settings</a>
       </div>
@@ -479,7 +684,7 @@ export function passkeyReplacementMail(input: {
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "replacement" };
 }
 
 // ---------------------------------------------------------------- sign-in passkeys
@@ -551,19 +756,20 @@ const NEVER_ASKS =
   "Bench never asks for your X login or a code on that page, and never in a mail.";
 
 /**
- * The eight-digit code that lets a member who lost every passkey ask for a
- * new one (the sign-up's and Settings' codes have six). Unlike the sign-up's code, the code isn't in the subject: an inbox
- * that shows subjects on a locked screen shows nothing. It says what the
- * code does, that it expires in 10 minutes, and that a new passkey made with
- * it works only 7 days later.
+ * The eight-digit code that lets a member make a new passkey, for a lost
+ * one or a new device (the sign-up's and Settings' codes have six). Unlike
+ * the sign-up's code, the code isn't in the subject: an inbox that shows
+ * subjects on a locked screen shows nothing. It says what the code does,
+ * that it expires in 10 minutes, and that a new passkey made with it works
+ * only 7 days later and then replaces the old one.
  */
 export function recoveryCodeMail(input: { to: string; code: string }): Mail {
   const { to, code } = input;
-  const subject = "Your Bench code to replace a lost passkey";
+  const subject = "Your Bench code to replace your passkey";
   const text = [
     `Your code is ${code}.`,
     "",
-    "Enter it on Bench to make a new passkey because you lost yours. It expires in 10 minutes. A new passkey made with it works only 7 days later, and until then any passkey you still have keeps working.",
+    "Enter it on Bench to make a new passkey, for a lost one or a new device. It expires in 10 minutes. A new passkey made with it works only 7 days later and then replaces your passkey, which keeps working until then.",
     "",
     "If you didn't ask for this code, someone who holds your X account may be trying to replace your passkey. Don't give the code to anyone.",
   ].join("\n");
@@ -572,23 +778,24 @@ export function recoveryCodeMail(input: { to: string; code: string }): Mail {
   <body style="${PAGE_STYLE}">
     <div style="max-width:480px;margin:0 auto;padding:40px 24px">
       <div style="${CARD_STYLE};text-align:center">
-        <p style="margin:0 0 6px;font-size:13px;color:rgba(0,43,47,0.55)">Replace a lost passkey</p>
+        <p style="margin:0 0 6px;font-size:13px;color:rgba(0,43,47,0.55)">Replace your passkey</p>
         <h1 style="margin:0 0 20px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Your Bench code</h1>
         <p style="margin:0 0 20px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:34px;font-weight:600;letter-spacing:8px">${escapeHtml(code)}</p>
-        <p style="margin:0;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">Enter it on Bench to make a new passkey because you lost yours. It expires in 10 minutes. A new passkey made with it works only 7 days later, and until then any passkey you still have keeps working.</p>
+        <p style="margin:0;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">Enter it on Bench to make a new passkey, for a lost one or a new device. It expires in 10 minutes. A new passkey made with it works only 7 days later and then replaces your passkey, which keeps working until then.</p>
       </div>
       <p style="${FOOTER_STYLE}">If you didn&#39;t ask for this code, someone who holds your X account may be trying to replace your passkey. Don&#39;t give the code to anyone.</p>
     </div>
   </body>
 </html>`;
-  return { to, subject, text, html };
+  return { to, subject, text, html, kind: "recovery_code" };
 }
 
 /**
- * Tells a member that a new passkey was asked for, because every passkey was
- * said to be lost: when it starts to work and replaces theirs, and that any
- * passkey they still have stops it on the stop page. Sent each time one is
- * asked for. Names nobody and holds no key.
+ * Tells a member that a new passkey was asked for, for a lost one or a new
+ * device: when it starts to work and replaces theirs, and that their
+ * passkey stops it on the stop page. Sent each time one is asked for: only
+ * once it went out does the new passkey wait (passkey-flows.ts:
+ * finishRecovery). Names nobody and holds no key.
  */
 export function passkeyRequestedMail(input: {
   to: string;
@@ -602,8 +809,8 @@ export function passkeyRequestedMail(input: {
     preview: `It works from ${when} unless you stop it.`,
     heading: "A new passkey was requested",
     paragraphs: [
-      `Someone signed in to Bench with your X account, confirmed a code sent to this address and made a new passkey, saying every passkey was lost. It works from ${when} and then replaces your passkeys. Until then, every passkey you have keeps working.`,
-      `If that wasn't you, stop it now with any passkey you still have. ${NEVER_ASKS}`,
+      `Someone signed in to Bench with your X account, confirmed a code sent to this address and made a new passkey. It works from ${when} and then replaces your passkey. Until then, your passkey keeps working.`,
+      `If that wasn't you, stop it now with your passkey. ${NEVER_ASKS}`,
     ],
     button: { label: "Stop it", href: stopPageUrl(input.appUrl) },
     footer: "If you asked for it yourself, there is nothing you need to do.",
@@ -618,71 +825,32 @@ export function passkeyStoppedMail(input: {
   return noticeMail({
     to: input.to,
     subject: "The new passkey for your Bench account was stopped",
-    preview: "It won't work. Your passkeys stay as they are.",
+    preview: "It won't work. Your passkey stays as it is.",
     heading: "The new passkey was stopped",
     paragraphs: [
-      `The new passkey requested on ${mailTime(input.requestedAt)} was stopped with one of your passkeys. It won't work, and your passkeys stay as they are.`,
+      `The new passkey requested on ${mailTime(input.requestedAt)} was stopped with your passkey. It won't work, and your passkey stays as it is.`,
     ],
     button: null,
     footer:
-      "If you didn't stop it, sign in to Bench and look at your passkeys in Settings.",
+      "If you didn't stop it, sign in to Bench and look at your passkey in Settings.",
   });
 }
 
 /**
- * Tells a member that a passkey was added to their account (or their first
- * one set up). An added one signs in at once but approves nothing for 6
- * days (`approvesFrom`): the mail says so, and that one of the member's
- * other passkeys removes it in Settings meanwhile, which it can't stop.
+ * Tells a member that their passkey was set up: the first one, made with X
+ * at sign-in (a member who never had one, phase 1's members included). From
+ * then on each new sign-in asks for it, and a new one comes only as a
+ * replacement. If it wasn't them, whoever holds their X account made it.
  */
-export function passkeyAddedMail(
-  input:
-    | { to: string; appUrl: string; first: true }
-    | { to: string; appUrl: string; first: false; approvesFrom: Date }
-): Mail {
-  const button = { label: "Open Settings", href: settingsUrl(input.appUrl) };
-  const footer = "If it was you, there is nothing you need to do.";
-  if (input.first)
-    return noticeMail({
-      to: input.to,
-      subject: "A passkey was set up for your Bench account",
-      preview: "Each new sign-in on Bench now asks for one of your passkeys.",
-      heading: "Your passkey is set up",
-      paragraphs: [
-        "A passkey was set up for your Bench account. From now on, each new sign-in on Bench asks for X and one of your passkeys.",
-        "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
-      ],
-      button,
-      footer,
-    });
-  const from = mailTime(input.approvesFrom);
+export function passkeySetUpMail(input: { to: string; appUrl: string }): Mail {
   return noticeMail({
     to: input.to,
-    subject: "A passkey was added to your Bench account",
-    preview: `It signs in at once, and approves nothing until ${from}.`,
-    heading: "A passkey was added",
+    subject: "A passkey was set up for your Bench account",
+    preview: "Each new sign-in on Bench now asks for your passkey.",
+    heading: "Your passkey is set up",
     paragraphs: [
-      `A passkey was added to your Bench account. It signs in at once, but for 6 days it approves nothing: no pulls, and no change of your passkeys or your email address. It approves from ${from}.`,
-      "If that wasn't you, sign in to Bench and remove it in Settings, under Passkeys, with one of your other passkeys. Until then it can't stop you.",
-    ],
-    button,
-    footer,
-  });
-}
-
-/** Tells a member that one of their passkeys was removed. */
-export function passkeyRemovedMail(input: {
-  to: string;
-  appUrl: string;
-}): Mail {
-  return noticeMail({
-    to: input.to,
-    subject: "A passkey was removed from your Bench account",
-    preview: "It no longer signs in.",
-    heading: "A passkey was removed",
-    paragraphs: [
-      "One of your passkeys was removed from your Bench account and no longer signs in. Your other passkeys keep working.",
-      "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
+      "A passkey was set up for your Bench account. From now on, each new sign-in on Bench asks for X and your passkey.",
+      "If that wasn't you, someone holds your X account: secure it, then sign in to Bench and look at your passkey in Settings.",
     ],
     button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
     footer: "If it was you, there is nothing you need to do.",

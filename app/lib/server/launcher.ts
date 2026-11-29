@@ -6,7 +6,10 @@ import {
   CLOSE_LAPSE,
   FillPhase,
   getFillBookSize,
+  getTicketDecoder,
+  getTicketSize,
   SalePhase,
+  TICKET_DISCRIMINATOR,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
   type FillBook,
@@ -23,14 +26,18 @@ import { dlmmSettingsReadiness } from "../dlmm/bench-settings";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { solToLamports } from "../launch-template";
 import {
+  createSpendCap,
+  type SpendCap,
   sendBenchTransaction,
   simulateBenchTransaction,
+  SpendCapError,
   type BenchTransaction,
   type PriorityFee,
   type SendDependencies,
   type SendOptions,
   type SendOutcome,
 } from "./bench-sender";
+import type { JobDayCeiling } from "./payer-budget";
 import {
   buildDlmmCreatePoolInstruction,
   buildDlmmLaunchInstruction,
@@ -103,10 +110,14 @@ import {
 } from "./pull-upkeep";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
 import { findBenchToken } from "./trusted-sale-access";
-import { readTicket } from "./trusted-sale-relay";
+import { findTicketAddress, readTicket } from "./trusted-sale-relay";
 import { closeExpiredTicket } from "./trusted-sale-tickets";
-import { toHex } from "../trusted-sale/seal";
-import type { LevelCheck, RevealableLevel } from "./trust-levels";
+import { sealOf, toHex } from "../trusted-sale/seal";
+import {
+  TrustLevelUnreadableError,
+  type LevelCheck,
+  type RevealableLevel,
+} from "./trust-levels";
 
 /**
  * After the owner's `close_sale` lands: the launch, its read-back and the
@@ -192,15 +203,92 @@ export async function fillPreparationLamports(
   orders: number,
   accounts: Pick<AccountReader, "minimumBalance">
 ): Promise<bigint> {
+  return await fillLamportsLeft(
+    { capacity: orders, book: null, ordersBytes: 0 },
+    accounts
+  );
+}
+
+/**
+ * What preparing a close's fill can still take from bench_payer (the
+ * verification round's N-13 (c) and N-17): the rent not lent yet (the
+ * book's, where it isn't open, and the orders account's bytes not allocated
+ * yet) and the transactions still to send at the highest priority fee: the
+ * book's growth, the reveals of the orders not in it, and the fills beyond
+ * the launch's own. Rent an earlier run lent isn't counted again.
+ */
+export async function fillLamportsLeft(
+  fill: {
+    /** The orders at the close (the token state's `depositors`). */
+    capacity: number;
+    book: FillBook | null;
+    /** The orders account's size now: 0 where it isn't there. */
+    ordersBytes: number;
+  },
+  accounts: Pick<AccountReader, "minimumBalance">
+): Promise<bigint> {
+  const full = ordersSize(fill.capacity);
+  const grown = fill.book !== null && fill.ordersBytes >= full;
   const rent =
-    (await accounts.minimumBalance(getFillBookSize())) +
-    (await accounts.minimumBalance(ordersSize(orders)));
+    (fill.book ? 0n : await accounts.minimumBalance(getFillBookSize())) +
+    (grown
+      ? 0n
+      : (await accounts.minimumBalance(full)) -
+        (fill.ordersBytes > 0
+          ? await accounts.minimumBalance(fill.ordersBytes)
+          : 0n));
+  const opens = grown
+    ? 0
+    : Math.max(
+        1,
+        Math.ceil(
+          Math.ceil((full - fill.ordersBytes) / MAX_GROWTH_PER_INSTRUCTION) /
+            OPENS_PER_TRANSACTION
+        )
+      );
+  const revealing = !fill.book || fill.book.phase === FillPhase.Revealing;
+  const unrevealed = revealing
+    ? Math.max(0, fill.capacity - (fill.book?.count ?? 0))
+    : 0;
+  const reveals = Math.ceil(unrevealed / REVEALS_PER_TRANSACTION);
+  const fills =
+    (fill.book && isFilled(fill.book)) ||
+    fill.capacity <= FILL_IN_THE_LAUNCH_MAX_ORDERS
+      ? 0
+      : Math.ceil(fill.capacity / FILL_ORDERS_PER_CALL);
   return (
-    rent +
-    BigInt(fillTransactions(orders)) *
+    (rent > 0n ? rent : 0n) +
+    BigInt(opens + reveals + fills) *
       (LAMPORTS_PER_SIGNATURE + LAUNCH_PRIORITY_FEE.maxLamports)
   );
 }
+
+/**
+ * Reveal transactions of one sale in flight at once (the verification
+ * round's N-17), as the payouts' (PAYOUT_CONCURRENCY) and for the same
+ * reasons: each in flight asks the RPC about 1.5 times a second, and its
+ * start three times at once, so 16 make about 50 requests at the start and
+ * 24 a second after. Hundreds at once (10,000 orders make 250) would meet a
+ * plan's rate limit, and every member's relay would meet it too.
+ */
+export const REVEAL_CONCURRENCY = 16;
+
+/**
+ * The most a transaction may load (SIMD-0186's default and highest, 64 MiB):
+ * a payout or a claim of one ticket alone is sent with it, after its batch,
+ * held to the batch's own limit, was refused (the verification round's
+ * R-H015-V2): a depositor's wallet given megabytes of data would otherwise
+ * stall that ticket, and through the claims the whole run.
+ */
+export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 64 * 1024 * 1024;
+
+/**
+ * The most a close's follow-up may spend (the verification round's N-15),
+ * whatever the sale's size: about 15,000 orders' book, their reveals,
+ * launch and payouts. A larger sale's follow-up stops at it, and the settle
+ * job finishes the launch under its own --max-sol.
+ */
+export const CLOSE_FOLLOW_UP_MAX_LAMPORTS = 10n * 1_000_000_000n;
 
 /**
  * The fill's transactions load Bench's program and a few small accounts
@@ -439,13 +527,41 @@ export type LauncherDependencies = {
   /** The sender's timing; tests inject a clock. */
   send?: SendOptions;
   /**
-   * Mints whose fill may go on without a reveal of Bench's that didn't land,
-   * once the reveal deadline has passed: those orders are refunded in full.
-   * Set by a person only (the settle job's `--go-ahead`), for a reveal that
-   * can never land; nothing sets it on its own.
+   * Tickets whose orders a sale's fill may go on without, once the reveal
+   * deadline has passed: a reveal of Bench's that never lands, a level
+   * Bench lost, a ticket the listing leaves out. Their orders are refunded
+   * in full. A fill goes on only where every order not in the book is named
+   * (the verification round's N-13 (e)): a person releases named orders,
+   * never "whatever failed this run". Set by a person only (the settle
+   * job's `--go-ahead`); nothing sets it on its own.
    */
   goAhead?: ReadonlySet<string>;
+  /**
+   * Reads of the chain held to a slot (relay-rpc.ts: createSlotReader): the
+   * sender's `landed()` after its verdict, read from a node at least at the
+   * verdict's slot (the verification round's N-17). Without it (tests),
+   * `accounts`.
+   */
+  accountsAt?(
+    minContextSlot: bigint
+  ): Pick<AccountReader, "getAccount" | "getAccounts">;
 };
+
+/**
+ * The reads for a sender's `landed()`: held to its verdict's slot where it
+ * gives one and there is a reader for that (the rent figures are the
+ * cluster's either way).
+ */
+const readerAt = (
+  deps: Pick<LauncherDependencies, "accounts" | "accountsAt">,
+  at?: { minContextSlot: bigint }
+): AccountReader =>
+  at && deps.accountsAt
+    ? {
+        ...deps.accountsAt(at.minContextSlot),
+        minimumBalance: (space) => deps.accounts.minimumBalance(space),
+      }
+    : deps.accounts;
 
 const nowSeconds = (deps: { now?: () => bigint }) =>
   deps.now?.() ?? BigInt(Math.floor(Date.now() / 1000));
@@ -520,20 +636,39 @@ export async function verifyLaunch(
  *   within the limit whatever was sent to the pool's future addresses (60
  *   of 64 calls at the most), so this means one of the two has changed: for
  *   a person to look into as well;
- * - `reveal-pending`: not every order is revealed (Bench doesn't hold some
- *   orders' levels), and the reveal deadline, 24 hours after the close,
- *   hasn't passed: the fill waits for those buyers' own reveals until then,
- *   and the next run after it fills with what was revealed. Nothing of the
- *   launch is sent;
- * - `levels-unreadable`: the level store can't be trusted for this sale's
- *   orders (the second review's H-18): its check value doesn't open with
- *   this server's key, a stored level doesn't open, the store couldn't be
- *   read, or it has no check value and holds none of the sale's levels
- *   (another database). Nothing is revealed or filled: revealing without
- *   those levels would refund the orders in full. For a person to look
- *   into: the server's key and database;
- * - `payer-short`: bench_payer holds less than DLMM_LAUNCH_MIN_PAYER_LAMPORTS
- *   and what the fill's preparation takes (`fillPreparationLamports`);
+ * - `levels-unreadable`: the level store can't be trusted (the second
+ *   review's H-18): its check value doesn't open with this server's key,
+ *   the store couldn't be read, or it has no check value and holds none of
+ *   the sale's levels (another database). Nothing is revealed or filled:
+ *   revealing without those levels would refund the orders in full. For a
+ *   person to look into: the server's key and database. Every sale's
+ *   levels are in that store;
+ * - the orders not in the book after Bench's reveals hold the fill, after
+ *   the deadline too (every order Bench holds is filled: the owner,
+ *   2026-11-28; the verification round's N-13 and N-14). `revealHeld` is
+ *   set, `held` counts them by why, and `kind` names the first of these
+ *   that applies, or how a reveal's sending ended:
+ *   - `listing-mismatch`: the tickets the RPC listed and the orders in the
+ *     book don't add up to the sale's depositors: some were left out, or
+ *     the listing can't be right (then nothing is revealed);
+ *   - `levels-spoiled`: a stored level of the sale doesn't open (its check
+ *     value does), or opens to a level and secret that don't make its
+ *     ticket's seal: the ticket isn't revealed, its batch-mates are;
+ *   - `levels-missing`: a sealed ticket whose level Bench doesn't hold,
+ *     though it signed the order's approval only after storing it;
+ * - `payer-short`: bench_payer holds less than what the fill's
+ *   preparation still takes (`fillLamportsLeft`: `short` says by how much,
+ *   and it is that sale's own, since a sale with fewer depositors may need
+ *   less: the follow-up round's 03-4), or, once every order is in, less
+ *   than DLMM_LAUNCH_MIN_PAYER_LAMPORTS for the launch itself, which every
+ *   sale needs. The reveals come before the launch's floor (N-13 (c)): a
+ *   payer short of it holds the launch, never the reveals, so a fill sent by
+ *   anyone then fills every order Bench holds;
+ * - `over-cap`: what the sale still needs is more than is left of the
+ *   spending cap (SendDependencies.spend: the job's --max-sol, the close's
+ *   follow-up's own): nothing was sent for it (N-15, N-17);
+ * - `cap-reached`: the spending cap ran out while the launch was being
+ *   sent: nothing more was signed;
  * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
  *   sender's attempt ended (bench-sender.ts), with the token still not live;
  * - `send-error`: the transaction couldn't be built or signed;
@@ -547,9 +682,13 @@ export type LaunchFailureKind =
   | "settings-not-set"
   | "pool-taken"
   | "too-many-calls"
-  | "reveal-pending"
   | "levels-unreadable"
+  | "listing-mismatch"
+  | "levels-spoiled"
+  | "levels-missing"
   | "payer-short"
+  | "over-cap"
+  | "cap-reached"
   | "simulation-failed"
   | "landed-with-error"
   | "timeout"
@@ -564,15 +703,47 @@ export type LaunchFailure = {
   /** With `read-back-failed`: the checks that didn't hold. */
   checks?: LaunchCheck[];
   /**
-   * A reveal of Bench's didn't land (`kind` says how its sending ended), so
-   * the fill waits for it, after the reveal deadline too: the next run sends
-   * it again, since every order Bench holds is filled (the owner,
-   * 2026-11-28). For a person to look at at once: callers log it as an
-   * alert. Only `goAhead` lets the fill go on without it.
+   * Orders not in the book hold the fill, after the reveal deadline too:
+   * a reveal of Bench's that didn't land, a level Bench doesn't hold or
+   * that doesn't open to its order, or a ticket the listing left out
+   * (`held` counts them). The next run tries again, since every order Bench
+   * holds is filled (the owner, 2026-11-28). For a person to look at at
+   * once: callers log it as an alert. Only `goAhead`, naming every ticket
+   * left out, lets the fill go on without them.
    */
   revealHeld?: true;
+  /** With `revealHeld`: the orders not in the book, by why. */
+  held?: HeldOrders;
+  /**
+   * The failure came while preparing the sale's fill, and is the sale's
+   * own (the verification round's N-14): the settle job goes on with the
+   * next sale whatever its kind, as with `revealHeld`.
+   */
+  fill?: true;
+  /**
+   * With `payer-short`, where bench_payer holds less than what this sale's
+   * fill still takes: how much less, in lamports. Nothing was sent for it.
+   * The sale's own (the follow-up round's 03-4): the settle job passes it
+   * over with an alert and goes on, as with `over-cap`. Without it,
+   * `payer-short` is the launch's own floor, which every sale needs.
+   */
+  short?: bigint;
   /** Tests and local dev tooling only: never logged, stored or sent. */
   cause?: unknown;
+};
+
+/**
+ * The orders of a closed sale not in its book after Bench's reveals, by
+ * why: `unlanded`, a reveal that didn't land; `missing`, a sealed ticket
+ * whose level Bench doesn't hold; `spoiled`, a stored level that doesn't
+ * open to its order; `unlisted`, tickets the listing left out (the sale's
+ * depositors less the orders in the book and the tickets listed).
+ */
+export type HeldOrders = {
+  unlanded: number;
+  missing: number;
+  spoiled: number;
+  unlisted: number;
 };
 
 export type LaunchOutcome =
@@ -791,18 +962,31 @@ async function launchFillOf(
 const hasLanded = (sent: SendResult) =>
   sent.status === "confirmed" || sent.status === "landed";
 
+/** A send that threw: the spending cap reached (SpendCapError), or one that couldn't be built or signed. */
+const thrownFailure = (cause: unknown): LaunchFailure =>
+  cause instanceof SpendCapError
+    ? launchFailed("cap-reached")
+    : launchFailed("send-error", cause);
+
 /** A transaction of the fill's that didn't land, as a launch's failure. */
 const sentFailure = (sent: SendResult): LaunchFailure =>
   sent.status === "error"
-    ? launchFailed("send-error", sent.cause)
+    ? thrownFailure(sent.cause)
     : launchFailed(sent.status === "failed" ? sent.kind : "send-error", sent);
 
-/** Sends one of the fill's transactions (bench-sender.ts), never throwing. */
+/** The reads a sender's `landed()` gets: held to the verdict's slot where there is one (readerAt). */
+type LandedReads = AccountReader;
+
+/**
+ * Sends one of the fill's transactions (bench-sender.ts), never throwing.
+ * `landed` reads with what it is given: held to the sender's verdict's slot
+ * where the sender gives one (N-17).
+ */
 async function sendFillTransaction(
   instructions: Instruction[],
   computeUnitLimit: number,
   ordersBytes: number,
-  landed: () => Promise<boolean>,
+  landed: (reads: LandedReads) => Promise<boolean>,
   deps: LauncherDependencies
 ): Promise<SendResult> {
   try {
@@ -814,7 +998,7 @@ async function sendFillTransaction(
         loadedAccountsDataSizeLimit:
           FILL_LOADED_ACCOUNTS_DATA_SIZE_BASE + ordersBytes,
         priorityFee: LAUNCH_PRIORITY_FEE,
-        landed,
+        landed: (at) => landed(readerAt(deps, at)),
       },
       deps.sender,
       sendOptions(deps)
@@ -824,55 +1008,201 @@ async function sendFillTransaction(
   }
 }
 
+/** What Bench holds of a sale's sealed orders: the levels that open, and the seals whose stored level doesn't (`spoiled`). */
+type KeptLevels = {
+  levels: Map<string, RevealableLevel>;
+  spoiled: Set<string>;
+};
+
 /**
  * The levels Bench holds for `sealed` tickets of `token`'s sale, by seal
- * (lower-case hex), or null where the store can't be trusted for them (the
- * second review's H-18): its check value doesn't open with this server's
- * key, a level doesn't open (trust-levels.ts: TrustLevelUnreadableError),
- * the store can't be read, or it has no check value and holds none of
- * them. Every sealed order's level was stored before its approval was
- * signed, so a store of this chain holds them: one that holds none and no
- * check value is another database. A store with its check value may hold
- * some and not others (an order whose buyer revealed it, or a level lost):
- * those wait for the deadline as before.
+ * (lower-case hex), or null where the store can't be trusted (the second
+ * review's H-18): its check value doesn't open with this server's key, the
+ * store can't be read, or it has no check value and holds none of them.
+ * Every sealed order's level was stored before its approval was signed, so
+ * a store of this chain holds them: one that holds none and no check value
+ * is another database. A stored level that doesn't open while the check
+ * value does is that sale's own matter (the verification round's N-14):
+ * the seals asked one by one say which (`spoiled`), and the job goes on
+ * with the next sale. A seal with no row is missing from both.
  */
 async function keptLevelsOf(
   token: TokenRef,
   sealed: readonly UnpaidTicket[],
   deps: LauncherDependencies
-): Promise<Map<string, RevealableLevel> | null> {
-  if (sealed.length === 0 || !deps.levels)
-    return new Map<string, RevealableLevel>();
+): Promise<KeptLevels | null> {
+  const none = (): KeptLevels => ({ levels: new Map(), spoiled: new Set() });
+  if (sealed.length === 0 || !deps.levels) return none();
+  const levels = deps.levels;
+  const seals = sealed.map((ticket) => toHex(ticket.seal));
+  let check: LevelCheck;
   try {
-    const check = deps.checkLevels ? await deps.checkLevels() : "ok";
-    if (check === "unreadable") return null;
-    const kept = await deps.levels(
-      token.mint,
-      sealed.map((ticket) => toHex(ticket.seal))
-    );
-    if (check === "missing" && kept.size === 0) return null;
-    return kept;
+    check = deps.checkLevels ? await deps.checkLevels() : "ok";
   } catch {
     // The store's own error: its text may carry what was asked.
     return null;
   }
+  if (check === "unreadable") return null;
+  try {
+    const kept = await levels(token.mint, seals);
+    if (check === "missing" && kept.size === 0) return null;
+    return { levels: kept, spoiled: new Set() };
+  } catch (error) {
+    if (!(error instanceof TrustLevelUnreadableError) || check !== "ok")
+      return null;
+  }
+  // A row of this sale doesn't open, while the check value does: which.
+  const found = none();
+  for (const seal of seals) {
+    try {
+      for (const [at, level] of await levels(token.mint, [seal]))
+        found.levels.set(at, level);
+    } catch (error) {
+      if (!(error instanceof TrustLevelUnreadableError)) return null;
+      found.spoiled.add(seal);
+    }
+  }
+  return found;
+}
+
+/** Runs `work` on each of `items`, `limit` at a time, the next starting as one ends; the results in `items`' order. */
+async function inPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const at = next++;
+      results[at] = await work(items[at]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
+}
+
+/** The book of a sale's close and the tickets it holds, as `reads` read them; null where there is no book. */
+type BookTickets = { book: FillBook; tickets: Set<Address> } | null;
+
+/**
+ * Sends `reveals` (N-17): 40 to a transaction, REVEAL_CONCURRENCY in
+ * flight at once. A batch the cluster refuses (in simulation or on
+ * landing) is sent again ticket by ticket, so one order that can't go in
+ * doesn't hold its batch-mates (N-13 (e)); one whose sending ended on the
+ * RPC (`rpc-error`, `timeout`) is sent once more. Before each of those, the
+ * book is read again, and a ticket in it by then isn't sent again: a full
+ * book refuses a second reveal of it with its whole transaction (the first
+ * review's H073). `failed` is how the first send that didn't land in the
+ * end ended; `capReached` where the spending cap stopped one.
+ */
+async function sendReveals(
+  reveals: readonly Reveal[],
+  context: {
+    ref: { owner: Address; mint: Address; closedAt: bigint };
+    full: number;
+    deps: LauncherDependencies;
+    programAddress: Address;
+    revealed(reads?: LandedReads): Promise<BookTickets>;
+  }
+): Promise<{ failed?: SendResult; capReached: boolean }> {
+  const { ref, full, deps, programAddress } = context;
+  type Item = { batch: Reveal[]; again: boolean };
+  let queue: Item[] = [];
+  for (let i = 0; i < reveals.length; i += REVEALS_PER_TRANSACTION)
+    queue.push({
+      batch: reveals.slice(i, i + REVEALS_PER_TRANSACTION),
+      again: false,
+    });
+  let failed: SendResult | undefined;
+  // A batch, then its tickets alone, then one more try of an RPC's failure.
+  for (let wave = 0; queue.length > 0; wave++) {
+    const results = await inPool(queue, REVEAL_CONCURRENCY, async (item) =>
+      sendFillTransaction(
+        [
+          await buildRevealOrdersInstruction(
+            { ...ref, reveals: item.batch },
+            programAddress
+          ),
+        ],
+        REVEAL_COMPUTE_UNITS_BASE +
+          REVEAL_COMPUTE_UNITS_PER_ORDER * item.batch.length,
+        full,
+        async (reads) => {
+          const now = await context.revealed(reads);
+          // Once the fill has started, nothing more goes in.
+          if (!now || now.book.phase !== FillPhase.Revealing)
+            return now !== null;
+          return item.batch.every((reveal) => now.tickets.has(reveal.ticket));
+        },
+        deps
+      )
+    );
+    const next: Item[] = [];
+    let capReached = false;
+    for (const [i, sent] of results.entries()) {
+      if (hasLanded(sent)) continue;
+      if (sent.status === "error" && sent.cause instanceof SpendCapError) {
+        capReached = true;
+        continue;
+      }
+      const item = queue[i];
+      const refused =
+        sent.status === "failed" &&
+        (sent.kind === "simulation-failed" ||
+          sent.kind === "landed-with-error");
+      const passing =
+        sent.status === "failed" &&
+        (sent.kind === "rpc-error" || sent.kind === "timeout");
+      if (refused && item.batch.length > 1)
+        next.push(
+          ...item.batch.map((reveal) => ({
+            batch: [reveal],
+            again: item.again,
+          }))
+        );
+      else if (passing && !item.again && wave < 3)
+        next.push({ ...item, again: true });
+      else failed ??= sent;
+    }
+    if (capReached) return { failed, capReached: true };
+    if (next.length === 0) break;
+    // What the book holds by now isn't sent again (H073).
+    const present = (await context.revealed())?.tickets ?? new Set<Address>();
+    queue = next
+      .map((item) => ({
+        ...item,
+        batch: item.batch.filter((reveal) => !present.has(reveal.ticket)),
+      }))
+      .filter((item) => item.batch.length > 0);
+  }
+  return { failed, capReached: false };
 }
 
 /**
  * Opens the close's fill book and reveals every order Bench can (docs,
  * Closing the trusted sale; step 15). The book is grown to its full size,
- * four steps of 10,240 bytes a transaction. Then each ticket that holds a
- * deposit and isn't in the book yet is revealed: with the level and the
- * secret Bench kept for its seal, or, for a ticket from before levels,
- * without a limit; 40 to a transaction, the transactions sent side by side.
- * Ready once every order is in, or once the reveal deadline has passed with
- * any and every batch sent landed; `reveal-pending` before that, where Bench
- * doesn't hold some levels; `levels-unreadable` where its level store can't
- * be trusted (`keptLevelsOf`). A batch that didn't land holds the fill,
- * before the deadline and after it (`revealHeld`), unless a person named the
- * token in `goAhead` and the deadline has passed.
- * Nothing that landed is sent again: the book and each batch's tickets are
- * read back.
+ * four steps of 10,240 bytes a transaction, each open's rent taken from the
+ * spending cap first. Then each ticket that holds a deposit and isn't in the
+ * book yet is revealed: with the level and the secret Bench kept for its
+ * seal, or, for a ticket from before levels, without a limit (`sendReveals`).
+ *
+ * Ready once every order is in. Otherwise the orders not in the book hold
+ * the fill, before the deadline and after it (`revealHeld`; the owner,
+ * 2026-11-28: every order Bench holds is filled; the verification round's
+ * N-13 and N-14): a reveal that didn't land, a sealed ticket whose level
+ * Bench doesn't hold or whose stored level doesn't open to it, and tickets
+ * the RPC's listing left out, found by counting: the orders in the book and
+ * the tickets listed must be the sale's depositors. A listing with more
+ * than that can't be right, and nothing is revealed from it. Only a person
+ * lets the fill go on without the orders out, once the deadline has
+ * passed, by naming every one of them (`goAhead`). `levels-unreadable`
+ * where the level store can't be trusted (`keptLevelsOf`).
+ *
+ * What it returns besides `levels-unreadable` and `cap-reached` is the
+ * sale's own (`fill`): the job goes on with the next. Nothing that landed
+ * is sent again: the book and each batch's tickets are read back.
  */
 async function prepareFill(
   token: TokenRef,
@@ -886,8 +1216,13 @@ async function prepareFill(
     mint: token.mint,
     closedAt: close.closedAt,
   };
-  const readBook = () =>
-    readFillBook(deps.accounts, token.mint, close.closedAt, programAddress);
+  const readBook = (reads: LandedReads = deps.accounts) =>
+    readFillBook(reads, token.mint, close.closedAt, programAddress);
+  /** The sale's own failure (N-14): the job goes on with the next sale. */
+  const own = (failure: LaunchFailure): LaunchFailure =>
+    failure.kind === "cap-reached" || failure.kind === "levels-unreadable"
+      ? failure
+      : { ...failure, fill: true };
   try {
     // 1. The book, at its full size.
     const ordersAddress = await findFillOrdersAddress(
@@ -895,8 +1230,8 @@ async function prepareFill(
       close.closedAt,
       programAddress
     );
-    const ordersSizeNow = async () => {
-      const account = await deps.accounts.getAccount(ordersAddress);
+    const ordersSizeNow = async (reads: LandedReads = deps.accounts) => {
+      const account = await reads.getAccount(ordersAddress);
       return account && account.owner === programAddress
         ? account.data.length
         : 0;
@@ -911,7 +1246,7 @@ async function prepareFill(
       )
         break;
       if (round > Math.ceil(full / MAX_GROWTH_PER_INSTRUCTION) + 2)
-        return launchFailed("chain-error");
+        return own(launchFailed("chain-error"));
       const steps = Math.max(
         1,
         Math.min(
@@ -920,6 +1255,13 @@ async function prepareFill(
         )
       );
       const target = Math.min(full, size + steps * MAX_GROWTH_PER_INSTRUCTION);
+      // The rent this transaction lends, from the spending cap first (N-15).
+      const lent =
+        (book ? 0n : await deps.accounts.minimumBalance(getFillBookSize())) +
+        (await deps.accounts.minimumBalance(target)) -
+        (size > 0 ? await deps.accounts.minimumBalance(size) : 0n);
+      if (deps.sender.spend && !deps.sender.spend.take(lent > 0n ? lent : 0n))
+        return launchFailed("cap-reached");
       const open = await buildOpenFillBookInstruction(
         { ...ref, payer },
         programAddress
@@ -928,97 +1270,178 @@ async function prepareFill(
         Array.from({ length: steps }, () => open),
         40_000 * steps,
         full,
-        async () =>
-          (await readBook()) !== null && (await ordersSizeNow()) >= target,
+        async (reads) =>
+          (await readBook(reads)) !== null &&
+          (await ordersSizeNow(reads)) >= target,
         deps
       );
-      if (!hasLanded(sent)) return sentFailure(sent);
+      if (!hasLanded(sent)) return own(sentFailure(sent));
     }
 
     // 2. The reveals.
-    let failed: SendResult | undefined;
     let book = await readBook();
-    if (!book) return launchFailed("chain-error");
-    if (book.phase === FillPhase.Revealing) {
-      const revealedTickets = async () => {
-        const now = await readBook();
-        if (!now) return null;
-        const orders = await readFillOrders(
-          deps.accounts,
-          token.mint,
-          close.closedAt,
-          now.count,
-          programAddress
-        );
-        return {
-          book: now,
-          tickets: new Set(orders?.orders.map((order) => order.ticket)),
-        };
-      };
-      const present = (await revealedTickets())?.tickets ?? new Set<Address>();
-      const tickets = (await deps.listUnpaidTickets(token.mint)).filter(
-        (ticket) => !present.has(ticket.address)
+    if (!book) return own(launchFailed("chain-error"));
+    const revealed = async (
+      reads: LandedReads = deps.accounts
+    ): Promise<BookTickets> => {
+      const now = await readBook(reads);
+      if (!now) return null;
+      const orders = await readFillOrders(
+        reads,
+        token.mint,
+        close.closedAt,
+        now.count,
+        programAddress
       );
-      const sealed = tickets.filter((ticket) => !isUnsealed(ticket.seal));
+      return {
+        book: now,
+        tickets: new Set(orders?.orders.map((order) => order.ticket)),
+      };
+    };
+    /** The tickets listed that weren't in the book, and why each isn't revealed where it isn't. */
+    let notIn: UnpaidTicket[] = [];
+    const whyNot = new Map<Address, "missing" | "spoiled">();
+    let unlanded: SendResult | undefined;
+    if (book.phase === FillPhase.Revealing) {
+      const present = (await revealed())?.tickets ?? new Set<Address>();
+      const listed = new Map<Address, UnpaidTicket>();
+      for (const ticket of await deps.listUnpaidTickets(token.mint))
+        if (!present.has(ticket.address)) listed.set(ticket.address, ticket);
+      notIn = [...listed.values()];
+      // The orders in the book and the tickets listed are the sale's
+      // depositors (N-13 (a)): more is a listing that can't be right, and
+      // nothing is revealed from it.
+      if (present.size + notIn.length > book.capacity)
+        return own({
+          ...launchFailed("listing-mismatch"),
+          revealHeld: true,
+          held: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
+        });
+      const sealed = notIn.filter((ticket) => !isUnsealed(ticket.seal));
       const kept = await keptLevelsOf(token, sealed, deps);
       if (!kept) return launchFailed("levels-unreadable");
       const reveals: Reveal[] = [];
-      for (const ticket of tickets) {
-        if (isUnsealed(ticket.seal))
+      for (const ticket of notIn) {
+        if (isUnsealed(ticket.seal)) {
           reveals.push(unsealedReveal(ticket.address));
-        else {
-          const level = kept.get(toHex(ticket.seal));
-          if (level) reveals.push({ ticket: ticket.address, ...level });
+          continue;
         }
-      }
-      const batches: Reveal[][] = [];
-      for (let i = 0; i < reveals.length; i += REVEALS_PER_TRANSACTION)
-        batches.push(reveals.slice(i, i + REVEALS_PER_TRANSACTION));
-      const results = await Promise.all(
-        batches.map(async (batch) =>
-          sendFillTransaction(
-            [
-              await buildRevealOrdersInstruction(
-                { ...ref, reveals: batch },
-                programAddress
-              ),
-            ],
-            REVEAL_COMPUTE_UNITS_BASE +
-              REVEAL_COMPUTE_UNITS_PER_ORDER * batch.length,
-            full,
-            async () => {
-              const now = await revealedTickets();
-              // Once the fill has started, nothing more goes in.
-              if (!now || now.book.phase !== FillPhase.Revealing)
-                return now !== null;
-              return batch.every((reveal) => now.tickets.has(reveal.ticket));
-            },
-            deps
-          )
+        const seal = toHex(ticket.seal);
+        const level = kept.levels.get(seal);
+        if (kept.spoiled.has(seal)) whyNot.set(ticket.address, "spoiled");
+        else if (!level) whyNot.set(ticket.address, "missing");
+        // A level and secret that don't make the ticket's seal: the program
+        // would refuse its whole batch (WrongSeal), so it goes in none.
+        else if (
+          toHex(
+            await sealOf(
+              token.mint,
+              ticket.depositor,
+              level.level,
+              level.secret
+            )
+          ) !== seal
         )
-      );
-      failed = results.find((sent) => !hasLanded(sent));
+          whyNot.set(ticket.address, "spoiled");
+        else reveals.push({ ticket: ticket.address, ...level });
+      }
+      const sent = await sendReveals(reveals, {
+        ref,
+        full,
+        deps,
+        programAddress,
+        revealed,
+      });
+      if (sent.capReached) return launchFailed("cap-reached");
+      unlanded = sent.failed;
       book = await readBook();
-      if (!book) return launchFailed("chain-error");
+      if (!book) return own(launchFailed("chain-error"));
     }
 
-    // 3. Ready, or waiting. A batch that didn't land holds the fill, after
-    // the deadline too (the second review's H-18; the owner, 2026-11-28:
-    // every order Bench holds is filled): its levels are held, and the next
-    // run sends it again; filling without it would refund its orders in
-    // full. Only a person lets the fill go on without it, once the deadline
-    // has passed (`goAhead`, for a reveal that can never land).
+    // 3. Ready, or held: every order out of the book holds the fill, after
+    // the deadline too, unless a person names every one of them.
     if (book.phase !== FillPhase.Revealing || book.count === book.capacity)
       return { status: "ready", book };
+    const inBook = (await revealed())?.tickets ?? new Set<Address>();
+    const out = notIn.filter((ticket) => !inBook.has(ticket.address));
+    const unlisted = book.capacity - book.count - out.length;
     const pastDeadline =
       nowSeconds(deps) >= close.closedAt + REVEAL_DEADLINE_SECONDS;
-    if (failed && !(pastDeadline && deps.goAhead?.has(token.mint)))
-      return { ...sentFailure(failed), revealHeld: true };
-    if (book.count > 0 && pastDeadline) return { status: "ready", book };
-    return launchFailed("reveal-pending");
+    if (pastDeadline && deps.goAhead) {
+      const named = deps.goAhead;
+      if (
+        out.every((ticket) => named.has(ticket.address)) &&
+        (await namedUnlisted(
+          named,
+          notIn,
+          inBook,
+          token,
+          deps,
+          programAddress
+        )) === unlisted
+      )
+        return { status: "ready", book };
+    }
+    const held: HeldOrders = {
+      unlanded: 0,
+      missing: 0,
+      spoiled: 0,
+      unlisted: Math.max(0, unlisted),
+    };
+    for (const ticket of out)
+      held[whyNot.get(ticket.address) ?? "unlanded"] += 1;
+    const failure: LaunchFailure =
+      unlisted !== 0
+        ? launchFailed("listing-mismatch")
+        : held.spoiled > 0
+          ? launchFailed("levels-spoiled")
+          : held.missing > 0
+            ? launchFailed("levels-missing")
+            : unlanded
+              ? sentFailure(unlanded)
+              : // Sent, landed, and not in the book: the program took none
+                // of them, so the listing named tickets it doesn't hold.
+                launchFailed("listing-mismatch");
+    return own({ ...failure, revealHeld: true, held });
   } catch (cause) {
-    return launchFailed("chain-error", cause);
+    return cause instanceof SpendCapError
+      ? launchFailed("cap-reached")
+      : own(launchFailed("chain-error", cause));
   }
+}
+
+/**
+ * How many of the tickets a person named (`--go-ahead`) are this sale's
+ * orders that its listing left out: neither listed (`listed`) nor in the
+ * book, a ticket of this mint holding SOL at its depositor's address.
+ */
+async function namedUnlisted(
+  named: ReadonlySet<string>,
+  listed: readonly UnpaidTicket[],
+  inBook: ReadonlySet<Address>,
+  token: TokenRef,
+  deps: LauncherDependencies,
+  programAddress: Address
+): Promise<number> {
+  const known = new Set<string>(listed.map((ticket) => ticket.address));
+  let found = 0;
+  for (const name of named) {
+    if (known.has(name) || inBook.has(name as Address) || !isAddress(name))
+      continue;
+    const ticket = await readTicket(deps.accounts, name, programAddress);
+    if (
+      ticket &&
+      ticket.mint === token.mint &&
+      ticket.amount > 0n &&
+      (await findTicketAddress(
+        token.mint,
+        ticket.depositor,
+        programAddress
+      )) === name
+    )
+      found += 1;
+  }
+  return found;
 }
 
 /**
@@ -1119,11 +1542,11 @@ async function sendDlmmLaunch(
 ): Promise<{ sent: SendResult } | { outcome: LaunchOutcome }> {
   const send = async (
     build: () => Promise<Omit<BenchTransaction, "landed">>,
-    landed: () => Promise<boolean>
+    landed: (reads: LandedReads) => Promise<boolean>
   ): Promise<SendResult> => {
     try {
       return await sendBenchTransaction(
-        { ...(await build()), landed },
+        { ...(await build()), landed: (at) => landed(readerAt(deps, at)) },
         deps.sender,
         sendOptions(deps)
       );
@@ -1135,9 +1558,8 @@ async function sendDlmmLaunch(
   const refused = (sent: SendResult) =>
     sent.status === "failed" &&
     (sent.kind === "simulation-failed" || sent.kind === "landed-with-error");
-  const launchRecordExists = async () =>
-    (await readLaunchRecord(deps.accounts, token.mint, programAddress)) !==
-    null;
+  const launchRecordExists = async (reads: LandedReads = deps.accounts) =>
+    (await readLaunchRecord(reads, token.mint, programAddress)) !== null;
   /** The close's book as it stands, and how its fill goes with the launch. */
   const fillNow = async () => {
     const book = await readFillBook(
@@ -1235,7 +1657,12 @@ async function sendDlmmLaunch(
         deps.sender
       );
     } catch (cause) {
-      return { outcome: launchFailed("rpc-error", cause) };
+      return {
+        outcome:
+          cause instanceof SpendCapError
+            ? launchFailed("cap-reached")
+            : launchFailed("rpc-error", cause),
+      };
     }
     // The pool's creation makes too many calls by itself: alone it would too.
     if (isTraceLimitAt(simulation.err, 0))
@@ -1248,9 +1675,8 @@ async function sendDlmmLaunch(
   //    landed when the token's DLMM Pro record exists.
   const created = await send(
     async () => transactions.first,
-    async () =>
-      (await readDlmmPoolRecord(deps.accounts, token.mint, programAddress)) !==
-      null
+    async (reads) =>
+      (await readDlmmPoolRecord(reads, token.mint, programAddress)) !== null
   );
   if (created.status === "confirmed" || created.status === "landed") {
     // The second step is built from the record, which a node that is behind
@@ -1295,7 +1721,12 @@ async function sendDlmmLaunch(
       deps.sender
     );
   } catch (cause) {
-    return { outcome: launchFailed("rpc-error", cause) };
+    return {
+      outcome:
+        cause instanceof SpendCapError
+          ? launchFailed("cap-reached")
+          : launchFailed("rpc-error", cause),
+    };
   }
   return isTraceLimitAt(simulation.err, 0)
     ? { outcome: launchFailed("too-many-calls") }
@@ -1304,12 +1735,15 @@ async function sendDlmmLaunch(
 
 /**
  * Launches `token` if its sale is closed and the close hasn't lapsed: checks
- * that bench_payer can pay, sends the launch due (simulated first, resent
- * until it lands, in one or two transactions: `sendDlmmLaunch`),
- * then reads the launch back (`verifyLaunch`). A token that is live already
- * is a success: a second launch, by this call or another sender, fails
- * harmlessly on the launch record. Nothing is sent for a sale that's open,
- * lapsed or unknown.
+ * that bench_payer can pay what the fill still takes, and that the sale fits
+ * what is left of the spending cap; simulates the pool's creation before
+ * any level goes public; reveals every order (`prepareFill`); once every
+ * order is in, checks the launch's own floor, then sends the launch due
+ * (simulated first, resent until it lands, in one or two transactions:
+ * `sendDlmmLaunch`), then reads the launch back (`verifyLaunch`). A token
+ * that is live already is a success: a second launch, by this call or
+ * another sender, fails harmlessly on the launch record. Nothing is sent
+ * for a sale that's open, lapsed or unknown.
  */
 export async function launchToken(
   token: TokenRef,
@@ -1317,11 +1751,13 @@ export async function launchToken(
 ): Promise<LaunchOutcome> {
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
 
-  // 1. A closed sale, the settings, and a payer that can pay: before anything is sent.
+  // 1. A closed sale, the settings, and what its fill still takes: before
+  //    anything is sent.
   let due: Awaited<ReturnType<typeof readDueLaunch>>;
   let balance: bigint;
   let close: { closedAt: bigint; capacity: number };
-  let preparation: bigint;
+  let need: bigint;
+  let bookReady: boolean;
   try {
     due = await readDueLaunch(token, deps, programAddress);
     if (due.status !== "due") return due;
@@ -1332,50 +1768,95 @@ export async function launchToken(
     );
     if (!state) return launchFailed("no-token");
     close = { closedAt: state.closedAt, capacity: state.depositors };
-    // Nothing more to prepare where the book is ready already.
     const book = await readFillBook(
       deps.accounts,
       token.mint,
       state.closedAt,
       programAddress
     );
-    preparation =
-      book &&
+    const orders = await deps.accounts.getAccount(
+      await findFillOrdersAddress(token.mint, state.closedAt, programAddress)
+    );
+    const ordersBytes =
+      orders && orders.owner === programAddress ? orders.data.length : 0;
+    bookReady =
+      book !== null &&
       (book.phase !== FillPhase.Revealing || book.count === book.capacity) &&
-      ((
-        await deps.accounts.getAccount(
-          await findFillOrdersAddress(
-            token.mint,
-            state.closedAt,
-            programAddress
-          )
-        )
-      )?.data.length ?? 0) >= ordersSize(book.capacity)
-        ? 0n
-        : await fillPreparationLamports(state.depositors, deps.accounts);
+      ordersBytes >= ordersSize(book.capacity);
+    // Only what isn't lent yet, and the transactions still to send (N-13 (c)).
+    need = bookReady
+      ? 0n
+      : await fillLamportsLeft(
+          { capacity: book?.capacity ?? state.depositors, book, ordersBytes },
+          deps.accounts
+        );
     balance =
       (await deps.accounts.getAccount(deps.sender.benchPayer.address))
         ?.lamports ?? 0n;
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
-  if (balance < DLMM_LAUNCH_MIN_PAYER_LAMPORTS + preparation)
-    return launchFailed("payer-short");
+  // The reveals need their rent and fees alone: the launch's own floor
+  // comes once every order is in (N-13 (c)). What this sale's fill takes
+  // grows with its depositors, so a payer short of it is the sale's own:
+  // said with the shortfall, nothing sent (the follow-up round's 03-4).
+  if (balance < need)
+    return { ...launchFailed("payer-short"), short: need - balance };
+  // A sale that needs more than is left of the spending cap is passed over,
+  // nothing sent (N-17).
+  if (
+    deps.sender.spend &&
+    !deps.sender.spend.fits(need + DLMM_LAUNCH_RESERVE_LAMPORTS)
+  )
+    return launchFailed("over-cap");
 
-  // 2. The fill's book, every order Bench can reveal, and whether the fill
-  //    can run: every order in, or the deadline passed.
+  // 2. The pool's creation, simulated alone before any level goes public
+  //    (the verification round's N-08): a launch refused there keeps its
+  //    orders' levels hidden. The dry run does the same (`simulateLaunch`).
+  //    It lends the launch's rent, so it can only pass with the launch's
+  //    floor at hand: a payer short of that reveals first, since a fill
+  //    anyone sends 24 hours on would otherwise go without every order
+  //    Bench holds (N-13 (c)).
+  if (
+    due.step === "both" &&
+    !bookReady &&
+    balance >= DLMM_LAUNCH_MIN_PAYER_LAMPORTS
+  ) {
+    const refused = await poolCreationRefused(
+      token,
+      due.settings,
+      deps,
+      programAddress
+    );
+    if (refused) return refused;
+  }
+
+  // 3. The fill's book and every order Bench can reveal: ready once every
+  //    order is in (`prepareFill`).
   const ready = await prepareFill(token, close, deps, programAddress);
   if (ready.status !== "ready") {
     // Refused because another sender launched it meanwhile: live anyway.
-    if (
-      ready.kind !== "reveal-pending" &&
-      (await isLiveNow(token, deps, programAddress))
-    )
+    if (!ready.revealHeld && (await isLiveNow(token, deps, programAddress)))
       return { status: "already-live" };
     return ready;
   }
 
-  // 3. The launch, the fill between its steps. It landed if the launch record exists.
+  // 4. The launch's own floor, now that every order is in: whoever fills
+  //    the book from here fills every order (N-13 (c)).
+  try {
+    balance =
+      (await deps.accounts.getAccount(deps.sender.benchPayer.address))
+        ?.lamports ?? 0n;
+  } catch (cause) {
+    return launchFailed("chain-error", cause);
+  }
+  if (balance < DLMM_LAUNCH_MIN_PAYER_LAMPORTS)
+    return launchFailed("payer-short");
+  // What the launch lends for good (its accounts' rent), from the cap.
+  if (deps.sender.spend && !deps.sender.spend.take(DLMM_LAUNCH_COST_LAMPORTS))
+    return launchFailed("cap-reached");
+
+  // 5. The launch, the fill between its steps. It landed if the launch record exists.
   const dlmm = await sendDlmmLaunch(
     token,
     due,
@@ -1386,7 +1867,7 @@ export async function launchToken(
   if ("outcome" in dlmm) return dlmm.outcome;
   const sent: SendResult = dlmm.sent;
 
-  // 4. Whatever the sender says, the chain decides.
+  // 6. Whatever the sender says, the chain decides.
   if (sent.status === "confirmed" || sent.status === "landed") {
     const sleep = sleeper(deps);
     let verified: VerifyLaunchResult | undefined;
@@ -1422,8 +1903,48 @@ export async function launchToken(
     return launchFailed("chain-error", cause);
   }
   return sent.status === "error"
-    ? launchFailed("send-error", sent.cause)
+    ? thrownFailure(sent.cause)
     : launchFailed(sent.kind, sent);
+}
+
+/**
+ * Whether the pool's creation would be refused now, simulated alone and
+ * signed, nothing sent (the verification round's N-08): before any reveal,
+ * so a launch that can't create its pool hasn't made its orders' levels
+ * public first. "Too many calls" in it is `too-many-calls`, as the launch
+ * would end; any other refusal `simulation-failed`. Both are the sale's
+ * own, and so is an RPC that didn't answer (`fill`).
+ */
+async function poolCreationRefused(
+  token: TokenRef,
+  settings: DlmmSettings,
+  deps: LauncherDependencies,
+  programAddress: Address
+): Promise<LaunchFailure | null> {
+  let simulation: Awaited<ReturnType<typeof simulateBenchTransaction>>;
+  try {
+    const create = await buildDlmmCreatePoolInstruction(
+      {
+        payer: deps.sender.benchPayer.address,
+        owner: token.owner,
+        mint: token.mint,
+        settings,
+      },
+      programAddress
+    );
+    simulation = await simulateBenchTransaction(
+      dlmmTransaction([create], DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT),
+      deps.sender
+    );
+  } catch (cause) {
+    return cause instanceof SpendCapError
+      ? launchFailed("cap-reached")
+      : { ...launchFailed("rpc-error", cause), fill: true };
+  }
+  if (simulation.ok) return null;
+  return isTraceLimitAt(simulation.err, 0)
+    ? launchFailed("too-many-calls")
+    : { ...launchFailed("simulation-failed", simulation), fill: true };
 }
 
 /** Whether the token's sale is live now; false where the chain can't be read (the failure in hand then stands). */
@@ -1558,6 +2079,7 @@ export async function simulateLaunch(
  *   try every ticket;
  * - `timeout`, `rpc-error`: how the sender's attempt at a batch ended;
  * - `send-error`: a batch couldn't be built or signed;
+ * - `cap-reached`: the spending cap ran out (SendDependencies.spend);
  * - `chain-error`: the chain couldn't be read.
  */
 export type PayoutFailureKind =
@@ -1570,6 +2092,7 @@ export type PayoutFailureKind =
   | "timeout"
   | "rpc-error"
   | "send-error"
+  | "cap-reached"
   | "chain-error";
 
 /**
@@ -1657,8 +2180,12 @@ function settledByPayout(
  *   ticket means done.
  * - A batch the cluster refuses is paid ticket by ticket, the singles in
  *   flight like the batches, so only a ticket the program refuses alone
- *   stays behind (`stuck`). PAYOUT_REFUSAL_LIMIT of those in a row stop the
- *   payout: no transaction starts after that, and those in flight end.
+ *   stays behind (`stuck`). A ticket alone goes with the most a transaction
+ *   may load (MAX_LOADED_ACCOUNTS_DATA_SIZE; the verification round's
+ *   R-H015-V2): its batch's limit is the batch's own accounts', and a
+ *   depositor's wallet given megabytes of data would pass it.
+ *   PAYOUT_REFUSAL_LIMIT of those in a row stop the payout: no transaction
+ *   starts after that, and those in flight end.
  * - Before each transaction `approveBatch` is asked with what it and those
  *   in flight can cost, and bench_payer must hold that much; a no, or a
  *   payer that can't, stops the payout the same way.
@@ -1793,15 +2320,20 @@ export async function payOutToken(
             computeUnitLimit:
               PAYOUT_COMPUTE_UNITS_BASE +
               PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR * batch.length,
+            // A ticket alone, after its batch was refused: whatever its
+            // depositor's wallet holds (R-H015-V2).
             loadedAccountsDataSizeLimit:
-              PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + ordersBytes,
+              batch.length > 1
+                ? PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + ordersBytes
+                : MAX_LOADED_ACCOUNTS_DATA_SIZE,
             priorityFee: PAYOUT_PRIORITY_FEE,
             // Landed when these tickets are settled: paid and closed, or
             // holding a refund or tokens that wait.
-            landed: async () => {
+            landed: async (at) => {
+              const reads = readerAt(deps, at);
               for (const ticket of batch) {
                 const current = await readTicket(
-                  deps.accounts,
+                  reads,
                   ticket.address,
                   programAddress
                 );
@@ -1814,7 +2346,9 @@ export async function payOutToken(
           sendOptions(deps)
         );
       } catch (cause) {
-        return { kind: "failed", failure: "send-error", cause };
+        return cause instanceof SpendCapError
+          ? { kind: "failed", failure: "cap-reached" }
+          : { kind: "failed", failure: "send-error", cause };
       }
       if (outcome.status !== "failed") return { kind: "paid" };
       // A payout after the last ticket fails, because the fill book is closed: that's done.
@@ -1940,10 +2474,66 @@ export const isLive = (launch: LaunchOutcome) =>
   launch.status !== "failed" || launch.kind === "read-back-failed";
 
 /**
+ * What a close's follow-up of a sale of `depositors` may spend (the
+ * verification round's N-15): what its fill, its launch and its payouts can
+ * take at the highest fees, twice the payouts' for the batches sent again
+ * ticket by ticket, and never more than CLOSE_FOLLOW_UP_MAX_LAMPORTS.
+ */
+export async function followUpCapLamports(
+  depositors: number,
+  accounts: Pick<AccountReader, "minimumBalance">
+): Promise<bigint> {
+  const honest =
+    (await fillPreparationLamports(depositors, accounts)) +
+    DLMM_LAUNCH_RESERVE_LAMPORTS +
+    2n *
+      BigInt(Math.ceil(depositors / PAYOUT_BATCH_SIZE)) *
+      PAYOUT_BATCH_COST_LAMPORTS;
+  return honest < CLOSE_FOLLOW_UP_MAX_LAMPORTS
+    ? honest
+    : CLOSE_FOLLOW_UP_MAX_LAMPORTS;
+}
+
+/**
+ * `deps` with a spending cap for one close's follow-up (`followUpCapLamports`
+ * of its depositors as the chain has them), unless they carry one. A sale
+ * whose state can't be read gets the cap of a sale of one: its launch then
+ * meets the same read, or stops at the cap.
+ */
+export async function cappedForFollowUp(
+  token: TokenRef,
+  deps: LauncherDependencies
+): Promise<LauncherDependencies> {
+  if (deps.sender.spend) return deps;
+  let depositors = 1;
+  try {
+    const state = await readTokenState(
+      deps.accounts,
+      token.owner,
+      deps.programAddress ?? BENCH_PROGRAM_ADDRESS
+    );
+    if (state && state.mint === token.mint) depositors = state.depositors;
+  } catch {
+    // The launch reads it again, and says.
+  }
+  let capLamports: bigint;
+  try {
+    capLamports = await followUpCapLamports(depositors, deps.accounts);
+  } catch {
+    capLamports = DLMM_LAUNCH_RESERVE_LAMPORTS;
+  }
+  return {
+    ...deps,
+    sender: { ...deps.sender, spend: createSpendCap(capLamports) },
+  };
+}
+
+/**
  * The close's follow-up for one token, started at once: the launch, then,
  * once the token is live, the payouts. A launch whose read-back failed is
  * live all the same, and the tokens are the depositors': they're paid out
- * either way.
+ * either way. Both spend under one cap (`followUpCapLamports`, N-15): a sale
+ * over it is passed over (`over-cap`), and the settle job launches it.
  *
  * `launch` settles when the launch has ended, so whoever tells the owner
  * doesn't wait for the payouts; `settled` when the payouts have ended too.
@@ -1957,10 +2547,11 @@ export function followClose(
   launch: Promise<LaunchOutcome>;
   settled: Promise<{ launch: LaunchOutcome; payout?: PayoutOutcome }>;
 } {
-  const launch = launchToken(token, deps);
+  const capped = cappedForFollowUp(token, deps);
+  const launch = capped.then((under) => launchToken(token, under));
   const settled = launch.then(async (outcome) =>
     isLive(outcome)
-      ? { launch: outcome, payout: await payOutToken(token, deps) }
+      ? { launch: outcome, payout: await payOutToken(token, await capped) }
       : { launch: outcome }
   );
   return { launch, settled };
@@ -1991,6 +2582,23 @@ export type SettleDependencies = LauncherDependencies & {
   listWaitingTokens(): Promise<WaitingTokens[]>;
   /** Every close's fill book (launch-chain.ts: listFillBooks). */
   listFillBooks(): Promise<{ address: Address; book: FillBook }[]>;
+  /**
+   * Tells the depositors whose orders a close that lapsed revealed, and
+   * whose deposits are still in the sale, that their level is public and
+   * that they can change it (the verification round's N-08;
+   * level-public-notice.ts): `depositors` are their wallets. How many were
+   * told (a member with a confirmed address). Never throws. Without it
+   * (tests), nobody is.
+   */
+  tellLevelsPublic?(depositors: readonly Address[]): Promise<number>;
+  /**
+   * The job's ceiling for a day, over all its runs (payer-budget.ts:
+   * createJobDayCeiling; decided 2026-11-28): before a run sends anything
+   * it sets aside what it may spend, its --max-sol or what is left of the
+   * day if that is less, and when it ends it gives back what it didn't
+   * count. Without it (tests, a dry run), only --max-sol bounds a run.
+   */
+  dayCeiling?: JobDayCeiling;
   /** One line of output. */
   print(line: string): void;
 };
@@ -2001,9 +2609,9 @@ export type SettleOptions =
       mode: "run";
       maxLamports: bigint;
       /**
-       * `--go-ahead`: the mints whose fill may go on without a reveal of
-       * Bench's that didn't land, once the deadline has passed
-       * (LauncherDependencies.goAhead). A person's choice, by hand.
+       * `--go-ahead`: the tickets whose orders a fill may go on without,
+       * once the deadline has passed (LauncherDependencies.goAhead). A
+       * person's choice, by hand.
        */
       goAhead?: readonly Address[];
     };
@@ -2028,11 +2636,22 @@ export type SettleReport = {
   alreadyLive: number;
   launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
   /**
-   * Closed sales whose fill waits on a reveal of Bench's that didn't land
-   * (LaunchFailure.revealHeld): each is in `launchFailures` too, by how its
-   * sending ended. Said as an alert, for a person to look at at once.
+   * Closed sales whose fill waits on orders not in their book
+   * (LaunchFailure.revealHeld): each is in `launchFailures` too, by its
+   * kind. Said as an alert, for a person to look at at once.
    */
   revealsHeld: number;
+  /** Those orders, over every sale held, by why (HeldOrders). */
+  heldOrders: HeldOrders;
+  /** Closed sales passed over because they need more than is left under --max-sol (`over-cap`): an alert. */
+  salesOverCap: number;
+  /**
+   * Closed sales passed over because their fill needs more than bench_payer
+   * holds (`payer-short` with `short`, the follow-up round's 03-4), and the
+   * most any of them is short by: an alert.
+   */
+  salesPayerShort: number;
+  payerShortLamports: bigint;
   /** The read-back's checks that failed, over every launch. */
   failedChecks: Counts<LaunchCheck>;
   /**
@@ -2049,6 +2668,7 @@ export type SettleReport = {
   payoutsIncomplete: number;
   payoutFailures: Counts<PayoutFailureKind | "unexpected-error">;
   ticketsPaid: number;
+  /** Tickets the program refused even alone: said as an alert (R-H015-V2). */
   ticketsStuck: number;
   /** Empty tickets, and those whose last approval has expired. */
   emptyTickets: number;
@@ -2080,6 +2700,8 @@ export type SettleReport = {
   claimableTokens: number;
   tokensClaimed: number;
   tokenClaimFailures: number;
+  /** Claims that failed alone, their tokens still waiting and claimable as read again: said as an alert (R-H015-V2). */
+  claimsStuck: number;
   /**
    * The waiting tokens no claim can pay yet, by what keeps them
    * (`UnclaimableReason`): the depositor's own actions put that right, so
@@ -2090,6 +2712,13 @@ export type SettleReport = {
   staleFillBooks: number;
   fillBooksClosed: number;
   fillBookCloseFailures: number;
+  /**
+   * Depositors whose orders a close that lapsed revealed, still in the
+   * reopened sale, and how many of them were told their level is public
+   * (N-08; `tellLevelsPublic`).
+   */
+  levelsPublic: number;
+  levelsPublicTold: number;
   /**
    * Live tokens whose position holds enough fees for Bench to collect
    * (pull-upkeep.ts: COLLECT_MIN_LAMPORTS), and Bench's half of those fees.
@@ -2120,6 +2749,8 @@ export type SettleReport = {
   estimatedLamports?: bigint;
   /** Run: what bench_payer's balance went down by (negative: more rent came back than was spent). */
   spentLamports?: bigint;
+  /** Run: what was counted against --max-sol: every signature's fee and the rent lent (N-15). */
+  countedLamports?: bigint;
 };
 
 type CollectFailureKind = Extract<CollectOutcome, { status: "failed" }>["kind"];
@@ -2146,7 +2777,15 @@ export function formatSol(lamports: bigint): string {
  * the job goes on, so one token that can't be settled never holds up the
  * others. A pool's creation that makes too many calls is counted per token
  * as well: whether the next token's would fit depends on what was sent to
- * its addresses, and finding out sends nothing.
+ * its addresses, and finding out sends nothing. Whatever comes while one
+ * sale's fill is prepared (`LaunchFailure.fill`: an RPC that didn't answer,
+ * a send that timed out, an error) and orders held out of its book are that
+ * sale's own too (the verification round's N-14), and so is a sale over
+ * what is left of the cap (`over-cap`, N-17), and one whose fill needs more
+ * than bench_payer holds (`payer-short` with `LaunchFailure.short`: the
+ * follow-up round's 03-4; a sale with fewer depositors may need less).
+ * bench_payer short of the launch's own floor, which every sale needs, or
+ * of a payout's fee stops the job.
  */
 const STOP_REASONS: Partial<
   Record<
@@ -2164,6 +2803,8 @@ const STOP_REASONS: Partial<
   // Every sale's levels are in the same store (H-18).
   "levels-unreadable":
     "the stored trust levels can't be trusted: check the job's database and WALLET_ENCRYPTION_KEY",
+  // Nothing more can be signed in this run (N-15).
+  "cap-reached": "--max-sol reached",
 };
 
 /**
@@ -2171,7 +2812,12 @@ const STOP_REASONS: Partial<
  * the program goes by the cluster's clock, which can trail this machine's.
  */
 export const TICKET_DUE_MARGIN_SECONDS = 60n;
-/** One ticket's close failing is its own matter; this many in a row are the cluster's, and the job stops. */
+/**
+ * One ticket's close, refund or claim failing is its own matter; this many
+ * in a row, each read again after it failed and still due, are the
+ * cluster's: that step stops for the run, and the steps after it go on
+ * (the verification round's N-14 and R-H015-V2).
+ */
 export const TICKET_CLOSE_FAILURE_LIMIT = 3;
 /**
  * One token's fees that can't be read are its own matter; this many in a row
@@ -2256,11 +2902,20 @@ export async function checkSettlePreflight(
  * - **Dry run:** sends nothing. It lists what a run would do, simulates each
  *   launch (and says how many take two transactions), and
  *   compares the most a run could cost with bench_payer's balance.
- * - **Run:** stops before bench_payer would have spent more than
- *   `maxLamports`, by how far its balance has gone down since the start.
+ * - **Run:** spends at most `maxLamports`, counted here as it goes (the
+ *   verification round's N-15): every signature's fee at its highest before
+ *   it is made, and the rent a launch lends, never the balance the RPC
+ *   reports. A sale that needs more than is left is passed over, said in a
+ *   line marked [alert] (N-17); once nothing more fits, the job stops.
  * - One token's failure doesn't hold up the others. A failure the next token
- *   would meet too (bench_payer short, a transaction that doesn't land, an
- *   RPC that doesn't answer) stops the job; the next run goes on from there.
+ *   would meet too (bench_payer short of a launch's floor or a payout's
+ *   fee, a transaction that doesn't land, an RPC that doesn't answer) stops
+ *   the job; the next run goes on from there. A sale whose fill needs more
+ *   than bench_payer holds is passed over, said in a line marked [alert],
+ *   and the others go on (the follow-up round's 03-4).
+ *   A step of upkeep (ticket closes, refunds, claims, stale books) whose
+ *   sends keep failing, each read again first, stops itself, and the steps
+ *   after it go on (N-14, R-H015-V2).
  *
  * Output is counts and amounts: never a wallet, a mint, a member or a
  * signature, and never an error's text.
@@ -2269,20 +2924,53 @@ export async function settleSales(
   deps: SettleDependencies,
   options: SettleOptions
 ): Promise<SettleReport> {
-  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const payer = deps.sender.benchPayer.address;
-  const dryRun = options.mode === "dry-run";
-  const maxLamports = options.mode === "run" ? options.maxLamports : 0n;
-  // The launches alone take a person's --go-ahead; nothing else reads it.
-  const goAhead =
-    options.mode === "run" && options.goAhead?.length
-      ? new Set<string>(options.goAhead)
-      : undefined;
-  const launchDeps: LauncherDependencies = goAhead
-    ? { ...deps, goAhead }
-    : deps;
-  const report: SettleReport = {
-    mode: options.mode,
+  const ceiling = deps.dayCeiling;
+  if (options.mode !== "run" || !ceiling) return settleRun(deps, options);
+  // The day's ceiling (decided 2026-11-28): this run may spend its
+  // --max-sol, or what is left of the day if that is less. Set aside
+  // before anything is sent; what isn't counted goes back at the end.
+  const say = (line: string) => deps.print(`[settle-sales] ${line}`);
+  let day: Awaited<ReturnType<JobDayCeiling["setAside"]>>;
+  try {
+    day = await ceiling.setAside(options.maxLamports);
+  } catch {
+    say("[alert] the day's spending can't be read: nothing is sent");
+    const stopped = "the day's spending can't be read";
+    say(`stopped: ${stopped}`);
+    return { ...emptySettleReport("run"), stopped };
+  }
+  if (day.granted === 0n) {
+    say(
+      `[alert] the day's ceiling of ${formatSol(day.ceiling)} SOL is reached: nothing is sent until the day is over (UTC)`
+    );
+    say(`stopped: ${DAY_CEILING_REACHED}`);
+    return { ...emptySettleReport("run"), stopped: DAY_CEILING_REACHED };
+  }
+  const spend = createSpendCap(day.granted);
+  try {
+    return await settleRun(deps, options, {
+      spend,
+      dayBound: day.granted < options.maxLamports,
+    });
+  } finally {
+    const unspent = day.granted - spend.spent();
+    try {
+      await ceiling.giveBack(day.day, unspent);
+    } catch {
+      say(
+        `[alert] what this run didn't spend, ${formatSol(unspent)} SOL, couldn't be given back to the day: the day counts it as spent`
+      );
+    }
+  }
+}
+
+/** Why a run stops when the day's ceiling has no more room. */
+const DAY_CEILING_REACHED = "the day's ceiling reached";
+
+/** A report of nothing done, for a run that stops before it starts. */
+function emptySettleReport(mode: SettleReport["mode"]): SettleReport {
+  return {
+    mode,
     ok: false,
     closedSales: 0,
     lapsedCloses: 0,
@@ -2290,6 +2978,10 @@ export async function settleSales(
     alreadyLive: 0,
     launchFailures: {},
     revealsHeld: 0,
+    heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
+    salesOverCap: 0,
+    salesPayerShort: 0,
+    payerShortLamports: 0n,
     failedChecks: {},
     unpaidTokens: 0,
     unpaidTickets: 0,
@@ -2311,10 +3003,13 @@ export async function settleSales(
     claimableTokens: 0,
     tokensClaimed: 0,
     tokenClaimFailures: 0,
+    claimsStuck: 0,
     unclaimableTokens: {},
     staleFillBooks: 0,
     fillBooksClosed: 0,
     fillBookCloseFailures: 0,
+    levelsPublic: 0,
+    levelsPublicTold: 0,
     collectableTokens: 0,
     collectableLamports: 0n,
     feeReadFailures: 0,
@@ -2324,6 +3019,54 @@ export async function settleSales(
     collectionFailures: {},
     feesSweptLamports: 0n,
   };
+}
+
+/**
+ * The job itself (see `settleSales`). `given`: where the day's ceiling set
+ * the run's cap, that cap, and whether it is less than --max-sol, which
+ * the lines then name.
+ */
+async function settleRun(
+  deps: SettleDependencies,
+  options: SettleOptions,
+  given?: { spend: SpendCap; dayBound: boolean }
+): Promise<SettleReport> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const payer = deps.sender.benchPayer.address;
+  const dryRun = options.mode === "dry-run";
+  /**
+   * What the run may spend, counted here (N-15): every signature's fee and
+   * the rent it lends, never the balance the RPC reports. A dry run signs
+   * only simulations, under no cap. Where the day's ceiling leaves less
+   * than --max-sol, that is the cap.
+   */
+  const spend = dryRun
+    ? undefined
+    : (given?.spend ??
+      createSpendCap(options.mode === "run" ? options.maxLamports : 0n));
+  const maxLamports = spend?.maxLamports ?? 0n;
+  /** What a cap that ran out is said as: --max-sol's, or the day's. */
+  const capReached = given?.dayBound
+    ? DAY_CEILING_REACHED
+    : "--max-sol reached";
+  /** Why the job stops for a failure of `kind`, if it does: a cap that ran out is said as `capReached`. */
+  const stopReasonOf = (kind: string): string | undefined =>
+    kind === "cap-reached"
+      ? capReached
+      : (STOP_REASONS as Record<string, string | undefined>)[kind];
+  /** Everything the run sends goes through the cap. */
+  const metered: SettleDependencies = spend
+    ? { ...deps, sender: { ...deps.sender, spend } }
+    : deps;
+  // The launches alone take a person's --go-ahead; nothing else reads it.
+  const goAhead =
+    options.mode === "run" && options.goAhead?.length
+      ? new Set<string>(options.goAhead)
+      : undefined;
+  const launchDeps: LauncherDependencies = goAhead
+    ? { ...metered, goAhead }
+    : metered;
+  const report: SettleReport = emptySettleReport(options.mode);
   const say = (line: string) => deps.print(`[settle-sales] ${line}`);
   /** Whatever keeps the job from being ok without stopping it. */
   let problems = 0;
@@ -2356,7 +3099,9 @@ export async function settleSales(
   say(
     dryRun
       ? "dry run: nothing is sent"
-      : `run: spending at most ${formatSol(maxLamports)} SOL`
+      : given?.dayBound && options.mode === "run"
+        ? `run: spending at most ${formatSol(maxLamports)} SOL: what the day's ceiling leaves of --max-sol ${formatSol(options.maxLamports)} SOL`
+        : `run: spending at most ${formatSol(maxLamports)} SOL`
   );
 
   const preflight = await step("the preflight", () =>
@@ -2372,17 +3117,23 @@ export async function settleSales(
   report.balanceLamports = startBalance;
 
   /**
-   * Whether `cost` more still fits under --max-sol, by how far bench_payer's
-   * balance has gone down since the start. If not, or if the balance can't be
-   * read, the job halts.
+   * Whether `cost` more still fits under --max-sol, by what the run has
+   * counted so far (N-15: never the balance the RPC reports). If not, the
+   * job halts.
    */
   async function affords(cost: bigint): Promise<boolean> {
-    const current = await step("reading bench_payer's balance", balance);
-    if (current === undefined) return false;
-    if (startBalance - current + cost <= maxLamports) return true;
-    halt("--max-sol reached");
+    if (!spend || spend.fits(cost)) return true;
+    halt(capReached);
     return false;
   }
+  /** Where a step's send threw because the cap ran out: the job halts, since nothing more can be signed. */
+  const capped = (error: unknown) => {
+    if (!(error instanceof SpendCapError)) return false;
+    halt(capReached);
+    return true;
+  };
+  /** Sales held, by why their orders are out of the book. */
+  const heldSales = { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 };
 
   /** The sales to launch, the oldest close first. */
   let due: SaleSummary[] = [];
@@ -2395,14 +3146,14 @@ export async function settleSales(
   let claimable: WaitingRefund[] = [];
   /** The waiting tokens a run would claim, with the account each goes into. */
   let claimableTokens: (WaitingTokens & { destination: Address })[] = [];
-  let stale: { owner: Address; book: FillBook }[] = [];
+  let stale: { owner: Address; book: FillBook; reopened: boolean }[] = [];
   /** The live tokens to collect Bench's half of the fees from. */
   let collectable: Address[] = [];
   /** Whether the fees are due to be forwarded. */
   let sweepDue = false;
   const upkeep = () => ({
     accounts: deps.accounts,
-    sender: deps.sender,
+    sender: metered.sender,
     programAddress: deps.programAddress,
     send: deps.send,
   });
@@ -2456,15 +3207,13 @@ export async function settleSales(
     }
 
     for (const sale of due) {
-      const preparation = await step("reading the rent", () =>
-        fillPreparationLamports(sale.depositors, deps.accounts)
-      );
-      if (preparation === undefined) break;
-      if (!(await affords(DLMM_LAUNCH_RESERVE_LAMPORTS + preparation))) break;
+      // What each sale still needs is asked of the cap by the launch itself:
+      // one over it is passed over (`over-cap`), and smaller ones go on.
       let outcome: LaunchOutcome;
       try {
         outcome = await launchToken(sale, launchDeps);
-      } catch {
+      } catch (error) {
+        if (capped(error)) break;
         problems++;
         count(report.launchFailures, "unexpected-error");
         halt("a launch failed unexpectedly");
@@ -2473,11 +3222,29 @@ export async function settleSales(
       if (outcome.status === "launched") report.launched++;
       else if (outcome.status === "already-live") report.alreadyLive++;
       else {
-        // Waiting for the buyers' own reveals is no problem: the next run
-        // after the deadline fills with what was revealed.
-        if (outcome.kind !== "reveal-pending") problems++;
+        problems++;
         count(report.launchFailures, outcome.kind);
-        if (outcome.revealHeld) report.revealsHeld++;
+        if (outcome.kind === "over-cap") report.salesOverCap++;
+        if (outcome.short !== undefined) {
+          report.salesPayerShort++;
+          if (outcome.short > report.payerShortLamports)
+            report.payerShortLamports = outcome.short;
+        }
+        if (outcome.revealHeld) {
+          report.revealsHeld++;
+          for (const why of [
+            "unlanded",
+            "missing",
+            "spoiled",
+            "unlisted",
+          ] as const) {
+            const n = outcome.held?.[why] ?? 0;
+            report.heldOrders[why] += n;
+            if (n > 0) heldSales[why]++;
+          }
+          if (outcome.kind === "listing-mismatch" && !outcome.held?.unlisted)
+            heldSales.unlisted++;
+        }
         // Live all the same where only the read-back failed: its
         // depositors are paid out as any other's.
         if (outcome.kind === "read-back-failed")
@@ -2485,7 +3252,18 @@ export async function settleSales(
             count(report.failedChecks, check);
       }
       if (outcome.status === "failed" && outcome.kind !== "read-back-failed") {
-        const reason = STOP_REASONS[outcome.kind];
+        // One sale's own: its orders held, its fill's preparation (the
+        // verification round's N-14), more than the cap leaves (N-17), or
+        // more than bench_payer holds for its fill (the follow-up round's
+        // 03-4). The next sale goes on.
+        if (
+          outcome.revealHeld ||
+          outcome.fill ||
+          outcome.kind === "over-cap" ||
+          outcome.short !== undefined
+        )
+          continue;
+        const reason = stopReasonOf(outcome.kind);
         if (reason) {
           halt(reason);
           break;
@@ -2516,12 +3294,37 @@ export async function settleSales(
       say(`launch failed: ${listed(report.launchFailures)}`);
     if (total(report.failedChecks) > 0)
       say(`read-back failed: ${listed(report.failedChecks)}`);
-    // Every order Bench holds is filled, so a reveal that didn't land holds
+    // Every order Bench holds is filled, so an order out of its book holds
     // its sale: a person looks at once (the go-live monitoring pages on
-    // lines marked "[alert]").
-    if (report.revealsHeld > 0)
+    // lines marked "[alert]"). Counts only.
+    const sales = (n: number) => `${n} closed ${n === 1 ? "sale" : "sales"}`;
+    if (heldSales.unlanded > 0)
       say(
-        `[alert] reveals that didn't land hold the fill of ${report.revealsHeld} closed ${report.revealsHeld === 1 ? "sale" : "sales"}: the next run sends them again`
+        `[alert] reveals that didn't land hold the fill of ${sales(heldSales.unlanded)}: the next run sends them again`
+      );
+    if (heldSales.missing > 0)
+      say(
+        `[alert] sealed orders whose level Bench doesn't hold: ${report.heldOrders.missing}, holding the fill of ${sales(heldSales.missing)}`
+      );
+    if (heldSales.spoiled > 0)
+      say(
+        `[alert] stored levels that don't open to their order: ${report.heldOrders.spoiled}, holding the fill of ${sales(heldSales.spoiled)}`
+      );
+    if (heldSales.unlisted > 0)
+      say(
+        `[alert] tickets listed and orders in the book don't add up to the depositors of ${sales(heldSales.unlisted)}: their fill waits`
+      );
+    if (report.salesOverCap > 0)
+      say(
+        given?.dayBound
+          ? `[alert] ${sales(report.salesOverCap)} need more than the day's ceiling leaves: passed over; they launch on a later day, or with a higher SETTLE_SALES_DAILY_MAX_SOL`
+          : `[alert] ${sales(report.salesOverCap)} need more than --max-sol leaves: passed over; launch them with a larger --max-sol`
+      );
+    if (report.salesPayerShort > 0)
+      say(
+        report.salesPayerShort === 1
+          ? `[alert] 1 closed sale needs more than bench_payer holds (short by ${formatSol(report.payerShortLamports)} SOL): passed over; it launches once bench_payer is funded`
+          : `[alert] ${sales(report.salesPayerShort)} need more than bench_payer holds (short by up to ${formatSol(report.payerShortLamports)} SOL): passed over; they launch once bench_payer is funded`
       );
   }
 
@@ -2538,8 +3341,9 @@ export async function settleSales(
   async function payToken(token: TokenRef): Promise<void> {
     let outcome: PayoutOutcome;
     try {
-      outcome = await payOutToken(token, deps, { approveBatch: affords });
-    } catch {
+      outcome = await payOutToken(token, metered, { approveBatch: affords });
+    } catch (error) {
+      if (capped(error)) return;
       problems++;
       count(report.payoutFailures, "unexpected-error");
       halt("a payout failed unexpectedly");
@@ -2554,7 +3358,7 @@ export async function settleSales(
     } else if (outcome.status === "failed") {
       problems++;
       count(report.payoutFailures, outcome.kind);
-      const reason = STOP_REASONS[outcome.kind];
+      const reason = stopReasonOf(outcome.kind);
       if (reason) halt(reason);
     }
     // "stopped": `affords` said no, and said why.
@@ -2642,7 +3446,7 @@ export async function settleSales(
           { mint: ticket.mint, depositor: ticket.depositor },
           {
             accounts: deps.accounts,
-            sender: deps.sender,
+            sender: metered.sender,
             now: deps.now,
             programAddress: deps.programAddress,
             send: deps.send,
@@ -2651,11 +3455,16 @@ export async function settleSales(
         // Not due or gone: it changed since it was listed, and there's nothing to do.
         if (result === "closed") report.ticketsClosed++;
         failedInARow = 0;
-      } catch {
+      } catch (error) {
+        if (capped(error)) break;
+        // Closed by someone else, or holding SOL again: not this run's
+        // failure (N-14).
+        if (!(await stillDue(ticket))) continue;
         problems++;
         report.ticketCloseFailures++;
         if (++failedInARow >= TICKET_CLOSE_FAILURE_LIMIT) {
-          halt("closing empty tickets keeps failing");
+          // This step's own: the steps after it go on (R-H015-V2).
+          say("ticket closes: stopped, they keep failing");
           break;
         }
       }
@@ -2663,6 +3472,24 @@ export async function settleSales(
     say(
       `ticket closes: closed ${report.ticketsClosed}, failed ${report.ticketCloseFailures}`
     );
+  }
+
+  /** Whether an empty ticket listed as due still is, read again: a ticket that can't be read counts as due. */
+  async function stillDue(ticket: EmptyTicket): Promise<boolean> {
+    try {
+      const now = await readTicket(
+        deps.accounts,
+        await findTicketAddress(ticket.mint, ticket.depositor, programAddress),
+        programAddress
+      );
+      return (
+        now !== null &&
+        now.amount === 0n &&
+        nowSeconds(deps) > now.lastApprovalExpiresAt + TICKET_DUE_MARGIN_SECONDS
+      );
+    } catch {
+      return true;
+    }
   }
 
   // c2. The refunds that wait in their tickets, where the wallet can take
@@ -2716,24 +3543,32 @@ export async function settleSales(
           ),
         // Paid once the ticket is gone, or holds nothing: beside tokens that
         // wait, the claim keeps the ticket for them and empties it.
-        async () => {
+        async (reads) => {
           const ticket = await readTicket(
-            deps.accounts,
+            reads,
             refund.address,
             programAddress
           );
           return ticket === null || ticket.amount === 0n;
         }
       );
+      if (outcome === "capped") {
+        halt(capReached);
+        break;
+      }
       if (outcome === "landed") {
         report.refundsPaid++;
         failedInARow = 0;
         continue;
       }
+      // Paid by someone else, or the depositor's wallet can't take it any
+      // more (their own change): not this run's failure (N-14).
+      if (!(await refundStillPayable(refund, wallet))) continue;
       problems++;
       report.refundClaimFailures++;
       if (++failedInARow >= TICKET_CLOSE_FAILURE_LIMIT) {
-        halt("paying waiting refunds keeps failing");
+        // This step's own: the steps after it go on (R-H015-V2).
+        say("refunds: stopped, paying them keeps failing");
         break;
       }
     }
@@ -2741,6 +3576,30 @@ export async function settleSales(
       say(
         `refunds paid: ${report.refundsPaid}, failed ${report.refundClaimFailures}`
       );
+  }
+
+  /**
+   * Whether a refund that waits is still payable, read again: still in its
+   * ticket, and its wallet still plain and able to take it (`rent`, the
+   * rent minimum of a wallet). One that can't be read counts as payable.
+   */
+  async function refundStillPayable(
+    refund: WaitingRefund,
+    rent: bigint
+  ): Promise<boolean> {
+    try {
+      const [ticket, account] = await Promise.all([
+        readTicket(deps.accounts, refund.address, programAddress),
+        deps.accounts.getAccount(refund.depositor),
+      ]);
+      if (ticket === null || ticket.amount === 0n) return false;
+      return (
+        isPlainWallet(account) &&
+        (account?.lamports ?? 0n) + ticket.amount >= rent
+      );
+    } catch {
+      return true;
+    }
   }
 
   // c2b. The tokens that wait in their tickets (H-04), where a claim can
@@ -2801,24 +3660,37 @@ export async function settleSales(
     );
   }
 
+  /** Each waiting ticket's depositor's associated token account of its mint. */
+  const destinationOf = async (waiting: WaitingTokens) =>
+    (
+      await findAssociatedTokenPda({
+        owner: waiting.depositor,
+        mint: waiting.mint,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      })
+    )[0];
+
   /**
    * The claims, CLAIMS_PER_TRANSACTION of one token to a transaction. One
    * that fails (a ticket claimed by its depositor meanwhile, say, or an
-   * account they changed) is sent again claim by claim; a claim whose
-   * tokens don't wait any more by then was made by someone else, and isn't
-   * this run's failure. TICKET_CLOSE_FAILURE_LIMIT failures in a row halt
-   * the job.
+   * account they changed) is sent again claim by claim, each with the most
+   * a transaction may load (R-H015-V2). A claim whose tokens don't wait any
+   * more by then was made by someone else, and one whose depositor's
+   * accounts can't take them any more is their own change: neither is this
+   * run's failure (N-14). TICKET_CLOSE_FAILURE_LIMIT failures in a row stop
+   * the claims, and the steps after them go on (R-H015-V2).
    */
   async function claimAll(
     claimable: readonly (WaitingTokens & { destination: Address })[]
   ): Promise<void> {
     let failedInARow = 0;
-    /** Counts a failure; true where the job halts on it. */
+    /** Counts a failure; true where the claims stop on it. */
     const failedOnce = () => {
       problems++;
       report.tokenClaimFailures++;
+      report.claimsStuck++;
       if (++failedInARow < TICKET_CLOSE_FAILURE_LIMIT) return false;
-      halt("claiming waiting tokens keeps failing");
+      say("token claims: stopped, they keep failing");
       return true;
     };
     for (const [mint, ofMint] of byMint(claimable)) {
@@ -2834,7 +3706,12 @@ export async function settleSales(
       for (let i = 0; i < ofMint.length; i += CLAIMS_PER_TRANSACTION) {
         const some = ofMint.slice(i, i + CLAIMS_PER_TRANSACTION);
         if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
-        if ((await sendClaims(token.owner, some)) === "landed") {
+        const together = await sendClaims(token.owner, some);
+        if (together === "capped") {
+          halt(capReached);
+          return;
+        }
+        if (together === "landed") {
           report.tokensClaimed += some.length;
           failedInARow = 0;
           continue;
@@ -2843,28 +3720,54 @@ export async function settleSales(
         for (const one of some) {
           if (some.length > 1) {
             if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
-            if ((await sendClaims(token.owner, [one])) === "landed") {
+            const alone = await sendClaims(token.owner, [one]);
+            if (alone === "capped") {
+              halt(capReached);
+              return;
+            }
+            if (alone === "landed") {
               report.tokensClaimed++;
               failedInARow = 0;
               continue;
             }
           }
-          // Not this run's failure where someone else claimed them meanwhile.
-          if ((await stillWaits(one)) && failedOnce()) return;
+          // Not this run's failure where someone else claimed them
+          // meanwhile, or where its depositor's accounts changed (N-14).
+          if ((await stillClaimable(one)) && failedOnce()) return;
         }
       }
     }
   }
 
-  /** Whether tokens still wait in `waiting`'s ticket; a ticket that can't be read counts as waiting. */
-  async function stillWaits(waiting: WaitingTokens): Promise<boolean> {
+  /** Whether tokens still wait in `waiting`'s ticket, read with `reads`: throws where it can't be read. */
+  async function waitsIn(
+    waiting: WaitingTokens,
+    reads: AccountReader = deps.accounts
+  ): Promise<boolean> {
+    const ticket = await readTicket(reads, waiting.address, programAddress);
+    return ticket !== null && tokensWaitingIn(ticket.seal) !== null;
+  }
+
+  /**
+   * Whether a claim that failed alone is still due, read again: its tokens
+   * still wait, and its depositor's wallet and associated account still
+   * take them (`unclaimableReason`). One that can't be read counts as due.
+   */
+  async function stillClaimable(waiting: WaitingTokens): Promise<boolean> {
     try {
-      const ticket = await readTicket(
-        deps.accounts,
-        waiting.address,
-        programAddress
+      if (!(await waitsIn(waiting))) return false;
+      const [wallet = null, account = null] = await deps.accounts.getAccounts([
+        waiting.depositor,
+        await destinationOf(waiting),
+      ]);
+      return (
+        unclaimableReason({
+          wallet,
+          account,
+          depositor: waiting.depositor,
+          mint: waiting.mint,
+        }) === null
       );
-      return ticket !== null && tokensWaitingIn(ticket.seal) !== null;
     } catch {
       return true;
     }
@@ -2889,7 +3792,7 @@ export async function settleSales(
   async function sendClaims(
     owner: Address,
     some: readonly (WaitingTokens & { destination: Address })[]
-  ): Promise<"landed" | "failed"> {
+  ): Promise<"landed" | "failed" | "capped"> {
     return sendUpkeep({
       build: () =>
         Promise.all(
@@ -2909,10 +3812,16 @@ export async function settleSales(
         ),
       computeUnitLimit:
         CLAIM_COMPUTE_UNITS_BASE + CLAIM_COMPUTE_UNITS_PER_CLAIM * some.length,
-      loadedAccountsDataSizeLimit: PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      // The claims land together or not at all.
-      landed: async () => {
-        for (const waiting of some) if (await stillWaits(waiting)) return false;
+      // A claim alone, whatever its depositor's wallet holds (R-H015-V2).
+      loadedAccountsDataSizeLimit:
+        some.length > 1
+          ? PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT
+          : MAX_LOADED_ACCOUNTS_DATA_SIZE,
+      // The claims land together or not at all. A read that fails throws:
+      // the sender looks again (N-17).
+      landed: async (reads) => {
+        for (const waiting of some)
+          if (await waitsIn(waiting, reads)) return false;
         return true;
       },
     });
@@ -2939,20 +3848,32 @@ export async function settleSales(
       );
       if (state === undefined) return;
       if (!state) continue;
-      if (
-        book.closedAt !== state.closedAt ||
-        (state.phase === SalePhase.Closed &&
-          now >= state.closedAt + CLOSE_LAPSE)
-      )
-        stale.push({ owner: token.owner, book });
+      const lapsed =
+        state.phase === SalePhase.Closed && now >= state.closedAt + CLOSE_LAPSE;
+      if (book.closedAt !== state.closedAt || lapsed)
+        stale.push({
+          owner: token.owner,
+          book,
+          // Open again: the orders this close revealed stay in force (N-08).
+          reopened: state.phase === SalePhase.Open || lapsed,
+        });
     }
     report.staleFillBooks = stale.length;
     say(`fill books: ${books.length} (stale ${stale.length})`);
     if (dryRun) return;
 
     let failedInARow = 0;
-    for (const { owner, book } of stale) {
+    for (const { owner, book, reopened } of stale) {
       if (!(await affords(LAMPORTS_PER_SIGNATURE))) break;
+      // The depositors this close revealed, read before the book closes
+      // with its orders: told once it has (N-08).
+      const revealed =
+        reopened && book.count > 0
+          ? await step("reading a fill book's orders", () =>
+              revealedDepositors(book)
+            )
+          : [];
+      if (revealed === undefined) return;
       const outcome = await sendSettleInstruction(
         () =>
           buildCloseStaleFillBookInstruction(
@@ -2964,24 +3885,43 @@ export async function settleSales(
             },
             programAddress
           ),
-        async () =>
+        async (reads) =>
           (await readFillBook(
-            deps.accounts,
+            reads,
             book.mint,
             book.closedAt,
             programAddress
           )) === null,
         ordersSize(book.capacity)
       );
-      if (outcome === "landed") {
-        report.fillBooksClosed++;
+      if (outcome === "capped") {
+        halt(capReached);
+        break;
+      }
+      // Closed, by this run or meanwhile by someone else (anyone may):
+      // nothing lists it again, so its depositors are told now.
+      const gone =
+        outcome === "landed" ||
+        (await readFillBook(
+          deps.accounts,
+          book.mint,
+          book.closedAt,
+          programAddress
+        ).then(
+          (now) => now === null,
+          () => false
+        ));
+      if (gone) {
+        if (outcome === "landed") report.fillBooksClosed++;
         failedInARow = 0;
+        await tell(revealed);
         continue;
       }
       problems++;
       report.fillBookCloseFailures++;
       if (++failedInARow >= TICKET_CLOSE_FAILURE_LIMIT) {
-        halt("closing stale fill books keeps failing");
+        // This step's own: the steps after it go on (R-H015-V2).
+        say("fill book closes: stopped, they keep failing");
         break;
       }
     }
@@ -2989,18 +3929,67 @@ export async function settleSales(
       say(
         `fill book closes: closed ${report.fillBooksClosed}, failed ${report.fillBookCloseFailures}`
       );
+    if (report.levelsPublic > 0)
+      say(
+        `depositors told their level is public: ${report.levelsPublicTold} of ${report.levelsPublic}`
+      );
+  }
+
+  /**
+   * The wallets of the depositors whose orders `book` holds (its close
+   * revealed them) and whose tickets still hold a deposit: their levels
+   * stay in force in the reopened sale (N-08).
+   */
+  async function revealedDepositors(book: FillBook): Promise<Address[]> {
+    const orders = await readFillOrders(
+      deps.accounts,
+      book.mint,
+      book.closedAt,
+      book.count,
+      programAddress
+    );
+    const tickets = orders?.orders.map((order) => order.ticket) ?? [];
+    const depositors: Address[] = [];
+    for (let i = 0; i < tickets.length; i += 100) {
+      const read = await deps.accounts.getAccounts(tickets.slice(i, i + 100));
+      for (const account of read) {
+        if (
+          !account ||
+          account.owner !== programAddress ||
+          account.data.length !== getTicketSize() ||
+          !TICKET_DISCRIMINATOR.every((byte, at) => account.data[at] === byte)
+        )
+          continue;
+        const ticket = getTicketDecoder().decode(account.data);
+        if (ticket.mint === book.mint && ticket.amount > 0n)
+          depositors.push(ticket.depositor);
+      }
+    }
+    return depositors;
+  }
+
+  /** Tells `depositors` their level is public (`tellLevelsPublic`), counted. */
+  async function tell(depositors: readonly Address[]) {
+    if (!deps.tellLevelsPublic || depositors.length === 0) return;
+    report.levelsPublic += depositors.length;
+    try {
+      report.levelsPublicTold += await deps.tellLevelsPublic(depositors);
+    } catch {
+      // Never thrown, by its contract: nobody counted as told.
+    }
   }
 
   /**
    * One small instruction of the job's own, sent by bench_payer without a
-   * priority fee; "landed" once `landed` says so. `ordersBytes`: a stale
+   * priority fee; "landed" once `landed` says so, reading with what it is
+   * given (held to the sender's verdict's slot). `ordersBytes`: a stale
    * book's orders account, which its close loads.
    */
   async function sendSettleInstruction(
     build: () => Promise<Instruction>,
-    landed: () => Promise<boolean>,
+    landed: (reads: AccountReader) => Promise<boolean>,
     ordersBytes = 0
-  ): Promise<"landed" | "failed"> {
+  ): Promise<"landed" | "failed" | "capped"> {
     return sendUpkeep({
       build: async () => [await build()],
       computeUnitLimit: 60_000,
@@ -3010,22 +3999,35 @@ export async function settleSales(
     });
   }
 
-  /** One transaction of upkeep, bench_payer's alone, without a priority fee. */
+  /**
+   * One transaction of upkeep, bench_payer's alone, without a priority
+   * fee, under the run's cap: "capped" where the cap stopped it before it
+   * was signed.
+   */
   async function sendUpkeep(
-    transaction: Omit<BenchTransaction, "instructions" | "signers"> & {
+    transaction: Omit<
+      BenchTransaction,
+      "instructions" | "signers" | "landed"
+    > & {
       build(): Promise<Instruction[]>;
+      landed(reads: AccountReader): Promise<boolean>;
     }
-  ): Promise<"landed" | "failed"> {
-    const { build, ...rest } = transaction;
+  ): Promise<"landed" | "failed" | "capped"> {
+    const { build, landed, ...rest } = transaction;
     try {
       const sent = await sendBenchTransaction(
-        { ...rest, instructions: await build(), signers: [] },
-        deps.sender,
+        {
+          ...rest,
+          instructions: await build(),
+          signers: [],
+          landed: (at) => landed(readerAt(deps, at)),
+        },
+        metered.sender,
         sendOptions(deps)
       );
       return hasLanded(sent) ? "landed" : "failed";
-    } catch {
-      return "failed";
+    } catch (error) {
+      return error instanceof SpendCapError ? "capped" : "failed";
     }
   }
 
@@ -3095,7 +4097,8 @@ export async function settleSales(
       let outcome: CollectOutcome;
       try {
         outcome = await collectFees(mint, upkeep());
-      } catch {
+      } catch (error) {
+        if (capped(error)) break;
         problems++;
         count(report.collectionFailures, "unexpected-error");
         halt("a collection failed unexpectedly");
@@ -3107,7 +4110,7 @@ export async function settleSales(
       } else if (outcome.status === "failed") {
         problems++;
         count(report.collectionFailures, outcome.kind);
-        const reason = STOP_REASONS[outcome.kind];
+        const reason = stopReasonOf(outcome.kind);
         if (reason) {
           halt(reason);
           break;
@@ -3155,7 +4158,8 @@ export async function settleSales(
     let outcome: SweepOutcome;
     try {
       outcome = await sweepTreasury(upkeep());
-    } catch {
+    } catch (error) {
+      if (capped(error)) return;
       problems++;
       report.sweepFailure = "unexpected-error";
       halt("forwarding the fees failed unexpectedly");
@@ -3171,7 +4175,7 @@ export async function settleSales(
     problems++;
     report.sweepFailure = outcome.kind;
     say(`forwarding the fees failed: ${outcome.kind}`);
-    const reason = STOP_REASONS[outcome.kind];
+    const reason = stopReasonOf(outcome.kind);
     if (reason) halt(reason);
   }
 
@@ -3250,7 +4254,25 @@ export async function settleSales(
     } catch {
       // The counts above still hold.
     }
+    if (spend) {
+      report.countedLamports = spend.spent();
+      say(
+        given?.dayBound
+          ? `counted against the day's ceiling: ${formatSol(spend.spent())} of the ${formatSol(maxLamports)} SOL it left`
+          : `counted against --max-sol: ${formatSol(spend.spent())} of ${formatSol(maxLamports)} SOL`
+      );
+    }
   }
+  // A ticket or a claim the job can't send even alone needs a person
+  // (R-H015-V2): anyone can send it without Bench's limits.
+  if (report.ticketsStuck > 0)
+    say(
+      `[alert] tickets the job can't pay, even alone: ${report.ticketsStuck}`
+    );
+  if (report.claimsStuck > 0)
+    say(
+      `[alert] waiting tokens the job can't claim, even alone: ${report.claimsStuck}`
+    );
   const reason = halted();
   if (reason) return stop(reason);
   report.ok = problems === 0;
@@ -3270,18 +4292,27 @@ treasury once 0.05 SOL has collected.
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>
 
-  npm run settle-sales -- --run --max-sol <SOL> --go-ahead <mint>
+  npm run settle-sales -- --run --max-sol <SOL> --go-ahead <ticket>
 
-  --dry-run          lists what a run would do and simulates each launch; sends nothing
-  --run              does it, in that order
-  --max-sol <SOL>    the most bench_payer may spend (required with --run)
-  --go-ahead <mint>  with --run: once the reveal deadline has passed, that sale is
-                     filled without the reveals of Bench's that didn't land, and
-                     their orders are refunded in full. For a reveal that can
-                     never land; may be given more than once
+  --dry-run            lists what a run would do and simulates each launch; sends nothing
+  --run                does it, in that order
+  --max-sol <SOL>      the most bench_payer may spend in the run, every fee signed
+                       and every rent lent counted (required with --run). A sale
+                       that needs more than is left is passed over, said in a
+                       line marked [alert]
+  --go-ahead <ticket>  with --run: once the reveal deadline has passed, a sale whose
+                       orders out of its book are all named this way is filled
+                       without them, and their orders are refunded in full. For an
+                       order that can never go in; may be given more than once
 
-A reveal of Bench's that didn't land holds its sale's fill, after the deadline
-too, and is said in a line marked [alert]: the next run sends it again.
+An order of a closed sale that isn't in its book after Bench's reveals holds the
+sale's fill, after the deadline too: a reveal that didn't land, a level Bench
+doesn't hold or that doesn't open to its order, a ticket the listing left out.
+Each is said in a line marked [alert], and the next run tries again.
+
+A sale whose fill needs more than bench_payer holds is passed over, said in a
+line marked [alert] with the shortfall; the other sales go on, and it launches
+once bench_payer is funded.
 
 Output is counts only: no wallet, mint, member or signature.`;
 
@@ -3323,9 +4354,9 @@ export function parseSettleSalesArguments(
       case "--go-ahead": {
         const given = inline ?? args[++i];
         if (given === undefined || given.startsWith("--"))
-          throw new SettleUsageError("--go-ahead needs a token's mint");
+          throw new SettleUsageError("--go-ahead needs a ticket's address");
         if (!isAddress(given))
-          throw new SettleUsageError(`Not a mint address: ${given}`);
+          throw new SettleUsageError(`Not a ticket address: ${given}`);
         if (!goAhead.includes(given)) goAhead.push(given);
         break;
       }

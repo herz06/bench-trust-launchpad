@@ -35,10 +35,8 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findPullKeysPda,
-  getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
   getRegisterPullKeyInstructionAsync,
-  getRemovePullKeyInstructionAsync,
   getSetPasskeyOriginInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
 } from "@/app/generated/bench";
@@ -84,6 +82,7 @@ import {
   withLoneFeeBit,
   type V1,
 } from "../testing/v1-wire";
+import { PAYER_COSTS } from "./payer-kinds";
 
 /** Stands for the server's RPC URL, which may carry an API key: no error text may repeat it. */
 const SECRET = SECRET_RPC_URL;
@@ -162,19 +161,6 @@ const register = (owner = wallet) =>
     owner: createNoopSigner(owner),
     key: passkey(2),
     proof: approval,
-  });
-const add = (owner = wallet) =>
-  getAddPullKeyInstructionAsync({
-    owner: createNoopSigner(owner),
-    newKey: passkey(3),
-    approval,
-    proof: approval,
-  });
-const remove = (owner = wallet) =>
-  getRemovePullKeyInstructionAsync({
-    owner: createNoopSigner(owner),
-    key: passkey(2),
-    approval,
   });
 const startRecovery = (owner = wallet) =>
   getStartPullKeyRecoveryInstructionAsync({
@@ -333,11 +319,9 @@ async function refusal(promise: Promise<unknown>) {
 
 // ---- tests ------------------------------------------------------------------------------------
 
-describe("the relay accepts exactly the five pull-key changes", () => {
+describe("the relay accepts exactly the three pull-key changes", () => {
   const cases: Array<[PullKeyAction, () => Promise<Instruction[]>, boolean]> = [
     ["registerPullKey", () => registering(), true],
-    ["addPullKey", async () => [secp256r1(1), secp256r1(2), await add()], true],
-    ["removePullKey", async () => [secp256r1(), await remove()], true],
     ["startPullKeyRecovery", () => replacing(), true],
     [
       "cancelPullKeyRecovery",
@@ -410,7 +394,7 @@ describe("the relay accepts exactly the five pull-key changes", () => {
 
   test("signed by the member in the browser, as in production (no dev signer)", async () => {
     const transaction = await signedBy(
-      wire([secp256r1(), await remove()]),
+      wire(await replacing()),
       wallet,
       memberKeys
     );
@@ -461,15 +445,50 @@ describe("the relay refuses everything else", () => {
     expect(error.message).toMatch(/isn't a pull-key change/);
   });
 
+  // One pull key per owner since 2026-11-28: the program has no
+  // add_pull_key or remove_pull_key any more, and nor does the relay.
+  test("the removed add_pull_key and remove_pull_key: not a pull-key change", async () => {
+    const removed = [
+      new Uint8Array([5, 50, 116, 85, 246, 206, 180, 138]),
+      new Uint8Array([173, 191, 128, 223, 75, 95, 63, 149]),
+    ];
+    const [global] = await findGlobalPda();
+    const [pullKeys] = await findPullKeysPda({ owner: wallet });
+    for (const discriminator of removed) {
+      const instruction: Instruction = {
+        programAddress: BENCH_PROGRAM_ADDRESS,
+        accounts: [
+          { address: wallet, role: AccountRole.READONLY_SIGNER },
+          { address: global, role: AccountRole.READONLY },
+          { address: pullKeys, role: AccountRole.WRITABLE },
+          { address: INSTRUCTIONS_SYSVAR_ADDRESS, role: AccountRole.READONLY },
+        ],
+        data: new Uint8Array([...discriminator, ...new Uint8Array(64)]),
+      };
+      const error = await refusal(relay(wire([secp256r1(), instruction])));
+      expect(error.code).toBe("bad_transaction");
+      expect(error.message).toMatch(/isn't a pull-key change/);
+    }
+  });
+
   test("two Bench instructions", async () => {
     const error = await refusal(
-      relay(wire([secp256r1(), await remove(), secp256r1(), await remove()]))
+      relay(
+        wire([
+          secp256r1(),
+          await startRecovery(),
+          secp256r1(),
+          await startRecovery(),
+        ])
+      )
     );
     expect(error.code).toBe("bad_transaction");
     expect(
       (
         await refusal(
-          relay(wire([secp256r1(), await remove(), await remove()]))
+          relay(
+            wire([secp256r1(), await startRecovery(), await startRecovery()])
+          )
         )
       ).code
     ).toBe("bad_transaction");
@@ -479,8 +498,6 @@ describe("the relay refuses everything else", () => {
     for (const instructions of [
       [await register()],
       [secp256r1(), secp256r1(), await register()],
-      [secp256r1(), await add()],
-      [secp256r1(), secp256r1(), await remove()],
       [secp256r1(), secp256r1(), await cancelRecovery()],
     ]) {
       const error = await refusal(relay(wire(instructions)));
@@ -610,7 +627,7 @@ describe("the relay refuses everything else", () => {
   });
 
   test("a member signature that doesn't verify, or none without a dev signer", async () => {
-    const unsigned = wire([secp256r1(), await remove()]);
+    const unsigned = wire(await replacing());
     const forged = await signedBy(unsigned, wallet, otherKeys);
     expect(
       (await refusal(relay(forged, { signAsMember: undefined }))).message
@@ -670,7 +687,7 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
 
   test("an address among the signers twice: kit can't write it back, and the answer is 400, not the route's 502", async () => {
     const transaction = await rewritten(
-      wire([secp256r1(), await remove()]),
+      wire([secp256r1(), await startRecovery()]),
       (tx) => {
         // The wallet again, as a read-only signer: every index moves up by one.
         const at = tx.header.signers;
@@ -702,7 +719,11 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
   test("a version 1 message behind a signatures-first count, the layout of legacy and version 0: kit reads it the legacy way, and it is refused", async () => {
     const signed = Uint8Array.from(
       getBase64Encoder().encode(
-        await signedBy(wire([secp256r1(), await remove()]), wallet, memberKeys)
+        await signedBy(
+          wire([secp256r1(), await startRecovery()]),
+          wallet,
+          memberKeys
+        )
       )
     );
     const parsed = parseV1(signed);
@@ -748,7 +769,7 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
     for (const variant of LONE_FEE_BIT_VARIANTS)
       for (const change of [
         wire([secp256r1(), await register()]),
-        wire([secp256r1(), await remove()]),
+        wire([secp256r1(), await startRecovery()]),
       ]) {
         const transaction = await rewritten(change, (tx) =>
           withLoneFeeBit(tx, variant)
@@ -778,7 +799,7 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
       }),
     ]) {
       const transaction = await rewritten(
-        wire([secp256r1(), await remove()]),
+        wire([secp256r1(), await startRecovery()]),
         edit
       );
       await refusedBeforeSigning(transaction, /doesn't have/);
@@ -821,7 +842,7 @@ describe("what kit reads, but a cluster wouldn't take or kit can't write back: r
         /exactly one signature/
       );
       await refusedBeforeSigning(
-        wire([secp256r1(1), secp256r1(1, count), await add()]),
+        wire([secp256r1(1, count), await cancelRecovery()]),
         /exactly one signature/
       );
     }
@@ -894,7 +915,7 @@ describe("around the checks", () => {
     });
     const error = await refusal(
       relayPullKeyTransaction(
-        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        { memberId: MEMBER, transaction: wire(await replacing()) },
         deps
       )
     );
@@ -1020,6 +1041,7 @@ describe("around the checks", () => {
       passkey_approval_expired: 400,
       simulation_failed: 422,
       simulation_unavailable: 503,
+      over_budget: 503,
       send_failed: 502,
       not_confirmed: 504,
       failed_on_chain: 422,
@@ -1079,7 +1101,7 @@ describe("Bench's payer signs only what passed the simulation", () => {
         relayPullKeyTransaction(
           {
             memberId: MEMBER,
-            transaction: wire([secp256r1(), await remove()]),
+            transaction: wire(await replacing()),
           },
           deps
         )
@@ -1100,7 +1122,7 @@ describe("Bench's payer signs only what passed the simulation", () => {
     });
     const error = await refusal(
       relayPullKeyTransaction(
-        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        { memberId: MEMBER, transaction: wire(await replacing()) },
         deps
       )
     );
@@ -1119,7 +1141,7 @@ describe("Bench's payer signs only what passed the simulation", () => {
     });
     const error = await refusal(
       relayPullKeyTransaction(
-        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        { memberId: MEMBER, transaction: wire(await replacing()) },
         deps
       )
     );
@@ -1128,6 +1150,97 @@ describe("Bench's payer signs only what passed the simulation", () => {
       "The member's signature is invalid",
     ]);
     expect([calls.simulated.length, calls.sent]).toEqual([0, 0]);
+  });
+});
+
+describe("Bench's payer budget (the verification round's N-07)", () => {
+  type Asked = { kind: string; memberId: string; lamports: bigint };
+  const budget = (verdict: () => Promise<string>) => {
+    const asked: Asked[] = [];
+    return {
+      asked,
+      payerBudget: {
+        reserve: async (kind: string, memberId: string, lamports: bigint) => {
+          asked.push({ kind, memberId, lamports });
+          return (await verdict()) as "ok" | "over_day" | "over_member";
+        },
+      } as unknown as NonNullable<RelayDependencies["payerBudget"]>,
+    };
+  };
+
+  test("a first key asks for its account's rent and fees, a replacement for its fees, and a cancel asks nothing", async () => {
+    const cases: Array<[() => Promise<Instruction[]>, Asked | null]> = [
+      [
+        () => registering(),
+        {
+          kind: "first_pull_key",
+          memberId: MEMBER,
+          lamports: PAYER_COSTS.firstPullKey,
+        },
+      ],
+      [
+        () => replacing(),
+        {
+          kind: "pull_key_change",
+          memberId: MEMBER,
+          lamports: PAYER_COSTS.pullKeyChange,
+        },
+      ],
+      [async () => [secp256r1(), await cancelRecovery()], null],
+    ];
+    for (const [build, expected] of cases) {
+      const { asked, payerBudget } = budget(async () => "ok");
+      await relay(wire(await build()), { payerBudget });
+      expect(asked).toEqual(expected ? [expected] : []);
+    }
+  });
+
+  test("over the day's total, over the member's own amount, or a budget that can't be read: over_budget, 503, and Bench's payer signed nothing and nothing was sent", async () => {
+    for (const build of [() => registering(), () => replacing()])
+      for (const verdict of [
+        async () => "over_day",
+        async () => "over_member",
+        async (): Promise<string> => {
+          throw new Error("the database didn't answer");
+        },
+      ]) {
+        const signed: Uint8Array[] = [];
+        const { payerBudget } = budget(verdict);
+        const { deps, calls } = setup({
+          payerBudget,
+          benchPayer: {
+            address: payer.address,
+            sign: (message) => (signed.push(message), payer.sign(message)),
+          },
+        });
+        const error = await refusal(
+          relayPullKeyTransaction(
+            { memberId: MEMBER, transaction: wire(await build()) },
+            deps
+          )
+        );
+        expect([error.code, error.status]).toEqual(["over_budget", 503]);
+        expect([signed.length, calls.sent]).toEqual([0, 0]);
+      }
+  });
+
+  test("asked only once the change passed its simulation: one that failed counts nothing", async () => {
+    const { asked, payerBudget } = budget(async () => "ok");
+    const error = await refusal(
+      relay(wire(await registering()), {
+        payerBudget,
+        rpc: {
+          simulate: async () => ({
+            err: { InstructionError: [1, { Custom: 6000 }] },
+            logs: ["Program log: refused"],
+          }),
+          send: async () => {},
+          confirm: async () => ({ err: null }),
+        },
+      })
+    );
+    expect(error.code).toBe("simulation_failed");
+    expect(asked).toEqual([]);
   });
 });
 
@@ -1179,12 +1292,12 @@ describe("one change per member at a time", () => {
     const relay = (memberId: string, transaction: string) =>
       relayPullKeyTransaction({ memberId, transaction }, deps);
     // Both approved against the same counter: only one of them can land.
-    const first = relay(MEMBER, wire([secp256r1(), await remove()]));
+    const first = relay(MEMBER, wire(await replacing()));
     await until(() => waiting.length === 1);
     const before = [calls.simulated.length, calls.sent];
 
     const error = await refusal(
-      relay(MEMBER, wire([secp256r1(1), secp256r1(2), await add()]))
+      relay(MEMBER, wire([secp256r1(), await cancelRecovery()]))
     );
     expect([error.code, error.status]).toEqual(["change_pending", 409]);
     expect(error.message).toContain("on its way");
@@ -1197,19 +1310,23 @@ describe("one change per member at a time", () => {
     // Another member's change goes through meanwhile.
     const theirs = relay(
       OTHER_MEMBER,
-      wire([secp256r1(), await remove(otherWallet)])
+      wire([
+        await replacementApproval({ owner: otherWallet }),
+        secp256r1(),
+        await startRecovery(otherWallet),
+      ])
     );
     await until(() => waiting.length === 2);
     waiting[1]({ err: null });
-    expect((await theirs).action).toBe("removePullKey");
+    expect((await theirs).action).toBe("startPullKeyRecovery");
 
     // Once the first has ended, the member's next change goes through.
     waiting[0]({ err: null });
-    expect((await first).action).toBe("removePullKey");
-    const next = relay(MEMBER, wire([secp256r1(1), secp256r1(2), await add()]));
+    expect((await first).action).toBe("startPullKeyRecovery");
+    const next = relay(MEMBER, wire([secp256r1(), await cancelRecovery()]));
     await until(() => waiting.length === 3);
     waiting[2]({ err: null });
-    expect((await next).action).toBe("addPullKey");
+    expect((await next).action).toBe("cancelPullKeyRecovery");
   });
 
   test("the member's turn is given back however a change ends: refused, failed in simulation, not sent, not confirmed, refused on-chain, landed", async () => {
@@ -1218,7 +1335,7 @@ describe("one change per member at a time", () => {
       begin: (id: string) => !taken.has(id) && !!taken.add(id),
       end: (id: string) => void taken.delete(id),
     };
-    const transaction = wire([secp256r1(), await remove()]);
+    const transaction = wire(await replacing());
     const ok = {
       simulate: async () => ({ err: null, logs: [] }),
       send: async () => {},
@@ -1267,7 +1384,7 @@ describe("one change per member at a time", () => {
         (result) => result.action,
         (error: unknown) => (error as RelayError).code
       );
-      expect(outcome).toBe(code ?? "removePullKey");
+      expect(outcome).toBe(code ?? "startPullKeyRecovery");
       expect(taken.size).toBe(0);
     }
     // A request over the rate limit, or without a wallet, never took a turn.
@@ -1306,7 +1423,7 @@ describe("T12: a node that never answers (the second review's H-33)", () => {
       inFlight,
       rpc: createRelayRpc(SECRET_RPC_URL, LIMITS),
     });
-    const transaction = wire([secp256r1(), await remove()]);
+    const transaction = wire(await replacing());
     node = silentNode(answered);
     const started = Date.now();
     const code = await relayPullKeyTransaction(
@@ -1423,10 +1540,8 @@ describe("a first passkey only after the sign-up", () => {
     expect([calls.sent, calls.confirmed]).toEqual([1, 1]);
   });
 
-  test("the other four changes ask nothing of the sign-up: they protect a pull", async () => {
+  test("the other two changes ask nothing of the sign-up: they protect a pull", async () => {
     const changes: Array<() => Promise<Instruction[]>> = [
-      async () => [secp256r1(1), secp256r1(2), await add()],
-      async () => [secp256r1(), await remove()],
       () => replacing(),
       async () => [secp256r1(), await cancelRecovery()],
     ];
@@ -1583,11 +1698,9 @@ describe("Bench's approval of a first key or a replacement", () => {
       await refusedUnsent([...instructions], "bad_transaction", message);
   });
 
-  test("on a change a registered key approves: bad_transaction, it takes none", async () => {
+  test("on the change a registered key approves, a cancel: bad_transaction, it takes none", async () => {
     const approval = await benchApproval();
     for (const instructions of [
-      [approval, secp256r1(1), secp256r1(2), await add()],
-      [approval, secp256r1(), await remove()],
       [approval, secp256r1(), await cancelRecovery()],
     ])
       await refusedUnsent(
@@ -1729,12 +1842,8 @@ describe("Bench's approval of a first key or a replacement", () => {
     }
   });
 
-  test("adding, removing and cancelling never ask for the approval key; the chain's clock holds their passkey approvals (H-15)", async () => {
-    for (const instructions of [
-      [secp256r1(1), secp256r1(2), await add()],
-      [secp256r1(), await remove()],
-      [secp256r1(), await cancelRecovery()],
-    ]) {
+  test("a cancel never asks for the approval key; the chain's clock holds its passkey approval (H-15)", async () => {
+    for (const instructions of [[secp256r1(), await cancelRecovery()]]) {
       const { deps, calls, noted } = noting({
         approvalSigner: async () => {
           throw new Error("asked for the approval key");
@@ -1796,34 +1905,17 @@ describe("Bench's approval of a first key or a replacement", () => {
     const owner = createNoopSigner(wallet);
     const [pullKeys] = await findPullKeysPda({ owner: wallet });
     for (const instructions of [
+      // A replacement's proof.
       [
-        secp256r1(1),
-        secp256r1(2),
-        await getAddPullKeyInstructionAsync({
+        await replacementApproval(),
+        secp256r1(),
+        await getStartPullKeyRecoveryInstructionAsync({
           owner,
-          newKey: passkey(3),
-          approval: soon,
-          proof: approval,
-        }),
-      ],
-      [
-        secp256r1(1),
-        secp256r1(2),
-        await getAddPullKeyInstructionAsync({
-          owner,
-          newKey: passkey(3),
-          approval,
+          newKey: passkey(4),
           proof: soon,
         }),
       ],
-      [
-        secp256r1(),
-        await getRemovePullKeyInstructionAsync({
-          owner,
-          key: passkey(2),
-          approval: soon,
-        }),
-      ],
+      // A cancel's approval by the registered key.
       [
         secp256r1(),
         await getCancelPullKeyRecoveryInstructionAsync({

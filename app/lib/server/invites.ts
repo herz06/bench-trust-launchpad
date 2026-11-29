@@ -13,6 +13,7 @@ import {
   eq,
   gt,
   inArray,
+  isNull,
   or,
   sql,
 } from "drizzle-orm";
@@ -43,6 +44,10 @@ import { MEMBER_ID } from "./member-sql";
  *   thing that can be done with an invite. Invites and connections are
  *   permanent: the database refuses to change or remove them
  *   (migrations 0006 and 0007), so nothing here tries.
+ * - **A barred member's invites go with their bar** (the verification
+ *   round's N-26; member-bar.ts): one they sent before it can't be accepted
+ *   ("no longer available", as anything else is), and isn't listed to the
+ *   person invited. Lifting the bar brings them back as they were.
  * - **A member sends at most 20 invites in 24 hours** (decided
  *   2026-11-23; it was 50). Accepting has no such limit. The count and the
  *   invite that follows it are one step per sender (a lock on the sender,
@@ -321,8 +326,11 @@ const UNAVAILABLE = () =>
  * Resolves with the other member's id, for the caller to open both tokens
  * once the answer is out (token-opening.ts: openTokensForConnection).
  *
- * Only an invite addressed to `me`'s X account that is still pending can be
- * accepted; anything else is "no longer available", without saying which.
+ * Only an invite addressed to `me`'s X account that is still pending, from
+ * a sender Bench hasn't barred, can be accepted; anything else is "no longer
+ * available", without saying which. The sender's bar is read again under a
+ * lock on their row, which a bar's own transaction takes too: a bar and an
+ * accept never cross.
  */
 export async function acceptInvite(
   me: InviteMember,
@@ -345,7 +353,8 @@ export async function acceptInvite(
       .where(
         and(
           eq(connectionRequests.id, requestId),
-          eq(connectionRequests.toXUserId, me.xUserId)
+          eq(connectionRequests.toXUserId, me.xUserId),
+          isNull(users.barredAt)
         )
       )
       .limit(1);
@@ -369,6 +378,14 @@ export async function acceptInvite(
       .for("update")
       .limit(1);
     if (!request) throw UNAVAILABLE();
+    // The sender's bar, under their row's lock (member-bar.ts takes it too).
+    const [sender] = await tx
+      .select({ barredAt: users.barredAt })
+      .from(users)
+      .where(eq(users.id, request.fromUserId))
+      .for("share")
+      .limit(1);
+    if (!sender || sender.barredAt) throw UNAVAILABLE();
 
     const at = now();
     await tx
@@ -459,7 +476,7 @@ function senderOf(member: {
  * docs/connections-and-approvals.md, section 1, item 2). Whose token it is
  * shows once the two are connected. A phase-1 invite that was ignored still
  * waits from its sender's side and is listed there; to the invited person
- * it shows nothing.
+ * it shows nothing. Nor does one from a sender Bench barred (N-26).
  *
  * A connection who has said, less than 3 days before `now`, that they are
  * closing their trusted sale soon carries until when that shows
@@ -485,9 +502,11 @@ export async function connectionsOverview(
     xAvatarUrl: table.xAvatarUrl,
   });
 
+  // A barred sender's invite isn't listed (it can't be accepted).
   const receivedWhere = and(
     eq(connectionRequests.toXUserId, me.xUserId),
-    eq(connectionRequests.status, "pending")
+    eq(connectionRequests.status, "pending"),
+    isNull(sender.barredAt)
   );
   const sentWhere = and(
     eq(connectionRequests.fromUserId, me.id),
@@ -574,6 +593,7 @@ export async function connectionsOverview(
     database
       .select({ total: count() })
       .from(connectionRequests)
+      .innerJoin(sender, eq(sender.id, connectionRequests.fromUserId))
       .where(receivedWhere),
     database
       .select({ total: count() })

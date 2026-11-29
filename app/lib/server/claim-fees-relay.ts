@@ -33,6 +33,7 @@ import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
 import { readTokenState } from "./launch-chain";
+import type { PayerBudget } from "./payer-budget";
 import { confirmTimeLeft } from "./relay-rpc";
 import { readTokenVenue } from "./token-venue";
 import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
@@ -140,6 +141,15 @@ export type ClaimFeesDependencies = {
   };
   /** Fee payer of every relayed claim; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
+  /**
+   * Bench's payer budget (payer-budget.ts; the verification round's N-07):
+   * a relayed claim's fee is asked of the day's total for claims and the
+   * owner's own amount, once the simulation has passed and before Bench's
+   * payer signs (`over_budget`). The program asks for no signature of
+   * Bench's, so the owner can still claim with their own fee payer.
+   * Without it (tests), nothing is asked.
+   */
+  payerBudget?: Pick<PayerBudget, "reserve">;
   rpc: ClaimFeesRpc;
   programAddress?: Address;
   /** Milliseconds, for the relay's budget (CLAIM_RELAY_BUDGET_MS); tests inject. */
@@ -180,6 +190,8 @@ export type ClaimFeesErrorCode =
   | "claims_ended"
   /** bench_payer holds too little to lend the rent and pay the fee. */
   | "payer_low"
+  /** Bench's payer has paid for as many claims as its budget allows today, or the owner's own share of it (N-07). */
+  | "over_budget"
   | "bad_transaction"
   | "not_own_wallet"
   | "simulation_failed"
@@ -205,6 +217,7 @@ export const CLAIM_FEES_STATUS: Record<ClaimFeesErrorCode, number> = {
   below_minimum: 409,
   claims_ended: 409,
   payer_low: 503,
+  over_budget: 503,
   bad_transaction: 400,
   not_own_wallet: 403,
   simulation_failed: 422,
@@ -703,7 +716,7 @@ export async function relayClaimFees(
       "A claim of yours is on its way. Wait until it has landed, then look at what is left to claim"
     );
   try {
-    return await relayOwnClaim(wallet, transaction, deps);
+    return await relayOwnClaim(memberId, wallet, transaction, deps);
   } finally {
     deps.inFlight?.end(memberId);
   }
@@ -711,6 +724,7 @@ export async function relayClaimFees(
 
 /** The relay itself, for the member's own `wallet` (relayClaimFees). */
 async function relayOwnClaim(
+  memberId: string,
   wallet: Address,
   transaction: string,
   deps: ClaimFeesDependencies
@@ -734,6 +748,25 @@ async function relayOwnClaim(
   // Simulated as the member sent it: bench_payer signs only what passed, and
   // no RPC holds a fully signed claim that Bench decided not to send.
   await simulateClaim(getBase64EncodedWireTransaction(decoded), deps);
+
+  // Bench's payer pays a claim's fee only within the day's budget (N-07).
+  if (deps.payerBudget) {
+    let verdict: string;
+    try {
+      verdict = await deps.payerBudget.reserve(
+        "fee_claim",
+        memberId,
+        CLAIM_FEES_FEE_LAMPORTS
+      );
+    } catch {
+      verdict = "unreadable";
+    }
+    if (verdict !== "ok")
+      throw new ClaimFeesError(
+        "over_budget",
+        "Bench has paid for as many claims as it can today: try again tomorrow. Your fees stay where they are"
+      );
+  }
 
   const payerSignature = await deps.benchPayer.sign(
     new Uint8Array(decoded.messageBytes)

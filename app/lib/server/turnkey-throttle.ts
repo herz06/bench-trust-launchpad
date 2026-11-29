@@ -1,5 +1,7 @@
 import "server-only";
+import { turnkeyRefusal } from "../turnkey/refusals";
 import { serverEnv } from "./env";
+import { currentTurnkeyMember, refusalAlertLine } from "./turnkey-alerts";
 
 /**
  * One throttle for every Turnkey call this process makes with the parent
@@ -32,14 +34,18 @@ import { serverEnv } from "./env";
  *   maxSignInWaitMs for its turn is refused at once (`TurnkeyBusyError`):
  *   X's token lasts 5 minutes, and a member is better told to try again
  *   than kept waiting.
- * - **Turnkey's refusals for the rate** (HTTP 429) are logged by the call's
- *   name and lane, never its arguments, so no key, wallet or member is in a
- *   log. Then every call waits a moment (signInBackoffMs), jobs a minute
- *   (jobBackoffMs, as Turnkey's message asks), and the call is tried again:
- *   a sign-in's up to signInRetries times, a job's up to jobRetries. The
- *   monthly signing quota is logged too, and never retried: waiting won't
- *   help, and on Turnkey a used-up quota stops signing for the whole
- *   organization (the test organization, 2026-11-27).
+ * - **Turnkey's refusals for the rate** (HTTP 429; ../turnkey/refusals.ts)
+ *   are alerts (turnkey-alerts.ts; the verification round's N-01): a line
+ *   with the call's name and lane, and whose call it was, the member and
+ *   their sub-organization, as far as the work around the call said
+ *   (`withTurnkeyMember`), or the sub-organization the call names. Never the
+ *   call's other arguments: no key, wallet, X account or token. Then every
+ *   call waits a moment (signInBackoffMs), jobs a minute (jobBackoffMs, as
+ *   Turnkey's message asks), and the call is tried again: a sign-in's up to
+ *   signInRetries times, a job's up to jobRetries. The monthly signing quota
+ *   is an alert too, and never retried: waiting won't help, and on Turnkey a
+ *   used-up quota stops signing for the whole organization (the test
+ *   organization, 2026-11-27).
  * - **Its own times run on a monotonic clock** (`performance.now()`; the
  *   passkey review's finding 6): a wall clock set back, by NTP after a
  *   suspend or a moved VM, can't make every sign-in wait out the step and be
@@ -66,54 +72,34 @@ export type TurnkeyThrottleOptions = {
   signInRetries?: number;
   /** Retries of a job's call refused for the rate. Default 3. */
   jobRetries?: number;
-  /** Where refusals are logged. Default console.warn. */
+  /** Where a sign-in refused as busy is logged. Default console.warn. */
   log?: (line: string) => void;
+  /** Where Turnkey's refusals go, as alert lines (turnkey-alerts.ts). Default console.error. */
+  alert?: (line: string) => void;
+  /** Which process this is, for the alerts: Bench's server, or a script's or job's own. Default "server". */
+  source?: "server" | "script";
+  /** The parent organization's id: a call that names it names no member's sub-organization. */
+  parentOrganizationId?: string;
   sleep?: (ms: number) => Promise<void>;
   /** Milliseconds on a clock that never runs back. Default performance.now(). */
   now?: () => number;
 };
 
-const RESOURCE_EXHAUSTED = 8; // the gRPC status in a rate-limited answer's body
-
-/**
- * Turnkey's rate-limit messages (docs.turnkey.com/reference/rate-limits, read
- * 2026-11-09): queries answer "Resource exhausted; please wait a minute and
- * try again."; the plan's and an endpoint's limits "Too many requests ...";
- * activities sent while limited "... has been rate limited ..."
- * (docs.turnkey.com/api-reference/overview/errors).
- */
-const RATE_LIMIT_MESSAGE =
-  /resource exhausted|too many requests|has been rate limited/i;
-/** Also a 429, but the monthly signing quota: waiting a minute won't help. */
-const QUOTA_MESSAGE = /allotted quota/i;
-
-const textOf = (error: unknown): string => {
-  if (!error || typeof error !== "object") return "";
-  const { message } = error as { message?: unknown };
-  return typeof message === "string" ? message : "";
-};
-
-/** Whether Turnkey refused a call for the monthly signing quota. */
+/** Whether Turnkey refused a call for the monthly signing quota (../turnkey/refusals.ts). */
 export function isTurnkeyOverQuota(error: unknown): boolean {
-  return QUOTA_MESSAGE.test(textOf(error));
+  return turnkeyRefusal(error) === "quota";
 }
 
 /**
- * Whether Turnkey refused a call for the rate limit. The SDK doesn't keep the
- * HTTP status of an answer with a JSON body (TurnkeyRequestError has the
- * body's code and message), so this reads the code and message, plus the
- * "429 Too Many Requests" the SDK throws for a body that isn't JSON.
+ * Whether Turnkey refused a call for the rate limit (../turnkey/refusals.ts).
+ * The SDK doesn't keep the HTTP status of an answer with a JSON body
+ * (TurnkeyRequestError has the body's code, message and details), so this
+ * reads those, plus the "429 Too Many Requests" the SDK throws for a body
+ * that isn't JSON. A user's own limits (authenticators, API keys) aren't
+ * the rate.
  */
 export function isTurnkeyRateLimited(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const { code } = error as { code?: unknown };
-  const text = textOf(error);
-  if (QUOTA_MESSAGE.test(text)) return false;
-  return (
-    code === RESOURCE_EXHAUSTED ||
-    /^429\b/.test(text) ||
-    RATE_LIMIT_MESSAGE.test(text)
-  );
+  return turnkeyRefusal(error) === "rate";
 }
 
 /** A sign-in's Turnkey call that would have waited too long for its turn: nothing was sent. */
@@ -126,6 +112,15 @@ export class TurnkeyBusyError extends Error {
 
 const realSleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The organization a call names (its input's `organizationId`), for an alert; nothing else of the input. */
+function organizationOf(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const { organizationId } = input as { organizationId?: unknown };
+  return typeof organizationId === "string" && organizationId
+    ? organizationId
+    : undefined;
+}
 
 /** The throttle: `wrap` gives a client whose calls go through it, in a lane. */
 export type TurnkeyThrottle = {
@@ -141,6 +136,9 @@ export function createTurnkeyThrottle({
   signInRetries = 2,
   jobRetries = 3,
   log = (line) => console.warn(line),
+  alert = (line) => console.error(line),
+  source = "server",
+  parentOrganizationId,
   sleep = realSleep,
   now = () => performance.now(),
 }: TurnkeyThrottleOptions = {}): TurnkeyThrottle {
@@ -209,10 +207,39 @@ export function createTurnkeyThrottle({
     }
   }
 
+  /** An alert for a refusal of `name`'s, naming whose call it was. */
+  function alertRefusal(
+    refusal: "rate" | "quota",
+    lane: TurnkeyLane,
+    name: string,
+    organizationId: string | undefined,
+    then?: string
+  ) {
+    const member = currentTurnkeyMember();
+    const named =
+      organizationId && organizationId !== parentOrganizationId
+        ? organizationId
+        : null;
+    alert(
+      refusalAlertLine({
+        refusal,
+        call: name,
+        source,
+        lane,
+        then,
+        member: {
+          memberId: member.memberId,
+          subOrganizationId: member.subOrganizationId ?? named,
+        },
+      })
+    );
+  }
+
   async function call<R>(
     lane: TurnkeyLane,
     name: string,
-    run: () => Promise<R>
+    run: () => Promise<R>,
+    organizationId?: string
   ): Promise<R> {
     const retries = lane === "sign-in" ? signInRetries : jobRetries;
     for (let attempt = 0; ; attempt++) {
@@ -221,13 +248,17 @@ export function createTurnkeyThrottle({
         return await run();
       } catch (error) {
         if (isTurnkeyOverQuota(error)) {
-          log(`[turnkey] over the signing quota: ${name} (${lane})`);
+          alertRefusal("quota", lane, name, organizationId);
           throw error;
         }
         if (!isTurnkeyRateLimited(error)) throw error;
         const last = attempt >= retries;
-        log(
-          `[turnkey] rate limited: ${name} (${lane}), ${last ? "given up" : `retry ${attempt + 1} of ${retries}`}`
+        alertRefusal(
+          "rate",
+          lane,
+          name,
+          organizationId,
+          last ? "given up" : `retry ${attempt + 1} of ${retries}`
         );
         pausedUntil = Math.max(pausedUntil, now() + signInBackoffMs);
         jobPausedUntil = Math.max(jobPausedUntil, now() + jobBackoffMs);
@@ -244,7 +275,12 @@ export function createTurnkeyThrottle({
           if (typeof value !== "function") return value;
           const name = typeof property === "string" ? property : "call";
           return (...args: unknown[]) =>
-            call(lane, name, () => Promise.resolve(value.apply(target, args)));
+            call(
+              lane,
+              name,
+              () => Promise.resolve(value.apply(target, args)),
+              organizationOf(args[0])
+            );
         },
       });
     },
@@ -281,9 +317,12 @@ export function processShare(
 const THROTTLE_KEY = Symbol.for("bench.turnkeyThrottle");
 function processThrottle(): TurnkeyThrottle {
   const scope = globalThis as { [THROTTLE_KEY]?: TurnkeyThrottle };
-  return (scope[THROTTLE_KEY] ??= createTurnkeyThrottle(
-    processShare(serverEnv, process.env.NEXT_RUNTIME === "nodejs")
-  ));
+  const inServer = process.env.NEXT_RUNTIME === "nodejs";
+  return (scope[THROTTLE_KEY] ??= createTurnkeyThrottle({
+    ...processShare(serverEnv, inServer),
+    source: inServer ? "server" : "script",
+    parentOrganizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+  }));
 }
 
 /** This process's one throttle: every Turnkey call of the process shares it (turnkey-server.ts). */

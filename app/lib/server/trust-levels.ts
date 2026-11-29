@@ -7,7 +7,7 @@ import {
   type Address,
   type ReadonlyUint8Array,
 } from "@solana/kit";
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { sealOf, toHex } from "../trusted-sale/seal";
 import { db, type Database } from "./db";
 import {
@@ -39,7 +39,9 @@ export type { TypedLevel } from "./trust-level-crypto";
  * - **Pruned while the sale is open** (`pruneUnused`, the second review's
  *   H-20): a row no ticket holds and that nobody prepared for an hour
  *   (`UNUSED_LEVEL_KEPT_MS`) can't come in any more (an approval lasts 15
- *   minutes at the most), and is deleted.
+ *   minutes at the most), and is deleted. The hour is the database's own
+ *   clock's, the one that stamped the row (the verification round's N-16),
+ *   never this server's.
  * - **The mint, the seal and the sealed level: nothing else.** No member, no
  *   wallet, no lookup hash (Storage rule 6); the level is sealed to its mint
  *   and seal (trust-level-crypto.ts). A member's own level is answered only
@@ -128,14 +130,10 @@ export type TrustLevelStore = {
   /**
    * Deletes the levels of `mint`'s sale that no ticket holds (`held`: the
    * seals its tickets hold, as lower-case hex) and that nobody stored or
-   * prepared again in the last UNUSED_LEVEL_KEPT_MS (see above), at most
-   * PRUNED_PER_RUN of them; how many. `now` in milliseconds.
+   * prepared again in the last UNUSED_LEVEL_KEPT_MS by the store's own
+   * clock (see above), at most PRUNED_PER_RUN of them; how many.
    */
-  pruneUnused(
-    mint: Address,
-    held: ReadonlySet<string>,
-    now?: number
-  ): Promise<number>;
+  pruneUnused(mint: Address, held: ReadonlySet<string>): Promise<number>;
 };
 
 /** The most seals one read asks for in one statement. */
@@ -156,15 +154,22 @@ type Rows = {
   deleteOfMint(mint: string): Promise<number>;
   /** Puts `row` in again as it is, with the time now: deleted and inserted in one transaction. */
   renew(row: Row): Promise<void>;
-  /** The seals of `mint` stored before `before`, at most `limit` of them. */
-  storedBefore(mint: string, before: Date, limit: number): Promise<string[]>;
-  /** Deletes those of `seals` of `mint` still stored before `before`; how many. */
+  /** The seals of `mint` stored more than `keptMs` ago by the store's own clock, at most `limit` of them. */
+  storedBefore(mint: string, keptMs: number, limit: number): Promise<string[]>;
+  /** Deletes those of `seals` of `mint` still stored more than `keptMs` ago; how many. */
   deleteBefore(
     mint: string,
     seals: readonly string[],
-    before: Date
+    keptMs: number
   ): Promise<number>;
 };
+
+/** `created_at` more than `keptMs` before the database's own `now()` (N-16: one clock, the one that stamped the row). */
+const storedLongerThan = (keptMs: number) =>
+  lt(
+    trustLevels.createdAt,
+    sql`now() - make_interval(secs => ${keptMs / 1000})`
+  );
 
 function databaseRows(database: Database): Rows {
   return {
@@ -211,17 +216,15 @@ function databaseRows(database: Database): Rows {
           .onConflictDoNothing({ target: trustLevels.seal });
       });
     },
-    async storedBefore(mint, before, limit) {
+    async storedBefore(mint, keptMs, limit) {
       const found = await database
         .select({ seal: trustLevels.seal })
         .from(trustLevels)
-        .where(
-          and(eq(trustLevels.mint, mint), lt(trustLevels.createdAt, before))
-        )
+        .where(and(eq(trustLevels.mint, mint), storedLongerThan(keptMs)))
         .limit(limit);
       return found.map((row) => row.seal);
     },
-    async deleteBefore(mint, seals, before) {
+    async deleteBefore(mint, seals, keptMs) {
       if (seals.length === 0) return 0;
       // The time is asked again: a row renewed meanwhile stays.
       const deleted = await database
@@ -230,7 +233,7 @@ function databaseRows(database: Database): Rows {
           and(
             eq(trustLevels.mint, mint),
             inArray(trustLevels.seal, [...seals]),
-            lt(trustLevels.createdAt, before)
+            storedLongerThan(keptMs)
           )
         )
         .returning({ seal: trustLevels.seal });
@@ -263,24 +266,21 @@ function memoryRows(
       rows.set(row.seal, { ...row });
       times.set(row.seal, now());
     },
-    async storedBefore(mint, before, limit) {
+    async storedBefore(mint, keptMs, limit) {
+      const before = now() - keptMs;
       return [...rows.values()]
         .filter(
-          (row) =>
-            row.mint === mint && (times.get(row.seal) ?? 0) < before.getTime()
+          (row) => row.mint === mint && (times.get(row.seal) ?? 0) < before
         )
         .slice(0, limit)
         .map((row) => row.seal);
     },
-    async deleteBefore(mint, seals, before) {
+    async deleteBefore(mint, seals, keptMs) {
+      const before = now() - keptMs;
       let count = 0;
       for (const seal of seals) {
         const row = rows.get(seal);
-        if (
-          row &&
-          row.mint === mint &&
-          (times.get(seal) ?? 0) < before.getTime()
-        ) {
+        if (row && row.mint === mint && (times.get(seal) ?? 0) < before) {
           rows.delete(seal);
           times.delete(seal);
           count += 1;
@@ -380,14 +380,16 @@ export const PRUNED_PER_RUN = 1_000;
 async function pruneIn(
   rows: Rows,
   mint: Address,
-  held: ReadonlySet<string>,
-  now: number
+  held: ReadonlySet<string>
 ): Promise<number> {
   if (!isAddress(mint)) throw new Error("Not a token address");
-  const before = new Date(now - UNUSED_LEVEL_KEPT_MS);
-  const stale = await rows.storedBefore(mint, before, PRUNED_PER_RUN);
+  const stale = await rows.storedBefore(
+    mint,
+    UNUSED_LEVEL_KEPT_MS,
+    PRUNED_PER_RUN
+  );
   const unused = stale.filter((seal) => !held.has(seal));
-  return await rows.deleteBefore(mint, unused, before);
+  return await rows.deleteBefore(mint, unused, UNUSED_LEVEL_KEPT_MS);
 }
 
 async function forSealsIn(
@@ -519,8 +521,7 @@ function storeOn(
       checksWritten.add(benchPayer);
     },
     readCheck: (benchPayer) => readCheckIn(rows, benchPayer),
-    pruneUnused: (mint, held, now = Date.now()) =>
-      pruneIn(rows, mint, held, now),
+    pruneUnused: (mint, held) => pruneIn(rows, mint, held),
   };
 }
 

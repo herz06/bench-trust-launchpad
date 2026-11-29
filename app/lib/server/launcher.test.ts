@@ -171,7 +171,12 @@ import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
-import { signBenchTransaction, type SenderRpc } from "./bench-sender";
+import {
+  createSpendCap,
+  signBenchTransaction,
+  type SenderRpc,
+  type SpendCap,
+} from "./bench-sender";
 import { createCloseFollowUp } from "./close-sale-runtime";
 import {
   buildDlmmCreatePoolInstruction,
@@ -197,16 +202,22 @@ import {
   CLAIM_COMPUTE_UNITS_BASE,
   CLAIM_COMPUTE_UNITS_PER_CLAIM,
   CLAIMS_PER_TRANSACTION,
+  CLOSE_FOLLOW_UP_MAX_LAMPORTS,
+  cappedForFollowUp,
   DLMM_LAUNCH_RESERVE_LAMPORTS,
+  fillLamportsLeft,
   fillPreparationLamports,
   fillTransactions,
   followClose,
+  followUpCapLamports,
   formatSol,
   LAUNCH_PRIORITY_FEE,
   launchAndPayOut,
   launchToken,
+  MAX_LOADED_ACCOUNTS_DATA_SIZE,
   parseSettleSalesArguments,
   MAX_TRANSACTION_ACCOUNTS,
+  REVEAL_CONCURRENCY,
   PAYOUT_BATCH_COST_LAMPORTS,
   PAYOUT_BATCH_SIZE,
   PAYOUT_COMPUTE_UNITS_BASE,
@@ -276,7 +287,11 @@ import {
   writeToken,
   type FakeChain,
 } from "./test-token-chain";
-import { LAMPORTS_PER_SIGNATURE, type ChainAccount } from "./token-chain";
+import {
+  LAMPORTS_PER_SIGNATURE,
+  type AccountReader,
+  type ChainAccount,
+} from "./token-chain";
 import { findTicketAddress } from "./trusted-sale-relay";
 import {
   FILL_COMPUTE_UNITS_BASE,
@@ -2307,7 +2322,9 @@ async function worldOf<A extends BenchAddresses>(
     sender: { rpc, benchPayer: payer },
     listUnpaidTickets: async (mint) => unpaidTickets(mint),
     now: () => env.now,
-    send: { sleep: clock.sleep, now: clock.now },
+    // The fake chain's blockhashes run out within seconds of fake time: a
+    // height that passes one that soon is tested in bench-sender.test.ts.
+    send: { sleep: clock.sleep, now: clock.now, minBlockhashLifetimeMs: 0 },
   };
 
   let nextNumber = 100;
@@ -4143,6 +4160,9 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("a launch that failed is failed for now, and logged by kind: no wallet, no mint", async () => {
+    // bench_payer short of the launch's floor, not of the fill's needs: the
+    // book opens and every order is revealed first, and only the launch
+    // waits (the verification round's N-13 (c)).
     const w = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
     });
@@ -4158,9 +4178,26 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
         expect(line).not.toContain(sale.owner);
         expect(line).not.toContain(sale.mint);
       }
-      expect(w.rpc.landed).toHaveLength(0);
+      expect(fillStepsOf(w.rpc.landed)).toEqual([
+        ["open-fill-book"],
+        ["reveal-orders"],
+      ]);
     } finally {
       f.restore();
+    }
+    // Short of the fill's needs too: nothing is sent.
+    const empty = await launchWorld({ balance: 1_000_000n });
+    const other = await empty.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const g = followUp(empty);
+    try {
+      expect(await g.launch(other)).toBe("failed");
+      await g.kept[0];
+      expect(g.logged).toEqual(["[close-sale] launch failed: payer-short"]);
+      expect(empty.rpc.landed).toHaveLength(0);
+    } finally {
+      g.restore();
     }
   });
 
@@ -4207,15 +4244,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     for (const [w, token, line, sent] of [
       // Read from the chain before anything is sent.
       [taken, sale, "[close-sale] launch failed: pool-taken", []],
-      // Found by simulating the launch, which can only be once its fill can
-      // run: the book's opening and the reveals went out before, once (the
-      // book's rent comes back when the close lapses).
-      [
-        tooMany,
-        other,
-        "[close-sale] launch failed: too-many-calls",
-        [["open-fill-book"], ["reveal-orders"]],
-      ],
+      // Found by simulating the pool's creation alone before any reveal
+      // (the verification round's N-08): nothing is sent, so no level is
+      // made public for a launch that can't run.
+      [tooMany, other, "[close-sale] launch failed: too-many-calls", []],
     ] as const) {
       const f = followUp(w);
       try {
@@ -4596,6 +4628,10 @@ describe("settleSales: run", () => {
       alreadyLive: 0,
       launchFailures: {},
       revealsHeld: 0,
+      heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
+      salesOverCap: 0,
+      salesPayerShort: 0,
+      payerShortLamports: 0n,
       failedChecks: {},
       unpaidTokens: 3,
       unpaidTickets: 7,
@@ -4617,10 +4653,13 @@ describe("settleSales: run", () => {
       claimableTokens: 0,
       tokensClaimed: 0,
       tokenClaimFailures: 0,
+      claimsStuck: 0,
       unclaimableTokens: {},
       staleFillBooks: 0,
       fillBooksClosed: 0,
       fillBookCloseFailures: 0,
+      levelsPublic: 0,
+      levelsPublicTold: 0,
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
@@ -4632,7 +4671,11 @@ describe("settleSales: run", () => {
       feesSweptLamports: 0n,
       balanceLamports: start,
       spentLamports: spent,
+      // Counted against --max-sol as it was spent: every signature's fee at
+      // its highest, and the rent lent (N-15). It never counts back.
+      countedLamports: report.countedLamports,
     });
+    expect(report.countedLamports! >= spent).toBe(true);
     // Two launches, each with its book's opening and its reveals, and the
     // fees; no token account (H-11: the deposits opened them); the rent of
     // seven tickets, three payout vaults, the three books and the empty
@@ -4662,6 +4705,7 @@ describe("settleSales: run", () => {
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
+      `[settle-sales] counted against --max-sol: ${formatSol(report.countedLamports!)} of 1 SOL`,
     ]);
     expectCountsOnly(j.lines);
   });
@@ -4688,7 +4732,7 @@ describe("settleSales: run", () => {
     expect(j.lines).toContain("[settle-sales] spent 0 SOL");
   });
 
-  test("--max-sol: no launch is sent that could take bench_payer past it", async () => {
+  test("--max-sol: a sale that needs more than is left is passed over, nothing sent for it, said as an alert; the run goes on with what fits (the verification round's N-17)", async () => {
     const b = await busyWorld();
     const j = job(b.w);
     const report = await j.run({
@@ -4697,40 +4741,253 @@ describe("settleSales: run", () => {
     });
     expect(report).toMatchObject({
       ok: false,
-      stopped: "--max-sol reached",
       launched: 0,
-      ticketsPaid: 0,
-      spentLamports: 0n,
+      salesOverCap: 2,
+      launchFailures: { "over-cap": 2 },
+      // The live token's payout and the due ticket's close fit.
+      payoutsComplete: 1,
+      ticketsPaid: 2,
+      ticketsClosed: 1,
     });
-    expect(b.sent()).toHaveLength(0);
-    expect(j.lines.at(-1)).toBe("[settle-sales] stopped: --max-sol reached");
+    expect(report.stopped).toBeUndefined();
+    expect(kindsOf(b.landed())).toEqual(["payout", "close-ticket"]);
+    expect(report.countedLamports! <= DLMM_LAUNCH_RESERVE_LAMPORTS - 1n).toBe(
+      true
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 2 closed sales need more than --max-sol leaves: passed over; launch them with a larger --max-sol"
+    );
     expectCountsOnly(j.lines);
   });
 
-  test("--max-sol: it stops between two launches, by what bench_payer's balance went down, the first token paid out right after its launch", async () => {
+  test("a sale whose fill needs more than bench_payer holds is passed over, nothing sent for it, said as an alert with the shortfall; the run goes on with the others (the follow-up round's 03-4)", async () => {
+    const b = await busyWorld();
+    // The older close's sale counts 5,000 depositors, its book not open
+    // yet: its fill takes about 3.3 SOL. bench_payer holds 1 SOL less, more
+    // than the other sale and the payouts need.
+    patchState(b.w, b.earlier, { depositors: 5_000 });
+    const need = await fillPreparationLamports(5_000, b.w.chain.reader);
+    expect(need > 2n * SOL).toBe(true);
+    debit(b.w.chain.accounts, b.w.payer.address, b.w.balance() - (need - SOL));
+    const j = job(b.w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      launched: 1,
+      salesPayerShort: 1,
+      payerShortLamports: SOL,
+      salesOverCap: 0,
+      launchFailures: { "payer-short": 1 },
+      // The other sale's payout, the live token's, and the due ticket's close.
+      payoutsComplete: 2,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    // Nothing was sent for the large sale: the other one launched alone.
+    const landed = b.landed();
+    expect(kindsOf(landed)).toEqual([
+      "open-fill-book",
+      "reveal-orders",
+      "dlmm-launch",
+      "payout",
+      "payout",
+      "close-ticket",
+    ]);
+    expect(launchedStateOf(landed[2])).toBe(b.later.state);
+    expect(b.w.phaseOf(b.earlier)).toBe(SalePhase.Closed);
+    expect(b.w.phaseOf(b.later)).toBe(SalePhase.Live);
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 1 closed sale needs more than bench_payer holds (short by 1 SOL): passed over; it launches once bench_payer is funded"
+    );
+    expect(j.lines).toContain("[settle-sales] launch failed: payer-short 1");
+    expectCountsOnly(j.lines);
+  });
+
+  test("two sales bench_payer can't cover: both passed over, the alert names the largest shortfall (short of the launch's own floor the job stops: the test of a failure the next sale would meet too)", async () => {
+    const b = await busyWorld();
+    patchState(b.w, b.earlier, { depositors: 5_000 });
+    patchState(b.w, b.later, { depositors: 4_000 });
+    const need = await fillPreparationLamports(5_000, b.w.chain.reader);
+    const less = await fillPreparationLamports(4_000, b.w.chain.reader);
+    // Short of both, by 1 SOL of the smaller one's need.
+    debit(b.w.chain.accounts, b.w.payer.address, b.w.balance() - (less - SOL));
+    const j = job(b.w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      launched: 0,
+      salesPayerShort: 2,
+      payerShortLamports: need - less + SOL,
+      launchFailures: { "payer-short": 2 },
+      payoutsComplete: 1,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      `[settle-sales] [alert] 2 closed sales need more than bench_payer holds (short by up to ${formatSol(need - less + SOL)} SOL): passed over; they launch once bench_payer is funded`
+    );
+  });
+
+  /** A day's ceiling in memory: `left` lamports of room, what was set aside and given back. */
+  function dayCeiling(left: bigint | Error) {
+    const asked: Array<[string, bigint]> = [];
+    const ceiling = {
+      async setAside(lamports: bigint) {
+        asked.push(["set aside", lamports]);
+        if (left instanceof Error) throw left;
+        const granted = left < lamports ? left : lamports;
+        left -= granted;
+        return { granted, ceiling: 20n * LAMPORTS_PER_SOL, day: "2026-11-28" };
+      },
+      async giveBack(day: string, lamports: bigint) {
+        asked.push([`give back ${day}`, lamports]);
+        if (!(left instanceof Error)) left += lamports;
+      },
+    };
+    return { ceiling, asked, left: () => left };
+  }
+  const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+  test("the day's ceiling (decided 2026-11-28): where it leaves less than --max-sol, a sale that needs more is passed over with an alert naming the day; the run goes on with what fits, and gives back what it didn't count", async () => {
+    const b = await busyWorld();
+    const day = dayCeiling(DLMM_LAUNCH_RESERVE_LAMPORTS - 1n);
+    const j = job(b.w, { dayCeiling: day.ceiling });
+    const report = await j.run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({
+      launched: 0,
+      salesOverCap: 2,
+      launchFailures: { "over-cap": 2 },
+      // The live token's payout and the due ticket's close fit.
+      payoutsComplete: 1,
+      ticketsPaid: 2,
+      ticketsClosed: 1,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(report.countedLamports! <= DLMM_LAUNCH_RESERVE_LAMPORTS - 1n).toBe(
+      true
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 2 closed sales need more than the day's ceiling leaves: passed over; they launch on a later day, or with a higher SETTLE_SALES_DAILY_MAX_SOL"
+    );
+    expect(j.lines[0]).toBe(
+      `[settle-sales] run: spending at most ${formatSol(DLMM_LAUNCH_RESERVE_LAMPORTS - 1n)} SOL: what the day's ceiling leaves of --max-sol 2 SOL`
+    );
+    // Set aside first, the rest given back to that day at the end.
+    expect(day.asked).toEqual([
+      ["set aside", 2n * LAMPORTS_PER_SOL],
+      [
+        "give back 2026-11-28",
+        DLMM_LAUNCH_RESERVE_LAMPORTS - 1n - report.countedLamports!,
+      ],
+    ]);
+    expect(day.left()).toBe(
+      DLMM_LAUNCH_RESERVE_LAMPORTS - 1n - report.countedLamports!
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("the day's ceiling: with room for --max-sol it changes nothing, and the run's count is what it set aside less what it gave back", async () => {
+    const b = await busyWorld();
+    const day = dayCeiling(20n * LAMPORTS_PER_SOL);
+    const report = await job(b.w, { dayCeiling: day.ceiling }).run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({ launched: 2, salesOverCap: 0 });
+    expect(day.left()).toBe(20n * LAMPORTS_PER_SOL - report.countedLamports!);
+  });
+
+  test("the day's ceiling: a day used up sends nothing, said as an alert; one that can't be read sends nothing either; a dry run never asks", async () => {
+    for (const left of [0n, new Error("connect ECONNREFUSED")]) {
+      const b = await busyWorld();
+      const day = dayCeiling(left);
+      const j = job(b.w, { dayCeiling: day.ceiling });
+      const report = await j.run({
+        mode: "run",
+        maxLamports: 2n * LAMPORTS_PER_SOL,
+      });
+      expect(b.sent()).toEqual([]);
+      expect(report.ok).toBe(false);
+      expect(report.stopped).toBe(
+        left === 0n
+          ? "the day's ceiling reached"
+          : "the day's spending can't be read"
+      );
+      expect(j.lines[0]).toBe(
+        left === 0n
+          ? "[settle-sales] [alert] the day's ceiling of 20 SOL is reached: nothing is sent until the day is over (UTC)"
+          : "[settle-sales] [alert] the day's spending can't be read: nothing is sent"
+      );
+      expect(j.calls).toEqual([]);
+    }
+    const b = await busyWorld();
+    const day = dayCeiling(new Error("never asked"));
+    await job(b.w, { dayCeiling: day.ceiling }).run({ mode: "dry-run" });
+    expect(day.asked).toEqual([]);
+  });
+
+  test("the day's ceiling: a payout that runs out of the day's room stops the run as the day's, not --max-sol's", async () => {
+    const { w } = await launchedTwenty();
+    const day = dayCeiling((3n * PAYOUT_BATCH_COST_LAMPORTS) / 2n);
+    const report = await job(w, { dayCeiling: day.ceiling }).run({
+      mode: "run",
+      maxLamports: 2n * LAMPORTS_PER_SOL,
+    });
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "the day's ceiling reached",
+      ticketsPaid: 18,
+    });
+  });
+
+  test("--max-sol: counted as it is spent, never read back from the balance; the second launch is passed over once the first has used the room, and the payouts that fit go on", async () => {
     const b = await busyWorld();
     const j = job(b.w);
     const report = await j.run({ mode: "run", maxLamports: 50_000_000n });
-    // One launch cost 0.034 SOL; a second could take it to 0.072. The first
-    // is paid out before the second is weighed.
+    // The first launch (the oldest close) fits; what it counted leaves no
+    // room for a second. Its payout, and the live token's, fit.
     expect(report).toMatchObject({
       ok: false,
-      stopped: "--max-sol reached",
       launched: 1,
-      unpaidTokens: 1,
-      payoutsComplete: 1,
-      ticketsPaid: 2,
+      salesOverCap: 1,
+      payoutsComplete: 2,
+      ticketsPaid: 4,
     });
-    expect(kindsOf(b.landed())).toEqual([
+    expect(report.stopped).toBeUndefined();
+    expect(kindsOf(b.landed()).slice(0, 4)).toEqual([
       "open-fill-book",
       "reveal-orders",
       "dlmm-launch",
       "payout",
     ]);
-    expect(report.spentLamports! <= 50_000_000n).toBe(true);
+    expect(report.countedLamports! <= 50_000_000n).toBe(true);
+    expect(report.spentLamports! <= report.countedLamports!).toBe(true);
     expect(j.lines).toContain(
-      "[settle-sales] launches: launched 1, already live 0, failed 0"
+      "[settle-sales] launches: launched 1, already live 0, failed 1"
     );
+  });
+
+  test("--max-sol: an RPC whose balance never falls doesn't lift the cap: what is signed is counted here", async () => {
+    const b = await busyWorld();
+    const start = b.w.balance();
+    // The payer's balance, as this RPC reports it, never moves.
+    const accounts: AccountReader = {
+      ...b.w.chain.reader,
+      getAccount: async (at) => {
+        const account = await b.w.chain.reader.getAccount(at);
+        return at === b.w.payer.address && account
+          ? { ...account, lamports: start }
+          : account;
+      },
+    };
+    const report = await job(b.w, { accounts }).run({
+      mode: "run",
+      maxLamports: 50_000_000n,
+    });
+    expect(report).toMatchObject({ launched: 1, salesOverCap: 1 });
+    expect(report.countedLamports! <= 50_000_000n).toBe(true);
   });
 
   test("--max-sol: it stops between two batches of a payout, counting what is in flight", async () => {
@@ -4797,20 +5054,16 @@ describe("settleSales: run", () => {
 
   test("a reveal that didn't land holds its sale and is said as an alert; the other sales go on", async () => {
     const b = await busyWorld();
-    // The job launches the earlier sale first: its reveal is refused, the
-    // later sale's lands.
-    let refused = false;
-    b.w.rpc.options.simulationError = (sent) => {
-      if (
-        refused ||
-        !sent.instructions.some(
-          (instruction) => instruction.kind === "reveal-orders"
-        )
+    // The job launches the earlier sale first: its reveals are refused,
+    // together and each alone; the later sale's land.
+    b.w.rpc.options.simulationError = (sent) =>
+      sent.instructions.some(
+        (instruction) =>
+          instruction.kind === "reveal-orders" &&
+          instruction.accounts[0] === b.earlier.state
       )
-        return null;
-      refused = true;
-      return { InstructionError: [0, { Custom: 1 }] };
-    };
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : null;
     const j = job(b.w);
     const report = await j.run(RUN);
     expect(report).toMatchObject({
@@ -4818,6 +5071,7 @@ describe("settleSales: run", () => {
       launched: 1,
       launchFailures: { "simulation-failed": 1 },
       revealsHeld: 1,
+      heldOrders: { unlanded: 2, missing: 0, spoiled: 0, unlisted: 0 },
     });
     expect(report.stopped).toBeUndefined();
     expect(b.w.phaseOf(b.earlier)).toBe(SalePhase.Closed);
@@ -4843,19 +5097,23 @@ describe("settleSales: run", () => {
       launched: 0,
       launchFailures: { "payer-short": 1 },
     });
-    // Nothing was simulated, and the second sale wasn't tried.
-    expect(w.rpc.simulations).toHaveLength(0);
+    // The first sale's book and reveals went out before its launch's floor
+    // (the verification round's N-13 (c)): its orders are all in; the
+    // second sale wasn't tried.
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
     expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
       "list closed sales",
     ]);
-    expect(j.lines.slice(-3)).toEqual([
-      "[settle-sales] launch failed: payer-short 1",
-      "[settle-sales] spent 0 SOL",
-      "[settle-sales] stopped: bench_payer's balance is too low",
-    ]);
+    expect(j.lines.at(-4)).toBe("[settle-sales] launch failed: payer-short 1");
+    expect(j.lines.at(-1)).toBe(
+      "[settle-sales] stopped: bench_payer's balance is too low"
+    );
   });
 
-  test("a launch that doesn't land in time stops the job; the next run goes on", async () => {
+  test("a sale's fill that doesn't land in time is that sale's own: the next sale is tried (the verification round's N-14); a payout that doesn't stops the job; the next run goes on", async () => {
     const b = await busyWorld();
     b.w.rpc.options = { landOnSend: 0, blockhashLifetime: 5 };
     const j = job(b.w);
@@ -4864,11 +5122,12 @@ describe("settleSales: run", () => {
       ok: false,
       stopped: "a transaction didn't land in time",
       launched: 0,
-      launchFailures: { timeout: 1 },
+      launchFailures: { timeout: 2 },
+      payoutFailures: { timeout: 1 },
       ticketsPaid: 0,
     });
-    // Only the first launch was tried.
-    expect(new Set(b.sent().map(identityOf)).size).toBe(1);
+    // Each sale's book opening was tried, and the live token's payout.
+    expect(new Set(b.sent().map(identityOf)).size).toBe(3);
 
     b.w.rpc.options = {};
     b.w.rpc.forgetSends();
@@ -5156,7 +5415,7 @@ describe("settleSales: run", () => {
     expectCountsOnly(j.lines);
   });
 
-  test("a ticket close that fails is counted and the next is tried; three in a row stop the job", async () => {
+  test("a ticket close that fails is counted and the next is tried; three in a row stop the closes, and the run goes on (the verification round's R-H015-V2)", async () => {
     expect(TICKET_CLOSE_FAILURE_LIMIT).toBe(3);
     const five = async (w: AnyWorld) => {
       const open = await w.addSale([SOL], SalePhase.Open);
@@ -5192,18 +5451,24 @@ describe("settleSales: run", () => {
       "[settle-sales] ticket closes: closed 4, failed 1"
     );
 
-    // Every close refused: after three, the job stops.
+    // Every close refused: after three, the closes stop; the steps after
+    // them run.
     const v = await launchWorld();
     await five(v);
     v.rpc.options.simulationError = () => refusal;
     const k = job(v);
-    expect(await k.run(RUN)).toMatchObject({
+    const stopped = await k.run(RUN);
+    expect(stopped).toMatchObject({
       ok: false,
-      stopped: "closing empty tickets keeps failing",
       ticketsClosed: 0,
       ticketCloseFailures: 3,
     });
+    expect(stopped.stopped).toBeUndefined();
     expect(v.rpc.simulations).toHaveLength(3);
+    expect(k.lines).toContain(
+      "[settle-sales] ticket closes: stopped, they keep failing"
+    );
+    expect(k.lines).toContain("[settle-sales] fill books: 0 (stale 0)");
     expectCountsOnly(k.lines);
   });
 
@@ -5616,7 +5881,7 @@ describe("settleSales: the tokens that wait (H-04)", () => {
     expect(w.rpc.sends).toHaveLength(sends);
   });
 
-  test("a transaction of claims the cluster refuses is sent again claim by claim: the others are claimed, the refused one counts as a failure; three in a row halt the job", async () => {
+  test("a transaction of claims the cluster refuses is sent again claim by claim, each with the most a transaction may load: the others are claimed, the refused one counts as a failure and an alert; three in a row stop the claims, and the run goes on (the verification round's R-H015-V2)", async () => {
     const { w, three, reopen } = await parkedWorld();
     for (const i of three.depositors.keys()) await reopen(three, i);
     const [refused] = inByteOrder(three.tickets).slice(1);
@@ -5636,7 +5901,8 @@ describe("settleSales: the tokens that wait (H-04)", () => {
     for (const ticket of three.tickets)
       if (ticket !== refused) expect(w.chain.accounts.has(ticket)).toBe(false);
 
-    // Every claim refused: the third in a row halts the job.
+    // Every claim refused: the third in a row stops the claims; the fill
+    // books, the collections and the sweep still run.
     const second = await parkedWorld();
     const all = second.w;
     for (const i of second.twenty.depositors.keys())
@@ -5647,16 +5913,34 @@ describe("settleSales: the tokens that wait (H-04)", () => {
     const halted = await j.run(RUN);
     expect(halted).toMatchObject({
       ok: false,
-      stopped: "claiming waiting tokens keeps failing",
       tokensClaimed: 0,
       tokenClaimFailures: TICKET_CLOSE_FAILURE_LIMIT,
+      claimsStuck: TICKET_CLOSE_FAILURE_LIMIT,
     });
-    // The transaction of 18, then its first three alone.
+    expect(halted.stopped).toBeUndefined();
+    // The transaction of 18, then its first three alone, each with the most
+    // a transaction may load.
+    const claimSends = all.rpc.simulations.filter(isClaim);
+    expect(claimSends.map((sent) => claimsOf(sent).length)).toEqual([
+      18, 1, 1, 1,
+    ]);
     expect(
-      all.rpc.simulations.filter(isClaim).map((sent) => claimsOf(sent).length)
-    ).toEqual([18, 1, 1, 1]);
+      claimSends.map((sent) => sent.config.loadedAccountsDataSizeLimit)
+    ).toEqual([
+      PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      MAX_LOADED_ACCOUNTS_DATA_SIZE,
+      MAX_LOADED_ACCOUNTS_DATA_SIZE,
+      MAX_LOADED_ACCOUNTS_DATA_SIZE,
+    ]);
     expect(j.lines).toContain(
       "[settle-sales] token claims: claimed 0, failed 3"
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] token claims: stopped, they keep failing"
+    );
+    expect(j.lines).toContain("[settle-sales] fill books: 0 (stale 0)");
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] waiting tokens the job can't claim, even alone: 3"
     );
   });
 
@@ -5746,6 +6030,10 @@ describe("settleSales: dry run", () => {
       alreadyLive: 0,
       launchFailures: {},
       revealsHeld: 0,
+      heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
+      salesOverCap: 0,
+      salesPayerShort: 0,
+      payerShortLamports: 0n,
       failedChecks: {},
       simulations: { ok: 2, failed: 0, beforeTheFill: 2 },
       unpaidTokens: 1,
@@ -5754,6 +6042,7 @@ describe("settleSales: dry run", () => {
       claimableTokens: 0,
       tokensClaimed: 0,
       tokenClaimFailures: 0,
+      claimsStuck: 0,
       unclaimableTokens: {},
       payoutsComplete: 0,
       payoutsIncomplete: 0,
@@ -5772,6 +6061,8 @@ describe("settleSales: dry run", () => {
       staleFillBooks: 0,
       fillBooksClosed: 0,
       fillBookCloseFailures: 0,
+      levelsPublic: 0,
+      levelsPublicTold: 0,
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
@@ -6508,12 +6799,14 @@ describe("settleSales: collections on DLMM Pro", () => {
     });
     expect(report.collectionFailures).toEqual({});
     expect(report.stopped).toBeUndefined();
-    expect(j.lines.slice(-5)).toEqual([
+    expect(j.lines.slice(-6)).toEqual([
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
       "[settle-sales] collections: done 2 (0.31 SOL), failed 0",
       "[settle-sales] fees collected: 0.31 SOL (due to be forwarded)",
       "[settle-sales] fees forwarded: 0.31 SOL",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
+      // The collections' and the sweep's fees, counted as they were signed.
+      `[settle-sales] counted against --max-sol: ${formatSol(spent)} of 1 SOL`,
     ]);
     expectCountsOnly(j.lines);
 
@@ -6734,12 +7027,15 @@ describe("settleSales: collections on DLMM Pro", () => {
     // Only the first collection was tried, and nothing was forwarded.
     expect(new Set(f.sent().map(identityOf)).size).toBe(1);
     expect(report.feesCollectedLamports).toBeUndefined();
-    expect(j.lines.slice(-4)).toEqual([
+    expect(j.lines.slice(-5)).toEqual([
       "[settle-sales] collections: done 0 (0 SOL), failed 1",
       "[settle-sales] collection failed: timeout 1",
       "[settle-sales] spent 0 SOL",
+      // Each signing counted, landed or not.
+      `[settle-sales] counted against --max-sol: ${formatSol(report.countedLamports!)} of 1 SOL`,
       "[settle-sales] stopped: a transaction didn't land in time",
     ]);
+    expect(report.countedLamports! > 0n).toBe(true);
     expectCountsOnly(j.lines);
 
     w.rpc.options = {};
@@ -7149,7 +7445,7 @@ describe("the command line", () => {
     );
   });
 
-  test("--go-ahead names the tokens a person lets go on without a reveal that didn't land: with --run only, mints only", async () => {
+  test("--go-ahead names the tickets whose orders a person lets a fill go on without (the verification round's N-13 (e)): with --run only, addresses only", async () => {
     const a = (await generateKeyPairSigner()).address;
     const b = (await generateKeyPairSigner()).address;
     expect(
@@ -7172,17 +7468,17 @@ describe("the command line", () => {
     ).toThrow("--go-ahead goes with --run");
     expect(() =>
       parseSettleSalesArguments(["--run", "--max-sol", "1", "--go-ahead"])
-    ).toThrow("--go-ahead needs a token's mint");
+    ).toThrow("--go-ahead needs a ticket's address");
     expect(() =>
       parseSettleSalesArguments([
         "--run",
         "--max-sol",
         "1",
         "--go-ahead",
-        "not-a-mint",
+        "not-a-ticket",
       ])
-    ).toThrow("Not a mint address: not-a-mint");
-    expect(SETTLE_SALES_USAGE).toContain("--go-ahead <mint>");
+    ).toThrow("Not a ticket address: not-a-ticket");
+    expect(SETTLE_SALES_USAGE).toContain("--go-ahead <ticket>");
     expect(SETTLE_SALES_USAGE).toContain("[alert]");
   });
 
@@ -7205,9 +7501,25 @@ describe("the launcher's dependencies from the settings", () => {
     expect(deps.sender.benchPayer).toBe(payer);
     expect(typeof deps.accounts.getAccount).toBe("function");
     expect(typeof deps.listUnpaidTickets).toBe("function");
+    // The sender's verdicts held to their slot (N-17): the height comes with
+    // its slot, and the reads after it are held to that.
+    expect(typeof deps.sender.rpc.chainHeight).toBe("function");
+    expect(typeof deps.accountsAt?.(1n).getAccount).toBe("function");
+    // No cap of its own: the job and the close's follow-up each set one.
+    expect(deps.sender.spend).toBeUndefined();
     // No clock or program override: the wall clock and Bench's program.
     expect(deps.now).toBeUndefined();
     expect(deps.programAddress).toBeUndefined();
+    // The job tells the depositors of a lapsed close (N-08).
+    const settle = await createSettleDependencies({
+      benchPayer: payer,
+      rpcUrl: "http://127.0.0.1:9",
+      print: () => {},
+    });
+    expect(typeof settle.tellLevelsPublic).toBe("function");
+    expect(await settle.tellLevelsPublic!([])).toBe(0);
+    // No day's ceiling outside production unless it is set (env.ts).
+    expect(settle.dayCeiling).toBeUndefined();
   });
 
   test("the job's lists come from the chain: the sales stored as closed and as live, the close flow's closes as given", async () => {
@@ -8104,27 +8416,34 @@ describe("launchToken on DLMM Pro", () => {
     ]);
   });
 
-  test("bench_payer must hold the budget a DLMM Pro launch lends and its cost, its first step run or not, or nothing is sent", async () => {
+  test("bench_payer must hold what the fill still takes before anything is sent, and the budget a DLMM Pro launch lends and its cost before the launch: the reveals go first (the verification round's N-13 (c))", async () => {
     const short = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
     });
     const sale = await short.addRecordedSale("launch-1");
     const payerShort = { status: "failed", kind: "payer-short" } as const;
     expect(await launchToken(sale, short.deps)).toEqual(payerShort);
+    // The book opened and every order in: a fill sent by anyone now fills
+    // them all. Nothing of the launch was sent.
+    expect(fillStepsOf(short.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
+    // Its first step run by someone else: the second waits the same way.
     await strangersFirstStep(short, sale);
+    const sends = short.rpc.sends.length;
     expect(await launchToken(sale, short.deps)).toEqual(payerShort);
-    expect(short.rpc.simulations).toHaveLength(0);
-    expect(short.rpc.sends).toHaveLength(0);
+    expect(short.rpc.sends).toHaveLength(sends);
 
-    // And what its fill's preparation can take: the book's rent and its
-    // transactions (nothing once the book is ready).
+    // Short of what the fill itself takes (the book's rent and its
+    // transactions): nothing is sent at all.
     const preparation = await fillPreparationLamports(1, short.chain.reader);
-    const almost = await launchWorld({
-      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS + preparation - 1n,
-    });
+    const almost = await launchWorld({ balance: preparation - 1n });
+    // That is the sale's own: said with the shortfall (the follow-up
+    // round's 03-4). Short of the launch's floor, above, it isn't.
     expect(
       await launchToken(await almost.addRecordedSale("launch-1"), almost.deps)
-    ).toEqual(payerShort);
+    ).toEqual({ ...payerShort, short: 1n });
     expect(almost.rpc.sends).toHaveLength(0);
     const enough = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS + preparation,
@@ -9626,30 +9945,44 @@ describe("the fill before the launch (step 15)", () => {
     expect(kept.forgotten).toEqual([sale.mint]);
   });
 
-  test("an order whose level Bench doesn't hold: the launch waits for its buyer's own reveal until the deadline, then fills without it, and the order gets its SOL back whole", async () => {
+  test("an order whose level Bench doesn't hold holds the fill, before the deadline and after it (the verification round's N-13 and N-14): only a person naming its ticket lets the fill go on without it, and the order gets its SOL back whole", async () => {
     const w = await launchWorld();
     const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
     const sale = await recordedTokenSale(w, "launch-3", [presale, SOL / 4n]);
     await sealTicket(w, sale, 1, SOL, new Uint8Array(32).fill(9));
     const kept = keptLevels([]);
     const deps = { ...w.deps, ...kept.deps };
-    const pending = { status: "failed", kind: "reveal-pending" } as const;
+    const held = {
+      status: "failed",
+      kind: "levels-missing",
+      revealHeld: true,
+      fill: true,
+      held: { unlanded: 0, missing: 1, spoiled: 0, unlisted: 0 },
+    } as const;
 
-    expect(await launchToken(sale, deps)).toEqual(pending);
+    expect(await launchToken(sale, deps)).toEqual(held);
+    // The other order went in; nothing of the launch.
     expect(fillStepsOf(w.rpc.landed)).toEqual([
       ["open-fill-book"],
       ["reveal-orders"],
     ]);
-    // Asked again before the deadline: nothing is sent.
+    // Asked again before the deadline: held, nothing more sent.
     const sends = w.rpc.sends.length;
     w.env.now = CLOSED_AT + REVEAL_DEADLINE - 1n;
-    expect(await launchToken(sale, deps)).toEqual(pending);
+    expect(await launchToken(sale, deps)).toEqual(held);
     expect(w.rpc.sends).toHaveLength(sends);
     expectNothingNamed(await launchToken(sale, deps));
 
-    // From the deadline the fill runs with what was revealed.
+    // From the deadline: still held, every run.
     w.env.now = CLOSED_AT + REVEAL_DEADLINE;
-    expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
+    expect(await launchToken(sale, deps)).toEqual(held);
+    // A person names another ticket: held. Its own ticket: it fills without it.
+    expect(
+      await launchToken(sale, { ...deps, goAhead: new Set([sale.tickets[0]]) })
+    ).toEqual(held);
+    expect(
+      await launchToken(sale, { ...deps, goAhead: new Set([sale.tickets[1]]) })
+    ).toEqual({ status: "launched" });
     expect(fillStepsOf(w.rpc.landed.slice(2))).toEqual([
       ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
     ]);
@@ -9665,10 +9998,10 @@ describe("the fill before the launch (step 15)", () => {
     expect(payout.instructions.map((instruction) => instruction.kind)).toEqual([
       "payout",
     ]);
-    const held = await holdings(w, sale);
+    const holding = await holdings(w, sale);
     const bought = w.record(sale)!.tokensBought;
-    expect(held[1]).toBe(0n);
-    expect(bought - held[0]! < 1n).toBe(true);
+    expect(holding[1]).toBe(0n);
+    expect(bought - holding[0]! < 1n).toBe(true);
     expect(lamportsOf(w, sale.depositors[1])).toBe(SOL / 4n);
   });
 
@@ -9683,9 +10016,10 @@ describe("the fill before the launch (step 15)", () => {
     const secret = new Uint8Array(32).fill(3);
     await sealTicket(w, sale, 1, level, secret);
     const deps = { ...w.deps, ...keptLevels([]).deps };
-    expect(await launchToken(sale, deps)).toEqual({
+    expect(await launchToken(sale, deps)).toMatchObject({
       status: "failed",
-      kind: "reveal-pending",
+      kind: "levels-missing",
+      revealHeld: true,
     });
     // The buyer sends their own reveal.
     const at = await fillAddressesOf(sale.mint, CLOSED_AT);
@@ -9750,29 +10084,42 @@ describe("the fill before the launch (step 15)", () => {
 
   const unreadable = { status: "failed", kind: "levels-unreadable" } as const;
 
-  test("T5 (the second review's H-18): a stored level that doesn't open is no level \"not held\": nothing is revealed or filled, before the deadline or after it", async () => {
+  test("T5 (the second review's H-18), and the verification round's N-14: a stored level that doesn't open is no level \"not held\": its order isn't revealed, and its sale's fill is held before the deadline and after it; the check value opens, so it is that sale's own, and the job goes on", async () => {
     const { w, sale, seal, deps, spoil } = await storedSale();
     await spoil(toHex(seal));
-    expect(await launchToken(sale, deps)).toEqual(unreadable);
+    const spoiled = {
+      status: "failed",
+      kind: "levels-spoiled",
+      revealHeld: true,
+      fill: true,
+      held: { unlanded: 0, missing: 0, spoiled: 1, unlisted: 0 },
+    } as const;
+    expect(await launchToken(sale, deps)).toEqual(spoiled);
     w.env.now = CLOSED_AT + REVEAL_DEADLINE;
-    expect(await launchToken(sale, deps)).toEqual(unreadable);
-    // The book was opened; no reveal, no fill, no launch.
-    expect(fillStepsOf(w.rpc.landed)).toEqual([["open-fill-book"]]);
+    expect(await launchToken(sale, deps)).toEqual(spoiled);
+    // The book was opened and the other order revealed; no fill, no launch.
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
     const at = await fillAddressesOf(sale.mint, CLOSED_AT);
     expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({
       phase: FillPhase.Revealing,
-      count: 0,
+      count: 1,
     });
-    // The job stops there: every sale's levels are in that store.
-    const report = await job(w, {
+    // The job holds that sale, says it as an alert, and goes on.
+    const j = job(w, {
       levels: deps.levels,
       checkLevels: deps.checkLevels,
-    }).run(RUN);
-    expect(report.launchFailures).toEqual({ "levels-unreadable": 1 });
+    });
+    const report = await j.run(RUN);
+    expect(report.launchFailures).toEqual({ "levels-spoiled": 1 });
     expect(report.ok).toBe(false);
-    expect(report.stopped).toBe(
-      "the stored trust levels can't be trusted: check the job's database and WALLET_ENCRYPTION_KEY"
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] stored levels that don't open to their order: 1, holding the fill of 1 closed sale"
     );
+    expectCountsOnly(j.lines);
   });
 
   test("T5: a check value that doesn't open (another key): nothing is revealed, and the job's preflight stops it", async () => {
@@ -9797,12 +10144,13 @@ describe("the fill before the launch (step 15)", () => {
     expect(await launchToken(levels.sale, levels.deps)).toEqual({
       status: "launched",
     });
-    // The check value without this order's level: the order waits for the
-    // deadline, as one whose level Bench doesn't hold always has.
+    // The check value without this order's level: a level Bench lost,
+    // which holds the fill with an alert (the verification round's N-13).
     const check = await storedSale({ level: false });
-    expect(await launchToken(check.sale, check.deps)).toEqual({
+    expect(await launchToken(check.sale, check.deps)).toMatchObject({
       status: "failed",
-      kind: "reveal-pending",
+      kind: "levels-missing",
+      revealHeld: true,
     });
     // A store that can't be read: nothing is revealed either.
     const down = await storedSale();
@@ -9817,8 +10165,8 @@ describe("the fill before the launch (step 15)", () => {
   test("T5: a batch that doesn't land in the first run after the deadline holds the fill; the next run sends it again and fills with its order", async () => {
     const { w, sale, seal, store, payer } = await storedSale();
     const at = await fillAddressesOf(sale.mint, CLOSED_AT);
-    // Before the deadline Bench doesn't hold the sealed order's level (a
-    // level the buyer would reveal): the other order goes in alone.
+    // Before the deadline Bench doesn't find the sealed order's level (a
+    // store without it): the other order goes in alone, and the fill holds.
     const without = createMemoryTrustLevels();
     await without.writeCheck(payer);
     expect(
@@ -9827,7 +10175,7 @@ describe("the fill before the launch (step 15)", () => {
         levels: (mint, seals) => without.forSeals(mint, seals),
         checkLevels: () => without.readCheck(payer),
       })
-    ).toEqual({ status: "failed", kind: "reveal-pending" });
+    ).toMatchObject({ status: "failed", kind: "levels-missing" });
     expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
     // The first run after the deadline holds it, and its reveal fails.
     w.env.now = CLOSED_AT + REVEAL_DEADLINE;
@@ -9890,7 +10238,7 @@ describe("the fill before the launch (step 15)", () => {
         levels: (mint, seals) => without.forSeals(mint, seals),
         checkLevels: () => without.readCheck(payer),
       })
-    ).toEqual({ status: "failed", kind: "reveal-pending" });
+    ).toMatchObject({ status: "failed", kind: "levels-missing" });
     expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
     w.rpc.options.simulationError = (sent) =>
       sent.instructions.some(
@@ -9906,12 +10254,12 @@ describe("the fill before the launch (step 15)", () => {
     return { w, sale, at, presale, levels };
   }
 
-  test("a reveal that can never land: --go-ahead lets the fill go on without it, only once the deadline has passed and only for the token it names", async () => {
+  test("a reveal that can never land: --go-ahead lets the fill go on without it, only once the deadline has passed and only where it names that order's ticket (the verification round's N-13 (e))", async () => {
     const { w, sale, at, presale, levels } = await neverLandingReveal();
     const named: LauncherDependencies = {
       ...w.deps,
       ...levels,
-      goAhead: new Set([sale.mint]),
+      goAhead: new Set([sale.tickets[1]]),
     };
     const held = {
       status: "failed",
@@ -9925,9 +10273,11 @@ describe("the fill before the launch (step 15)", () => {
     expect(
       await launchToken(sale, { ...named, goAhead: undefined })
     ).toMatchObject(held);
-    expect(
-      await launchToken(sale, { ...named, goAhead: new Set([sale.owner]) })
-    ).toMatchObject(held);
+    // Naming the token, or another ticket, isn't naming that order.
+    for (const other of [sale.mint, sale.tickets[0], sale.owner])
+      expect(
+        await launchToken(sale, { ...named, goAhead: new Set([other]) })
+      ).toMatchObject(held);
     expect(readBookAt(w.chain.accounts, at.book)).toMatchObject({
       phase: FillPhase.Revealing,
       count: 1,
@@ -9955,7 +10305,9 @@ describe("the fill before the launch (step 15)", () => {
     expectCountsOnly(held.lines);
     expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
     const ahead = job(w, levels);
-    expect(await ahead.run({ ...RUN, goAhead: [sale.mint] })).toMatchObject({
+    expect(
+      await ahead.run({ ...RUN, goAhead: [sale.tickets[1]] })
+    ).toMatchObject({
       launched: 1,
       revealsHeld: 0,
       payoutsComplete: 1,
@@ -9966,7 +10318,7 @@ describe("the fill before the launch (step 15)", () => {
     expect((await holdings(w, sale))[1]).toBe(0n);
   });
 
-  test("a level that doesn't open the seal is refused for the whole batch, and nothing of it goes in", async () => {
+  test("a stored level and secret that don't make the ticket's seal (the verification round's N-13): that order isn't sent, so its batch-mates aren't refused with it (WrongSeal); held as levels-spoiled", async () => {
     const w = await launchWorld();
     const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
     const sale = await recordedTokenSale(w, "launch-3", [presale, SOL]);
@@ -9981,10 +10333,22 @@ describe("the fill before the launch (step 15)", () => {
     const outcome = await launchToken(sale, deps);
     expect(outcome).toMatchObject({
       status: "failed",
-      kind: "simulation-failed",
+      kind: "levels-spoiled",
+      revealHeld: true,
+      held: { unlanded: 0, missing: 0, spoiled: 1, unlisted: 0 },
     });
+    // The other order went in; no reveal of the spoiled one was sent.
     const at = await fillAddressesOf(sale.mint, CLOSED_AT);
-    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(0);
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
+    expect(
+      w.rpc.simulations.filter((sent) =>
+        sent.instructions.some(
+          (instruction) =>
+            instruction.kind === "reveal-orders" &&
+            instruction.accounts.includes(sale.tickets[1])
+        )
+      )
+    ).toHaveLength(0);
     expectNothingNamed(outcome);
   });
 
@@ -10378,9 +10742,9 @@ describe("the fill before the launch (step 15)", () => {
     const sale = await recordedTokenSale(w, "launch-3", [presale, SOL]);
     await sealTicket(w, sale, 1, SOL, new Uint8Array(32).fill(2));
     const deps = { ...w.deps, ...keptLevels([]).deps };
-    expect(await launchToken(sale, deps)).toEqual({
+    expect(await launchToken(sale, deps)).toMatchObject({
       status: "failed",
-      kind: "reveal-pending",
+      kind: "levels-missing",
     });
     const at = await fillAddressesOf(sale.mint, CLOSED_AT);
     const rent = lamportsOf(w, at.book) + lamportsOf(w, at.orders);
@@ -10389,8 +10753,8 @@ describe("the fill before the launch (step 15)", () => {
     // Before the lapse the book is in use: the job leaves it.
     expect(await job(w, kept(deps)).run(RUN)).toMatchObject({
       staleFillBooks: 0,
-      launchFailures: { "reveal-pending": 1 },
-      ok: true,
+      launchFailures: { "levels-missing": 1 },
+      ok: false,
     });
     w.env.now = CLOSED_AT + CLOSE_LAPSE;
     const payer = w.balance();
@@ -10418,4 +10782,536 @@ const kept = (
 ): Partial<SettleDependencies> => ({
   levels: deps.levels,
   forgetLevels: deps.forgetLevels,
+});
+
+// ---------------------------------------------------------------- the verification round
+
+/**
+ * A sale of the recorded launch-3 whose first order (from before levels)
+ * alone buys the recorded sale, beside a second of SOL/4 that the tests
+ * hold back: the fill can go on without the second.
+ */
+async function twoOrderSale(w: AnyWorld) {
+  const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+  const sale = await recordedTokenSale(w, "launch-3", [presale, SOL / 4n]);
+  return { sale, presale };
+}
+
+/** Whether `sent` reveals `ticket`. */
+const reveals = (sent: Sent, ticket: Address) =>
+  sent.instructions.some(
+    (instruction) =>
+      instruction.kind === "reveal-orders" &&
+      instruction.accounts.slice(3).includes(ticket)
+  );
+
+describe("the verification round: every order Bench holds is filled (N-13, N-14)", () => {
+  test("N-13 (a), section 8 item 13: a listing that leaves a ticket out holds the fill before and after the deadline, said as an alert; only a person naming that ticket lets it go on", async () => {
+    const w = await launchWorld();
+    const { sale, presale } = await twoOrderSale(w);
+    const left = sale.tickets[1];
+    const short: Partial<LauncherDependencies> = {
+      listUnpaidTickets: async (mint) =>
+        (await w.deps.listUnpaidTickets(mint)).filter(
+          (ticket) => ticket.address !== left
+        ),
+    };
+    const deps = { ...w.deps, ...short };
+    const held = {
+      status: "failed",
+      kind: "listing-mismatch",
+      revealHeld: true,
+      fill: true,
+      held: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 1 },
+    } as const;
+    expect(await launchToken(sale, deps)).toEqual(held);
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    // What was listed went in.
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
+    w.env.now = CLOSED_AT + REVEAL_DEADLINE;
+    expect(await launchToken(sale, deps)).toEqual(held);
+    // The job says so, and goes on.
+    const j = job(w, short);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      revealsHeld: 1,
+      heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 1 },
+      launchFailures: { "listing-mismatch": 1 },
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] tickets listed and orders in the book don't add up to the depositors of 1 closed sale: their fill waits"
+    );
+    expectCountsOnly(j.lines);
+    // Naming another address isn't naming it; naming it is.
+    expect(
+      await launchToken(sale, { ...deps, goAhead: new Set([sale.mint]) })
+    ).toEqual(held);
+    expect(
+      await launchToken(sale, { ...deps, goAhead: new Set([left]) })
+    ).toEqual({ status: "launched" });
+    expect(w.record(sale)!.filledTotal).toBe(presale);
+  });
+
+  test("N-13 (a), N-15: a listing with more tickets than the sale's depositors can't be right: nothing is revealed from it", async () => {
+    const w = await launchWorld();
+    const { sale } = await twoOrderSale(w);
+    const listUnpaidTickets = async (mint: Address) => [
+      ...(await w.deps.listUnpaidTickets(mint)),
+      // A ticket nobody holds, at an address nothing is at.
+      {
+        address: STRANGER,
+        depositor: STRANGER,
+        amount: SOL,
+        seal: new Uint8Array(32),
+      },
+    ];
+    expect(
+      await launchToken(sale, { ...w.deps, listUnpaidTickets })
+    ).toMatchObject({
+      status: "failed",
+      kind: "listing-mismatch",
+      revealHeld: true,
+    });
+    expect(fillStepsOf(w.rpc.landed)).toEqual([["open-fill-book"]]);
+    expect(
+      w.rpc.simulations.filter((sent) =>
+        sent.instructions.some(
+          (instruction) => instruction.kind === "reveal-orders"
+        )
+      )
+    ).toHaveLength(0);
+  });
+
+  test("N-13 (c), section 8 item 13: a book already grown whose reveal didn't land, and a payer short of the launch's floor: only what is still to send is asked, so the reveal goes out, every order is in, and only the launch waits", async () => {
+    const w = await launchWorld();
+    const { sale } = await twoOrderSale(w);
+    const secret = new Uint8Array(32).fill(4);
+    const seal = await sealTicket(w, sale, 1, SOL, secret);
+    const deps = {
+      ...w.deps,
+      ...keptLevels([{ seal, level: SOL, secret }]).deps,
+    };
+    // The first run: the book grows to full size, the sealed order's reveal
+    // is refused.
+    w.rpc.options.simulationError = (sent) =>
+      reveals(sent, sale.tickets[1])
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : null;
+    expect(await launchToken(sale, deps)).toMatchObject({
+      status: "failed",
+      revealHeld: true,
+      held: { unlanded: 1, missing: 0, spoiled: 0, unlisted: 0 },
+    });
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(1);
+    // bench_payer now holds less than the launch's floor, and less than the
+    // whole preparation of a fill (the book's rent again, every transaction),
+    // but more than the one reveal still to send.
+    w.rpc.options.simulationError = undefined;
+    const balance = w.balance();
+    const keep = (await fillPreparationLamports(2, w.chain.reader)) - 1n;
+    debit(w.chain.accounts, w.payer.address, balance - keep);
+    expect(keep < DLMM_LAUNCH_MIN_PAYER_LAMPORTS).toBe(true);
+    expect(await launchToken(sale, deps)).toEqual({
+      status: "failed",
+      kind: "payer-short",
+    });
+    // The reveal went out: every order Bench holds is in the book.
+    expect(readBookAt(w.chain.accounts, at.book)!.count).toBe(2);
+    // And what the fill still takes counts what isn't lent yet only.
+    const book = readBookAt(w.chain.accounts, at.book)!;
+    expect(
+      await fillLamportsLeft(
+        { capacity: 2, book, ordersBytes: ordersSizeOf(2) },
+        w.chain.reader
+      )
+    ).toBe(0n);
+  });
+
+  test("N-17: a reveal whose sending ended on the RPC is sent once more in the same run, and the fill goes on", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    let failed = 0;
+    w.rpc.options.beforeSimulation = (sent) => {
+      if (
+        failed === 0 &&
+        sent.instructions.some(
+          (instruction) => instruction.kind === "reveal-orders"
+        )
+      ) {
+        failed += 1;
+        throw new Error(`${SECRET_RPC_URL} refused`);
+      }
+    };
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(failed).toBe(1);
+  });
+
+  test("N-17: at most 16 reveals in flight at once, as the payouts", async () => {
+    expect(REVEAL_CONCURRENCY).toBe(16);
+    const w = await launchWorld();
+    // 20 batches of 40 orders.
+    const sale = await w.addRecordedSale("launch-3", { depositors: 800 });
+    const inFlight = new Set<string>();
+    let most = 0;
+    w.rpc.options.beforeSimulation = (sent) => {
+      if (!sent.instructions.some((i) => i.kind === "reveal-orders")) return;
+      inFlight.add(identityOf(sent));
+      most = Math.max(most, inFlight.size);
+    };
+    w.rpc.options.beforeLanding = (sent) => {
+      inFlight.delete(identityOf(sent));
+    };
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(REVEAL_CONCURRENCY);
+  });
+
+  test("N-13 (e) and the first review's H073: a refused batch is sent again ticket by ticket, so one order that can't go in doesn't hold its batch-mates; a ticket the book has by then isn't sent again", async () => {
+    const w = await launchWorld();
+    const presale = BigInt(recordedLaunch("launch-3").presaleLamports);
+    const sale = await recordedTokenSale(w, "launch-3", [
+      presale,
+      SOL / 4n,
+      SOL / 4n,
+      SOL / 4n,
+    ]);
+    const [, bad, buyer, plain] = sale.tickets;
+    const secret = new Uint8Array(32).fill(6);
+    const sealed = [];
+    for (const index of [1, 2])
+      sealed.push({
+        seal: await sealTicket(w, sale, index, SOL, secret),
+        level: SOL,
+        secret,
+      });
+    const deps = { ...w.deps, ...keptLevels(sealed).deps };
+    const at = await fillAddressesOf(sale.mint, CLOSED_AT);
+    let buyerRevealed = false;
+    w.rpc.options.simulationError = (sent) =>
+      reveals(sent, bad) ? { InstructionError: [0, { Custom: 1 }] } : null;
+    // As the whole batch is refused, the buyer of `buyer` reveals their own.
+    w.rpc.options.beforeLanding = undefined;
+    w.rpc.options.beforeSimulation = async (sent) => {
+      if (buyerRevealed || !reveals(sent, bad) || !reveals(sent, buyer)) return;
+      buyerRevealed = true;
+      await runRevealOrders(
+        w.chain.accounts,
+        [sale.state, at.book, at.orders, buyer],
+        Uint8Array.from(
+          getRevealOrdersInstructionDataEncoder().encode({
+            levels: [SOL],
+            secrets: [secret],
+          })
+        ),
+        w.env
+      );
+    };
+    const outcome = await launchToken(sale, deps);
+    expect(outcome).toMatchObject({
+      status: "failed",
+      kind: "simulation-failed",
+      revealHeld: true,
+      held: { unlanded: 1, missing: 0, spoiled: 0, unlisted: 0 },
+    });
+    // Every order but the refused one is in: the plain one from its single.
+    const book = readBookAt(w.chain.accounts, at.book)!;
+    expect(book.count).toBe(3);
+    // No single was sent for the order the buyer revealed meanwhile.
+    const singles = w.rpc.simulations.filter(
+      (sent) =>
+        sent.instructions.some((i) => i.kind === "reveal-orders") &&
+        sent.instructions[0].accounts.length === 4
+    );
+    expect(singles.some((sent) => reveals(sent, buyer))).toBe(false);
+    expect(singles.some((sent) => reveals(sent, plain))).toBe(true);
+    expect(singles.filter((sent) => reveals(sent, bad)).length).toBe(1);
+  });
+
+  test("N-14: an error while preparing one sale's fill is that sale's own: the job goes on with the next sale", async () => {
+    const b = await busyWorld();
+    const listUnpaidTickets = async (mint: Address) => {
+      if (mint === b.earlier.mint) throw new Error(`${SECRET_RPC_URL} refused`);
+      return await b.w.deps.listUnpaidTickets(mint);
+    };
+    const j = job(b.w, { listUnpaidTickets });
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      launched: 1,
+      launchFailures: { "chain-error": 1 },
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(b.w.phaseOf(b.later)).toBe(SalePhase.Live);
+    for (const line of j.lines) {
+      expect(line).not.toMatch(NAMES_AN_ADDRESS);
+      expect(line).not.toMatch(/https?:|api-key/i);
+    }
+    expect(j.lines).toContain("[settle-sales] launch failed: chain-error 1");
+  });
+});
+
+describe("the verification round: what the job pays and claims (R-H015-V2, N-14)", () => {
+  test("R-H015-V2: a payout batch refused for a depositor's wallet with megabytes of data is paid ticket by ticket, each alone with the most a transaction may load; one refused even so is stuck, said as an alert, and the run goes on", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    const heavy = sale.depositors[1];
+    // A wallet given about 3 MB: any payout naming it under the batch's own
+    // limit goes over it.
+    w.rpc.options.simulationError = (sent) =>
+      isPayout(sent) &&
+      pairsOf(sent).some((pair) => pair.wallet === heavy) &&
+      sent.config.loadedAccountsDataSizeLimit! < MAX_LOADED_ACCOUNTS_DATA_SIZE
+        ? { InstructionError: [0, "MaxLoadedAccountsDataSizeExceeded"] }
+        : null;
+    expect(await payOutToken(sale, w.deps)).toEqual({
+      status: "complete",
+      paid: 3,
+    });
+    const limits = w.rpc.simulations
+      .filter(isPayout)
+      .map((sent) => sent.config.loadedAccountsDataSizeLimit);
+    expect(limits.at(-1)).toBe(MAX_LOADED_ACCOUNTS_DATA_SIZE);
+
+    // Refused whatever the limit: stuck, said as an alert.
+    const v = await launchWorld();
+    const other = await v.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    expect(await launchToken(other, v.deps)).toEqual({ status: "launched" });
+    const stuck = other.depositors[1];
+    v.rpc.options.simulationError = (sent) =>
+      isPayout(sent) && pairsOf(sent).some((pair) => pair.wallet === stuck)
+        ? { InstructionError: [0, { Custom: 1 }] }
+        : null;
+    const j = job(v);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({ ticketsStuck: 1, ticketsPaid: 2 });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] tickets the job can't pay, even alone: 1"
+    );
+  });
+
+  test("N-14: a refund refused because its depositor emptied their wallet meanwhile isn't this run's failure: read again, it doesn't count", async () => {
+    const { w, sale, deps } = await besideARefund();
+    credit(w.chain.accounts, sale.depositors[1], SOL);
+    // Between the job's read and its claim, the depositor empties the wallet.
+    w.rpc.options.beforeSimulation = (sent) => {
+      if (!sent.instructions.some((i) => i.kind === "claim-refund")) return;
+      const wallet = sale.depositors[1];
+      debit(w.chain.accounts, wallet, lamportsOf(w, wallet));
+    };
+    const report = await job(w, kept(deps)).run(RUN);
+    expect(report).toMatchObject({
+      claimableRefunds: 1,
+      refundsPaid: 0,
+      refundClaimFailures: 0,
+    });
+  });
+
+  test("N-14: claims refused because their depositors changed their accounts meanwhile (a delegate) aren't this run's failures: read again, they don't count toward three in a row", async () => {
+    const { w, twenty, reopen } = await parkedWorld();
+    for (const i of twenty.depositors.keys()) await reopen(twenty, i);
+    // Each claim's depositor adds a delegate to their account just before
+    // the claim is checked, so every claim is refused.
+    w.rpc.options.beforeSimulation = async (sent) => {
+      if (!isClaim(sent)) return;
+      for (const claim of claimsOf(sent))
+        spoil(
+          w,
+          await ataOf(claim.depositor, twenty.mint),
+          "delegate",
+          claim.depositor,
+          twenty.mint
+        );
+    };
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report.tokensClaimed).toBe(0);
+    // Read again after each failure: their own change, never counted.
+    expect(report.tokenClaimFailures).toBe(0);
+    expect(report.claimsStuck).toBe(0);
+    expect(j.lines).not.toContain(
+      "[settle-sales] token claims: stopped, they keep failing"
+    );
+  });
+});
+
+describe("the verification round: the notice of a lapse, and the follow-up's cap (N-08, N-15)", () => {
+  test("N-08: once a close that revealed orders has lapsed, the job closes its book and tells the depositors still in the sale that their level is public, once; a close that a newer one replaced tells nobody", async () => {
+    const w = await launchWorld({ revealed: true });
+    const lapsed = await w.addSale([SOL, SOL / 2n]);
+    // Revealed, and replaced since by a newer close of the owner's, which
+    // launched.
+    const replaced = await w.addSale([SOL]);
+    patchState(w, replaced, {
+      closedAt: CLOSED_AT + 1n,
+      phase: SalePhase.Live,
+    });
+    // The second depositor of the lapsed close took their deposit back.
+    const ticket = readTicketAt(w.chain.accounts, lapsed.tickets[1])!;
+    setData(
+      w.chain.accounts,
+      lapsed.tickets[1],
+      Uint8Array.from(getTicketEncoder().encode({ ...ticket, amount: 0n }))
+    );
+    w.env.now = CLOSED_AT + CLOSE_LAPSE;
+    const told: Address[][] = [];
+    const tellLevelsPublic = async (depositors: readonly Address[]) => {
+      told.push([...depositors]);
+      return depositors.length;
+    };
+    const j = job(w, { tellLevelsPublic });
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      staleFillBooks: 2,
+      fillBooksClosed: 2,
+      levelsPublic: 1,
+      levelsPublicTold: 1,
+    });
+    expect(told).toEqual([[lapsed.depositors[0]]]);
+    expect(j.lines).toContain(
+      "[settle-sales] depositors told their level is public: 1 of 1"
+    );
+    expectCountsOnly(j.lines);
+    // The books are gone: nobody is told again.
+    expect(await job(w, { tellLevelsPublic }).run(RUN)).toMatchObject({
+      staleFillBooks: 0,
+      levelsPublic: 0,
+    });
+    expect(told).toHaveLength(1);
+  });
+
+  test("N-15: the close's follow-up spends under a cap of its own, what a sale its size can take and at most CLOSE_FOLLOW_UP_MAX_LAMPORTS; a cap it is given is kept, and a sale over it is passed to the settle job with nothing sent", async () => {
+    const w = await launchWorld();
+    expect(await followUpCapLamports(3, w.chain.reader)).toBe(
+      (await fillPreparationLamports(3, w.chain.reader)) +
+        DLMM_LAUNCH_RESERVE_LAMPORTS +
+        2n * PAYOUT_BATCH_COST_LAMPORTS
+    );
+    expect(await followUpCapLamports(100_000, w.chain.reader)).toBe(
+      CLOSE_FOLLOW_UP_MAX_LAMPORTS
+    );
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const follow = followClose(sale, w.deps);
+    expect(await follow.launch).toEqual({ status: "launched" });
+    expect((await follow.settled).payout).toEqual({
+      status: "complete",
+      paid: 3,
+    });
+    // The cap is the sale's own, from its depositors on the chain.
+    const under = await cappedForFollowUp(sale, w.deps);
+    expect(under.sender.spend?.maxLamports).toBe(
+      await followUpCapLamports(3, w.chain.reader)
+    );
+    const v = await launchWorld();
+    const other = await v.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const capped = followClose(other, {
+      ...v.deps,
+      sender: { ...v.deps.sender, spend: createSpendCap(1n) },
+    });
+    expect(await capped.launch).toEqual({
+      status: "failed",
+      kind: "over-cap",
+    });
+    expect(v.rpc.sends).toHaveLength(0);
+  });
+});
+
+describe("the verification round: the sender's verdicts read at their slot (N-17)", () => {
+  test("a launch whose confirmation never shows: what landed is read from a node at the slot the expiry was read at", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    // The RPC gives the height with its slot; statuses never show.
+    let slot = 7_000n;
+    const rpc: SenderRpc = {
+      ...w.rpc,
+      chainHeight: async () => ({
+        blockHeight: await w.rpc.blockHeight(),
+        slot: ++slot,
+      }),
+    };
+    w.rpc.options = { hideStatus: true, blockhashLifetime: 1 };
+    const heldTo: bigint[] = [];
+    const deps: LauncherDependencies = {
+      ...w.deps,
+      sender: { ...w.deps.sender, rpc },
+      accountsAt: (minContextSlot) => {
+        heldTo.push(minContextSlot);
+        return w.chain.reader;
+      },
+    };
+    expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
+    expect(heldTo.length).toBeGreaterThan(0);
+    expect(heldTo.every((at) => at > 7_000n)).toBe(true);
+  });
+});
+
+describe("the verification round: the review's own case (section 8, item 14)", () => {
+  test("N-17: settleSales with one due sale of 700 depositors and --max-sol 0.5: the sale is passed over with an alert, and a live token's payout still runs; nothing stops the job", async () => {
+    const w = await launchWorld();
+    // The live token: launched, its depositors not paid yet.
+    const live = await w.addRecordedSale("launch-1", {
+      deposits: [5_000_000n, 5_000_000n],
+    });
+    expect(await launchToken(live, w.deps)).toEqual({ status: "launched" });
+    // The large sale, closed: on mainnet its book alone lends about 0.45 SOL.
+    await w.addRecordedSale("launch-3", { depositors: 700 });
+    const j = job(w);
+    // The review's 0.5 SOL at mainnet's rent (6,960 lamports a byte), at
+    // this chain's (rentFor: 5,080).
+    const report = await j.run({
+      mode: "run",
+      maxLamports: ((SOL / 2n) * 5_080n) / 6_960n,
+    });
+    expect(report).toMatchObject({
+      launched: 0,
+      salesOverCap: 1,
+      launchFailures: { "over-cap": 1 },
+      payoutsComplete: 1,
+      ticketsPaid: 2,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] [alert] 1 closed sale need more than --max-sol leaves: passed over; launch them with a larger --max-sol"
+    );
+  });
+});
+
+describe("the verification round: the cap inside a launch (N-15)", () => {
+  test("a cap that runs out at the simulation asking the node why a launch was refused ends the launch as cap-reached, not as an RPC that didn't answer", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-2", { depositors: 2 });
+    fundFutureAddresses(w, sale, rentFor(0));
+    // The launch's rent for good, the two steps' signing, then the
+    // simulation that asks why: refused there.
+    let takes = 0;
+    const spend: SpendCap = {
+      maxLamports: 10n * SOL,
+      take: () => ++takes < 3,
+      fits: () => true,
+      spent: () => 0n,
+    };
+    expect(
+      await launchToken(sale, {
+        ...w.deps,
+        sender: { ...w.deps.sender, spend },
+      })
+    ).toEqual({ status: "failed", kind: "cap-reached" });
+    expect(takes).toBe(3);
+    expect(w.rpc.sends).toHaveLength(0);
+  });
 });

@@ -192,7 +192,11 @@ export function checkTrade(
       side,
       ownToken: input.ownToken,
       walletPlain: member.walletPlain,
-      tokenAccount: member.tokenAccount,
+      // Where another wallet holds the associated account, a buy goes into
+      // another account of the member's (R-H-04-V1): nothing to refuse.
+      tokenAccount: member.buyInto
+        ? { ...member.tokenAccount, handedAway: false }
+        : member.tokenAccount,
       amountIn,
       quote,
       sellsForAtMost: input.sellsForAtMost ?? null,

@@ -38,7 +38,8 @@ export function withdrawalErrorMessage(error: unknown): string {
     case "failed":
       return `${short ?? "The withdrawal was refused on the chain."} Only the network fee was paid.`;
     case "expired":
-      return "The withdrawal didn't land in time and can't any more. No SOL left your wallet.";
+      // Retry sends this very withdrawal again (trade/send.ts: resendTrade).
+      return "The withdrawal didn't land in time. No SOL left your wallet. Retry sends the same withdrawal again.";
     case "unknown":
       return "The withdrawal was sent, but it couldn't be followed from here. Look at your balance before you try again: it may still land.";
   }

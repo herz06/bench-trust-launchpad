@@ -554,6 +554,31 @@ fn the_approval_sits_directly_before_and_verifies_one_signature_within_itself() 
 
 // ------------------------------------------------------------------ settings and signers
 
+/// The approval key is never Bench's payer, the current one or one named and
+/// not confirmed yet, nor this program's address or a published test key
+/// (the verification round's R-H003-V1): the payer signs every transaction it
+/// pays for, so an approval key it shared would make each approval its own.
+#[test]
+fn the_approval_signer_cannot_be_the_payer_this_program_or_a_published_key() {
+    let mut env = Env::tokens();
+    let admin = env.admin.insecure_clone();
+    let named = Keypair::new().pubkey();
+    ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &named)], &[&admin]));
+    assert_eq!(env.global().pending_bench_payer, named);
+    let before = env.global().approval_signer;
+    for refused in [PROGRAM_ID, env.payer.pubkey(), named, bench::PUBLISHED_TEST_KEYS[0]] {
+        fails_bench(
+            env.send(&[set_approval_signer_ix(&admin.pubkey(), &refused)], &[&admin]),
+            0,
+            BenchError::InvalidApprovalSigner,
+        );
+    }
+    assert_eq!(env.global().approval_signer, before);
+    let other = Keypair::new().pubkey();
+    ok(env.send(&[set_approval_signer_ix(&admin.pubkey(), &other)], &[&admin]));
+    assert_eq!(env.global().approval_signer, other);
+}
+
 #[test]
 fn deposits_need_the_approval_signer_set_and_follow_its_rotation() {
     // A Global without an approval signer (as from step 3) refuses deposits.

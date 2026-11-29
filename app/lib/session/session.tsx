@@ -10,6 +10,7 @@ import {
 } from "react";
 import useSWR from "swr";
 import { fetchMe, sameMember } from "./client";
+import { forgetMemberNotes } from "./member-notes";
 import type { MePayload } from "./types";
 
 /** How often a page asks again who is signed in, besides on focus. */
@@ -58,6 +59,8 @@ export function SessionProvider({
     // signing in, signing out and signing a transaction need it.
     const turnkey = await import("../turnkey/client");
     await turnkey.signOut();
+    // Nothing that names the wallet or the passkeys stays in this browser (N-28).
+    forgetMemberNotes();
     window.location.replace("/");
   }, []);
 

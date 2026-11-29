@@ -1,5 +1,6 @@
 import "server-only";
 import type { Address } from "@solana/kit";
+import { approvalKeyAddresses } from "./approval-signer";
 import { benchPayer, type MessageSigner } from "./bench-payer";
 import { createSenderRpc } from "./bench-sender";
 import { db, type Database } from "./db";
@@ -23,10 +24,12 @@ import {
   memberTokenNumber,
 } from "./token-members";
 import type { OpeningDependencies } from "./token-opening";
+import { withTurnkeyMember } from "./turnkey-alerts";
 import { turnkeyServer } from "./turnkey-server";
 import {
   checkWalletWithTurnkey,
   type WalletCheckClient,
+  type WalletCheckOptions,
 } from "./turnkey-wallet";
 import type { WalletDetails } from "./wallet-crypto";
 
@@ -40,7 +43,8 @@ import type { WalletDetails } from "./wallet-crypto";
  *   API, through the server's one Turnkey throttle as a job: at most 1
  *   request a second, and only while no sign-in waits (turnkey-throttle.ts).
  * - Token files go to Arweave through Turbo, signed with the uploader key
- *   (METADATA_UPLOADER_KEYPAIR_PATH, never bench_payer's), or in dev builds
+ *   (METADATA_UPLOADER_KEYPAIR_PATH, never bench_payer's nor the approval
+ *   key, where this process has one: the verification round's N-25), or in dev builds
  *   with PERMANENT_STORAGE_FAKE=1 to the fake storage. Production builds
  *   replace NODE_ENV with "production" and drop the fakes' imports, as
  *   turnkey-server.ts does (scripts/check-production-build.mjs checks).
@@ -79,20 +83,34 @@ async function throttledTurnkey(): Promise<WalletCheckClient> {
 }
 
 /**
- * Turnkey's check without a sign-in (turnkey-wallet.ts). The fake
+ * Turnkey's check without a sign-in (turnkey-wallet.ts), with its rules
+ * (`options`: the go-live sweep's are stricter than an opening's). The fake
  * organization learns the X accounts it answers for from sign-ins or, in dev,
  * from the member's x_user_id column: everything it answers is still derived
  * from the X id alone, so a wrong wallet in Bench's database is caught.
+ * Turnkey's refusals name the member (`memberId` where the caller knows it)
+ * and their sub-organization (turnkey-alerts.ts).
  */
-export async function checkWithTurnkey(member: {
-  xUserId: string;
-  wallet: WalletDetails;
-}): Promise<void> {
+export async function checkWithTurnkey(
+  member: { xUserId: string; wallet: WalletDetails; memberId?: string },
+  options: WalletCheckOptions = {}
+): Promise<void> {
   if (process.env.NODE_ENV !== "production" && serverEnv.TURNKEY_FAKE) {
     const { registerFakeTurnkeyAccounts } = await import("./fake-turnkey.dev");
     registerFakeTurnkeyAccounts([member.xUserId]);
   }
-  await checkWalletWithTurnkey(await throttledTurnkey(), member);
+  await withTurnkeyMember(
+    {
+      memberId: member.memberId ?? null,
+      subOrganizationId: member.wallet.turnkeySubOrganizationId || null,
+    },
+    async () =>
+      checkWalletWithTurnkey(
+        await throttledTurnkey(),
+        { xUserId: member.xUserId, wallet: member.wallet },
+        options
+      )
+  );
 }
 
 /** Arweave through Turbo, or the fake storage in dev builds with PERMANENT_STORAGE_FAKE=1. */
@@ -114,7 +132,10 @@ async function permanentStorage(
   }
   return createTurboStorage({
     uploaderKeypairPath: serverEnv.METADATA_UPLOADER_KEYPAIR_PATH,
-    mustDifferFrom: [benchPayerAddress],
+    // Neither of Bench's keys with power on-chain: not the payer, not the
+    // approval key where this process has one (the start check refuses
+    // the same in the server).
+    mustDifferFrom: [benchPayerAddress, ...(await approvalKeyAddresses())],
     verify: UPLOAD_READ_BACK,
   });
 }
@@ -127,10 +148,19 @@ export async function createOpeningDependencies(
   const payer = options.benchPayer ?? (await benchPayer());
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
   const storage = await permanentStorage(payer.address);
+  // Whose X account is whose, from the members this run loaded: Turnkey's
+  // refusals during their check then name them.
+  const loaded = new Map<string, string>();
   return {
-    loadMember: (memberId) => loadMemberForOpening(memberId, database),
+    loadMember: async (memberId) => {
+      const result = await loadMemberForOpening(memberId, database);
+      if (result.kind === "member")
+        loaded.set(result.member.xUserId, result.member.id);
+      return result;
+    },
     hasConnection: (memberId) => memberHasConnection(memberId, database),
-    checkWithTurnkey,
+    checkWithTurnkey: (member) =>
+      checkWithTurnkey({ ...member, memberId: loaded.get(member.xUserId) }),
     storage,
     image: requireTokenImage(serverEnv.SOLANA_CLUSTER, storage.kind),
     files: databaseTokenFiles(database),

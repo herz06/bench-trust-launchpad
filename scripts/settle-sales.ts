@@ -7,7 +7,25 @@
  * right away; this settles whatever that left unfinished.
  *
  *   npm run settle-sales -- --dry-run
- *   npm run settle-sales -- --run --max-sol 0.5
+ *   npm run settle-sales -- --run --max-sol 2
+ *
+ * --max-sol counts what the run signs and lends as it goes (every fee at its
+ * highest, every rent lent, never the balance the RPC reports). 2 SOL lets
+ * one run launch and pay out a sale of up to about 2,700 depositors; a
+ * larger one is passed over, said in a line marked [alert], and is launched
+ * by a run with a larger --max-sol. A sale's book rent comes back with its
+ * last payout. A sale whose fill needs more than bench_payer holds is passed
+ * over the same way, with the shortfall, and the other sales go on: it
+ * launches once bench_payer is funded (the follow-up round's 03-4).
+ *
+ * Every run of a day together counts at most SETTLE_SALES_DAILY_MAX_SOL
+ * (40 SOL by default; decided 2026-11-28 at 20, doubled the same day), in the database
+ * (app/lib/server/payer-budget.ts: createJobDayCeiling): a run sets aside
+ * its --max-sol, or what is left of the day if that is less, before it
+ * sends anything, and gives back what it didn't count. A sale that needs
+ * more than the day leaves is passed over in a line marked [alert]; a day
+ * used up sends nothing until the day (UTC) is over. Rent that comes back
+ * later isn't credited to the day.
  *
  * Runs under node, with the server's settings from the environment or
  * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; DATABASE_URL and

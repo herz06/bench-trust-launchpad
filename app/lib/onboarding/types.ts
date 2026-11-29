@@ -26,7 +26,9 @@
  * - `already_set_up` (409): the member has finished signing up;
  * - `invalid_handle`, `invalid_name`, `invalid_email` (400): the field
  *   isn't what app/lib/onboarding/rules.ts takes;
- * - `handle_taken` (409): the Bench handle is another member's;
+ * - `handle_taken` (409): the Bench handle is another member's, or reads as
+ *   one held or as one of Bench's own words (app/lib/onboarding/rules.ts:
+ *   handleReadsAs);
  * - `code_just_sent` (429): a code went out less than a minute ago;
  *   `retryAfterSeconds` says how long until another may be asked for;
  * - `mail_unavailable` (503): the mail with the code didn't go out, and no
@@ -39,8 +41,7 @@
  * - `passkey_needed` (403): the address wasn't approved by a passkey of the
  *   member's for it (the approval ran out, none was sent, or the member has
  *   no passkey yet: they sign out and sign in with X again, which makes it);
- * - `wrong_passkey` (401): the approval wasn't by one of their passkeys;
- * - `passkey_held` (403): it was by one added less than 6 days ago.
+ * - `wrong_passkey` (401): the approval wasn't by their passkey.
  */
 export type OnboardingErrorCode =
   | "forbidden"
@@ -63,8 +64,7 @@ export type OnboardingErrorCode =
   | "wrong_code"
   | "email_taken"
   | "passkey_needed"
-  | "wrong_passkey"
-  | "passkey_held";
+  | "wrong_passkey";
 
 export type OnboardingErrorPayload = {
   error: {

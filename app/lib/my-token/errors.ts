@@ -146,6 +146,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "claims_ended",
     "retired",
     "payer_low",
+    "over_budget",
     "bad_transaction",
     "not_own_wallet",
     "simulation_failed",
@@ -228,7 +229,7 @@ export function myTokenFailureOf(error: unknown): MyTokenFailure {
     return {
       kind: "device",
       sentence:
-        "That passkey isn't one of yours: pick another one. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey isn't yours: use your own. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     };
   if (code === "request_failed") return { kind: "unreachable" };
   if (code !== null) return { kind: "refused", code };
@@ -303,6 +304,10 @@ function refusalText(action: MyTokenAction, code: string): string {
       return action === "close"
         ? "Bench can't pay for launches right now. Try again later."
         : "Bench can't pay for claims right now. Try again later.";
+    // Bench's payer has paid for as many claims as its budget allows today
+    // (the verification round's N-07).
+    case "over_budget":
+      return "Bench has paid for as many claims as it can today. Your fees stay where they are: claim them tomorrow.";
     // The claim.
     case "claim_pending":
       return "Your last claim is still on its way.";
@@ -329,6 +334,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
     case "too_slow":
       return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
+    case "clock_behind":
+      return "This device's clock is behind the network's, so the passkey's approval would run out before the pull lands. Set the clock to the right time, then press Pull again.";
     case "wallet_not_plain":
       return "Your wallet can't receive SOL from Bench any more, so a pull's SOL would stay in your token's vault.";
     case "wallet_short":

@@ -495,14 +495,17 @@ fn the_ticket_must_be_a_ticket_of_this_token_s_sale() {
     assert_eq!(snapshot(&pad, &pairs).destinations, before.destinations);
 }
 
+/// The ticket and its token account are always written. The wallet is
+/// written only for a refund (`tests/fill.rs`, R-H015-V1), and here every
+/// order is filled whole.
 #[test]
 fn a_paid_pair_must_be_writable() {
     let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 2]);
     let (_, pairs) = pairs_for(&mut pad, &wallets);
     let sender = stranger(&mut pad);
     let before = snapshot(&pad, &pairs);
-    // The ticket (account 9), its wallet (10) or its token account (11) read-only.
-    for index in [9, 10, 11] {
+    // The ticket (account 9) or its token account (11) read-only.
+    for index in [9, 11] {
         let mut ix = payout_ix(&pad, &pairs[..1]);
         ix.accounts[index].is_writable = false;
         fails_with(send_v1(&mut pad, &sender, &[ix]), PAYOUT, anchor_code(ErrorCode::ConstraintMut));

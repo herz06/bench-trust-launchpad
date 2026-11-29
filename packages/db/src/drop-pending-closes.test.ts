@@ -83,7 +83,8 @@ run("after migration 0013", () => {
     // Every table the app's role can reach, later migrations' tables included (0009's are
     // checked in token-events.test.ts, 0011's in onboarding-and-publishing.test.ts, 0012's in
     // token-holders.test.ts, 0014's in passkeys.test.ts, 0016's in trust-levels.test.ts, 0018's
-    // in member-rules.test.ts).
+    // in member-rules.test.ts, 0019's in one-passkey.test.ts, 0020's in
+    // daily-budgets.test.ts).
     const grants = await owner`
       select table_name, string_agg(privilege_type, ',' order by privilege_type) as privileges
       from information_schema.role_table_grants
@@ -94,11 +95,15 @@ run("after migration 0013", () => {
       ["closing_soon", "INSERT,SELECT,UPDATE"],
       ["connection_requests", "INSERT,SELECT,UPDATE"],
       ["connections", "INSERT,SELECT"],
+      ["mail_day_counts", "DELETE,INSERT,SELECT,UPDATE"],
       ["passkeys", "INSERT,SELECT,UPDATE"],
+      ["payer_day_spend", "DELETE,INSERT,SELECT,UPDATE"],
       ["pending_sign_ins", "DELETE,INSERT,SELECT,UPDATE"],
       ["pull_check_outflows", "INSERT,SELECT"],
       ["pull_checks", "INSERT,SELECT"],
       ["recovery_code_events", "DELETE,INSERT,SELECT"],
+      ["recovery_codes", "DELETE,INSERT,SELECT,UPDATE"],
+      ["session_epochs", "INSERT,SELECT,UPDATE"],
       ["sessions", "DELETE,INSERT,SELECT"],
       ["terms_acceptances", "INSERT,SELECT"],
       ["token_event_cursors", "INSERT,SELECT,UPDATE"],

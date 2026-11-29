@@ -1,7 +1,8 @@
-//! Recovery when every passkey is lost: the wallet, with Bench's approval of
-//! the replacement (since 2026-11-26, the audit's finding H002), sets a
-//! replacement that takes effect after 7 days; any registered key cancels it,
-//! without the wallet; the old keys keep working until then.
+//! A new pull key, for a lost passkey or a new device (the only way to change
+//! an owner's key since 2026-11-28): the wallet, with Bench's approval of the
+//! replacement (since 2026-11-26, the audit's finding H002), sets a
+//! replacement that takes effect after 7 days; the registered key cancels
+//! it, without the wallet, and keeps working until then.
 
 mod common;
 
@@ -37,59 +38,93 @@ fn the_wallet_with_benchs_approval_starts_a_recovery() {
 }
 
 #[test]
-fn the_old_keys_work_until_the_seventh_day_and_not_after() {
+fn the_old_key_works_until_the_seventh_day() {
     let mut env = Env::new();
     let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
     let r = SoftPasskey::from_seed("replacement");
     ok(env.start_recovery(&owner, &r));
 
-    // One second before: k1 still approves, the replacement doesn't, and the recovery stays.
+    // One second before: the replacement approves nothing yet, and the old
+    // key still does (its cancel lands).
     env.set_time(NOW + RECOVERY_DELAY - 1);
-    let k2 = SoftPasskey::from_seed("k2");
-    ok(env.add(&owner, &k1, &k2));
-    fails_bench(env.add(&owner, &r, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
-    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
-    assert_eq!(pull_keys.registered(), &[k1.key(), k2.key()]);
+    fails_bench(env.cancel_recovery(&o, &r), 1, BenchError::UnknownPasskey);
+    let pull_keys = env.pull_keys(&o).unwrap();
+    assert_eq!(pull_keys.registered(), &[k1.key()]);
     assert_eq!(pull_keys.recovery_key, r.key());
+    ok(env.cancel_recovery(&o, &k1));
+    assert!(!env.pull_keys(&o).unwrap().recovery_pending());
+}
 
-    // At exactly 7 days: the replacement is the only key.
+/// At exactly 7 days the replacement is the only key. Nothing needs sending
+/// for it: the next instruction that uses the keys applies it first (here a
+/// new start; the pull does the same, `dlmm_pull.rs`).
+#[test]
+fn at_seven_days_the_replacement_is_the_only_key() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+
     env.set_time(NOW + RECOVERY_DELAY);
-    let k3 = SoftPasskey::from_seed("k3");
-    fails_bench(env.add(&owner, &k1, &k3), 2, BenchError::UnknownPasskey);
-    fails_bench(env.add(&owner, &k2, &k3), 2, BenchError::UnknownPasskey);
-    ok(env.add(&owner, &r, &k3));
-    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
-    assert_eq!(pull_keys.registered(), &[r.key(), k3.key()]);
-    assert!(!pull_keys.recovery_pending());
-    assert_eq!(pull_keys.recovery_key, [0u8; 33]);
+    let next = SoftPasskey::from_seed("the next replacement");
+    ok(env.start_recovery(&owner, &next));
+    let pull_keys = env.pull_keys(&o).unwrap();
+    assert_eq!(pull_keys.registered(), &[r.key()]);
+    assert_eq!(pull_keys.recovery_key, next.key());
+    assert_eq!(pull_keys.recovery_started_at, NOW + RECOVERY_DELAY);
+    // The old key approves nothing any more; the replacement does.
+    fails_bench(env.cancel_recovery(&o, &k1), 1, BenchError::UnknownPasskey);
+    ok(env.cancel_recovery(&o, &r));
+    assert_eq!(env.pull_keys(&o).unwrap().registered(), &[r.key()]);
 }
 
 #[test]
 fn a_new_start_restarts_the_clock() {
     let mut env = Env::new();
     let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
     let r1 = SoftPasskey::from_seed("r1");
     let r2 = SoftPasskey::from_seed("r2");
     ok(env.start_recovery(&owner, &r1));
     env.set_time(NOW + 3 * DAY);
     ok(env.start_recovery(&owner, &r2));
-    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    let pull_keys = env.pull_keys(&o).unwrap();
     assert_eq!(pull_keys.recovery_key, r2.key());
     assert_eq!(pull_keys.recovery_started_at, NOW + 3 * DAY);
 
-    // When the first one would have taken effect, nothing changes.
+    // When the first one would have taken effect, nothing changes: the old
+    // key still approves, and neither replacement does.
     env.set_time(NOW + RECOVERY_DELAY);
-    ok(env.add(&owner, &k1, &SoftPasskey::from_seed("k2")));
-    fails_bench(env.add(&owner, &r1, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
+    fails_bench(env.cancel_recovery(&o, &r1), 1, BenchError::UnknownPasskey);
+    fails_bench(env.cancel_recovery(&o, &r2), 1, BenchError::UnknownPasskey);
+    ok(env.cancel_recovery(&o, &k1));
+    assert_eq!(env.pull_keys(&o).unwrap().registered(), &[k1.key()]);
+}
 
-    // 7 days after the second start, the second replacement takes over.
+#[test]
+fn the_second_start_takes_over_seven_days_after_itself() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r1 = SoftPasskey::from_seed("r1");
+    let r2 = SoftPasskey::from_seed("r2");
+    ok(env.start_recovery(&owner, &r1));
+    env.set_time(NOW + 3 * DAY);
+    ok(env.start_recovery(&owner, &r2));
+
+    // One second before the second start's 7 days: still the old key.
+    env.set_time(NOW + 3 * DAY + RECOVERY_DELAY - 1);
+    fails_bench(env.cancel_recovery(&o, &r2), 1, BenchError::UnknownPasskey);
+    // At its 7 days, the second replacement is the only key.
     env.set_time(NOW + 3 * DAY + RECOVERY_DELAY);
-    fails_bench(env.add(&owner, &k1, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
-    ok(env.add(&owner, &r2, &SoftPasskey::from_seed("k3")));
-    assert_eq!(
-        env.pull_keys(&owner.pubkey()).unwrap().registered(),
-        &[r2.key(), SoftPasskey::from_seed("k3").key()]
-    );
+    let next = SoftPasskey::from_seed("r3");
+    ok(env.start_recovery(&owner, &next));
+    assert_eq!(env.pull_keys(&o).unwrap().registered(), &[r2.key()]);
+    fails_bench(env.cancel_recovery(&o, &k1), 1, BenchError::UnknownPasskey);
+    fails_bench(env.cancel_recovery(&o, &r1), 1, BenchError::UnknownPasskey);
+    ok(env.cancel_recovery(&o, &r2));
 }
 
 /// Bench's approval of a replacement and the replacement's proof name no
@@ -215,20 +250,19 @@ fn the_wallet_and_a_proof_alone_start_nothing() {
 }
 
 #[test]
-fn any_registered_key_cancels_without_the_wallet() {
+fn the_registered_key_cancels_without_the_wallet() {
     let mut env = Env::new();
     let (owner, k1) = registered(&mut env);
-    let k2 = SoftPasskey::from_seed("k2");
-    ok(env.add(&owner, &k1, &k2));
     ok(env.start_recovery(&owner, &SoftPasskey::from_seed("replacement")));
     let before = env.pull_keys(&owner.pubkey()).unwrap().counter;
 
     // Only Bench's payer signs the transaction.
-    ok(env.cancel_recovery(&owner.pubkey(), &k2));
+    ok(env.cancel_recovery(&owner.pubkey(), &k1));
     let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
     assert!(!pull_keys.recovery_pending());
     assert_eq!(pull_keys.recovery_key, [0u8; 33]);
-    assert_eq!(pull_keys.registered(), &[k1.key(), k2.key()]);
+    assert_eq!(pull_keys.recovery_started_at, 0);
+    assert_eq!(pull_keys.registered(), &[k1.key()]);
     assert_eq!(pull_keys.counter, before + 1);
 }
 
@@ -293,21 +327,6 @@ fn a_cancel_approval_works_once() {
         BenchError::WrongPasskeyChallenge,
     );
     assert!(env.pull_keys(&o).unwrap().recovery_pending());
-}
-
-#[test]
-fn key_changes_leave_a_pending_recovery_alone() {
-    let mut env = Env::new();
-    let (owner, k1) = registered(&mut env);
-    let k2 = SoftPasskey::from_seed("k2");
-    let r = SoftPasskey::from_seed("replacement");
-    ok(env.start_recovery(&owner, &r));
-    ok(env.add(&owner, &k1, &k2));
-    ok(env.remove(&owner, &k2, &k1.key()));
-    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
-    assert_eq!(pull_keys.registered(), &[k2.key()]);
-    assert_eq!(pull_keys.recovery_key, r.key());
-    assert_eq!(pull_keys.recovery_started_at, NOW);
 }
 
 /// The replacement path's refusals the first review's fixes added and no test

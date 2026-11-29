@@ -1,5 +1,14 @@
 import "./test-env";
-import { describe, expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "bun:test";
 import { getAddressDecoder, type Address } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
 import {
@@ -19,6 +28,7 @@ import {
   PUBLIC_TEST_KEYS,
   readGlobalKeys,
   refuseTestKey,
+  servedPathProblem,
   ServerKeyError,
   type GlobalKeys,
 } from "./server-keys";
@@ -74,6 +84,57 @@ describe("keys whose secret is public", () => {
     expect(keyPairProblems({ payer: PAYER, approval: null })).toEqual([]);
     expect(keyPairProblems({ payer: null, approval: null })).toEqual([]);
   });
+
+  test("the uploader key is neither server key, nor a public one (the verification round's N-25)", () => {
+    expect(
+      keyPairProblems({ payer: PAYER, approval: APPROVAL, uploader: APPROVAL })
+    ).toEqual(["The uploader key is the approval key"]);
+    expect(
+      keyPairProblems({ payer: PAYER, approval: APPROVAL, uploader: PAYER })
+    ).toEqual(["The uploader key is Bench's payer"]);
+    expect(
+      keyPairProblems({ payer: PAYER, approval: null, uploader: VECTORS_KEY })
+    ).toEqual(["The uploader key is a key whose secret is public"]);
+    expect(
+      keyPairProblems({ payer: PAYER, approval: APPROVAL, uploader: OTHER })
+    ).toEqual([]);
+  });
+});
+
+describe("a key file where Next serves files (N-25)", () => {
+  const app = mkdtempSync(join(tmpdir(), "bench-served-"));
+  afterAll(() => rmSync(app, { recursive: true, force: true }));
+  for (const folder of ["public", "static", ".next", "secrets"])
+    mkdirSync(join(app, folder));
+  writeFileSync(join(app, "secrets", "key.json"), "[]");
+  // A link from a served folder to a file outside it is served too.
+  symlinkSync(join(app, "secrets"), join(app, "public", "linked"));
+
+  test("public/, a root static/ and .next/ are refused, by name; elsewhere is fine", () => {
+    expect(servedPathProblem(join(app, "public", "key.json"), app)).toBe(
+      "is under public/, which Next serves"
+    );
+    expect(
+      servedPathProblem(join(app, "static", "nested", "key.json"), app)
+    ).toBe("is under static/, which Next serves");
+    expect(servedPathProblem(join(app, ".next", "key.json"), app)).toBe(
+      "is under .next/, which Next serves"
+    );
+    expect(servedPathProblem(join(app, "secrets", "key.json"), app)).toBeNull();
+    expect(servedPathProblem("/dev/shm/bench-keys.x/key.json", app)).toBeNull();
+    // Not fooled by a folder whose name only starts the same.
+    expect(servedPathProblem(join(app, "publicity", "k.json"), app)).toBeNull();
+  });
+
+  test("a path through a served folder is refused, by the way it is written or the file it leads to", () => {
+    expect(
+      servedPathProblem(join(app, "secrets", "..", "public", "k.json"), app)
+    ).toBe("is under public/, which Next serves");
+    // public/linked leads to secrets/: named through it, the key is served.
+    expect(
+      servedPathProblem(join(app, "public", "linked", "key.json"), app)
+    ).toBe("is under public/, which Next serves");
+  });
 });
 
 describe("at start (instrumentation.ts)", () => {
@@ -113,7 +174,7 @@ describe("at start (instrumentation.ts)", () => {
         },
         loads(PAYER, APPROVAL)
       )
-    ).toEqual({ payer: PAYER, approval: null });
+    ).toEqual({ payer: PAYER, approval: null, uploader: null });
     expect(
       await checkServerKeysAtStart(
         {
@@ -123,7 +184,50 @@ describe("at start (instrumentation.ts)", () => {
         },
         loads(PAYER, APPROVAL)
       )
-    ).toEqual({ payer: PAYER, approval: APPROVAL });
+    ).toEqual({ payer: PAYER, approval: APPROVAL, uploader: null });
+  });
+
+  test("the uploader key, where its path is set, is loaded and held apart from both keys; a key under public/ stops the server", async () => {
+    const settings = {
+      NODE_ENV: "production",
+      BENCH_PAYER_KEYPAIR_PATH: "/run/secrets/bench-payer.json",
+      APPROVAL_SIGNER_KEYPAIR_PATH: "/run/secrets/approval.json",
+      METADATA_UPLOADER_KEYPAIR_PATH: "/run/secrets/uploader.json",
+    };
+    expect(
+      await checkServerKeysAtStart(settings, {
+        ...loads(PAYER, APPROVAL),
+        uploader: async () => OTHER,
+      })
+    ).toEqual({ payer: PAYER, approval: APPROVAL, uploader: OTHER });
+    await expect(
+      checkServerKeysAtStart(settings, {
+        ...loads(PAYER, APPROVAL),
+        uploader: async () => APPROVAL,
+      })
+    ).rejects.toThrow("The uploader key is the approval key");
+    await expect(
+      checkServerKeysAtStart(settings, {
+        ...loads(PAYER, APPROVAL),
+        uploader: async () => {
+          throw new Error("The keypair file can't be read (ENOENT)");
+        },
+      })
+    ).rejects.toThrow(
+      "The uploader key can't be loaded: The keypair file can't be read (ENOENT)"
+    );
+    await expect(
+      checkServerKeysAtStart(
+        {
+          ...settings,
+          APPROVAL_SIGNER_KEYPAIR_PATH: "/srv/bench/public/a.json",
+        },
+        loads(PAYER, APPROVAL),
+        "/srv/bench"
+      )
+    ).rejects.toThrow(
+      "APPROVAL_SIGNER_KEYPAIR_PATH is under public/, which Next serves"
+    );
   });
 
   test("one key in both roles, or the vectors' key, stops the server; so does a key that doesn't load, quoting only the loader's own words", async () => {
@@ -193,7 +297,7 @@ describe("the chain's word before a signature", () => {
     const guarded = guardedSigner(signer, "payer", g);
     for (let i = 0; i < 2; i++)
       await expect(guarded.sign(new Uint8Array([1]))).rejects.toThrow(
-        /name other keys than this server holds/
+        "The program's settings name another bench_payer than this server holds, so it doesn't sign"
       );
     expect(signed).toHaveLength(0);
     expect(state.reads).toBe(2);
@@ -221,29 +325,59 @@ describe("the chain's word before a signature", () => {
     }
   });
 
-  test("where this server holds the approval key too, both must be named, for either key's signature", async () => {
-    const { g, state } = gate({ benchPayer: PAYER, approvalSigner: OTHER });
+  test("only the signing role's own key decides: a rotation of the approval key stops approvals, never the payer (the verification round's N-10)", async () => {
+    const { g, state } = gate({ benchPayer: PAYER, approvalSigner: APPROVAL });
     const payer = fakeSigner(PAYER);
     const approval = fakeSigner(APPROVAL);
     const guardedPayer = guardedSigner(payer.signer, "payer", g);
-    // The payer alone: its own field agrees.
-    await guardedPayer.sign(new Uint8Array([1]));
-    expect(payer.signed).toHaveLength(1);
-    // Holding the approval key as well, which the settings don't name:
-    // neither key signs.
     const guardedApproval = guardedSigner(approval.signer, "approval", g);
-    await expect(guardedApproval.sign(new Uint8Array([1]))).rejects.toThrow(
-      ServerKeyError
-    );
-    await expect(guardedPayer.sign(new Uint8Array([2]))).rejects.toThrow(
-      ServerKeyError
-    );
-    expect([payer.signed.length, approval.signed.length]).toEqual([1, 0]);
-    expect(state.logged.join(" ")).toContain("approval signer");
-    state.named = { benchPayer: PAYER, approvalSigner: APPROVAL };
-    await guardedApproval.sign(new Uint8Array([3]));
+    await guardedApproval.sign(new Uint8Array([1]));
+    await guardedPayer.sign(new Uint8Array([1]));
+    // The admin names another approval key (a rotation, a leak, the
+    // emergency plan's key nobody holds).
+    state.named = { benchPayer: PAYER, approvalSigner: OTHER };
+    state.now += CONFIRMED_FOR_MS;
+    // A take-back's payer signature still goes, and the mismatch is said.
+    await guardedPayer.sign(new Uint8Array([2]));
+    expect(state.logged).toEqual([
+      "[server-keys] the program's settings name another approval signer than this server holds: it signs nothing, the bench_payer still signs",
+    ]);
+    // The approval key signs nothing, read again each time.
+    const reads = state.reads;
+    for (let i = 0; i < 2; i++)
+      await expect(guardedApproval.sign(new Uint8Array([3]))).rejects.toThrow(
+        "The program's settings name another approval signer than this server holds, so it doesn't sign"
+      );
+    expect(state.reads).toBe(reads + 2);
+    // The payer, confirmed, isn't read for again meanwhile.
     await guardedPayer.sign(new Uint8Array([4]));
-    expect([payer.signed.length, approval.signed.length]).toEqual([2, 1]);
+    expect(state.reads).toBe(reads + 2);
+    expect([payer.signed.length, approval.signed.length]).toEqual([3, 1]);
+    // No log line names a key.
+    for (const key of [PAYER, APPROVAL, OTHER])
+      expect(state.logged.join(" ")).not.toContain(key);
+    // The server restarted with the new key: approvals again.
+    const { g: next } = gate({ benchPayer: PAYER, approvalSigner: OTHER });
+    const rotated = fakeSigner(OTHER);
+    await guardedSigner(rotated.signer, "approval", next).sign(
+      new Uint8Array([5])
+    );
+    expect(rotated.signed).toHaveLength(1);
+  });
+
+  test("a payer the settings don't name signs nothing, whatever the approval key's state", async () => {
+    const { g } = gate({ benchPayer: OTHER, approvalSigner: APPROVAL });
+    const payer = fakeSigner(PAYER);
+    const approval = fakeSigner(APPROVAL);
+    const guardedPayer = guardedSigner(payer.signer, "payer", g);
+    const guardedApproval = guardedSigner(approval.signer, "approval", g);
+    // The approval key, named, signs: deposits need the payer too, which
+    // refuses on its own.
+    await guardedApproval.sign(new Uint8Array([1]));
+    await expect(guardedPayer.sign(new Uint8Array([1]))).rejects.toThrow(
+      ServerKeyError
+    );
+    expect([payer.signed.length, approval.signed.length]).toEqual([0, 1]);
   });
 });
 

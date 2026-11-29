@@ -37,6 +37,7 @@ import {
   getCloseAccountInstruction,
   getCreateAssociatedTokenIdempotentInstruction,
   getInitializeAccount3Instruction,
+  getRevokeInstruction,
 } from "@solana-program/token";
 import {
   AccountRole,
@@ -126,6 +127,44 @@ export async function findTradeWsolAccount(
 }
 
 /**
+ * A seed for a new account of a member's, drawn where the account at the
+ * usual address can't be used (the verification round's R-H-04-V1): a
+ * copied session can occupy that address for good, since it follows from
+ * the wallet and the mint alone. "r" and 16 hexadecimal digits from 8
+ * random bytes, drawn when it is used: nobody can occupy it ahead, and it
+ * never meets a trade's own wrapped-SOL seed (16 digits, no letter first)
+ * or the mint's (32 characters).
+ */
+export function newReceiveSeed(
+  random: (bytes: Uint8Array) => Uint8Array = (bytes) =>
+    globalThis.crypto.getRandomValues(bytes)
+): string {
+  return `r${newTradeWsolSeed(random)}`;
+}
+
+/**
+ * A member's token account at the address made from their wallet, `seed`
+ * and the Token program (the System Program's address with a seed): their
+ * other account of a mint (`receiveSeedOf`), or a new one
+ * (`newReceiveSeed`). Rejects a seed that is empty or longer than 32 bytes.
+ */
+export async function findSeededTokenAccount(
+  wallet: Address,
+  seed: string
+): Promise<Address> {
+  if (
+    seed.length === 0 ||
+    new TextEncoder().encode(seed).length > MAX_SEED_BYTES
+  )
+    throw new RangeError("A seed is 1 to 32 bytes");
+  return createAddressWithSeed({
+    baseAddress: wallet,
+    programAddress: TOKEN_PROGRAM_ADDRESS,
+    seed,
+  });
+}
+
+/**
  * The seed of a member's account of `mint` besides their associated one,
  * where Bench pays a trusted sale's tokens that waited when the associated
  * account can't take them (revoke.ts: receiveTokens): the first 32
@@ -147,11 +186,7 @@ export async function findReceiveAccount(
   wallet: Address,
   mint: Address
 ): Promise<Address> {
-  return createAddressWithSeed({
-    baseAddress: wallet,
-    programAddress: TOKEN_PROGRAM_ADDRESS,
-    seed: receiveSeedOf(mint),
-  });
+  return findSeededTokenAccount(wallet, receiveSeedOf(mint));
 }
 
 /**
@@ -305,10 +340,20 @@ export type TradeInput = {
   /**
    * The member's token account a sale sells from: their associated one when
    * left out, or another of theirs of the mint where that can't be used
-   * (chain.ts: TradeMember.sellFrom). A buy always pays into the associated
-   * one, and takes no notice of it.
+   * (chain.ts: TradeMember.sellFrom). A buy takes no notice of it.
    */
   tokenAccount?: Address;
+  /**
+   * Where a buy's tokens go when another wallet holds the member's
+   * associated account (the verification round's R-H-04-V1; chain.ts:
+   * TradeMember.buyInto): another clean account of theirs of the mint,
+   * opened first at `open.seed` where it isn't there yet, with a token
+   * account's rent from the wallet (`wsol.rent`: the same size). One that
+   * is there already is revoked first, by the wallet (`wrapTradeSwap`).
+   * Absent: the associated account, created if it is missing. A sale takes
+   * no notice of it.
+   */
+  buyInto?: { account: Address; open: { seed: string } | null } | null;
   /**
    * A sale of everything the member holds: the account it sells from is
    * closed after it, and its rent is theirs again. The account must then be
@@ -394,7 +439,9 @@ export function assertTradeAmounts(
  * wallet's: it pays everything in it to the wallet.
  *
  * A buy of `amountIn` lamports:
- * 1. the member's token account, created if it is missing;
+ * 1. the member's token account, created if it is missing; after a
+ *    hand-over (`buyInto`), their other account, opened where it isn't
+ *    there yet, revoked by the wallet where it is;
  * 2. the rent and `amountIn` lamports from the wallet into the trade's
  *    account, which is allocated and initialized (above);
  * 3. the swap;
@@ -453,20 +500,38 @@ export async function wrapTradeSwap(
   const closeWsol = close(wsol);
   const tip = input.protection ? [tipOf(trader, input.protection)] : [];
 
-  if (side === "buy")
-    return [
-      getCreateAssociatedTokenIdempotentInstruction({
-        payer: trader,
-        ata: tokens,
-        owner: trader.address,
-        mint,
-        tokenProgram: TOKEN_PROGRAM_ADDRESS,
-      }),
-      ...open,
-      swap,
-      closeWsol,
-      ...tip,
-    ];
+  if (side === "buy") {
+    // The account the buy pays into: the associated one, created where it
+    // is missing (the creation fails where another wallet holds it); or,
+    // where another wallet holds that one, another of the member's, opened
+    // first where it isn't there yet (R-H-04-V1). One that is there already
+    // is revoked first, by the wallet: the Token program takes a Revoke
+    // only from the account's holder, so the whole trade fails unless the
+    // wallet holds it, whatever the browser's RPC said of it, and a
+    // delegate the RPC didn't show is taken back before the tokens arrive
+    // (the follow-up round's 05-3).
+    const into = input.buyInto ?? null;
+    const destination = into
+      ? into.open
+        ? openSeededTokenAccount({
+            owner: trader,
+            account: into.account,
+            seed: into.open.seed,
+            mint,
+            lamports: input.wsol.rent,
+          })
+        : [getRevokeInstruction({ source: into.account, owner: trader })]
+      : [
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: trader,
+            ata: tokens,
+            owner: trader.address,
+            mint,
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          }),
+        ];
+    return [...destination, ...open, swap, closeWsol, ...tip];
+  }
   return [
     ...open,
     swap,

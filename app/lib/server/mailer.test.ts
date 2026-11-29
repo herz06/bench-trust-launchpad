@@ -7,6 +7,7 @@ import {
   createMailer,
   emailChangedMail,
   invitationMail,
+  mailTime,
   MAIL_BATCH_SIZE,
   MAIL_BATCH_TIMEOUT_MS,
   MAIL_RETRY_MAX_WAIT_MS,
@@ -119,7 +120,7 @@ afterEach(() => {
   // anything Resend said.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[mail\] (batch of [0-9]{1,3} )?not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
+      /^\[mail-alert\] (batch of [0-9]{1,3} )?not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
     );
     for (const secret of [KEY, TO, CODE, "resend-says", "Bench"])
       expect(line).not.toContain(secret);
@@ -271,11 +272,11 @@ describe("a mail that isn't sent", () => {
   test("a status that isn't a success: rejected, with the status and nothing Resend said", async () => {
     for (const status of [400, 401, 403, 422, 500, 503])
       expect(await refused(() => json({ message: RESEND_SAYS }, status))).toBe(
-        `[mail] not sent: rejected ${status}`
+        `[mail-alert] not sent: rejected ${status}`
       );
     // Even an id in the body doesn't count then, and neither does a redirect.
     expect(await refused(() => json({ id: "an-id" }, 500))).toBe(
-      "[mail] not sent: rejected 500"
+      "[mail-alert] not sent: rejected 500"
     );
     expect(
       await refused(
@@ -285,7 +286,7 @@ describe("a mail that isn't sent", () => {
             headers: { location: "https://elsewhere.example/emails" },
           })
       )
-    ).toBe("[mail] not sent: rejected 307");
+    ).toBe("[mail-alert] not sent: rejected 307");
   });
 
   test("the status is logged as a number, whatever claims to be one", async () => {
@@ -293,7 +294,7 @@ describe("a mail that isn't sent", () => {
       await refused(
         () => ({ ok: false, status: RESEND_SAYS }) as unknown as Response
       )
-    ).toBe("[mail] not sent: rejected 0");
+    ).toBe("[mail-alert] not sent: rejected 0");
   });
 
   test("no connection, or no answer that is one: unreachable", async () => {
@@ -311,9 +312,9 @@ describe("a mail that isn't sent", () => {
         await refused(() => {
           throw failure;
         })
-      ).toBe("[mail] not sent: unreachable");
+      ).toBe("[mail-alert] not sent: unreachable");
     expect(await refused(() => undefined as unknown as Response)).toBe(
-      "[mail] not sent: unreachable"
+      "[mail-alert] not sent: unreachable"
     );
   });
 
@@ -331,7 +332,7 @@ describe("a mail that isn't sent", () => {
       const started = Date.now();
       expect(await mailer.send(mail())).toBe(false);
       expect(Date.now() - started).toBeLessThan(500);
-      expect(errors).toEqual(["[mail] not sent: timeout"]);
+      expect(errors).toEqual(["[mail-alert] not sent: timeout"]);
       expect(timeout.mock.calls).toEqual([[20]]);
     } finally {
       timeout.mockRestore();
@@ -341,7 +342,7 @@ describe("a mail that isn't sent", () => {
       await refused(() => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       })
-    ).toBe("[mail] not sent: timeout");
+    ).toBe("[mail-alert] not sent: timeout");
   });
 
   test("no key or no sender, and no outbox: not_configured, and nobody is asked", async () => {
@@ -363,8 +364,8 @@ describe("a mail that isn't sent", () => {
       expect(r.calls).toHaveLength(0);
       // One line for each mail.
       expect(errors).toEqual([
-        "[mail] not sent: not_configured",
-        "[mail] not sent: not_configured",
+        "[mail-alert] not sent: not_configured",
+        "[mail-alert] not sent: not_configured",
       ]);
     }
   });
@@ -480,7 +481,7 @@ describe("after a 429", () => {
     expect(await mailer.send(mail())).toBe(false);
     expect(r.calls).toHaveLength(2);
     expect(w.waits).toHaveLength(1);
-    expect(errors).toEqual(["[mail] not sent: rejected 429"]);
+    expect(errors).toEqual(["[mail-alert] not sent: rejected 429"]);
   });
 
   test("the second answer counts as any answer does", async () => {
@@ -504,7 +505,7 @@ describe("after a 429", () => {
       });
       expect(await mailer.send(mail())).toBe(sent);
       expect(errors).toEqual(
-        sent ? [] : [`[mail] not sent: rejected ${status}`]
+        sent ? [] : [`[mail-alert] not sent: rejected ${status}`]
       );
     }
   });
@@ -525,7 +526,7 @@ describe("after a 429", () => {
       sleep: waiting().sleep,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 
   test("both answers are let go unread", async () => {
@@ -610,7 +611,7 @@ describe("the outbox", () => {
     });
     expect(await refusing.send(mail())).toBe(false);
     expect(box.mails).toEqual([]);
-    expect(errors).toEqual(["[mail] not sent: rejected 500"]);
+    expect(errors).toEqual(["[mail-alert] not sent: rejected 500"]);
   });
 
   test("a key without a sender is a setting half made: nothing is sent or kept", async () => {
@@ -625,7 +626,7 @@ describe("the outbox", () => {
     expect(await mailer.send(mail())).toBe(false);
     expect(r.calls).toHaveLength(0);
     expect(box.mails).toEqual([]);
-    expect(errors).toEqual(["[mail] not sent: not_configured"]);
+    expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
   });
 
   test("an outbox that fails doesn't make `send` throw", async () => {
@@ -641,7 +642,7 @@ describe("the outbox", () => {
       fetch: r.impl,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
     // And the mail doesn't go to Resend instead.
     expect(r.calls).toHaveLength(0);
   });
@@ -721,7 +722,7 @@ describe("the key, the address and the code", () => {
       }) as typeof fetch,
     });
     expect(await mailer.send(mail())).toBe(false);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 });
 
@@ -845,12 +846,12 @@ describe("the mail that an account's email address was changed", () => {
   const NOT_YOU =
     "If that wasn't you, sign in to Bench and look at your settings";
   const WARNING =
-    "Whoever changed it may also ask for a new passkey for your account. A new passkey works only 7 days after it was asked for, and any passkey you still have stops it: on the Settings page, or on Bench's stop page when you are signed out.";
+    "Whoever changed it may also ask for a new passkey for your account. The new address gets no code for that for 7 days while you have your passkey, a new passkey works only 7 days after it was asked for, and your passkey stops it: on the Settings page, or on Bench's stop page when you are signed out.";
   const YOURSELF =
     "If you changed it yourself, there is nothing you need to do.";
 
-  test("says that the address was changed, what to do if that wasn't its owner, warns about the passkeys, and links to the Settings page", () => {
-    const sent = emailChangedMail({ to: TO, appUrl });
+  test("without an undo link: says that the address was changed, what to do if that wasn't its owner, warns about the passkey, and links to the Settings page", () => {
+    const sent = emailChangedMail({ to: TO, appUrl, undo: null });
     expect(sent.to).toBe(TO);
     expect(sent.subject).toBe(
       "The email address of your Bench account was changed"
@@ -889,32 +890,59 @@ describe("the mail that an account's email address was changed", () => {
     expect(sent.text.split("://")).toHaveLength(2);
   });
 
-  test("its warning: a new passkey works only 7 days after it was asked for, and any passkey stops it, signed out too", () => {
-    const sent = emailChangedMail({ to: TO, appUrl });
+  test("with an undo link (the verification round's R-H-08-V1): the button changes it back until its deadline, and says it signs every device out", () => {
+    const until = new Date("2026-12-05T10:00:00Z");
+    const url = "https://bench.example/email/undo#member.token";
+    const sent = emailChangedMail({ to: TO, appUrl, undo: { url, until } });
+    const back = `If that wasn't you, change it back until ${mailTime(until)}. That signs every device out of Bench`;
+    expect(sent.text).toBe(
+      [CHANGED, "", `${back}: ${url}`, "", WARNING, "", YOURSELF].join("\n")
+    );
+    expect(sent.html).toContain(`<a href="${url}" `);
+    expect(sent.html).toContain(">Change it back</a>");
+    expect(sent.html).toContain(`${inHtml(back)}.`);
+    expect(sent.html).toContain(
+      `opacity:0">${inHtml("If that wasn't you, change it back.")}</div>`
+    );
+    // One link: the undo's, never Settings' beside it.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.text).not.toContain("/settings");
+  });
+
+  test("its warning: the new address gets no code for 7 days, a new passkey works only 7 days after it was asked for, and the passkey stops it, signed out too", () => {
+    const sent = emailChangedMail({ to: TO, appUrl, undo: null });
     for (const part of [sent.text, sent.html]) {
       expect(part).toContain("may also ask for a new passkey");
+      expect(part).toContain(
+        "The new address gets no code for that for 7 days"
+      );
       expect(part).toContain("7 days after it was asked for");
       // Never "in 7 days": a mail can arrive late.
       expect(part).not.toMatch(/\bin 7 days\b/);
-      expect(part).toContain("any passkey you still have stops it");
+      expect(part).toContain("your passkey stops it");
       expect(part).toContain("stop page when you are signed out");
     }
   });
 
   test("names neither the new address nor the member: it is the same mail for everyone", () => {
-    const sent = emailChangedMail({ to: TO, appUrl });
+    const sent = emailChangedMail({ to: TO, appUrl, undo: null });
     // There is nothing to name anyone or any address with.
     expect(Object.keys(sent).sort()).toEqual(["html", "subject", "text", "to"]);
-    const other = emailChangedMail({ to: "peter@member.example", appUrl });
+    const other = emailChangedMail({
+      to: "peter@member.example",
+      appUrl,
+      undo: null,
+    });
     expect({ ...other, to: TO }).toEqual(sent);
     // Whatever else an input holds stays out of the mail.
     const more = emailChangedMail({
       to: TO,
       appUrl,
+      undo: null,
       newEmail: "lena@new.example",
       name: "Lena K.",
       benchHandle: "lena.k",
-    } as { to: string; appUrl: string });
+    } as { to: string; appUrl: string; undo: null });
     expect(more).toEqual(sent);
     // No address of anyone's, not even the one it goes to, and no token.
     for (const part of [sent.subject, sent.text, sent.html]) {
@@ -925,7 +953,7 @@ describe("the mail that an account's email address was changed", () => {
 
   test("links to the Settings page of whatever address it is given, with or without its last slash", () => {
     for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
-      const sent = emailChangedMail({ to: TO, appUrl: given });
+      const sent = emailChangedMail({ to: TO, appUrl: given, undo: null });
       expect(sent.text).toContain(
         "look at your settings: http://localhost:3002/settings\n"
       );
@@ -935,7 +963,7 @@ describe("the mail that an account's email address was changed", () => {
   });
 
   test("its HTML escapes the address", () => {
-    const sent = emailChangedMail({ to: TO, appUrl: HOSTILE_URL });
+    const sent = emailChangedMail({ to: TO, appUrl: HOSTILE_URL, undo: null });
     expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}/settings" `);
     expect(sent.html).not.toContain("<script>");
     expect(sent.html).not.toContain('2">');
@@ -948,12 +976,12 @@ describe("the mail that an account's email address was changed", () => {
   });
 });
 
-describe("the mail that a replacement of passkeys was started", () => {
+describe("the mail that a replacement of the passkey for pulls was started", () => {
   const appUrl = "https://bench.example";
   const STARTED =
-    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started. Until then, every passkey you still have keeps working.";
+    "A replacement of the passkey that approves your pulls was started on Bench. It takes effect 7 days after it was started. Until then, the passkey that approves your pulls now keeps working.";
   const STOP_IT =
-    "If you didn't start it, sign in to Bench and stop it on the Settings page with any passkey you still have";
+    "If you didn't start it, sign in to Bench and stop it on the Settings page with that passkey";
   const YOURSELF =
     "If you started the replacement yourself, there is nothing you need to do.";
 
@@ -961,7 +989,7 @@ describe("the mail that a replacement of passkeys was started", () => {
     const sent = passkeyReplacementMail({ to: TO, appUrl });
     expect(sent.to).toBe(TO);
     expect(sent.subject).toBe(
-      "A replacement of your Bench passkeys was started"
+      "A replacement of your Bench passkey for pulls was started"
     );
     expect(sent.text).toBe(
       [
@@ -982,10 +1010,10 @@ describe("the mail that a replacement of passkeys was started", () => {
     ]);
     // What an inbox shows beside the subject says the same, shorter.
     expect(sent.html).toContain(
-      'opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with a passkey you still have.</div>'
+      'opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with the passkey that approves your pulls.</div>'
     );
     expect(sent.html).toContain(
-      ">A replacement of your passkeys was started</h1>"
+      ">A replacement of your passkey for pulls was started</h1>"
     );
     // The link is a button, to the Settings page.
     expect(sent.html).toContain('<a href="https://bench.example/settings" ');
@@ -1016,7 +1044,15 @@ describe("the mail that a replacement of passkeys was started", () => {
 
   test("names nobody, and holds no key and no wallet: it is the same mail for everyone", () => {
     const sent = passkeyReplacementMail({ to: TO, appUrl });
-    expect(Object.keys(sent).sort()).toEqual(["html", "subject", "text", "to"]);
+    // Its kind is its own lane's and daily cap's (mail-kinds.ts; N-06).
+    expect(Object.keys(sent).sort()).toEqual([
+      "html",
+      "kind",
+      "subject",
+      "text",
+      "to",
+    ]);
+    expect(sent.kind).toBe("replacement");
     const other = passkeyReplacementMail({
       to: "peter@member.example",
       appUrl,
@@ -1046,7 +1082,7 @@ describe("the mail that a replacement of passkeys was started", () => {
     for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
       const sent = passkeyReplacementMail({ to: TO, appUrl: given });
       expect(sent.text).toContain(
-        "any passkey you still have: http://localhost:3002/settings\n"
+        "with that passkey: http://localhost:3002/settings\n"
       );
       expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
       expect(sent.html).not.toContain("bench.example");
@@ -1061,16 +1097,14 @@ describe("the mail that a replacement of passkeys was started", () => {
     // The attribute is still the one link.
     expect(sent.html.split("href=")).toHaveLength(2);
     // Plain text is plain text: nothing to escape there.
-    expect(sent.text).toContain(
-      `any passkey you still have: ${HOSTILE_URL}/settings\n`
-    );
+    expect(sent.text).toContain(`with that passkey: ${HOSTILE_URL}/settings\n`);
   });
 });
 
 describe("the two notices, sent", () => {
   test("go out like any other mail: their four fields, and a failure is logged without them", async () => {
     const notices = [
-      emailChangedMail({ to: TO, appUrl: "https://bench.example" }),
+      emailChangedMail({ to: TO, appUrl: "https://bench.example", undo: null }),
       passkeyReplacementMail({ to: TO, appUrl: "https://bench.example" }),
     ];
     const r = resend();
@@ -1101,8 +1135,8 @@ describe("the two notices, sent", () => {
     for (const notice of notices)
       expect(await refusing.send(notice)).toBe(false);
     expect(errors).toEqual([
-      "[mail] not sent: rejected 422",
-      "[mail] not sent: rejected 422",
+      "[mail-alert] not sent: rejected 422",
+      "[mail-alert] not sent: rejected 422",
     ]);
     for (const line of errors)
       for (const notice of notices) expect(line).not.toContain(notice.subject);
@@ -1239,7 +1273,9 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(250))).toBe(150);
     expect(r.calls).toHaveLength(3);
-    expect(errors).toEqual(["[mail] batch of 100 not sent: rejected 500"]);
+    expect(errors).toEqual([
+      "[mail-alert] batch of 100 not sent: rejected 500",
+    ]);
   });
 
   test("a batch refused as invalid goes one mail at a time: an address Resend won't take costs only its own mail", async () => {
@@ -1282,8 +1318,8 @@ describe("sending many at once, through Resend's batch endpoint", () => {
         ["m2@member.example"],
       ]);
       expect(errors).toEqual([
-        `[mail] batch of 3 not sent: rejected ${status}`,
-        "[mail] not sent: rejected 422",
+        `[mail-alert] batch of 3 not sent: rejected ${status}`,
+        "[mail-alert] not sent: rejected 422",
       ]);
     }
   });
@@ -1301,7 +1337,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
       expect(await mailer.sendEach(many(3))).toBe(0);
       expect(r.calls).toHaveLength(1);
       expect(errors).toEqual([
-        `[mail] batch of 3 not sent: rejected ${status}`,
+        `[mail-alert] batch of 3 not sent: rejected ${status}`,
       ]);
     }
   });
@@ -1337,7 +1373,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(2))).toBe(0);
     expect(r.calls).toHaveLength(2);
-    expect(errors).toEqual(["[mail] batch of 2 not sent: rejected 429"]);
+    expect(errors).toEqual(["[mail-alert] batch of 2 not sent: rejected 429"]);
   });
 
   test("no answer in time, or none at all: the batch isn't sent, the rest go on, and nothing throws", async () => {
@@ -1359,8 +1395,8 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     });
     expect(await mailer.sendEach(many(201))).toBe(1);
     expect(errors).toEqual([
-      "[mail] batch of 100 not sent: timeout",
-      "[mail] batch of 100 not sent: unreachable",
+      "[mail-alert] batch of 100 not sent: timeout",
+      "[mail-alert] batch of 100 not sent: unreachable",
     ]);
   });
 
@@ -1402,7 +1438,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
       const mailer = createMailer({ ...settings, outbox: null, fetch: r.impl });
       expect(await mailer.sendEach(many(2))).toBe(0);
       expect(r.calls).toEqual([]);
-      expect(errors).toEqual(["[mail] not sent: not_configured"]);
+      expect(errors).toEqual(["[mail-alert] not sent: not_configured"]);
     }
   });
 
@@ -1416,7 +1452,7 @@ describe("sending many at once, through Resend's batch endpoint", () => {
     };
     const mailer = createMailer({ apiKey: "", from: FROM, outbox: failing });
     expect(await mailer.sendEach(many(5))).toBe(2);
-    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    expect(errors).toEqual(["[mail-alert] not sent: unreachable"]);
   });
 
   test("the key and the addresses never appear in a log line", async () => {

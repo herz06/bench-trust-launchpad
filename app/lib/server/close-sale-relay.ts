@@ -186,6 +186,15 @@ export type CloseSaleRpc = {
 
 export type CloseSaleDependencies = {
   accounts: CloseSaleAccounts;
+  /**
+   * Reads held to a slot (relay-rpc.ts: createSlotReader): the token as a
+   * node at least at that slot has it, or a throw (the verification round's
+   * N-23). Once the chain is past a close's last valid height, what became
+   * of the sale is read from a node that has reached the slot that height
+   * was read at: a node behind it can show the sale open after an earlier
+   * send of this very close landed. Without it (tests), `accounts`.
+   */
+  accountsAt?(minContextSlot: bigint): Pick<AccountReader, "getAccount">;
   /** The member's own wallet, decrypted from their row (wallets.ts). */
   memberWallet(memberId: string): Promise<Address | null>;
   /** Rate limit per member (close-sale-runtime.ts). */
@@ -374,31 +383,39 @@ function decodeOwnToken(
   return state.owner === wallet ? { address, state } : null;
 }
 
-/** The token of `wallet` as the chain has it now; null if the wallet has none. */
+/** The token of `wallet` as the chain has it now (held to `minContextSlot` where given and the reads can be); null if the wallet has none. */
 async function readOwnToken(
-  deps: Pick<CloseSaleDependencies, "accounts">,
+  deps: Pick<CloseSaleDependencies, "accounts" | "accountsAt">,
   wallet: Address,
-  programAddress: Address
+  programAddress: Address,
+  minContextSlot?: bigint
 ): Promise<OwnToken | null> {
   const [address] = await findTokenStatePda(
     { owner: wallet },
     { programAddress }
   );
+  const reads =
+    minContextSlot !== undefined && deps.accountsAt
+      ? deps.accountsAt(minContextSlot)
+      : deps.accounts;
   return decodeOwnToken(
-    await deps.accounts.getAccount(address),
+    await reads.getAccount(address),
     address,
     wallet,
     programAddress
   );
 }
 
-/** The same, where a failed read is no answer: undefined. */
+/** The same, where a failed read, or one from a node behind `minContextSlot`, is no answer: undefined. */
 const readOwnTokenIfAnswered = (
-  deps: Pick<CloseSaleDependencies, "accounts">,
+  deps: Pick<CloseSaleDependencies, "accounts" | "accountsAt">,
   wallet: Address,
-  programAddress: Address
+  programAddress: Address,
+  minContextSlot?: bigint
 ): Promise<OwnToken | null | undefined> =>
-  readOwnToken(deps, wallet, programAddress).catch(() => undefined);
+  readOwnToken(deps, wallet, programAddress, minContextSlot).catch(
+    () => undefined
+  );
 
 /** Closed (and not lapsed) or live: a close has nothing left to do. */
 const isClosed = (token: OwnToken, deps: { now?: () => bigint }) =>
@@ -820,24 +837,26 @@ async function signatureOfClose(
 
 /**
  * The answer for a close whose blockhash has run out by block height (the
- * chain past its last valid block height), before this request signed or
- * sent it: it can never land. Closed all the same, by an earlier send of
- * it or by another close of the owner's: "closed", and the launch follows.
- * Otherwise `expired`, and the owner's browser prepares a new one. Where an
- * earlier send of this very close did land and a lagging node still shows
- * the sale open, the browser's next prepare finds the sale closed, and
- * asked again the relay says so (close-sale/client.ts): nothing is signed
+ * chain past its last valid block height, read at `slot`), before this
+ * request signed or sent it: it can never land. Closed all the same, by an
+ * earlier send of it or by another close of the owner's: "closed", and the
+ * launch follows. Otherwise `expired`, and the owner's browser prepares a
+ * new one. The sale is read from a node that has reached `slot` (the
+ * verification round's N-23): one behind it could show the sale open after
+ * an earlier send of this very close landed, and the browser's fresh close
+ * would then land refused, at Bench's fee. No answer from such a node is
+ * "pending": the browser asks again with the same close. Nothing is signed
  * here to ask for its status, so no RPC is handed a signature of Bench's
  * for a close it didn't send.
  */
 async function afterRunOut(
   wallet: Address,
   deps: CloseSaleDependencies,
-  programAddress: Address
+  programAddress: Address,
+  slot: bigint
 ): Promise<CloseSaleResult> {
-  const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
-  if (now === undefined)
-    throw new CloseSaleError("send_failed", "The chain couldn't be read");
+  const now = await readOwnTokenIfAnswered(deps, wallet, programAddress, slot);
+  if (now === undefined) return { status: "pending" };
   if (now && isClosed(now, deps))
     return await closedResult(now, undefined, deps);
   throw expired();
@@ -915,8 +934,9 @@ async function relayOwnClose(
     const height = await deps.rpc.chainHeight().catch(() => null);
     return height && height.blockHeight > lastValidBlockHeight ? height : null;
   };
-  if (await pastLastBlock())
-    return await afterRunOut(wallet, deps, programAddress);
+  const runOut = await pastLastBlock();
+  if (runOut)
+    return await afterRunOut(wallet, deps, programAddress, runOut.slot);
 
   await checkClosePreconditions(wallet, token, deps, programAddress);
 
@@ -941,8 +961,9 @@ async function relayOwnClose(
     // Its node may be behind, or the blockhash run out: the height says
     // which. Behind, nothing was signed or sent, and the browser asks again.
     if (simulation.err === BLOCKHASH_NOT_FOUND) {
-      if (await pastLastBlock())
-        return await afterRunOut(wallet, deps, programAddress);
+      const past = await pastLastBlock();
+      if (past)
+        return await afterRunOut(wallet, deps, programAddress, past.slot);
       return { status: "pending" };
     }
     // This very close landed already, and the answer about it was lost: its
@@ -980,11 +1001,22 @@ async function relayOwnClose(
   if (outcome.status === "landed-with-error")
     return await landedResult(token, signature, outcome.err, deps);
   // Expired by block height, its status unknown to a node past it: it never
-  // landed. Another close of the owner's may have closed the sale.
+  // landed. Another close of the owner's may have closed the sale: read from
+  // a node that has reached the chain's height now (N-23). No answer from
+  // one is "pending".
+  if (outcome.status === "expired") {
+    const height = await deps.rpc.chainHeight().catch(() => null);
+    const after = height
+      ? await readOwnTokenIfAnswered(deps, wallet, programAddress, height.slot)
+      : undefined;
+    if (after === undefined) return { status: "pending", signature };
+    if (after && isClosed(after, deps))
+      return await closedResult(after, undefined, deps);
+    throw expired();
+  }
   const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
   if (now && isClosed(now, deps))
     return await closedResult(now, undefined, deps);
-  if (outcome.status === "expired") throw expired();
   // Not seen to land while the RPC stopped answering, or its time was up: it
   // may still land until its blockhash runs out. Asked again with the same
   // close, the relay says what became of it.

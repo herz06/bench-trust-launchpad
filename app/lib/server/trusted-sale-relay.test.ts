@@ -50,7 +50,10 @@ import {
   getPresaleDepositInstruction,
   getPresaleDepositInstructionDataDecoder,
   getPresaleWithdrawInstruction,
+  getTicketDecoder,
   getTicketEncoder,
+  getTokenStateDecoder,
+  getTokenStateEncoder,
   TICKET_SEED,
 } from "../../generated/bench";
 import {
@@ -73,6 +76,7 @@ import {
 } from "../trusted-sale/seal";
 import { createMemoryTrustLevels, type TrustLevelOrder } from "./trust-levels";
 import { INSTRUCTIONS_SYSVAR_ADDRESS } from "./pull-key-relay";
+import { PAYER_COSTS } from "./payer-kinds";
 import { createInFlight } from "./rate-limit";
 import { createRelayRpc, RELAY_MIN_CONFIRM_MS } from "./relay-rpc";
 import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
@@ -99,6 +103,7 @@ import {
 import { createApprovalMemory } from "./trusted-sale-runtime";
 import {
   DEPOSIT_COMPUTE_UNIT_LIMIT,
+  DEPOSIT_EXPIRY_MARGIN,
   findTicketAddress,
   prepareTrustedSaleTransaction,
   relayTrustedSaleTransaction,
@@ -108,6 +113,7 @@ import {
   TrustedSaleError,
   WITHDRAW_COMPUTE_UNIT_LIMIT,
   type TrustedSaleDependencies,
+  type UsedApproval,
 } from "./trusted-sale-relay";
 
 /** A distinct, valid address from a seed byte (a stand-in that never signs). */
@@ -223,6 +229,7 @@ function deps(
   };
   return {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (address) =>
       Object.entries(wallets).find(([, w]) => w === address)?.[0] ?? null,
     areConnected: async (a, b) => connected.has(pair(a, b)),
@@ -1663,6 +1670,25 @@ describe("relay: each deposit's approval goes to the network once", () => {
 
 // ---------------------------------------------------------------- the member's own token account (H-11)
 
+/** The programs a prepared transaction's instructions call, in order. */
+function programsOf(transaction: string): Address[] {
+  const { instructions } = decompileTransactionMessage(
+    getCompiledTransactionMessageDecoder().decode(
+      getTransactionDecoder().decode(getBase64Encoder().encode(transaction))
+        .messageBytes
+    )
+  );
+  return Array.from(
+    instructions as readonly { programAddress: Address }[],
+    (one) => one.programAddress
+  );
+}
+
+/** No token account of `mint` at `wallet`'s associated address any more. */
+async function clearTokenAccount(wallet: Address, mint: Address = MINT) {
+  chain.accounts.delete(await ataOf(wallet, mint));
+}
+
 /** `wallet`'s token account of `mint` at its associated address, held by `holder`, with a delegate or a close authority where asked. */
 async function writeTokenAccount(
   wallet: Address,
@@ -1697,22 +1723,38 @@ async function writeTokenAccount(
 }
 
 describe("a deposit whose token account was handed to another wallet (round 2 of H-11)", () => {
-  test("prepare refuses it with its own code, before anything is stored or signed", async () => {
+  test("prepare leaves the creation out where the account is there, handed away or not: the deposit goes, and its payout keeps the tokens waiting (R-H-04-V1)", async () => {
     await writeTokenAccount(buyer.address, { holder: other.address });
-    const error = await refused(
-      prepareTrustedSaleTransaction(
-        buyerMember(),
-        depositOf(2_000_000n),
-        deps()
-      ),
-      "token_account_handed_away"
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(2_000_000n),
+      deps()
     );
-    expect(error.status).toBe(409);
-    expect(error.message).toContain("held by another wallet");
-    expect(error.message).not.toContain(buyer.address);
-    expect(error.message).not.toContain(other.address);
-    expect(levels.rows.size).toBe(0);
-    expect(approvalKey.signed).toHaveLength(0);
+    expect(programsOf(transaction)).toEqual([
+      ED25519_PROGRAM_ADDRESS,
+      BENCH_PROGRAM_ADDRESS,
+    ]);
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          await signAs(transaction, buyer),
+          deps()
+        )
+      ).action
+    ).toBe("deposit");
+    // Where there is none, the deposit opens it, paid by the member's wallet.
+    await clearTokenAccount(buyer.address);
+    const opened = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(2_000_000n),
+      deps()
+    );
+    expect(programsOf(opened.transaction)).toEqual([
+      ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+      ED25519_PROGRAM_ADDRESS,
+      BENCH_PROGRAM_ADDRESS,
+    ]);
   });
 
   test("an account of the member's with a delegate or a close authority still takes a deposit: the payout parks its tokens", async () => {
@@ -1802,11 +1844,19 @@ describe("relay: a deposit opens the member's own token account, paid by their w
     ).toBe("deposit");
   });
 
-  test("without the creation, or with it anywhere but first: refused, nothing signed or simulated", async () => {
-    await refusedBeforeSigning(
-      await withCreation(null),
-      /exactly the creation/
-    );
+  test("without the creation it is taken, where the account is there (R-H-04-V1); with it anywhere but first, or twice: refused, nothing signed or simulated", async () => {
+    await writeTokenAccount(buyer.address);
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          await withCreation(null),
+          deps()
+        )
+      ).action
+    ).toBe("deposit");
+    rpc = fakeRpc();
+    payer.signed.length = 0;
     const [creation, check, presale] = await depositInstructions();
     // The approval must stay directly before presale_deposit.
     await refusedBeforeSigning(
@@ -1816,7 +1866,7 @@ describe("relay: a deposit opens the member's own token account, paid by their w
     // Twice is one instruction too many.
     await refusedBeforeSigning(
       await signAs(compile([creation, creation, check, presale]), buyer),
-      /exactly the creation/
+      /exactly the approval check and presale_deposit/
     );
   });
 
@@ -2835,5 +2885,275 @@ describe("each order's trust level, hidden behind its seal (step 15)", () => {
     );
     expect(error.message).toContain("can't be read");
     expect([payer.signed.length, rpc.simulations.length]).toEqual([0, 0]);
+  });
+});
+
+// ---------------------------------------------------------------- the verification round
+
+/** The token state of `owner`'s token, with `change` written over it. */
+async function patchSale(
+  change: Partial<
+    ReturnType<ReturnType<typeof getTokenStateDecoder>["decode"]>
+  >,
+  owner: Address = OWNER
+) {
+  const [at] = await findTokenStatePda({ owner });
+  const account = chain.accounts.get(at)!;
+  const state = getTokenStateDecoder().decode(account.data);
+  chain.set({
+    ...account,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({ ...state, ...change })
+    ),
+  });
+}
+
+/** The Clock sysvar as the chain has it, at `unixTimestamp`. */
+function setChainClock(unixTimestamp: bigint) {
+  const data = new Uint8Array(40);
+  new DataView(data.buffer).setBigInt64(32, unixTimestamp, true);
+  chain.set({
+    address: "SysvarC1ock11111111111111111111111111111111" as Address,
+    owner: "Sysvar1111111111111111111111111111111111111" as Address,
+    lamports: 1n,
+    executable: false,
+    data,
+  });
+}
+
+describe("the verification round: prepare and the deposit relay", () => {
+  test("N-14: prepare reads the level store's check value: one that doesn't open with this server's key takes no deposit, nothing stored or signed", async () => {
+    await levels.writeCheck(payer.address);
+    const [checkRow] = [...levels.rows.values()];
+    // Another key's sealed value in the check row.
+    const other = createMemoryTrustLevels();
+    await other.writeCheck(addressOf(99));
+    checkRow.levelCiphertext = [...other.rows.values()][0].levelCiphertext;
+    const rows = levels.rows.size;
+    await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        depositOf(MIN_DEPOSIT_LAMPORTS),
+        deps()
+      ),
+      "approval_unavailable"
+    );
+    expect(levels.rows.size).toBe(rows);
+    expect(TRUSTED_SALE_STATUS.approval_unavailable).toBe(503);
+  });
+
+  test("N03-X1: in a sale that reopened, a new order sealed with the secret of the member's order from before the reopening (published by that round's reveal) is refused, nothing stored; a new round's secret goes through", async () => {
+    const reopenedAt = NOW - 3_600n;
+    await patchSale({ reopenedAt });
+    // The member's order from the round before: sealed with SECRET, its
+    // last approval before the reopening.
+    const ticket = await writeTicket(
+      buyer.address,
+      5_000_000n,
+      reopenedAt - 1_000n
+    );
+    const oldSeal = await sealOf(MINT, buyer.address, LEVEL, SECRET);
+    await levels.store({
+      mint: MINT,
+      seal: oldSeal,
+      level: LEVEL,
+      secret: SECRET,
+      typed: null,
+    });
+    const account = chain.accounts.get(ticket)!;
+    chain.set({
+      ...account,
+      data: Uint8Array.from(
+        getTicketEncoder().encode({
+          ...getTicketDecoder().decode(account.data),
+          seal: oldSeal,
+        })
+      ),
+    });
+    const rows = levels.rows.size;
+    // The same secret, with the same level or another.
+    for (const level of [LEVEL, LEVEL / 2n])
+      await refused(
+        prepareTrustedSaleTransaction(
+          buyerMember(),
+          depositOf(MIN_DEPOSIT_LAMPORTS, MINT, { level }),
+          deps()
+        ),
+        "secret_published"
+      );
+    expect(levels.rows.size).toBe(rows);
+    expect(TRUSTED_SALE_STATUS.secret_published).toBe(409);
+    // The new round's secret: prepared as usual.
+    const fresh = Uint8Array.from({ length: 32 }, (_, i) => 100 + i);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS, MINT, { secret: fresh }),
+      deps()
+    );
+    expect(transaction.length).toBeGreaterThan(0);
+    // The same secret in a sale that never reopened is the round's own: taken.
+    await patchSale({ reopenedAt: 0n });
+    await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS),
+      deps()
+    );
+  });
+
+  test("N03-X1: an order sealed after the reopening keeps its secret for a new deposit (the same round)", async () => {
+    const reopenedAt = NOW - 3_600n;
+    await patchSale({ reopenedAt });
+    const ticket = await writeTicket(
+      buyer.address,
+      5_000_000n,
+      reopenedAt + 600n
+    );
+    const seal = await sealOf(MINT, buyer.address, LEVEL, SECRET);
+    await levels.store({
+      mint: MINT,
+      seal,
+      level: LEVEL,
+      secret: SECRET,
+      typed: null,
+    });
+    const account = chain.accounts.get(ticket)!;
+    chain.set({
+      ...account,
+      data: Uint8Array.from(
+        getTicketEncoder().encode({
+          ...getTicketDecoder().decode(account.data),
+          seal,
+        })
+      ),
+    });
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      depositOf(MIN_DEPOSIT_LAMPORTS),
+      deps()
+    );
+    expect(transaction.length).toBeGreaterThan(0);
+  });
+
+  test("N-21: the relay refuses an approval with less than 30 seconds left, by this server's clock or the chain's, whichever is later; nothing simulated or sent", async () => {
+    expect(DEPOSIT_EXPIRY_MARGIN).toBe(30n);
+    const relay = async (expiresAt: bigint) =>
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(
+          compile(await depositInstructions({ terms: { expiresAt } })),
+          buyer
+        ),
+        deps()
+      );
+    // The server's clock: 29 seconds left is too few.
+    await refused(relay(NOW + 29n), "bad_transaction");
+    // The chain's clock a minute ahead of the server's: 60 seconds left by
+    // the server's is none by the chain's.
+    setChainClock(NOW + 60n);
+    await refused(relay(NOW + 60n), "bad_transaction");
+    expect(rpc.simulations).toHaveLength(0);
+    expect(rpc.sends).toHaveLength(0);
+    // Enough left by both: relayed.
+    const result = await relay(NOW + 120n);
+    expect(result.action).toBe("deposit");
+  });
+});
+
+describe("Bench's payer budget for deposits (the verification round's N-07)", () => {
+  /** A budget that notes what it is asked and answers `verdict`. */
+  function budget(verdict: "ok" | "over_day" | "over_member" | Error) {
+    const asked: Array<[string, string, bigint]> = [];
+    return {
+      asked,
+      payerBudget: {
+        async reserve(kind: string, memberId: string, lamports: bigint) {
+          asked.push([kind, memberId, lamports]);
+          if (verdict instanceof Error) throw verdict;
+          return verdict;
+        },
+      } as TrustedSaleDependencies["payerBudget"] & object,
+    };
+  }
+
+  test("a deposit into a new ticket asks for the fee and the ticket's rent; into one that is there, for the fee", async () => {
+    const first = budget("ok");
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          await signAs(await preparedDeposit(), buyer),
+          deps({ payerBudget: first.payerBudget })
+        )
+      ).action
+    ).toBe("deposit");
+    expect(first.asked).toEqual([
+      ["deposit", BUYER_ID, PAYER_COSTS.depositFee + PAYER_COSTS.ticketRent],
+    ]);
+
+    await writeTicket(buyer.address, 5_000_000n, NOW - 100n);
+    rpc = fakeRpc();
+    const again = budget("ok");
+    await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(await preparedDeposit(), buyer),
+      deps({ payerBudget: again.payerBudget })
+    );
+    expect(again.asked).toEqual([
+      ["deposit", BUYER_ID, PAYER_COSTS.depositFee],
+    ]);
+  });
+
+  test("past the budget, or one that can't be read: refused before Bench's payer signs, nothing sent, the approval left unused", async () => {
+    for (const verdict of [
+      "over_day",
+      "over_member",
+      new Error("connect ECONNREFUSED"),
+    ] as const) {
+      rpc = fakeRpc();
+      payer.signed.length = 0;
+      const signed = await signAs(await preparedDeposit(), buyer);
+      const used: UsedApproval[] = [];
+      const error = await refused(
+        relayTrustedSaleTransaction(
+          buyerMember(),
+          signed,
+          deps({
+            payerBudget: budget(verdict).payerBudget,
+            approvals: {
+              use: (approval) => {
+                used.push(approval);
+                return true;
+              },
+            },
+          })
+        ),
+        "over_budget"
+      );
+      expect(error.status).toBe(503);
+      expect(error.message).toContain("You can still take a deposit back");
+      expect([payer.signed.length, rpc.sends.length, used.length]).toEqual([
+        0, 0, 0,
+      ]);
+    }
+  });
+
+  test("a take-back never asks the budget", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    const never = budget(new Error("the budget was asked"));
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          await signAs(transaction, buyer),
+          deps({ payerBudget: never.payerBudget })
+        )
+      ).action
+    ).toBe("withdraw");
+    expect(never.asked).toEqual([]);
   });
 });

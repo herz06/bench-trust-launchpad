@@ -155,6 +155,18 @@ describe("how a failed action ended", () => {
     }
   });
 
+  test("a deposit past Bench's payer budget for the day (N-07): said plainly, refused before sending, not offered again today", () => {
+    const error = failed("deposit", "confirming", answered("over_budget", 503));
+    expect(saleFailureOf(error)).toEqual({
+      kind: "refused",
+      code: "over_budget",
+    });
+    expect(saleErrorMessage("deposit", error)).toBe(
+      "Bench has paid for as many deposits as it can today. Try again tomorrow; you can still take a deposit back. Nothing was deposited."
+    );
+    expect(saleMayBeRetried("deposit", error)).toBe(false);
+  });
+
   test("while preparing a deposit: the wallet not signing the order's secret is the wallet not signing; a level is said in its own words", () => {
     expect(
       saleFailureOf(failed("deposit", "preparing", answered("not_signed", 0)))

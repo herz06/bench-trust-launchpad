@@ -1,9 +1,10 @@
-//! The owners' pull keys: the passkeys that approve a pull
+//! The owners' pull keys: the passkey that approves a pull
 //! (`docs/connections-and-approvals.md`, Wallet authority). Registering the
-//! first key, adding and removing keys, and the 7-day recovery. The first key
-//! and a recovery's replacement also need Bench's approval of the key (since
-//! 2026-11-26), which Bench's backend gives only for one of the member's
-//! sign-in passkeys.
+//! first key, and the 7-day recovery that replaces it. One key per owner
+//! since 2026-11-28: adding and removing keys were removed, as each member
+//! has one sign-in passkey. The first key and a recovery's replacement also
+//! need Bench's approval of the key (since 2026-11-26), which Bench's backend
+//! gives only for the member's sign-in passkey.
 //!
 //! Each `handle_<instruction>` is that instruction's body; its rules are on
 //! its entry point in `lib.rs`.
@@ -15,8 +16,7 @@ use crate::approval::{
 };
 use crate::error::BenchError;
 use crate::events::{
-    PullKeyAdded, PullKeyRecoveryCancelled, PullKeyRecoveryCompleted, PullKeyRecoveryStarted,
-    PullKeyRegistered, PullKeyRemoved,
+    PullKeyRecoveryCancelled, PullKeyRecoveryCompleted, PullKeyRecoveryStarted, PullKeyRegistered,
 };
 use crate::passkey::{
     check_expiry, key_change_challenge, passkey_signature_before, pull_challenge,
@@ -25,8 +25,8 @@ use crate::passkey::{
 };
 use crate::state::{Global, PullKeys};
 use crate::{
-    GLOBAL_SEED, KEY_APPROVAL_FIRST_KEY, KEY_APPROVAL_REPLACEMENT, KEY_CHANGE_ADD,
-    KEY_CHANGE_CANCEL_RECOVERY, KEY_CHANGE_REMOVE, MAX_PULL_KEYS, PASSKEY_LEN, PULL_KEYS_SEED,
+    GLOBAL_SEED, KEY_APPROVAL_FIRST_KEY, KEY_APPROVAL_REPLACEMENT, KEY_CHANGE_CANCEL_RECOVERY,
+    MAX_PULL_KEYS, PASSKEY_LEN, PULL_KEYS_SEED,
 };
 
 pub fn handle_register_pull_key(
@@ -71,67 +71,8 @@ pub fn handle_register_pull_key(
     Ok(())
 }
 
-pub fn handle_add_pull_key(
-    ctx: Context<ChangePullKeys>,
-    new_key: [u8; PASSKEY_LEN],
-    approval: PasskeyApproval,
-    proof: PasskeyApproval,
-) -> Result<()> {
-    let instructions = ctx.accounts.instructions.to_account_info();
-    require_top_level(&instructions)?;
-    refuse_durable_nonce(&instructions)?;
-    let now = Clock::get()?.unix_timestamp;
-    let origin = ctx.accounts.global.origin();
-    let pull_keys = &mut ctx.accounts.pull_keys;
-    settle(pull_keys, now);
-
-    require!(!pull_keys.is_registered(&new_key), BenchError::PullKeyAlreadyRegistered);
-    require!(
-        usize::from(pull_keys.key_count) < MAX_PULL_KEYS,
-        BenchError::TooManyPullKeys
-    );
-    verify_key_change_approval(&instructions, 2, pull_keys, KEY_CHANGE_ADD, &new_key, &approval, origin, now)?;
-    verify_new_key_proof(&instructions, 1, &pull_keys.owner, &new_key, &proof, origin, now)?;
-
-    pull_keys.add(new_key)?;
-    pull_keys.bump_counter()?;
-    emit!(PullKeyAdded {
-        owner: pull_keys.owner,
-        key: new_key,
-        counter: pull_keys.counter,
-    });
-    Ok(())
-}
-
-pub fn handle_remove_pull_key(
-    ctx: Context<ChangePullKeys>,
-    key: [u8; PASSKEY_LEN],
-    approval: PasskeyApproval,
-) -> Result<()> {
-    let instructions = ctx.accounts.instructions.to_account_info();
-    require_top_level(&instructions)?;
-    refuse_durable_nonce(&instructions)?;
-    let now = Clock::get()?.unix_timestamp;
-    let origin = ctx.accounts.global.origin();
-    let pull_keys = &mut ctx.accounts.pull_keys;
-    settle(pull_keys, now);
-
-    require!(pull_keys.is_registered(&key), BenchError::PullKeyNotRegistered);
-    require!(pull_keys.key_count > 1, BenchError::LastPullKey);
-    verify_key_change_approval(&instructions, 1, pull_keys, KEY_CHANGE_REMOVE, &key, &approval, origin, now)?;
-
-    pull_keys.remove(&key)?;
-    pull_keys.bump_counter()?;
-    emit!(PullKeyRemoved {
-        owner: pull_keys.owner,
-        key,
-        counter: pull_keys.counter,
-    });
-    Ok(())
-}
-
 pub fn handle_start_pull_key_recovery(
-    ctx: Context<ChangePullKeys>,
+    ctx: Context<StartPullKeyRecovery>,
     new_key: [u8; PASSKEY_LEN],
     proof: PasskeyApproval,
 ) -> Result<()> {
@@ -217,8 +158,8 @@ pub(super) fn settle(pull_keys: &mut PullKeys, now: i64) {
 /// Bench's approval of `key` as `owner`'s pull key for `step`, `back`
 /// instructions before: an Ed25519 signature by the approval signer over the
 /// key-approval message (`approval::key_approval_message`), current and
-/// short-lived. Bench's backend signs one only for one of the member's
-/// sign-in passkeys, which a wallet signature alone can't add.
+/// short-lived. Bench's backend signs one only for the member's sign-in
+/// passkey, which a wallet signature alone can't change.
 fn verify_bench_key_approval(
     instructions: &AccountInfo,
     back: usize,
@@ -256,8 +197,9 @@ fn verify_new_key_proof(
     verify_webauthn(&message, &challenge, &proof.client_data, origin)
 }
 
-/// A registered key's approval of one key change, `back` instructions before:
-/// a WebAuthn assertion over the key-change challenge with the current counter.
+/// A registered key's approval of one key change (since 2026-11-28 only
+/// cancelling a recovery), `back` instructions before: a WebAuthn assertion
+/// over the key-change challenge with the current counter.
 #[allow(clippy::too_many_arguments)]
 fn verify_key_change_approval(
     instructions: &AccountInfo,
@@ -344,11 +286,10 @@ pub struct RegisterPullKey<'info> {
     pub system_program: Program<'info, System>,
 }
 
-/// Accounts of the key changes the owner's wallet signs: adding and removing a
-/// key, and starting a recovery (which also needs Bench's approval of the
-/// replacement; `global` holds the approval signer).
+/// Starting a recovery: the owner's wallet signs, and Bench's approval of the
+/// replacement comes before it (`global` holds the approval signer).
 #[derive(Accounts)]
-pub struct ChangePullKeys<'info> {
+pub struct StartPullKeyRecovery<'info> {
     /// The owner's wallet.
     pub owner: Signer<'info>,
     #[account(seeds = [GLOBAL_SEED], bump = global.bump)]

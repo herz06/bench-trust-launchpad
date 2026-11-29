@@ -96,48 +96,6 @@ fn registered(pad: &mut Launchpad) -> (Keypair, SoftPasskey) {
 }
 
 #[test]
-fn a_key_addition_through_another_program_is_refused() {
-    let mut pad = with_probe(Launchpad::new());
-    let (owner, k1) = registered(&mut pad);
-    let o = owner.pubkey();
-    let k2 = SoftPasskey::from_seed("k2");
-    let (approval_ix, approval) = pad.env.approval(&k1, &o, ADD, &k2.key(), &Opts::default());
-    let (proof_ix, proof) = pad.env.proof(&k2, &o, &k2.key(), &Opts::default());
-    let add = add_ix(&o, k2.key(), approval, proof);
-
-    fails_bench(
-        pad.env.send(&[approval_ix.clone(), proof_ix.clone(), through_cpi(&add)], &[&owner]),
-        2,
-        BenchError::NotTopLevel,
-    );
-    assert_eq!(pad.env.pull_keys(&o).unwrap().registered(), &[k1.key()]);
-
-    ok(pad.env.send(&[approval_ix, proof_ix, add], &[&owner]));
-    assert_eq!(pad.env.pull_keys(&o).unwrap().registered(), &[k1.key(), k2.key()]);
-}
-
-#[test]
-fn a_key_removal_through_another_program_is_refused() {
-    let mut pad = with_probe(Launchpad::new());
-    let (owner, k1) = registered(&mut pad);
-    let o = owner.pubkey();
-    let k2 = SoftPasskey::from_seed("k2");
-    ok(pad.env.add(&owner, &k1, &k2));
-    let (approval_ix, approval) = pad.env.approval(&k1, &o, REMOVE, &k2.key(), &Opts::default());
-    let remove = remove_ix(&o, k2.key(), approval);
-
-    fails_bench(
-        pad.env.send(&[approval_ix.clone(), through_cpi(&remove)], &[&owner]),
-        1,
-        BenchError::NotTopLevel,
-    );
-    assert_eq!(pad.env.pull_keys(&o).unwrap().registered(), &[k1.key(), k2.key()]);
-
-    ok(pad.env.send(&[approval_ix, remove], &[&owner]));
-    assert_eq!(pad.env.pull_keys(&o).unwrap().registered(), &[k1.key()]);
-}
-
-#[test]
 fn a_recovery_start_through_another_program_is_refused() {
     let mut pad = with_probe(Launchpad::new());
     let (owner, _k1) = registered(&mut pad);

@@ -28,7 +28,11 @@ import {
   waitingCodeOf,
 } from "@/app/lib/onboarding/setup";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
-import { SIGN_IN_PAGE_PATH, STOP_PAGE } from "@/app/lib/passkeys/page-paths";
+import {
+  EMAIL_UNDO_PAGE,
+  SIGN_IN_PAGE_PATH,
+  STOP_PAGE,
+} from "@/app/lib/passkeys/page-paths";
 import {
   approveEmailChange,
   PasskeySettingsError,
@@ -178,7 +182,11 @@ const codeOf = (cause: unknown) =>
  *
  * The code's step shows what Bench holds, never what stands in the form
  * (app/lib/onboarding/setup.ts): the code confirms the handle Bench saved,
- * and a handle can't be changed afterwards.
+ * and a handle can't be changed afterwards. The address it names, and sends
+ * a new code to, is one Bench wrote there with its code: Bench answers no
+ * other (app/lib/server/onboarding.ts: shownCode; the re-check round's
+ * T-02-1-V1). And the form's field holds only what the member typed: "use
+ * another address" opens it empty.
  */
 function AccountSetupGate({ me }: { me: MePayload }) {
   const { refresh, signOut } = useSession();
@@ -283,7 +291,11 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     void save({ benchHandle, name: displayName, email: address }, false);
   }
 
-  /** "Send a new code": to the address Bench holds, for the handle it holds. Never the form's. */
+  /**
+   * "Send a new code": to the address Bench holds, for the handle it holds.
+   * Never the form's. Bench holds an address only where it wrote it there
+   * with its code (T-02-1-V1).
+   */
   function sendAgain() {
     const benchHandle = waiting?.benchHandle
       ? benchHandleOf(waiting.benchHandle)
@@ -299,9 +311,13 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     void save({ benchHandle, name: displayName, email: address }, true);
   }
 
-  /** "use another address": back to the form, which starts from the address the code went to. */
+  /**
+   * "use another address": back to the form, with an empty field. Nothing
+   * Bench sent is filled in (the re-check round's T-02-1-V1): the member
+   * types the address their passkey approves.
+   */
   function toForm() {
-    if (email.trim() === "" && waiting) setEmail(waiting.sentTo);
+    setEmail("");
     dispatch({ kind: "edit" });
     setError("");
     setNote("");
@@ -509,15 +525,17 @@ export function SignUpGates() {
   if (!me) return null;
   // The terms' own page, which the welcome links to, and the privacy
   // policy and the docs, which the footer links to, can be read before the
-  // terms are accepted. So can the sign-in's own steps and the stop page
-  // for a new passkey: new terms must never keep a member from finishing a
-  // sign-in, or from stopping a passkey someone else asked for.
+  // terms are accepted. So can the sign-in's own steps, the stop page for
+  // a new passkey and the page that changes an address back: new terms must
+  // never keep a member from finishing a sign-in, from stopping a passkey
+  // someone else asked for, or from taking their address back.
   if (
     pathname === "/terms" ||
     pathname === "/privacy" ||
     pathname === "/docs" ||
     pathname === SIGN_IN_PAGE_PATH ||
-    pathname === STOP_PAGE
+    pathname === STOP_PAGE ||
+    pathname === EMAIL_UNDO_PAGE
   )
     return null;
   // A key per member: nothing typed for one stays for another.

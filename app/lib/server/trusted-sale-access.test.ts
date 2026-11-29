@@ -60,6 +60,7 @@ function deps(
 ): DepositAccessDependencies {
   return {
     accounts: chain.reader,
+    memberBarred: async () => false,
     memberIdForWallet: async (wallet) => {
       calls.push("memberIdForWallet");
       return wallet === OWNER_WALLET
@@ -401,6 +402,22 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
       deps({ memberIdForWallet: async () => null })
     );
     expect(access).toMatchObject({ ok: false, code: "owner_unknown" });
+  });
+
+  // The verification round's N-26: a bar stops the owner's sale too.
+  test("3: a barred owner's sale takes no deposits", async () => {
+    const asked: string[] = [];
+    const access = await checkDepositAccess(
+      request(),
+      deps({
+        memberBarred: async (memberId) => {
+          asked.push(memberId);
+          return memberId === OWNER_ID;
+        },
+      })
+    );
+    expect(access).toMatchObject({ ok: false, code: "owner_barred" });
+    expect(asked).toEqual([OWNER_ID]);
   });
 
   test("4: never the owner's own trusted sale", async () => {

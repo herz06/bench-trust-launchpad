@@ -10,6 +10,8 @@ import {
   chainClock,
   handleKeyApprovalRequest,
   passkeyRowsOf,
+  pullKeyReader,
+  tokenStateReader,
 } from "@/app/lib/server/pull-key-approval";
 import { allowPullKeyApproval } from "@/app/lib/server/rate-limit";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
@@ -21,7 +23,9 @@ import { memberWallet } from "@/app/lib/server/wallets";
  * their first pull key or a replacement of their pull keys
  * (pull-key-approval.ts). Their passkey rows are read plainly, never through
  * passkey-store.ts's lockedPasskeys: asking for an approval writes nothing.
- * A replacement's approval is mailed to the member first (passkey-notice.ts).
+ * A replacement's approval asks for a pull key on the chain to replace, by
+ * another key than the ones registered there, and is mailed to the member's
+ * proven address first (passkey-notice.ts).
  */
 export async function POST(request: Request) {
   return handleKeyApprovalRequest(request, {
@@ -31,6 +35,8 @@ export async function POST(request: Request) {
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     allow: allowPullKeyApproval,
     memberWallet: (memberId) => memberWallet(memberId),
+    ownsToken: tokenStateReader(serverEnv.SOLANA_RPC_URL),
+    pullKeysOf: pullKeyReader(serverEnv.SOLANA_RPC_URL),
     passkeyRows: (memberId) => passkeyRowsOf(db, memberId),
     approvalKey: approvalSigner,
     chainTime: chainClock(serverEnv.SOLANA_RPC_URL),

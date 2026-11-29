@@ -19,6 +19,47 @@ const FRAMING_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
 ];
 
+/**
+ * The other security headers of every answer, beside the framing ones and
+ * with them on pages too (the verification round's N-09; the proxy's
+ * policy takes the place of the framing Content-Security-Policy alone):
+ * - `X-Content-Type-Options: nosniff`: a browser takes an answer only as the
+ *   type it says it is.
+ * - `Referrer-Policy: strict-origin-when-cross-origin`: another site learns
+ *   Bench's origin and never a page's path or query (a stop link's), as the
+ *   Docs page says too (deploy/docs-site/_headers). Birdeye's chart still
+ *   sees which site shows it.
+ * - `Cross-Origin-Opener-Policy: same-origin`: a page that opened Bench, or
+ *   one Bench opened, keeps no handle on the tab that holds the member's
+ *   signing session. Bench opens no window and its X sign-in is a redirect,
+ *   so nothing of its own needs one.
+ * - `Strict-Transport-Security`, in production builds only: a browser that
+ *   has seen Bench once goes to it over https alone, for a year. Not for
+ *   its subdomains and not preloaded: those are decisions of the domain's
+ *   (the go-live list).
+ */
+const SECURITY_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+];
+/** HSTS, a production build's alone: `next dev` answers over http on this machine. */
+const TRANSPORT_HEADERS = [
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+];
+
+/**
+ * The most of a request's body Next copies for the proxy before a page
+ * renders (the verification round's N-09): 1 byte. The proxy reads no body,
+ * and Bench has no server actions, so no page takes one; Next's default, 10
+ * MiB, let an outsider pin 10 MiB per open connection for as long as the
+ * body was kept open. Next 16.4.6 refuses 0 ("must be larger than 0 bytes",
+ * next/dist/server/config.js), so 1 is the least: past it Next copies
+ * nothing more, and only the connection waits for the body's end. Page
+ * paths that take no body at all are the edge's rule (the go-live list).
+ */
+export const PROXY_BODY_COPY_BYTES = 1;
+
 /** What every build shares; the app's own builds add the framing headers. */
 const sharedConfig: NextConfig = {
   serverExternalPackages: ["ws"],
@@ -39,12 +80,25 @@ const sharedConfig: NextConfig = {
   },
 };
 
-const nextConfig: NextConfig = {
-  ...sharedConfig,
-  async headers() {
-    return [{ source: "/:path*", headers: FRAMING_HEADERS }];
-  },
-};
+/** The app's own builds: the headers above, and the proxy's copy of a body. */
+function appConfig(production: boolean): NextConfig {
+  return {
+    ...sharedConfig,
+    experimental: { proxyClientMaxBodySize: PROXY_BODY_COPY_BYTES },
+    async headers() {
+      return [
+        {
+          source: "/:path*",
+          headers: [
+            ...FRAMING_HEADERS,
+            ...SECURITY_HEADERS,
+            ...(production ? TRANSPORT_HEADERS : []),
+          ],
+        },
+      ];
+    },
+  };
+}
 
 /** Page and route files every build reads. */
 const PAGE_EXTENSIONS = ["tsx", "ts", "jsx", "js"];
@@ -88,7 +142,7 @@ function docsExportConfig(): NextConfig {
 export default function config(phase: string): NextConfig {
   if (process.env.DOCS_EXPORT === "1") return docsExportConfig();
   return {
-    ...nextConfig,
+    ...appConfig(phase !== PHASE_DEVELOPMENT_SERVER),
     pageExtensions:
       phase === PHASE_DEVELOPMENT_SERVER
         ? [...DEV_PAGE_EXTENSIONS, ...PAGE_EXTENSIONS]

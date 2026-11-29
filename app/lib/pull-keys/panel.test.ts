@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { PullKeysState } from "../pull/client";
-import type { PasskeyMemory, RememberedPasskey } from "./client";
 import { base64url, bytesToHex, RECOVERY_DELAY } from "./encoding";
 import {
   existingPasskey,
+  knownPasskeysOf,
   passkeyMark,
   passkeysPanel,
   pullKeysPart,
-  removalWarning,
-  withSignInPasskeys,
   type SignInPasskey,
 } from "./panel";
 
@@ -25,82 +23,30 @@ const state = (
   recoveryStartedAt: 0n,
   ...more,
 });
-const note = (...keys: Uint8Array[]): RememberedPasskey[] =>
-  keys.map((entry, index) => ({
-    credentialId: `credential-${index}`,
-    publicKey: bytesToHex(entry),
-  }));
 
-describe("what the Settings page shows of the passkeys", () => {
+describe("what the Settings page shows of the pull key", () => {
   test("none set up: the first can be", () => {
-    expect(passkeysPanel(null, [], NOW)).toEqual({ kind: "none" });
-    expect(passkeysPanel(state([]), [], NOW)).toEqual({ kind: "none" });
+    expect(passkeysPanel(null, NOW)).toEqual({ kind: "none" });
+    expect(passkeysPanel(state([]), NOW)).toEqual({ kind: "none" });
   });
 
-  test("each passkey in the chain's order, with its mark and whether this browser made it", () => {
-    const panel = passkeysPanel(state([key(2), key(3)]), note(key(3)), NOW);
-    expect(panel).toEqual({
+  test("the key with its mark; an account from before one key per owner shows each of its keys, in the chain's order", () => {
+    expect(passkeysPanel(state([key(2)]), NOW)).toEqual({
       kind: "set_up",
-      rows: [
-        {
-          key: key(2),
-          label: "Passkey 1",
-          mark: "02020202…020202",
-          here: false,
-        },
-        {
-          key: key(3),
-          label: "Passkey 2",
-          mark: "03030303…030303",
-          here: true,
-        },
-      ],
-      canAdd: true,
-      canRemove: true,
+      rows: [{ key: key(2), label: "Passkey 1", mark: "02020202…020202" }],
       replacement: null,
       replacedAt: null,
     });
+    const panel = passkeysPanel(state([key(2), key(3)]), NOW);
+    expect(
+      panel.kind === "set_up" && panel.rows.map((row) => row.label)
+    ).toEqual(["Passkey 1", "Passkey 2"]);
   });
 
-  test("removing the only passkey on this device warns that the device may hold none of the others", () => {
-    const set = (remembered: RememberedPasskey[]) => {
-      const panel = passkeysPanel(state([key(2), key(3)]), remembered, NOW);
-      if (panel.kind !== "set_up") throw new Error("not set up");
-      return panel;
-    };
-    const one = set(note(key(3)));
-    expect(removalWarning(one, one.rows[1])).toBe(
-      "It is the only one of these passkeys on this device. If you can't use any of the others, you can't pull until a replacement takes effect, 7 days after you start one."
-    );
-    // Not for a passkey made elsewhere, nor where this browser made two.
-    expect(removalWarning(one, one.rows[0])).toBeNull();
-    const both = set(note(key(2), key(3)));
-    expect(removalWarning(both, both.rows[1])).toBeNull();
-    const none = set([]);
-    expect(removalWarning(none, none.rows[0])).toBeNull();
-  });
-
-  test("the only passkey can't be removed, and a fifth can't be added", () => {
-    const one = passkeysPanel(state([key(2)]), [], NOW);
-    expect(one).toMatchObject({ canAdd: true, canRemove: false });
-    const four = passkeysPanel(
-      state([key(2), key(3), key(4), key(5)]),
-      [],
-      NOW
-    );
-    expect(four).toMatchObject({ canAdd: false, canRemove: true });
-    const three = passkeysPanel(state([key(2), key(3), key(4)]), [], NOW);
-    expect(three).toMatchObject({ canAdd: true, canRemove: true });
-  });
-
-  test("a replacement that waits: the old passkeys still stand, and it says when it takes effect", () => {
+  test("a replacement that waits: the old key still stands, and it says when it takes effect", () => {
     const started = BigInt(NOW_S - 3_600);
     const panel = passkeysPanel(
-      state([key(2), key(3)], {
-        recoveryKey: key(9),
-        recoveryStartedAt: started,
-      }),
-      [],
+      state([key(2)], { recoveryKey: key(9), recoveryStartedAt: started }),
       NOW
     );
     expect(panel).toMatchObject({
@@ -109,32 +55,23 @@ describe("what the Settings page shows of the passkeys", () => {
       replacedAt: null,
     });
     expect(panel.kind === "set_up" && panel.rows.map((row) => row.key)).toEqual(
-      [key(2), key(3)]
+      [key(2)]
     );
   });
 
-  test("once its 7 days have passed the replacement is the only passkey, whatever the chain still lists", () => {
+  test("once its 7 days have passed the replacement is the only key, whatever the chain still lists", () => {
     const started = BigInt(NOW_S - RECOVERY_DELAY);
-    const panel = passkeysPanel(
-      state([key(2), key(3)], {
-        recoveryKey: key(9),
-        recoveryStartedAt: started,
-      }),
-      note(key(9)),
-      NOW
-    );
-    expect(panel).toEqual({
+    expect(
+      passkeysPanel(
+        state([key(2), key(3)], {
+          recoveryKey: key(9),
+          recoveryStartedAt: started,
+        }),
+        NOW
+      )
+    ).toEqual({
       kind: "set_up",
-      rows: [
-        {
-          key: key(9),
-          label: "Passkey 1",
-          mark: "09090909…090909",
-          here: true,
-        },
-      ],
-      canAdd: true,
-      canRemove: false,
+      rows: [{ key: key(9), label: "Passkey 1", mark: "09090909…090909" }],
       replacement: null,
       replacedAt: NOW_S,
     });
@@ -145,7 +82,6 @@ describe("what the Settings page shows of the passkeys", () => {
           recoveryKey: key(9),
           recoveryStartedAt: started + 1n,
         }),
-        [],
         NOW
       )
     ).toMatchObject({ replacement: { takesEffectAt: NOW_S + 1 } });
@@ -166,50 +102,39 @@ const signIn = (fill: number, label: string, here = false): SignInPasskey => ({
   here,
 });
 
-describe("the pull keys beside the sign-in passkeys", () => {
+describe("the pull key beside the sign-in passkey", () => {
   const one = signIn(2, "Passkey 1", true);
   const two = signIn(3, "Passkey 2");
 
-  test("no pull key yet: every sign-in passkey can become the first", () => {
-    expect(pullKeysPart(null, [one, two], [], NOW)).toEqual({
+  test("no pull key yet: the sign-in passkey can become the first", () => {
+    expect(pullKeysPart(null, [one], NOW)).toEqual({
       kind: "none",
-      candidates: [one, two],
+      candidates: [one],
     });
-    expect(pullKeysPart(state([]), [], [], NOW)).toEqual({
+    expect(pullKeysPart(state([]), [], NOW)).toEqual({
       kind: "none",
       candidates: [],
     });
   });
 
-  test("a pull key that is a sign-in passkey carries its name and whether it is here; one that isn't is another passkey", () => {
-    const part = pullKeysPart(
-      state([key(2), key(7)]),
-      [one, two],
-      note(key(7)),
-      NOW
-    );
-    expect(part).toEqual({
+  test("a pull key that is the sign-in passkey carries its name; one that isn't is another passkey", () => {
+    expect(pullKeysPart(state([key(2), key(7)]), [one, two], NOW)).toEqual({
       kind: "set_up",
       rows: [
         {
           key: key(2),
           label: "Passkey 1",
           mark: "02020202…020202",
-          here: true,
           signIn: one,
         },
         {
           key: key(7),
           label: "Other passkey",
           mark: "07070707…070707",
-          // Made in this browser for pulls alone, before sign-in passkeys.
-          here: true,
           signIn: null,
         },
       ],
-      canRemove: true,
       candidates: [two],
-      canAdd: true,
       noneOfYours: false,
       replacement: null,
       canReplace: true,
@@ -219,94 +144,66 @@ describe("the pull keys beside the sign-in passkeys", () => {
 
   test("keys match whatever the case of the list's hex", () => {
     const upper = { ...two, publicKey: two.publicKey.toUpperCase() };
-    const part = pullKeysPart(state([key(3)]), [upper], [], NOW);
+    const part = pullKeysPart(state([key(3)]), [upper], NOW);
     expect(part.kind === "set_up" && part.rows[0].signIn).toBe(upper);
   });
 
-  test("none of the sign-in passkeys is a pull key: said, and a replacement with one of them is offered", () => {
-    const part = pullKeysPart(state([key(7), key(8)]), [one, two], [], NOW);
-    expect(part).toMatchObject({
+  test("the sign-in passkey isn't the pull key: said, and a replacement with it is offered", () => {
+    expect(pullKeysPart(state([key(7)]), [one], NOW)).toMatchObject({
       kind: "set_up",
       noneOfYours: true,
-      candidates: [one, two],
-      canAdd: true,
+      candidates: [one],
       canReplace: true,
     });
-    // Every one is a pull key: nothing to add, nothing to replace with.
-    const all = pullKeysPart(state([key(2), key(3)]), [one, two], [], NOW);
-    expect(all).toMatchObject({
+    // It is the pull key: nothing to replace with.
+    expect(pullKeysPart(state([key(2)]), [one], NOW)).toMatchObject({
       noneOfYours: false,
       candidates: [],
       canReplace: false,
     });
   });
 
-  test("four pull keys: none more can be added, though a sign-in passkey isn't one", () => {
-    const part = pullKeysPart(
-      state([key(2), key(7), key(8), key(9)]),
-      [one, two],
-      [],
-      NOW
-    );
-    expect(part).toMatchObject({ canAdd: false, candidates: [two] });
-  });
-
-  test("a waiting replacement with a sign-in passkey is the member's own, and isn't offered again; one with another key is not theirs", () => {
+  test("a waiting replacement with the sign-in passkey is the member's own, and isn't offered again; one with another key is not theirs", () => {
     const started = BigInt(NOW_S - 3_600);
-    const own = pullKeysPart(
-      state([key(7)], { recoveryKey: key(3), recoveryStartedAt: started }),
-      [one, two],
-      [],
-      NOW
-    );
-    expect(own).toMatchObject({
+    expect(
+      pullKeysPart(
+        state([key(7)], { recoveryKey: key(3), recoveryStartedAt: started }),
+        [two],
+        NOW
+      )
+    ).toMatchObject({
       replacement: {
         takesEffectAt: Number(started) + RECOVERY_DELAY,
         signIn: two,
       },
       canReplace: false,
-      // The one it puts in place can still be added now, with a pull key's approval.
-      candidates: [one, two],
     });
-    const foreign = pullKeysPart(
-      state([key(2)], { recoveryKey: key(9), recoveryStartedAt: started }),
-      [one, two],
-      [],
-      NOW
-    );
-    expect(foreign).toMatchObject({
-      replacement: { signIn: null },
-      canReplace: true,
-    });
+    expect(
+      pullKeysPart(
+        state([key(2)], { recoveryKey: key(9), recoveryStartedAt: started }),
+        [one, two],
+        NOW
+      )
+    ).toMatchObject({ replacement: { signIn: null }, canReplace: true });
   });
 
   test("once a replacement's 7 days have passed, its key is the only pull key", () => {
     const started = BigInt(NOW_S - RECOVERY_DELAY);
-    const part = pullKeysPart(
-      state([key(7), key(8)], {
-        recoveryKey: key(3),
-        recoveryStartedAt: started,
-      }),
-      [one, two],
-      [],
-      NOW
-    );
-    expect(part).toMatchObject({
+    expect(
+      pullKeysPart(
+        state([key(7), key(8)], {
+          recoveryKey: key(3),
+          recoveryStartedAt: started,
+        }),
+        [one, two],
+        NOW
+      )
+    ).toMatchObject({
       rows: [{ key: key(3), label: "Passkey 2", signIn: two }],
-      canRemove: false,
       candidates: [one],
       replacement: null,
       replacedAt: NOW_S,
     });
-  });
-
-  test("the removal warns where a pull key is the only one of them on this device", () => {
-    const part = pullKeysPart(state([key(2), key(3)]), [one, two], [], NOW);
-    if (part.kind !== "set_up") throw new Error("not set up");
-    expect(removalWarning(part, part.rows[0])).toContain(
-      "It is the only one of these passkeys on this device."
-    );
-    expect(removalWarning(part, part.rows[1])).toBeNull();
   });
 
   test("a sign-in passkey as client.ts registers it: its credential id and its key, as bytes", () => {
@@ -316,24 +213,9 @@ describe("the pull keys beside the sign-in passkeys", () => {
     });
   });
 
-  test("the browser's note with the sign-in passkeys beside it: each once, and only the note is written", () => {
-    const written: unknown[] = [];
-    const base: PasskeyMemory = {
-      known: (wallet) =>
-        wallet === "w"
-          ? [{ credentialId: one.credentialId, publicKey: one.publicKey }]
-          : [],
-      remember: (wallet, passkey) => void written.push([wallet, passkey]),
-    };
-    const memory = withSignInPasskeys(base, [one, two]);
-    expect(memory.known("w")).toEqual([
-      { credentialId: one.credentialId, publicKey: one.publicKey },
-      { credentialId: two.credentialId, publicKey: two.publicKey },
-    ]);
-    const made = { credentialId: new Uint8Array(16), publicKey: key(4) };
-    memory.remember("w", made);
-    expect(written).toEqual([["w", made]]);
-    // The base note's own answer is never changed.
-    expect(base.known("w")).toHaveLength(1);
+  test("the sign-in passkeys as the prompt's list: one that can't be read is left out", () => {
+    const broken = { ...two, publicKey: "not hex" };
+    expect(knownPasskeysOf([one, broken])).toEqual([existingPasskey(one)]);
+    expect(knownPasskeysOf([])).toEqual([]);
   });
 });

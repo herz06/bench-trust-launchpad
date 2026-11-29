@@ -188,6 +188,7 @@ const SIGNED_IN = {
   sessionJwt: "eyJ.session.jwt",
   expiresAt: "2026-12-31T00:00:00.000Z",
   replacement: null,
+  replaced: false,
 };
 const REPLACEMENT = {
   requestedAt: "2026-12-02T14:05:00.000Z",

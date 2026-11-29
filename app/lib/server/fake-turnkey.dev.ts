@@ -772,7 +772,14 @@ function apiKeysOf(userId: string) {
     .map(([publicKey, session]) => ({
       apiKeyId: session.apiKeyId ?? publicKey.slice(0, 32),
       apiKeyName: "session",
-      credential: { publicKey, type: "CREDENTIAL_TYPE_LOGIN" },
+      // As Turnkey lists a login's key: with the profile it was made under.
+      credential: {
+        publicKey,
+        type: "CREDENTIAL_TYPE_LOGIN",
+        ...(session.sessionProfileId
+          ? { sessionProfileId: session.sessionProfileId }
+          : {}),
+      },
       expirationSeconds: String(
         Math.max(1, Math.floor((session.expiresAt - now) / 1000))
       ),

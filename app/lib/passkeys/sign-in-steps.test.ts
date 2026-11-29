@@ -183,8 +183,16 @@ describe("Bench's answers", () => {
       sessionJwt: "eyJ.session.jwt",
       expiresAt: "2026-12-31T00:00:00.000Z",
       replacement: null,
+      replaced: false,
     };
     expect(readSignedIn(signedIn)).toEqual(signedIn);
+    expect(readSignedIn({ ...signedIn, replaced: true })).toEqual({
+      ...signedIn,
+      replaced: true,
+    });
+    // Without it, or with anything else there, it isn't Bench's answer.
+    expect(readSignedIn({ ...signedIn, replaced: undefined })).toBeNull();
+    expect(readSignedIn({ ...signedIn, replaced: "yes" })).toBeNull();
     expect(readSignedIn({ ...signedIn, replacement: REPLACEMENT })).toEqual({
       ...signedIn,
       replacement: REPLACEMENT,
@@ -363,17 +371,16 @@ describe("what a refusal leaves of the step", () => {
       passkey_refused: "stay",
       has_passkey: "refresh",
       no_email: "no_email",
+      // A new address waits its 7 days: said on the step, which stays.
+      address_new: "stay",
       code_wrong: "stay",
       code_expired: "stay",
       code_limit: "restart",
       mail_unavailable: "stay",
-      limit_reached: "restart",
-      last_passkey: "restart",
-      // Settings' and the stop page's: no sign-in step answers them.
-      last_approver: "restart",
-      passkey_held: "restart",
-      not_found: "restart",
+      // Settings' own: no sign-in step answers it.
       no_passkey: "restart",
+      // The bot check at X: the X step is over.
+      bot_check: "restart",
       wallet_mismatch: "restart",
       barred: "restart",
       sign_in_failed: "restart",
@@ -687,7 +694,7 @@ describe("a lost passkey", () => {
     expect(shown.title).toBe("Lost your passkey?");
     expect(shown.text).toEqual([
       "We'll send an 8-digit code to l•••@example.com. With it you create a new passkey on this device.",
-      `It works ${REPLACEMENT_DAYS} days later and then replaces your old passkeys: you can't sign in before then. Until then your old passkeys still work, and any of them can stop it.`,
+      `It works ${REPLACEMENT_DAYS} days later and then replaces your passkey: you can't sign in with it before then. Until then your passkey still works, and it can stop the new one.`,
       "On a computer, a passkey on your phone works too: choose it in the prompt and scan the QR code.",
     ]);
     expect(REPLACEMENT_DAYS).toBe(7);
@@ -711,7 +718,7 @@ describe("a lost passkey", () => {
       after(opened({ ...PASSKEY_STEP, recoveryEmail: null }), { kind: "lost" })
     );
     expect(shown.text[0]).toBe(
-      "Your account has no confirmed email address, so a lost passkey can't be replaced, and without a passkey you can't sign in."
+      "Your account has no confirmed email address Bench can send a code to, so your passkey can't be replaced. Confirm your address in Settings, under Email, while you can still sign in."
     );
     expect(shown.primary?.action).toBe("back");
     expect(shown.secondary).toEqual([]);
@@ -853,7 +860,7 @@ describe("a lost passkey", () => {
       expect(shown.title).toBe("Create your new passkey");
       expect(shown.text).toEqual([
         "It stays on this device: Face ID, Touch ID or Windows Hello.",
-        "It works 7 days from now and then replaces your old passkeys. Until then your old passkeys still work, and any of them can stop it.",
+        "It works 7 days from now and then replaces your passkey. Until then your passkey still works, and it can stop the new one.",
       ]);
       expect(shown.primary?.action).toBe("create_recovery");
     });
@@ -870,7 +877,7 @@ describe("a lost passkey", () => {
       expect(done.screen.at).toBe("requested");
       expect(shown.title).toBe("New passkey requested");
       expect(plain(shown.text)).toEqual([
-        "Your new passkey works from Dec 9, 14:05. We sent a mail to l•••@example.com. Until then your old passkeys still work.",
+        "Your new passkey works from Dec 9, 14:05 and then replaces your passkey. We sent a mail to l•••@example.com. Until then your passkey still works.",
         "If this wasn't you, stop it at bench.markets/passkey/stop.",
       ]);
       expect(shown.text[1]).toEqual({
@@ -891,11 +898,11 @@ describe("a lost passkey", () => {
         },
       });
       expect(plain(view(done).text)[0]).toBe(
-        "Your new passkey works from Dec 9, 14:05. We sent you a mail about it. Until then your old passkeys still work."
+        "Your new passkey works from Dec 9, 14:05 and then replaces your passkey. We sent you a mail about it. Until then your passkey still works."
       );
     });
 
-    test("a device that holds one of the member's passkeys: it isn't lost", () => {
+    test("a device that holds the member's passkey: there is nothing to replace here", () => {
       const next = signInAfter(
         newPasskey,
         refused("prompt_failed", DEVICE_HAS_PASSKEY)
@@ -903,7 +910,7 @@ describe("a lost passkey", () => {
       expect(next.screen).toEqual({
         at: "failed",
         message:
-          "This device already holds one of your passkeys, so it isn't lost. Sign in with X again and continue with it.",
+          "This device already holds your passkey, so there is nothing to replace here. Sign in with X again and continue with it.",
         retry: false,
       });
     });
@@ -928,7 +935,108 @@ describe("signed in", () => {
     sessionJwt: "eyJ.session.jwt",
     expiresAt: "2026-12-31T00:00:00.000Z",
     replacement: null,
+    replaced: false,
   };
+
+  describe("with a passkey that replaced the one before: the pull key follows it (pull-key-follow-up.ts)", () => {
+    const signedInNew = () =>
+      after(opened(PASSKEY_STEP), {
+        kind: "signed_in",
+        signedIn: { ...SIGNED_IN, replaced: true },
+        returnTo: "/token/31",
+      });
+    const OFFER =
+      "The passkey that approves your pulls is still your old one, so you can't pull with this one.";
+
+    test("the page waits while the pull key is looked at, and says nothing of it before", () => {
+      const page = signedInNew();
+      expect(page.screen).toMatchObject({
+        at: "signed_in",
+        replaced: true,
+        pullKey: null,
+      });
+      expect(view(page)).toMatchObject({
+        title: "Signing you in…",
+        loading: true,
+      });
+      const checking = signInAfter(page, { kind: "pull_key_checking" });
+      expect(view(checking)).toMatchObject({
+        title: "Signing you in…",
+        loading: true,
+      });
+    });
+
+    test("offered, it starts only with a press, and Not now goes on without it", () => {
+      const offered = signInAfter(
+        signInAfter(signedInNew(), { kind: "pull_key_checking" }),
+        { kind: "pull_key_offer", text: OFFER }
+      );
+      const shown = view(offered);
+      expect(shown.title).toBe("Your passkey approves no pulls yet");
+      expect(shown.text).toEqual([OFFER]);
+      expect(shown.loading).toBe(false);
+      expect(shown.primary).toEqual({
+        action: "start_pull_key",
+        label: "Make it approve pulls",
+        disabled: false,
+      });
+      expect(shown.secondary).toEqual([
+        { action: "continue", label: "Not now", disabled: false },
+      ]);
+    });
+
+    test("while it starts nothing can be pressed; refused, it says why and can be pressed again; started, it says when", () => {
+      const offered = signInAfter(signedInNew(), {
+        kind: "pull_key_offer",
+        text: OFFER,
+      });
+      const starting = signInAfter(offered, { kind: "pull_key_starting" });
+      expect(view(starting).primary).toEqual({
+        action: "start_pull_key",
+        label: "Waiting for your passkey…",
+        disabled: true,
+      });
+      expect(view(starting).secondary[0].disabled).toBe(true);
+      const refused = signInAfter(starting, {
+        kind: "pull_key_refused",
+        message: "Bench couldn't take this change",
+      });
+      expect(view(refused).error).toBe("Bench couldn't take this change.");
+      expect(view(refused).primary?.disabled).toBe(false);
+      const started = signInAfter(starting, { kind: "pull_key_started" });
+      expect(view(started)).toMatchObject({
+        title: "Your passkey approves pulls in 7 days",
+        primary: { action: "continue", label: "Continue", disabled: false },
+      });
+    });
+
+    test("a waiting replacement is still shown first", () => {
+      const page = after(opened(PASSKEY_STEP), {
+        kind: "signed_in",
+        signedIn: { ...SIGNED_IN, replaced: true, replacement: REPLACEMENT },
+        returnTo: "/token/31",
+      });
+      expect(view(page).title).toBe("A new passkey is waiting");
+    });
+
+    test("the pull key's events change no other screen", () => {
+      const step = after(opened(PASSKEY_STEP));
+      for (const event of [
+        { kind: "pull_key_checking" },
+        { kind: "pull_key_offer", text: OFFER },
+        { kind: "pull_key_starting" },
+        { kind: "pull_key_started" },
+        { kind: "pull_key_refused", message: "no" },
+      ] as const)
+        expect(signInAfter(step, event)).toBe(step);
+      // Before an offer, starting and its refusal change nothing either.
+      const plain = signedInNew();
+      expect(signInAfter(plain, { kind: "pull_key_starting" })).toBe(plain);
+      expect(
+        signInAfter(plain, { kind: "pull_key_refused", message: "no" })
+      ).toBe(plain);
+    });
+  });
 
   test("without a waiting replacement the page goes on at once", () => {
     const page = after(opened(PASSKEY_STEP), {
@@ -1112,5 +1220,75 @@ describe("when Bench doesn't answer", () => {
       { kind: "back" },
     ] as SignInEvent[])
       expect(signInAfter(failed, event)).toEqual(failed);
+  });
+});
+
+describe("Replace my passkey, from Settings: the same path as a lost passkey's (replace-intent.ts)", () => {
+  const replacing = (step: SignInStep = PASSKEY_STEP) =>
+    after({ kind: "opened", step, returnTo: "/settings", replace: true });
+
+  test("the passkey's step opens on the replacement, said as one", () => {
+    const page = replacing();
+    expect(page.screen).toMatchObject({
+      at: "step",
+      lost: true,
+      replacing: true,
+    });
+    const shown = view(page);
+    expect(shown.title).toBe("Replace your passkey");
+    expect(shown.primary).toMatchObject({
+      action: "send_code",
+      label: "Send the code",
+    });
+    expect(plain(shown.text)[0]).toBe(
+      "We'll send an 8-digit code to l•••@example.com. With it you create a new passkey on this device."
+    );
+    expect(plain(shown.text)[1]).toBe(
+      "It works 7 days later and then replaces your passkey: you can't sign in with it before then. Until then your passkey still works, and it can stop the new one."
+    );
+  });
+
+  test("Back shows the passkey's own step, whose way back to the replacement says so", () => {
+    const back = signInAfter(replacing(), { kind: "back" });
+    expect(back.screen).toMatchObject({
+      at: "step",
+      lost: false,
+      replacing: true,
+    });
+    expect(view(back).secondary[0]).toMatchObject({
+      action: "lost",
+      label: "Replace your passkey",
+    });
+  });
+
+  test("without a confirmed address it can't start, and says where to confirm one", () => {
+    const shown = view(replacing({ ...PASSKEY_STEP, recoveryEmail: null }));
+    expect(shown.title).toBe("Replace your passkey");
+    expect(plain(shown.text)[0]).toBe(
+      "Your account has no confirmed email address Bench can send a code to, so your passkey can't be replaced. Confirm your address in Settings, under Email, while you can still sign in."
+    );
+  });
+
+  test("the code's step keeps it, and any other step opens as usual", () => {
+    const page = signInAfter(replacing(), { kind: "step", step: CODE_STEP });
+    expect(page.screen).toMatchObject({ at: "step", replacing: true });
+    for (const step of [CREATE_STEP, CODE_STEP, NEW_PASSKEY_STEP])
+      expect(replacing(step).screen).toMatchObject({ lost: false });
+    // A sign-in without the note opens on the passkey as ever.
+    expect(after(opened(PASSKEY_STEP)).screen).toMatchObject({
+      lost: false,
+      replacing: false,
+    });
+  });
+
+  test("a new address's refusal leaves the member on the step, with Bench's sentence", () => {
+    const page = signInAfter(replacing(), refused("address_new"));
+    expect(page.screen).toMatchObject({
+      at: "step",
+      lost: true,
+      error: "Refused: address_new.",
+    });
+    expect(refusalOutcome("address_new")).toBe("stay");
+    expect(refusalOutcome("bot_check")).toBe("restart");
   });
 });

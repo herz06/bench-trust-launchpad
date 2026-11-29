@@ -217,10 +217,16 @@ run("opening tokens: the database side", () => {
         [numbers.lena, numbers.jonas, numbers.kiko].sort((a, b) => a - b)
       );
     } finally {
-      await database
-        .update(users)
-        .set({ onboardedAt: null })
-        .where(raw`${users.xHandle} in ('kiko', 'lena', 'jonas')`);
+      // A finished sign-up stays finished for every role (migration 0019's
+      // member trigger): the test's own reset runs as a replica does, where
+      // no trigger fires. Test resets only.
+      await database.transaction(async (tx) => {
+        await tx.execute(raw`set local session_replication_role = replica`);
+        await tx
+          .update(users)
+          .set({ onboardedAt: null })
+          .where(raw`${users.xHandle} in ('kiko', 'lena', 'jonas')`);
+      });
     }
   });
 

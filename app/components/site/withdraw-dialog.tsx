@@ -9,13 +9,18 @@ import { useTradeSetup } from "@/app/lib/hooks/use-trade";
 import { lamportsLabel } from "@/app/lib/money";
 import { shortAddress } from "@/app/lib/short-address";
 import { tradeMayBeRetried } from "@/app/lib/trade/errors";
+import { resendTrade, sameTradeOnRetry } from "@/app/lib/trade/send";
 import {
   maxWithdrawal,
   parseDestination,
   parseSolAmount,
   withdrawalRefusal,
 } from "@/app/lib/withdraw/amounts";
-import { loadWithdrawalState, withdrawSol } from "@/app/lib/withdraw/client";
+import {
+  loadWithdrawalState,
+  withdrawSol,
+  type WithdrawDeps,
+} from "@/app/lib/withdraw/client";
 import { withdrawalErrorMessage } from "@/app/lib/withdraw/errors";
 import { useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
@@ -102,6 +107,19 @@ function WithdrawForm({
       return;
     onClose();
     const label = `Withdraw ${solDigits(lamports)} SOL to ${shortAddress(target)}`;
+    // The pop-up's Retry, after a withdrawal that expired or wasn't taken,
+    // sends that same signed withdrawal again, never a second one (N-05).
+    const withdrawal = sameTradeOnRetry<WithdrawDeps>(
+      (deps) =>
+        withdrawSol(deps, {
+          wallet,
+          destination: target,
+          lamports,
+          walletMinimum: setup.rents.wallet,
+          money,
+        }),
+      (deps, signed) => resendTrade(deps, signed)
+    );
     popup
       .run({
         label,
@@ -109,28 +127,19 @@ function WithdrawForm({
           reached("preparing");
           // Loaded here, not with the page: Turnkey's client is large.
           const turnkey = await import("@/app/lib/turnkey/client");
-          await withdrawSol(
-            {
-              reader: setup.reader,
-              network: setup.network,
-              sign: turnkey.signWithTurnkey,
-              onStage: (stage) =>
-                reached(
-                  stage === "simulating"
-                    ? "preparing"
-                    : stage === "signing"
-                      ? "signing"
-                      : "confirming"
-                ),
-            },
-            {
-              wallet,
-              destination: target,
-              lamports,
-              walletMinimum: setup.rents.wallet,
-              money,
-            }
-          );
+          await withdrawal({
+            reader: setup.reader,
+            network: setup.network,
+            sign: turnkey.signWithTurnkey,
+            onStage: (stage) =>
+              reached(
+                stage === "simulating"
+                  ? "preparing"
+                  : stage === "signing"
+                    ? "signing"
+                    : "confirming"
+              ),
+          });
         },
         explain: withdrawalErrorMessage,
         mayRetry: tradeMayBeRetried,

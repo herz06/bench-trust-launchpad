@@ -1,7 +1,7 @@
 import "server-only";
-import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { termsAcceptances, users } from "@bench-network/db";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import {
   BENCH_HANDLE_RULE,
   benchHandleOf,
@@ -10,6 +10,7 @@ import {
   EMAIL_RULE,
   emailCodeOf,
   emailOf,
+  handleReadsAs,
   isReservedBenchHandle,
 } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
@@ -18,6 +19,12 @@ import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
 import { MEMBER_ID } from "./member-sql";
 import { KEYED_HASH_PREFIX, keyedHash, sameText } from "./passkey-crypto";
+import {
+  confirmedAddress,
+  pendingEmailMacOf,
+  waitingAddress,
+  type WaitingColumns,
+} from "./proven-email";
 
 /**
  * Signing up after the first X sign-in, in Bench's database
@@ -28,23 +35,46 @@ import { KEYED_HASH_PREFIX, keyedHash, sameText } from "./passkey-crypto";
  * after X; the address is approved with it, as a change of address in
  * Settings is (`startSignUp`: the second review's H-08): the email is the
  * way back to a lost passkey, so a copy of the Bench session alone mustn't
- * set it.
+ * set it. Its confirmation writes the MAC that makes it the member's proven
+ * address (proven-email.ts; the verification round's N-04), at the
+ * address's next epoch (the follow-up round's F-R-H-08-V2), and only for the
+ * address the code was mailed to (02-1).
+ *
+ * - **The address a code waits at is Bench's own** (the re-check round's
+ *   T-02-1-V1): every code is written with a MAC over the member, the address
+ *   and when the code went out (proven-email.ts: pendingEmailMacOf), cleared
+ *   with the code. Where it doesn't hold, a writer of the database put the
+ *   address there: the member's state shows no code waiting, so the dialog
+ *   neither names that address nor sends it a new code. "use another
+ *   address" opens an empty field (app/components/site/sign-up-gates.tsx),
+ *   and a finished sign-up can't be opened again (migration 0019's member
+ *   trigger keeps `onboarded_at` once it is set).
+ * - **Handles** (decided 2026-11-28): a handle held by a sign-up that never
+ *   confirmed its email is freed 7 days after it was saved
+ *   (`HANDLE_HOLD_MS`), and a handle that reads as one held already, or as
+ *   one of Bench's own words, is refused (app/lib/onboarding/rules.ts:
+ *   handleReadsAs). Members keep the handles they have, look-alikes from
+ *   phase 1 included.
  *
  * - **Phase 1's statements, kept.** The handle and the name, a new code, a
  *   wrong guess and the confirmation are written with the four statements
  *   phase 1 used (packages/db/src/permanence.test.ts, `onboard`): the same
  *   columns, and the same `where` (`id = ? and onboarded_at is null`; the
- *   count of a wrong guess goes by the id alone). No table and no column is
- *   added, and the app's role (bench_app) is granted what they need.
+ *   count of a wrong guess goes by the id alone). Since migration 0019 the
+ *   handle's statement also writes when it was saved, the code's the
+ *   waiting address's MAC, and the confirmation the address's MAC and
+ *   epoch, clearing the waiting one's. No table is added, and the app's
+ *   role (bench_app) is granted what they need.
  * - **The terms come first.** A handle is only taken from a member who
  *   accepted the current terms. An acceptance is one row per member and
  *   version, only ever added: the database refuses to change or remove one
  *   (migration 0011), so nothing here tries. Only the current version can
  *   be accepted.
  * - **A code is six digits, lasts 10 minutes and takes five wrong guesses.**
- *   Only its keyed hash is stored (`emailCodeHash`). After the fifth wrong
- *   guess the right code no longer counts: a new one has to be asked for.
- *   One code a minute at the most.
+ *   Only its keyed hash is stored (`emailCodeHash`), bound to the member and
+ *   to the address it was mailed to. After the fifth wrong guess the right
+ *   code no longer counts: a new one has to be asked for. One code a minute
+ *   at the most.
  * - **One member's sign-up goes one step at a time.** Every step locks the
  *   member's row for its transaction. So five wrong guesses are five,
  *   however many arrive at once; a right code is never counted as a wrong
@@ -78,6 +108,8 @@ export const EMAIL_CODE_TTL_MS = 10 * 60_000;
 export const EMAIL_CODE_RESEND_MS = 60_000;
 /** Wrong guesses per code. */
 export const EMAIL_CODE_MAX_ATTEMPTS = 5;
+/** How long a sign-up that never confirmed its email holds the handle it saved. */
+export const HANDLE_HOLD_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Why a step of signing up was refused: a code for the page, and a sentence for the member. */
 export class OnboardingError extends Error {
@@ -124,6 +156,13 @@ const refusal = {
       "handle_taken",
       409,
       "That handle is taken. Choose another."
+    ),
+  /** A handle that reads as a held one: refused as taken, said as what it is. */
+  handleLookalike: () =>
+    new OnboardingError(
+      "handle_taken",
+      409,
+      "That handle reads like one that is taken. Choose another."
     ),
   codeJustSent: (retryAfterSeconds: number) =>
     new OnboardingError(
@@ -186,13 +225,7 @@ const refusal = {
     new OnboardingError(
       "wrong_passkey",
       401,
-      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
-    ),
-  passkeyHeld: () =>
-    new OnboardingError(
-      "passkey_held",
-      403,
-      "That passkey was added less than 6 days ago, so it can't approve this yet. Use one of your other passkeys."
+      "That passkey isn't yours on Bench, or it didn't sign. Try again with your passkey."
     ),
 };
 
@@ -202,7 +235,6 @@ const refusal = {
  */
 export function passkeyApprovalRefusal(code: string): OnboardingError {
   if (code === "wrong_passkey") return refusal.wrongPasskey();
-  if (code === "passkey_held") return refusal.passkeyHeld();
   return refusal.passkeyNeeded();
 }
 
@@ -214,40 +246,44 @@ export function newEmailCode(): string {
 /**
  * What is stored of an email code: its keyed hash, under a subkey of its own
  * (passkey-crypto.ts: keyedHash; the second review's H-31), so a read of the
- * database doesn't give the code; and bound to the member it was mailed for
+ * database doesn't give the code; bound to the member it was mailed for
  * (the passkey review's finding 8), so one code gives another hash on every
  * member's row, and the codes someone mailed to accounts of their own tell
- * nothing of anyone else's. The code itself is never stored.
+ * nothing of anyone else's; and bound to the address it was mailed to, as
+ * written beside it in `pending_email` (the follow-up round's 02-1), so a
+ * code confirms that address and no other: one a writer of the database
+ * puts in its place after the code went out confirms nothing. The code
+ * itself is never stored.
  */
-export function emailCodeHash(memberId: string, code: string): string {
+export function emailCodeHash(
+  memberId: string,
+  address: string,
+  code: string
+): string {
   return keyedHash(
     "bench-code-hash-v1",
-    `email:${memberId.toLowerCase()}:${code}`
+    JSON.stringify(["email", memberId.toLowerCase(), address, code])
   );
 }
 
-/** How a code was stored before keyed hashes (phase 1's, and phase 2's until migration 0018): its SHA-256, in hex. */
-const PLAIN_HASH = /^[0-9a-f]{64}$/;
-
 /**
- * Whether `code` is the one whose hash is stored on `memberId`'s row, in the
- * same time whether or not it is. A keyed hash is compared as such, for
- * this member only. A plain SHA-256, as codes were stored before keyed
- * hashes, still counts for the code it was mailed with, so that a code
- * phase 1 mailed a moment before phase 2 took over works for the rest of
- * its 10 minutes. A stored text of any other form is nobody's code.
+ * Whether `code` is the one whose hash is stored on `memberId`'s row for
+ * `address`, the address waiting there as it is stored, in the same time
+ * whether or not it is. Only a keyed hash made for this member and this
+ * address counts. A plain SHA-256, as phase 1 and phase 2 before migration
+ * 0018 stored codes, is nobody's code any more (02-1: a writer with a copy
+ * of the member's session would plant one of a code of its own); nor is a
+ * stored text of any other form.
  */
 export function emailCodeMatches(
   stored: string,
   memberId: string,
+  address: string,
   code: string
 ): boolean {
-  if (stored.startsWith(KEYED_HASH_PREFIX))
-    return sameText(stored, emailCodeHash(memberId, code));
-  if (!PLAIN_HASH.test(stored)) return false;
-  return timingSafeEqual(
-    Buffer.from(stored, "hex"),
-    createHash("sha256").update(code).digest()
+  return (
+    stored.startsWith(KEYED_HASH_PREFIX) &&
+    sameText(stored, emailCodeHash(memberId, address, code))
   );
 }
 
@@ -395,9 +431,27 @@ export function codeOf(
 }
 
 /**
+ * The code a member's own page is told of (`codeOf`), only where Bench wrote
+ * its address there with the code it mailed (proven-email.ts:
+ * waitingAddress; the re-check round's T-02-1-V1). An address a writer of
+ * the database put in `pending_email` is no code waiting: the page neither
+ * names it nor sends it a new code. What confirms a code is its hash, bound
+ * to the address it was mailed to (02-1): this is what is shown.
+ */
+export function shownCode(
+  memberId: string,
+  row: CodeColumns & WaitingColumns,
+  hasHash: boolean
+): ReturnType<typeof codeOf> {
+  const code = codeOf(row, hasHash);
+  return code !== null && waitingAddress(memberId, row) !== null ? code : null;
+}
+
+/**
  * Where a member stands with signing up, for their own browser: written out
  * field by field, so nothing else of their row can follow. null if there is
- * no such member. A code that has expired is no code.
+ * no such member. A code that has expired is no code, and neither is one
+ * whose address Bench didn't write (`shownCode`).
  */
 export async function onboardingState(
   memberId: string,
@@ -418,6 +472,7 @@ export async function onboardingState(
         hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
         emailCodeExpiresAt: users.emailCodeExpiresAt,
         emailCodeSentAt: users.emailCodeSentAt,
+        pendingEmailMac: users.pendingEmailMac,
         // The member's acceptance of the current terms, if there is one: at
         // most one row, since a member accepts a version once.
         termsAcceptedAt: termsAcceptances.acceptedAt,
@@ -437,7 +492,9 @@ export async function onboardingState(
   if (!row) return null;
 
   const onboarded = row.onboardedAt !== null;
-  const code = onboarded ? null : codeOf(row, row.hasCodeHash === true);
+  const code = onboarded
+    ? null
+    : shownCode(memberId, row, row.hasCodeHash === true);
   const waiting = code !== null && code.expiresAt > now.getTime() ? code : null;
   return {
     terms: { version: TERMS_VERSION, accepted: row.termsAcceptedAt !== null },
@@ -471,6 +528,9 @@ async function lockedMember(tx: Transaction, memberId: string) {
   const [member] = await tx
     .select({
       onboardedAt: users.onboardedAt,
+      benchHandle: users.benchHandle,
+      // The address's epoch, which the confirmation moves on (proven-email.ts).
+      emailEpoch: users.emailEpoch,
       pendingEmail: users.pendingEmail,
       emailCodeHash: users.emailCodeHash,
       emailCodeExpiresAt: users.emailCodeExpiresAt,
@@ -487,6 +547,7 @@ async function lockedMember(tx: Transaction, memberId: string) {
 /** A member's row without a code: what a mail that didn't go out, and an address that is taken, leave. */
 export const withoutCode = (now: Date) => ({
   pendingEmail: null,
+  pendingEmailMac: null,
   emailCodeHash: null,
   emailCodeExpiresAt: null,
   emailCodeSentAt: null,
@@ -502,16 +563,17 @@ export const withoutCode = (now: Date) => ({
  * field that isn't one (`invalid_handle`, `invalid_name`, `invalid_email`),
  * a member who hasn't accepted the current terms (`terms_not_accepted`) or
  * has finished signing up (`already_set_up`), a handle that is another
- * member's or one of Bench's own words (`handle_taken`: one's own, sent
- * again, is fine), and a code
+ * member's, or reads as one held or as one of Bench's own words
+ * (`handle_taken`: one's own, sent again, is fine; one an unfinished
+ * sign-up saved more than 7 days ago is freed and taken), and a code
  * that went out less than a minute ago and hasn't expired
  * (`code_just_sent`, with the seconds left). If the mail doesn't go out the
  * code is taken back and the refusal is `mail_unavailable`: the handle and
  * the name stay saved, and another code can be asked for at once.
  *
- * The address is approved by one of the member's passkeys, as a change of
+ * The address is approved by the member's passkey, as a change of
  * address in Settings is (`deps.approve`). Its refusals (`passkey_needed`,
- * `wrong_passkey`, `passkey_held`) come after the approval's challenge was
+ * `wrong_passkey`) come after the approval's challenge was
  * taken, and that stays taken: nothing else is written, and the
  * transaction is committed, so the same answer can't be tried again.
  *
@@ -521,7 +583,7 @@ export async function startSignUp(
   memberId: string,
   input: { benchHandle: string; name: string; email: string },
   deps: {
-    now(): Date;
+    now(): Date | Promise<Date>;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
     /**
@@ -553,12 +615,13 @@ export async function startSignUp(
   if (isReservedBenchHandle(benchHandle)) throw refusal.handleTaken();
   if (!isMemberId(memberId)) throw refusal.signedOut();
 
-  const now = deps.now();
+  const now = await deps.now();
   const code = deps.newCode();
   // A code that couldn't be typed in must never be mailed.
   if (emailCodeOf(code) !== code)
     throw new Error("onboarding: a code is six digits");
-  const hash = emailCodeHash(memberId, code);
+  // For the address it is mailed to, as written beside it (02-1).
+  const hash = emailCodeHash(memberId, email, code);
 
   const refused = await inDatabase(() =>
     database.transaction(async (tx): Promise<OnboardingError | null> => {
@@ -568,18 +631,44 @@ export async function startSignUp(
         throw refusal.termsNotAccepted();
       if (member.onboardedAt) throw refusal.alreadySetUp();
 
-      // Handles are stored lowercase; compared without their case all the same.
-      const [holder] = await tx
-        .select({ id: users.id })
+      // Handles are stored lowercase; compared without their case all the
+      // same. Every other member's handle that is this one, or reads as it.
+      const holders = await tx
+        .select({
+          id: users.id,
+          benchHandle: users.benchHandle,
+          onboardedAt: users.onboardedAt,
+          heldSince:
+            sql<Date>`coalesce(${users.benchHandleAt}, ${users.updatedAt})`.mapWith(
+              (value: string | Date) => new Date(value)
+            ),
+        })
         .from(users)
         .where(
           and(
-            sql`lower(${users.benchHandle}) = ${benchHandle}`,
+            or(
+              sql`lower(${users.benchHandle}) = ${benchHandle}`,
+              eq(users.benchHandleReadsAs, handleReadsAs(benchHandle))
+            ),
             ne(users.id, memberId)
           )
-        )
-        .limit(1);
-      if (holder) throw refusal.handleTaken();
+        );
+      // A finished member's handle is theirs for good; an unfinished
+      // sign-up's for 7 days after it saved it. One's own saved handle,
+      // sent again, is kept, whatever reads like it (phase 1 may have left
+      // such pairs).
+      const held = (holder: (typeof holders)[number]) =>
+        holder.onboardedAt !== null ||
+        holder.heldSince.getTime() + HANDLE_HOLD_MS > now.getTime();
+      const own = member.benchHandle?.toLowerCase() === benchHandle;
+      for (const holder of holders) {
+        const same = holder.benchHandle?.toLowerCase() === benchHandle;
+        if (held(holder) && (same || !own))
+          throw same ? refusal.handleTaken() : refusal.handleLookalike();
+      }
+      const stale = holders.filter(
+        (holder) => holder.benchHandle?.toLowerCase() === benchHandle
+      );
 
       const last = codeOf(member, member.emailCodeHash !== null);
       if (last && last.expiresAt > now.getTime()) {
@@ -599,12 +688,24 @@ export async function startSignUp(
       try {
         // In a transaction of its own inside this one (a savepoint): a
         // handle taken meanwhile leaves the approval's challenge taken.
-        await tx.transaction((attempt) =>
-          attempt
+        await tx.transaction(async (attempt) => {
+          // Freed: an unfinished sign-up held it more than 7 days.
+          for (const holder of stale)
+            await attempt
+              .update(users)
+              .set({ benchHandle: null, benchHandleAt: null })
+              .where(
+                and(
+                  eq(users.id, holder.id),
+                  isNull(users.onboardedAt),
+                  sql`lower(${users.benchHandle}) = ${benchHandle}`
+                )
+              );
+          await attempt
             .update(users)
-            .set({ benchHandle, name, updatedAt: now })
-            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)))
-        );
+            .set({ benchHandle, benchHandleAt: now, name, updatedAt: now })
+            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+        });
       } catch (error) {
         // Someone took the handle between the look above and here.
         if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
@@ -615,6 +716,9 @@ export async function startSignUp(
         .update(users)
         .set({
           pendingEmail: email,
+          // Bench's own: only an address written with it is shown, or sent
+          // a new code (T-02-1-V1).
+          pendingEmailMac: pendingEmailMacOf(memberId, email, now),
           emailCodeHash: hash,
           emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
           emailCodeSentAt: now,
@@ -678,20 +782,22 @@ type Confirmation =
  * (`bad_request`, not counted), a member who has finished (`already_set_up`),
  * no code waiting (`no_code`), an expired one (`code_expired`), a code with
  * five wrong guesses against it (`too_many_attempts`: the right code no
- * longer counts), a wrong code (`wrong_code`, counted), and, after the
- * right code only, an address that is another member's (`email_taken`: the
- * code is ended, so another address can be entered at once).
+ * longer counts), a wrong code (`wrong_code`, counted: also the right one
+ * where the address waiting isn't the one it was mailed to, 02-1), and,
+ * after the right code only, an address that is another member's
+ * (`email_taken`: the code is ended, so another address can be entered at
+ * once).
  */
 export async function confirmSignUp(
   memberId: string,
   code: string,
-  deps: { now(): Date },
+  deps: { now(): Date | Promise<Date> },
   database: Database = db
 ): Promise<void> {
   const digits = emailCodeOf(code);
   if (digits === null) throw refusal.notACode();
   if (!isMemberId(memberId)) throw refusal.signedOut();
-  const now = deps.now();
+  const now = await deps.now();
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -703,7 +809,12 @@ export async function confirmSignUp(
       if (waiting.expiresAt <= now.getTime()) return "codeExpired";
       if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
         return "tooManyAttempts";
-      if (!emailCodeMatches(member.emailCodeHash, memberId, digits)) {
+      // Held against the address waiting as it is stored now: the code was
+      // for the address it was mailed to, and for no other put there since
+      // (02-1).
+      if (
+        !emailCodeMatches(member.emailCodeHash, memberId, waiting.email, digits)
+      ) {
         await tx
           .update(users)
           .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })
@@ -718,10 +829,17 @@ export async function confirmSignUp(
           attempt
             .update(users)
             .set({
-              email: waiting.email,
-              emailVerifiedAt: now,
+              // Proven: Bench's own code confirmed it, at the address's next
+              // epoch (proven-email.ts).
+              ...confirmedAddress(
+                memberId,
+                waiting.email,
+                now,
+                member.emailEpoch
+              ),
               onboardedAt: now,
               pendingEmail: null,
+              pendingEmailMac: null,
               emailCodeHash: null,
               emailCodeExpiresAt: null,
               emailCodeAttempts: 0,

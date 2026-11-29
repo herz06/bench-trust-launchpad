@@ -64,7 +64,8 @@ import {
   TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   WITHDRAW_COMPUTE_UNIT_LIMIT,
 } from "../trusted-sale/budget";
-import { sealOf } from "../trusted-sale/seal";
+import { readChainTime } from "../pull/chain";
+import { saleRoundOf, sealOf, toHex } from "../trusted-sale/seal";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
 import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
@@ -73,6 +74,9 @@ import {
   SYSTEM_PROGRAM_ADDRESS,
   type RelayRpc,
 } from "./pull-key-relay";
+import { readTokenState } from "./launch-chain";
+import type { PayerBudget } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 import { confirmTimeLeft, type RelayBlockhashRpc } from "./relay-rpc";
 import { typedLevelOf } from "./trust-level-crypto";
 import type { TrustLevelStore, TypedLevel } from "./trust-levels";
@@ -107,8 +111,17 @@ import {
  *   program's idempotent creation, paid by the member's wallet, in the same
  *   transaction. Bench's payer never pays a depositor's token account, so a
  *   ring of members can't drain it through rent; the payout pays the tokens
- *   into that account and creates none. The creation is always there: where
- *   the account exists already it does nothing and costs no rent.
+ *   into that account and creates none. Where the account is there already
+ *   the creation is left out (the verification round's R-H-04-V1): one a
+ *   copied session handed to another wallet would make the creation fail,
+ *   and with it every later deposit in this sale. Such a deposit goes; its
+ *   payout keeps the tokens waiting, and the member receives them in a new
+ *   account of theirs (app/lib/trade/revoke.ts: receiveTokens).
+ * - **A deposit is paid within Bench's payer budget** (payer-budget.ts; the
+ *   verification round's N-07): its fee, and a new ticket's rent, are asked
+ *   of the day's total for deposits and the member's own amount once the
+ *   simulation has passed, before Bench's payer signs (`over_budget`).
+ *   Take-backs are never asked.
  * - The member signs it in their browser with their Turnkey wallet.
  * - `relayTrustedSaleTransaction` trusts nothing from prepare: it checks the
  *   exact shape, the accounts, the approval, the amount and the member's
@@ -128,6 +141,16 @@ import {
  * sale.
  * Nothing here logs, and refusals name no wallet, member or token.
  */
+
+/**
+ * The least time a deposit's approval must have left when the relay takes
+ * it, by the later of this server's clock and the chain's (the verification
+ * round's N-21): the program refuses an approval past its expiry by the
+ * clock of the block that takes the deposit, a few seconds after the
+ * relay's simulation, so one relayed in its last seconds would land and
+ * fail at Bench's fee. As the pull-key relay's margin (PASSKEY_EXPIRY_MARGIN).
+ */
+export const DEPOSIT_EXPIRY_MARGIN = 30n;
 
 /** The budgets of deposits and take-backs (../trusted-sale/budget.ts). */
 export {
@@ -180,7 +203,7 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
    * order. Without `writeCheck` (tests), no check value is kept.
    */
   trustLevels: Pick<TrustLevelStore, "store" | "own"> &
-    Partial<Pick<TrustLevelStore, "writeCheck">>;
+    Partial<Pick<TrustLevelStore, "writeCheck" | "readCheck">>;
   /**
    * Sets off the pruning of `mint`'s unused levels after a deposit's prepare
    * (trust-level-pruning.ts; the second review's H-20). It returns at once
@@ -221,6 +244,12 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
    * signed. Without it none is asked.
    */
   allowReseal?(memberId: string): boolean;
+  /**
+   * Bench's payer budget (payer-budget.ts; N-07): a relayed deposit's fee,
+   * and a new ticket's rent, are asked of it before Bench's payer signs.
+   * Never asked for a take-back. Without it (tests), nothing is asked.
+   */
+  payerBudget?: Pick<PayerBudget, "reserve">;
   /** Unix seconds; tests inject. */
   now?: () => bigint;
   /** Milliseconds, for the relay's budget (TRUSTED_SALE_RELAY_BUDGET_MS); tests inject. */
@@ -281,8 +310,16 @@ export type TrustedSaleErrorCode =
   | "failed_on_chain"
   | "wallet_not_plain"
   | "token_account_handed_away"
-  /** Bench's approval key couldn't be loaded: no deposit now; take-backs go on. */
+  /**
+   * The order's secret was made for an earlier round of a sale that
+   * reopened, and a reveal of that round may have made it public (the
+   * verification round's N03-X1): the member's browser read an old round.
+   */
+  | "secret_published"
+  /** Bench's approval key couldn't be loaded, or its level store can't be trusted: no deposit now; take-backs go on. */
   | "approval_unavailable"
+  /** Bench's payer has paid for as many deposits as its budget allows today, or the member's own share of it (N-07); take-backs go on. */
+  | "over_budget"
   | "signed_out"
   | "rate_limited";
 
@@ -299,7 +336,9 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   failed_on_chain: 422,
   wallet_not_plain: 409,
   token_account_handed_away: 409,
+  secret_published: 409,
   approval_unavailable: 503,
+  over_budget: 503,
 };
 
 export class TrustedSaleError extends Error {
@@ -402,6 +441,76 @@ const nowSeconds = (deps: { now?: () => bigint }) =>
 
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
+
+/**
+ * The later of this server's clock (`now`) and the chain's, in Unix
+ * seconds: the chain's is the Clock sysvar at "confirmed". A chain clock
+ * that can't be read leaves the server's.
+ */
+async function laterClock(
+  deps: Pick<TrustedSaleDependencies, "accounts">,
+  now: bigint
+): Promise<bigint> {
+  try {
+    const chain = await readChainTime({
+      account: (address) => deps.accounts.getAccount(address),
+    });
+    return chain > now ? chain : now;
+  } catch {
+    return now;
+  }
+}
+
+/**
+ * Refuses a new order's secret where it is one a reveal of this sale may
+ * have published (the verification round's N03-X1): the sale reopened after
+ * a close lapsed, the member's ticket still holds an order sealed before
+ * that (its last approval expired before the reopening, so it was sealed in
+ * the round the close revealed), and the secret is that order's. An order's
+ * secret depends on the sale's round, which the member's browser reads from
+ * its own RPC: one that answers an old round makes the browser seal anew
+ * with the published secret, and anyone could then find the new level from
+ * its seal. Bench holds the old order's level and secret, so the seal of
+ * that level with the new secret is the old seal exactly when the secret is
+ * the old one. A browser that read the round right never sends it.
+ */
+async function refusePublishedSecret(
+  deps: Pick<TrustedSaleDependencies, "accounts" | "trustLevels">,
+  order: {
+    mint: Address;
+    owner: Address;
+    wallet: Address;
+    existing: Awaited<ReturnType<typeof readTicket>>;
+    secret: ReadonlyUint8Array;
+    programAddress: Address;
+  }
+): Promise<void> {
+  const { existing } = order;
+  if (!existing || existing.amount === 0n) return;
+  const state = await readTokenState(
+    deps.accounts,
+    order.owner,
+    order.programAddress
+  );
+  if (!state || state.mint !== order.mint) return;
+  const round = saleRoundOf(state);
+  if (round === 0n || existing.lastApprovalExpiresAt >= round) return;
+  const seal = Uint8Array.from(existing.seal);
+  const kept = await deps.trustLevels.own({
+    mint: order.mint,
+    seal,
+    wallet: order.wallet,
+  });
+  if (!kept) return;
+  if (
+    toHex(await sealOf(order.mint, order.wallet, kept.level, order.secret)) ===
+    toHex(seal)
+  )
+    throw new TrustedSaleError(
+      "secret_published",
+      "This sale opened again since your last order, and your order was sealed for the earlier round. Reload the page and set your level again"
+    );
+}
 
 // ---------------------------------------------------------------- tickets
 
@@ -512,15 +621,25 @@ export async function prepareTrustedSaleTransaction(
     );
     if (!access.ok) throw new TrustedSaleError(access.code, access.message);
     const mint = access.token.mint;
-    // The member's token account of this mint, which the deposit opens: one
-    // another wallet holds can't be opened, so nothing is stored or signed.
+    // The member's token account of this mint, which the deposit opens
+    // where it isn't there yet. One that is there, even one handed to
+    // another wallet, isn't opened again (R-H-04-V1).
     const tokenAccountAddress = await depositorTokenAccount(
       access.wallet,
       mint
     );
-    await refuseHandedAway(deps, tokenAccountAddress, access.wallet);
+    const tokenAccountThere =
+      (await deps.accounts.getAccount(tokenAccountAddress)) !== null;
     const ticket = await findTicketAddress(mint, access.wallet, programAddress);
     const existing = await readTicket(deps.accounts, ticket, programAddress);
+    await refusePublishedSecret(deps, {
+      mint,
+      owner: access.token.owner,
+      wallet: access.wallet,
+      existing,
+      secret,
+      programAddress,
+    });
     let expiresAt: bigint;
     try {
       expiresAt = approvalExpiry(
@@ -539,7 +658,17 @@ export async function prepareTrustedSaleTransaction(
     const seal = await sealOf(mint, access.wallet, request.level, secret);
     const approvalKey = await approvalKeyOf(deps);
     // The check value first: a store that holds this chain's levels holds it
-    // too, which the launcher reads before it reveals (H-18).
+    // too, which the launcher reads before it reveals (H-18). One that
+    // doesn't open with this server's key takes no deposit: every launch
+    // would wait on it (the verification round's N-14).
+    if (
+      (await deps.trustLevels.readCheck?.(deps.benchPayer.address)) ===
+      "unreadable"
+    )
+      throw new TrustedSaleError(
+        "approval_unavailable",
+        "Bench can't take deposits right now; you can still take a deposit back"
+      );
     await deps.trustLevels.writeCheck?.(deps.benchPayer.address);
     await deps.trustLevels.store({
       mint,
@@ -572,17 +701,21 @@ export async function prepareTrustedSaleTransaction(
       { programAddress }
     );
     // The member's own token account of this mint, paid by their wallet
-    // (H-11): it does nothing where the account is there already. First,
-    // so the approval stays directly before presale_deposit.
-    const tokenAccount = getCreateAssociatedTokenIdempotentInstruction({
-      payer: createNoopSigner(access.wallet),
-      ata: tokenAccountAddress,
-      owner: access.wallet,
-      mint,
-    });
+    // (H-11), where it isn't there yet. First, so the approval stays
+    // directly before presale_deposit.
+    const tokenAccount = tokenAccountThere
+      ? []
+      : [
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: createNoopSigner(access.wallet),
+            ata: tokenAccountAddress,
+            owner: access.wallet,
+            mint,
+          }),
+        ];
     const transaction = await compileUnsigned(
       deps,
-      [tokenAccount, approvalInstruction(approval), deposit],
+      [...tokenAccount, approvalInstruction(approval), deposit],
       DEPOSIT_COMPUTE_UNIT_LIMIT
     );
     // The sale's levels no ticket holds, from earlier prepares (H-20).
@@ -744,7 +877,12 @@ async function checkTrustedSaleTransaction(
     deps: TrustedSaleDependencies;
     programAddress: Address;
   }
-): Promise<{ action: TrustedSaleAction; approval: UsedApproval | null }> {
+): Promise<{
+  action: TrustedSaleAction;
+  approval: UsedApproval | null;
+  /** A deposit's ticket: whether it is new decides what Bench's payer pays. */
+  ticket: Address | null;
+}> {
   const { member, wallet, deps, programAddress } = context;
   // A version 1 message a cluster reads as kit does, or nothing
   // (../chain/v1-message.ts: decodeV1Message).
@@ -788,15 +926,19 @@ async function checkTrustedSaleTransaction(
   let want: Address[];
   let mint: Address;
   let approval: UsedApproval | null = null;
-  /** A deposit's: the member's own associated token account of the mint, which it creates. */
+  /** A deposit's: the member's own associated token account of the mint, where it creates it. */
   let tokenAccount: Address | null = null;
+  let ticket: Address | null = null;
   if (action === "deposit") {
-    if (instructions.length !== 3)
+    // The creation of the member's token account first, where it isn't
+    // there yet; left out where it is (R-H-04-V1).
+    if (instructions.length !== 3 && instructions.length !== 2)
       throw badTransaction(
-        "A deposit is exactly the creation of your token account, the approval check and presale_deposit"
+        "A deposit is exactly the approval check and presale_deposit, after the creation of your token account where it isn't there yet"
       );
     checkBudget(message.config, DEPOSIT_COMPUTE_UNIT_LIMIT);
-    const [creation, check] = instructions;
+    const creation = instructions.length === 3 ? instructions[0] : null;
+    const check = instructions[instructions.length - 2];
     if (
       check.programAddress !== ED25519_PROGRAM_ADDRESS ||
       check.accounts?.length
@@ -825,12 +967,14 @@ async function checkTrustedSaleTransaction(
     if (!isApprovableSeal(terms.seal))
       throw badTransaction("The approval names no order's seal");
     const now = nowSeconds(deps);
-    if (terms.expiresAt < now)
+    if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
+      throw badTransaction("The approval is valid for too long");
+    // At least DEPOSIT_EXPIRY_MARGIN left, by the later of the two clocks
+    // (N-21): the program checks the chain's.
+    if (terms.expiresAt < (await laterClock(deps, now)) + DEPOSIT_EXPIRY_MARGIN)
       throw badTransaction(
         "The approval has expired; prepare the deposit again"
       );
-    if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
-      throw badTransaction("The approval is valid for too long");
     if (!(await isApprovalSignatureValid(signedApproval)))
       throw badTransaction("The approval's signature is invalid");
 
@@ -872,20 +1016,23 @@ async function checkTrustedSaleTransaction(
         "The approval names an order Bench doesn't hold; prepare the deposit again"
       );
     approval = { wallet, mint, expiresAt: terms.expiresAt };
-    // First, the member's own token account of this mint, paid by their
-    // wallet (H-11): exactly the idempotent creation, nothing else.
-    tokenAccount = await depositorTokenAccount(wallet, mint);
-    checkTokenAccountCreation(creation, { wallet, mint, tokenAccount });
-    // Handed to another wallet since it was prepared: the creation would fail.
-    await refuseHandedAway(deps, tokenAccount, wallet);
+    if (creation) {
+      // First, the member's own token account of this mint, paid by their
+      // wallet (H-11): exactly the idempotent creation, nothing else.
+      tokenAccount = await depositorTokenAccount(wallet, mint);
+      checkTokenAccountCreation(creation, { wallet, mint, tokenAccount });
+      // Handed to another wallet since it was prepared: the creation would fail.
+      await refuseHandedAway(deps, tokenAccount, wallet);
+    }
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
+    ticket = await findTicketAddress(mint, wallet, programAddress);
     want = [
       wallet,
       benchPayer,
       global,
       access.token.address,
       saleVault,
-      await findTicketAddress(mint, wallet, programAddress),
+      ticket,
       INSTRUCTIONS_SYSVAR_ADDRESS,
       SYSTEM_PROGRAM_ADDRESS,
     ];
@@ -932,9 +1079,9 @@ async function checkTrustedSaleTransaction(
   const allowed = new Set<Address>([
     ...want,
     programAddress,
+    ...(action === "deposit" ? [ED25519_PROGRAM_ADDRESS] : []),
     ...(action === "deposit" && tokenAccount
       ? [
-          ED25519_PROGRAM_ADDRESS,
           ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
           TOKEN_PROGRAM_ADDRESS,
           mint,
@@ -970,7 +1117,35 @@ async function checkTrustedSaleTransaction(
     throw badTransaction(
       "Only the wallet, Bench's payer, the sale's accounts and your token account may be writable"
     );
-  return { action, approval };
+  return { action, approval, ticket };
+}
+
+/**
+ * Asks Bench's payer budget for a deposit's fee, and its ticket's rent
+ * where the ticket is new (N-07): `over_budget` where the day's total or
+ * the member's own amount leaves no room, or the budget can't be read.
+ */
+async function payForDeposit(
+  deps: Pick<TrustedSaleDependencies, "accounts">,
+  budget: Pick<PayerBudget, "reserve">,
+  member: DepositRequester,
+  ticket: Address,
+  programAddress: Address
+): Promise<void> {
+  const held = await readTicket(deps.accounts, ticket, programAddress);
+  const lamports =
+    PAYER_COSTS.depositFee + (held ? 0n : PAYER_COSTS.ticketRent);
+  let verdict: string;
+  try {
+    verdict = await budget.reserve("deposit", member.id, lamports);
+  } catch {
+    verdict = "unreadable";
+  }
+  if (verdict !== "ok")
+    throw new TrustedSaleError(
+      "over_budget",
+      "Bench has paid for as many deposits as it can today: try again tomorrow. You can still take a deposit back"
+    );
 }
 
 /**
@@ -1083,12 +1258,15 @@ async function relayOwnTransaction(
   const started = nowMs();
   const decoded = decodeWireTransaction(transaction, badTransaction);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const { action, approval } = await checkTrustedSaleTransaction(decoded, {
-    member,
-    wallet,
-    deps,
-    programAddress,
-  });
+  const { action, approval, ticket } = await checkTrustedSaleTransaction(
+    decoded,
+    {
+      member,
+      wallet,
+      deps,
+      programAddress,
+    }
+  );
 
   // The member's own signature, made in their browser; no other slot filled.
   const benchPayer = deps.benchPayer.address;
@@ -1139,6 +1317,11 @@ async function relayOwnTransaction(
       simulation.logs ?? undefined
     );
   }
+
+  // Bench's payer pays a deposit's fee, and a new ticket's rent, only
+  // within the day's budget (N-07). Never asked for a take-back.
+  if (action === "deposit" && ticket && deps.payerBudget)
+    await payForDeposit(deps, deps.payerBudget, member, ticket, programAddress);
 
   // From here on Bench hands the deposit to the network, so its approval
   // counts as used. One refused before this point leaves it unused: the

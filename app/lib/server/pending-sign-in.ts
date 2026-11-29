@@ -1,6 +1,6 @@
 import "server-only";
-import { createHash, randomBytes, randomInt } from "node:crypto";
-import { pendingSignIns } from "@bench-network/db";
+import { randomBytes, randomInt } from "node:crypto";
+import { pendingSignIns, recoveryCodes } from "@bench-network/db";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { base64url } from "../pull-keys/encoding";
 import { RECOVERY_CODE_DIGITS, SIGN_IN_STEP_MS } from "../passkeys/wire";
@@ -21,9 +21,11 @@ import {
  * its row, until the passkey is checked, and never reaches the browser.
  *
  * - **Found only by its cookie:** a random token in an HttpOnly cookie; the
- *   row's id is the token's SHA-256. Never by member, never overwritten:
- *   each X sign-in makes its own row, so no step can be swapped for
- *   another's.
+ *   row's id is the token's keyed hash (`bench-step-id-v1`, since migration
+ *   0019; the verification round's N-04), so nobody without the server's
+ *   key makes a row that a token of their own finds. Never by member, never
+ *   overwritten: each X sign-in makes its own row, so no step can be
+ *   swapped for another's.
  * - **At most 10 minutes,** and never past X's token's own expiry less a
  *   minute.
  * - **One per browser:** a new X sign-in replaces the step the browser's
@@ -39,6 +41,18 @@ import {
  *   checks the passkey, before Turnkey is asked for the session.
  * - **A lost-passkey request drops X's token for good** (the database
  *   refuses to put one back): X and a code never open a session.
+ * - **A confirmed code is bound under the server's key** (N-04): the right
+ *   code writes `code_confirmed_at` with a MAC over the step's id, member,
+ *   step, that time and the step's expiry (`confirmationHolds`). A lost
+ *   passkey's new passkey is taken only from a step whose MAC holds, so a
+ *   confirmation a database writer put on a step of their own, or a step
+ *   they planted, confirms nothing.
+ * - **The code is the member's, not the step's** (N-19; migration 0019's
+ *   `recovery_codes`): one at a time, its keyed hash bound to the member and
+ *   to when it was sent. Any of the member's steps takes a code mailed in
+ *   its 10 minutes, so whoever else holds the X account and asks for codes
+ *   only mails the member codes the member can use; five wrong tries end
+ *   it, across steps, so guessing stays at 15 a day.
  */
 
 /** The sign-in step's cookie: a host-only `__Host-` cookie in production. */
@@ -67,8 +81,8 @@ export function signInCookieAttributes() {
   };
 }
 
-const idOf = (token: string) =>
-  createHash("sha256").update(token).digest("hex");
+/** A step's id: its cookie token's keyed hash (N-04). Exported for tests. */
+export const stepIdOf = (token: string) => keyedHash("bench-step-id-v1", token);
 
 /** A new 32-byte challenge, base64url. */
 export function newChallenge(): string {
@@ -83,34 +97,71 @@ export function newRecoveryCode(): string {
 }
 
 /**
- * What a step keeps of its code: the code's keyed hash, under the codes'
- * subkey (passkey-crypto.ts: keyedHash), never the code, so a read of the
- * database doesn't give it; and bound to the step and its member (the
- * passkey review's finding 8), so one code gives another hash on every
- * step, and a hash copied onto another step, or a step moved to another
- * member, takes no code.
+ * What is kept of a member's code: its keyed hash, under the codes' subkey
+ * (passkey-crypto.ts: keyedHash), never the code, so a read of the database
+ * doesn't give it; bound to the member and to when it was sent (N-19), so a
+ * hash copied onto another member, or kept from an earlier code, takes no
+ * code.
  */
 export function recoveryCodeHash(
-  step: Pick<PendingStep, "id" | "userId">,
+  memberId: string,
+  sentAt: Date,
   code: string
 ): string {
   return keyedHash(
     "bench-code-hash-v1",
-    `recovery:${step.userId.toLowerCase()}:${step.id}:${code}`
+    `recovery:${memberId.toLowerCase()}:${sentAt.getTime()}:${code}`
+  );
+}
+
+/** Whether `code` is the member's code sent at `sentAt`, in the same time whether or not it is. */
+export function recoveryCodeMatches(
+  stored: string,
+  memberId: string,
+  sentAt: Date,
+  code: string
+): boolean {
+  return sameText(stored, recoveryCodeHash(memberId, sentAt, code));
+}
+
+/**
+ * The MAC a right code writes on its step (N-04): over the step's id, its
+ * member, its kind, when the code was confirmed and when the step runs out,
+ * to the millisecond. Exported for tests.
+ */
+export function confirmationMacOf(
+  step: Pick<PendingStep, "id" | "userId" | "expiresAt">,
+  confirmedAt: Date
+): string {
+  return keyedHash(
+    "bench-step-confirm-v1",
+    JSON.stringify([
+      step.id,
+      step.userId.toLowerCase(),
+      "recovery",
+      confirmedAt.getTime(),
+      step.expiresAt.getTime(),
+    ])
   );
 }
 
 /**
- * Whether `code` is the step's, in the same time whether or not it is. Only
- * a keyed hash made for this step counts: a code mailed before keyed hashes
- * had six digits, and is asked for again.
+ * Whether a lost-passkey step's code was confirmed by Bench: it is a
+ * recovery step, and its confirmation's MAC holds for this step, member,
+ * moment and expiry. A step marked confirmed without the server's key
+ * isn't.
  */
-export function recoveryCodeMatches(
-  stored: string,
-  step: Pick<PendingStep, "id" | "userId">,
-  code: string
-): boolean {
-  return sameText(stored, recoveryCodeHash(step, code));
+export function confirmationHolds(step: PendingStep): boolean {
+  if (
+    step.step !== "recovery" ||
+    !step.codeConfirmedAt ||
+    !step.confirmationMac
+  )
+    return false;
+  return sameText(
+    step.confirmationMac,
+    confirmationMacOf(step, step.codeConfirmedAt)
+  );
 }
 
 export type PendingStep = typeof pendingSignIns.$inferSelect;
@@ -135,7 +186,7 @@ export async function createPendingSignIn(
   now: Date
 ): Promise<{ token: string; expiresAt: Date }> {
   const token = randomBytes(32).toString("base64url");
-  const id = idOf(token);
+  const id = stepIdOf(token);
   const limit = now.getTime() + SIGN_IN_STEP_MS;
   const expiresAt = new Date(
     input.tokenExpiresAt
@@ -150,7 +201,7 @@ export async function createPendingSignIn(
     if (input.replaces && input.replaces.length <= 100)
       await tx
         .delete(pendingSignIns)
-        .where(eq(pendingSignIns.id, idOf(input.replaces)));
+        .where(eq(pendingSignIns.id, stepIdOf(input.replaces)));
     await tx.insert(pendingSignIns).values({
       id,
       userId: input.userId,
@@ -177,7 +228,10 @@ export async function lockedPendingSignIn(
     .select()
     .from(pendingSignIns)
     .where(
-      and(eq(pendingSignIns.id, idOf(token)), gt(pendingSignIns.expiresAt, now))
+      and(
+        eq(pendingSignIns.id, stepIdOf(token)),
+        gt(pendingSignIns.expiresAt, now)
+      )
     )
     .for("update")
     .limit(1);
@@ -211,61 +265,131 @@ export async function countWrongPasskey(
   return row?.attempts ?? Number.POSITIVE_INFINITY;
 }
 
-/** Turns a passkey step into a lost-passkey request: X's token is dropped in the same change. */
-export async function toRecovery(
-  tx: Transaction,
-  id: string,
-  code: { hash: string; expiresAt: Date; sentAt: Date }
-): Promise<void> {
+/**
+ * Turns a passkey step into a lost-passkey request: X's token is dropped in
+ * the same change. The step waits for the member's code (`liveCode`).
+ */
+export async function toRecovery(tx: Transaction, id: string): Promise<void> {
   await tx
     .update(pendingSignIns)
     .set({
       step: "recovery",
       oidcTokenCiphertext: null,
-      codeHash: code.hash,
-      codeExpiresAt: code.expiresAt,
-      codeSentAt: code.sentAt,
-      codeAttempts: 0,
-      codeConfirmedAt: null,
-    })
-    .where(eq(pendingSignIns.id, id));
-}
-
-/** Takes a code back that couldn't be mailed: the member can ask again at once. */
-export async function withoutCode(
-  database: Database,
-  id: string
-): Promise<void> {
-  await database
-    .update(pendingSignIns)
-    .set({
       codeHash: null,
       codeExpiresAt: null,
       codeSentAt: null,
       codeAttempts: 0,
+      codeConfirmedAt: null,
+      confirmationMac: null,
     })
     .where(eq(pendingSignIns.id, id));
 }
 
-export async function countWrongCode(
-  tx: Transaction,
-  id: string
-): Promise<void> {
-  await tx
-    .update(pendingSignIns)
-    .set({ codeAttempts: sql`${pendingSignIns.codeAttempts} + 1` })
-    .where(eq(pendingSignIns.id, id));
-}
-
-/** The right code: the request moves on to the new passkey, with a fresh challenge. */
+/**
+ * The right code: the request moves on to the new passkey, with a fresh
+ * challenge, and the confirmation is bound under the server's key
+ * (`confirmationHolds`).
+ */
 export async function confirmCode(
   tx: Transaction,
-  id: string,
+  step: Pick<PendingStep, "id" | "userId" | "expiresAt">,
   challenge: string,
   now: Date
 ): Promise<void> {
   await tx
     .update(pendingSignIns)
-    .set({ codeConfirmedAt: now, challenge, codeHash: null })
-    .where(eq(pendingSignIns.id, id));
+    .set({
+      codeConfirmedAt: now,
+      challenge,
+      codeHash: null,
+      confirmationMac: confirmationMacOf(step, now),
+    })
+    .where(eq(pendingSignIns.id, step.id));
+}
+
+// ---------------------------------------------------------------- a member's code
+
+export type MemberCode = typeof recoveryCodes.$inferSelect;
+
+/**
+ * The member's code that can still be typed in: sent less than its 10
+ * minutes ago and with fewer than `maxAttempts` wrong tries; null for none.
+ * Read under the member's lock (passkey-store.ts: lockMember).
+ */
+export async function liveCode(
+  tx: Transaction,
+  userId: string,
+  now: Date,
+  maxAttempts: number
+): Promise<MemberCode | null> {
+  const [row] = await tx
+    .select()
+    .from(recoveryCodes)
+    .where(eq(recoveryCodes.userId, userId))
+    .limit(1);
+  if (!row || row.expiresAt <= now || row.attempts >= maxAttempts) return null;
+  return row;
+}
+
+/** The member's last code, live or not: when it was sent says when another may be. */
+export async function lastCode(
+  tx: Transaction,
+  userId: string
+): Promise<MemberCode | null> {
+  const [row] = await tx
+    .select()
+    .from(recoveryCodes)
+    .where(eq(recoveryCodes.userId, userId))
+    .limit(1);
+  return row ?? null;
+}
+
+/** A new code for the member, in place of the one before: no wrong tries yet. */
+export async function putCode(
+  tx: Transaction,
+  code: { userId: string; hash: string; sentAt: Date; expiresAt: Date }
+): Promise<void> {
+  const values = {
+    userId: code.userId,
+    codeHash: code.hash,
+    sentAt: code.sentAt,
+    expiresAt: code.expiresAt,
+    attempts: 0,
+  };
+  await tx
+    .insert(recoveryCodes)
+    .values(values)
+    .onConflictDoUpdate({ target: recoveryCodes.userId, set: values });
+}
+
+/** One more wrong try on the member's code, whichever step it came from. */
+export async function countWrongCode(
+  tx: Transaction,
+  userId: string
+): Promise<void> {
+  await tx
+    .update(recoveryCodes)
+    .set({ attempts: sql`${recoveryCodes.attempts} + 1` })
+    .where(eq(recoveryCodes.userId, userId));
+}
+
+/** The right code is taken once: no other step can type it in afterwards. */
+export async function takeCode(tx: Transaction, userId: string): Promise<void> {
+  await tx.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId));
+}
+
+/**
+ * Takes back a code that couldn't be mailed: only the one sent at `sentAt`,
+ * never a newer one whose mail went out. The member can ask again at once.
+ */
+export async function dropCode(
+  database: Database,
+  userId: string,
+  sentAt: Date
+): Promise<void> {
+  await database
+    .delete(recoveryCodes)
+    .where(
+      and(eq(recoveryCodes.userId, userId), eq(recoveryCodes.sentAt, sentAt))
+    );
 }

@@ -44,9 +44,11 @@ fn vectors() -> Value {
         base64url(&proof_challenge).as_bytes()
     );
 
-    // Key-change approvals.
+    // The key-change approval: since 2026-11-28 only a recovery's cancel
+    // (adding and removing keys were removed).
     let mut key_change = serde_json::Map::new();
-    for (name, action) in [("add", ADD), ("remove", REMOVE), ("cancelRecovery", CANCEL)] {
+    {
+        let (name, action) = ("cancelRecovery", CANCEL);
         let preimage = key_change_preimage(&owner, action, &other_key, COUNTER, EXPIRES_AT);
         let challenge = sha256(&preimage);
         assert_eq!(
@@ -114,6 +116,9 @@ fn vectors() -> Value {
     // Ed25519 secret is SHA-256 of a public seed (test data, not a secret).
     let approval_secret = sha256(b"bench-golden-vector-approval-key");
     let approver = Keypair::new_from_array(approval_secret);
+    // Its seed is published here, so the program refuses it as the approval
+    // signer or Bench's payer.
+    assert_eq!(bench::PUBLISHED_TEST_KEYS, [approver.pubkey()]);
     let depositor = Pubkey::new_from_array(sha256(b"bench-golden-vector-depositor"));
     let mint = Pubkey::new_from_array(sha256(b"bench-golden-vector-mint"));
     // The order's seal: no limit, with a secret from a public seed (test data).

@@ -38,6 +38,9 @@ pub enum BenchError {
     UnknownPasskey,
     #[msg("This key is already one of the owner's pull keys")]
     PullKeyAlreadyRegistered,
+    // The next three were the refusals of adding and removing keys, removed
+    // on 2026-11-28. Nothing returns them; they stay so that no later
+    // error's number moves.
     #[msg("This key is not one of the owner's pull keys")]
     PullKeyNotRegistered,
     #[msg("The owner already has the maximum number of pull keys")]
@@ -50,7 +53,7 @@ pub enum BenchError {
     WrongOwner,
     #[msg("Arithmetic overflow")]
     Overflow,
-    #[msg("Bench's payer can't be the all-zero key or this program")]
+    #[msg("Bench's payer can't be the all-zero key, this program, the approval signer or a published test key")]
     InvalidBenchPayer,
     #[msg("The admin hasn't set Bench's payer yet")]
     BenchPayerNotSet,
@@ -71,7 +74,7 @@ pub enum BenchError {
     #[msg("The owner must be a wallet key, not a program address")]
     OwnerNotWalletKey,
     // The trusted sale.
-    #[msg("The approval signer can't be the all-zero key")]
+    #[msg("The approval signer can't be the all-zero key, this program, Bench's payer or a published test key")]
     InvalidApprovalSigner,
     #[msg("The admin hasn't set the approval signer yet")]
     ApprovalSignerNotSet,
