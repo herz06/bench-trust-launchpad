@@ -316,8 +316,10 @@ run("each kind's daily cap, and each address's share, in the database", () => {
       key: () => KEY,
     });
     await caps.takeFor("notice", "Lena@Mail.Example");
-    const rows = await owner`select scope from mail_day_counts order by scope`;
-    expect(rows.map((row) => row.scope)).toEqual([
+    // Sorted here, not by the database, whose order of text follows its
+    // collation (Postgres 17 in CI sorts "all" before "a.…").
+    const rows = await owner`select scope from mail_day_counts`;
+    expect(rows.map((row) => row.scope).sort()).toEqual([
       addressScope("lena@mail.example", KEY),
       "all",
     ]);
@@ -336,10 +338,13 @@ run("each kind's daily cap, and each address's share, in the database", () => {
     });
     expect(await caps.takeFor("code", "lena@mail.example")).toBe("ok");
     // The deletion runs beside the count, once a day per process.
+    // Sorted here, not by the database (its collation decides its order).
     const scopes = async () =>
       (
-        await owner`select scope from mail_day_counts where day < (now() at time zone 'utc')::date order by scope`
-      ).map((row) => row.scope);
+        await owner`select scope from mail_day_counts where day < (now() at time zone 'utc')::date`
+      )
+        .map((row) => row.scope)
+        .sort();
     for (let wait = 0; wait < 50 && (await scopes()).includes("a.old"); wait++)
       await new Promise((done) => setTimeout(done, 20));
     expect(await scopes()).toEqual(["a.week", "all"]);
