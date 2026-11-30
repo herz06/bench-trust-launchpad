@@ -341,7 +341,7 @@ const signInStepSchema = z.discriminatedUnion("step", [
         name: z.string().max(200),
       })
       .nullable(),
-    emailOnFile: z.string().min(1).max(254).nullable(),
+    emailToConfirm: z.boolean(),
     expiresAt: isoDate,
   }),
   z.object({
@@ -967,11 +967,10 @@ export type SignInView = {
 /** What the sign-up's form shows besides its fields. */
 export type SignUpFormView = {
   /**
-   * A phase-1 member's form (since 2026-11-30): only their address on file,
-   * partly hidden and not to be typed, and the passkey's line; null for a
-   * new member's whole form.
+   * A phase-1 member's form (since 2026-11-30): only the email, which they
+   * type, and the passkey's line; false for a new member's whole form.
    */
-  emailOnFile: string | null;
+  emailOnly: boolean;
   /** The passkey line is done. */
   passkeyReady: boolean;
   /** The passkey line's prompt is open. */
@@ -1259,7 +1258,7 @@ function stepView(
             `Welcome, ${handleLabel(step.handle)}. Choose your Bench handle, add your name and email, and create your passkey.`,
           ],
           signUpForm: {
-            emailOnFile: null,
+            emailOnly: false,
             passkeyReady: screen.passkeyReady,
             passkeyBusy: screen.busy === "create",
             disabled: busy,
@@ -1272,18 +1271,16 @@ function stepView(
           ),
           secondary: [cancel],
         };
-      // A phase-1 member with an address Bench never proved: the address
+      // A phase-1 member with no address Bench proved: the email they type
       // beside the passkey's line, as a new member's form has them.
-      if (step.emailOnFile)
+      if (step.emailToConfirm)
         return {
           ...BLANK,
           ...shown,
           title: `Welcome back, ${handleLabel(step.handle)}`,
-          text: [
-            "Create your passkey, then confirm your email address with the code we send to it.",
-          ],
+          text: ["Add your email and create your passkey."],
           signUpForm: {
-            emailOnFile: step.emailOnFile,
+            emailOnly: true,
             passkeyReady: screen.passkeyReady,
             passkeyBusy: screen.busy === "create",
             disabled: busy,

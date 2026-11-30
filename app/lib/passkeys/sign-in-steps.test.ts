@@ -75,13 +75,13 @@ const PASSKEY_STEP: SignInStep = {
   recoveryEmail: "l•••@example.com",
   expiresAt: EXPIRES,
 };
-/** A phase-1 member's first passkey: they have finished signing up, so it comes alone. */
+/** A first passkey for a member who has finished signing up and has a proven address: it comes alone. */
 const CREATE_STEP: SignInStep = {
   step: "create",
   handle: "lena",
   options: CREATION_OPTIONS,
   signUp: null,
-  emailOnFile: null,
+  emailToConfirm: false,
   expiresAt: EXPIRES,
 };
 /** A new member's first passkey: a line of the sign-up's form (since 2026-11-30). */
@@ -90,7 +90,7 @@ const SIGN_UP_STEP: SignInStep = {
   handle: "lena",
   options: CREATION_OPTIONS,
   signUp: { benchHandle: "lena", name: "Lena B" },
-  emailOnFile: null,
+  emailToConfirm: false,
   expiresAt: EXPIRES,
 };
 const CODE_STEP: SignInStep = {
@@ -705,26 +705,24 @@ describe("a first passkey", () => {
   });
 });
 
-/** A phase-1 member's first passkey: their address on file, partly hidden, beside the passkey's line. */
+/** A phase-1 member's first passkey: no address Bench proved, so an email field beside the passkey's line. */
 const PHASE_ONE_STEP: SignInStep = {
   step: "create",
   handle: "lena",
   options: CREATION_OPTIONS,
   signUp: null,
-  emailOnFile: "l•••@e•••.com",
+  emailToConfirm: true,
   expiresAt: EXPIRES,
 };
 
-describe("a phase-1 member's first passkey, beside their address on file (since 2026-11-30)", () => {
-  test("the address, not to be typed, and the passkey's line; Continue", () => {
+describe("a phase-1 member's first passkey, with the email they type (since 2026-11-30)", () => {
+  test("the email field and the passkey's line; Continue", () => {
     expect(readSignInStep(PHASE_ONE_STEP)).toEqual(PHASE_ONE_STEP);
     const shown = view(after(opened(PHASE_ONE_STEP)));
     expect(shown.title).toBe("Welcome back, @lena");
-    expect(shown.text).toEqual([
-      "Create your passkey, then confirm your email address with the code we send to it.",
-    ]);
+    expect(shown.text).toEqual(["Add your email and create your passkey."]);
     expect(shown.signUpForm).toEqual({
-      emailOnFile: "l•••@e•••.com",
+      emailOnly: true,
       passkeyReady: false,
       passkeyBusy: false,
       disabled: false,
@@ -737,7 +735,24 @@ describe("a phase-1 member's first passkey, beside their address on file (since 
     });
   });
 
-  test("the passkey's line can't be skipped: Continue before it says so; once made, it is ready", () => {
+  test("the step says only that an address is to be typed, never one: an address in it is dropped or refused (T-02-1-V1)", () => {
+    expect(
+      readSignInStep({ ...PHASE_ONE_STEP, emailOnFile: "l•••@e•••.com" })
+    ).toEqual(PHASE_ONE_STEP);
+    expect(
+      readSignInStep({ ...PHASE_ONE_STEP, emailToConfirm: "lena@old.example" })
+    ).toBeNull();
+  });
+
+  test("neither line can be skipped: Continue says which; once the passkey is made, it is ready", () => {
+    const noEmail = after(
+      opened(PHASE_ONE_STEP),
+      refused("sign_up_refused", "That doesn't look like an email address.")
+    );
+    expect(noEmail.screen).toMatchObject({
+      at: "step",
+      error: "That doesn't look like an email address.",
+    });
     const needed = after(
       opened(PHASE_ONE_STEP),
       refused("passkey_needed", "Set up your passkey first.")
@@ -749,7 +764,7 @@ describe("a phase-1 member's first passkey, beside their address on file (since 
     });
     const ready = signInAfter(needed, { kind: "passkey_made" });
     expect(view(ready).signUpForm).toMatchObject({
-      emailOnFile: "l•••@e•••.com",
+      emailOnly: true,
       passkeyReady: true,
     });
     expect(view(ready).error).toBeNull();
@@ -765,7 +780,7 @@ describe("the sign-up's form, with the passkey as its last line (since 2026-11-3
       "Welcome, @lena. Choose your Bench handle, add your name and email, and create your passkey.",
     ]);
     expect(shown.signUpForm).toEqual({
-      emailOnFile: null,
+      emailOnly: false,
       passkeyReady: false,
       passkeyBusy: false,
       disabled: false,
@@ -776,7 +791,7 @@ describe("the sign-up's form, with the passkey as its last line (since 2026-11-3
       label: "Continue",
       disabled: false,
     });
-    // A phase-1 member's first passkey: no form.
+    // A member who has finished and has a proven address: no form.
     expect(view(after(opened(CREATE_STEP))).signUpForm).toBeNull();
   });
 

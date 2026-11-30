@@ -483,7 +483,6 @@ h1 .xlink{width:30px;height:30px}h1 .xlink svg{width:18px;height:18px}
 .si-key:hover:not(:disabled){background:var(--ink08)}
 .si-key:disabled{cursor:default;opacity:.6}
 .si-user.si-key-ready{color:var(--teal-text);font-weight:500}
-.si-user.si-on-file{color:var(--fg);font-weight:500}
 .si-terms-line{margin:0;font-size:12px;color:var(--muted)}
 .si-terms-line a{color:var(--teal-text);text-decoration:underline;text-underline-offset:3px}
 .modal h2{font-size:22px}

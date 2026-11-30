@@ -55,12 +55,10 @@ import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import {
   confirmEmailChange,
-  confirmEmailOnFile,
   fetchAccountSettings,
   SettingsRequestError,
   startEmailChange,
 } from "@/app/lib/settings/client";
-import type { AccountSettings } from "@/app/lib/settings/types";
 import { Modal } from "./bench-ui";
 import { LogoImage } from "./shared";
 
@@ -622,19 +620,20 @@ const settingsSentence = (cause: unknown, fallback: string) =>
 
 /**
  * The member's address confirmed before anything else (since 2026-11-30, the
- * user's decision: everybody who signs in has a confirmed address; phase
- * 1's database was never touched, so the address on file is the member's).
- * Bench sends a code to the address on file, shown partly hidden, without
- * the member typing it (POST /api/settings/email/on-file), and the code
- * confirms it as Settings' confirmation does. A member with no address on
- * file, or who can't read that mailbox, enters another one, approved with
- * their passkey, as in Settings. It can't be closed: Sign out is the way out.
+ * user's decision: everybody who signs in has a confirmed address). The
+ * member types it. A phase-1 member typed it on the sign-in's form, where
+ * their first passkey approved it, and the code Bench mailed to it waits
+ * here. A member who had a passkey already, or whose code ran out, types it
+ * here, approved with the passkey, as in Settings. Bench never mails a code
+ * to the address on file, which may be a look-alike a writer of the
+ * database put there (T-02-1-V1). It can't be closed: Sign out is the way
+ * out.
  */
 function EmailConfirmGate() {
   const { refresh, signOut } = useSession();
-  const [settings, setSettings] = useState<AccountSettings | null>(null);
-  /** On the address on file, or on another one the member types. */
-  const [other, setOther] = useState(false);
+  /** The address a code waits for, which Bench wrote itself; null for none. */
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -642,41 +641,19 @@ function EmailConfirmGate() {
   const [pending, setPending] = useState(false);
   const opened = useRef(false);
 
-  // Where Bench stands: a code that waits, or one to send to the address on file.
+  // Where Bench stands: a code that waits, or none yet.
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    (async () => {
-      const state = await fetchAccountSettings();
-      if (state.pendingEmail === null && state.emailOnFileMasked !== null)
-        return confirmEmailOnFile();
-      return state;
-    })()
-      .then((state) => {
-        setSettings(state);
-        if (state.pendingEmail === null && state.emailOnFileMasked === null)
-          setOther(true);
+    fetchAccountSettings()
+      .then((state) => setWaiting(state.pendingEmail))
+      .catch(() => {
+        // Not known: the address's field, which sends a code anew.
       })
-      .catch((cause: unknown) => {
-        setError(
-          settingsSentence(cause, "Could not send the code. Try again.")
-        );
-        // The page shows what it can: the code's field, or the address's.
-        fetchAccountSettings()
-          .then(setSettings)
-          .catch(() => {});
-      });
+      .finally(() => setLoaded(true));
   }, []);
 
-  const waiting = settings?.pendingEmail ?? null;
-  /** The address the code went to, as the page may show it. */
-  const sentTo =
-    waiting === null
-      ? null
-      : !other && settings?.emailOnFileMasked
-        ? settings.emailOnFileMasked
-        : waiting;
-  const onCode = waiting !== null && !(other && email !== "");
+  const onCode = waiting !== null;
 
   async function run(work: () => Promise<void>, fallback: string) {
     if (pending) return;
@@ -692,22 +669,7 @@ function EmailConfirmGate() {
     }
   }
 
-  /** "Send a new code": to the address on file again, or to the one typed (approved anew). */
-  function sendAgain() {
-    void run(async () => {
-      if (!other) setSettings(await confirmEmailOnFile());
-      else {
-        const address = emailOf(email);
-        if (address === null) throw new Error(`${EMAIL_RULE}.`);
-        setSettings(
-          await startEmailChange(address, await approveEmailChange(address))
-        );
-      }
-      setNote("A new code is on its way.");
-    }, "Could not send the code. Try again.");
-  }
-
-  /** Another address: typed, approved with the passkey, then its code. */
+  /** The typed address, approved with the passkey, then its code. */
   function sendToTyped() {
     const address = emailOf(email);
     if (address === null) {
@@ -715,11 +677,27 @@ function EmailConfirmGate() {
       return;
     }
     void run(async () => {
-      setSettings(
-        await startEmailChange(address, await approveEmailChange(address))
+      const state = await startEmailChange(
+        address,
+        await approveEmailChange(address)
       );
+      setWaiting(state.pendingEmail);
       setCode("");
       setEmail("");
+    }, "Could not send the code. Try again.");
+  }
+
+  /** "Send a new code": to the address that waits, approved again. */
+  function sendAgain() {
+    const address = waiting;
+    if (address === null) return;
+    void run(async () => {
+      const state = await startEmailChange(
+        address,
+        await approveEmailChange(address)
+      );
+      setWaiting(state.pendingEmail);
+      setNote("A new code is on its way.");
     }, "Could not send the code. Try again.");
   }
 
@@ -745,10 +723,10 @@ function EmailConfirmGate() {
   return (
     <Modal open onClose={() => {}} blocking title="Confirm your email address">
       <p>
-        {settings === null
-          ? "Sending a code to the address on your account…"
+        {!loaded
+          ? "One moment…"
           : onCode
-            ? `Enter the six-digit code we sent to ${sentTo}. Your email is how you replace a lost passkey.`
+            ? `Enter the six-digit code we sent to ${waiting}. Your email is how you replace a lost passkey.`
             : "Enter your email address. Your passkey approves it, then we send a code to confirm it. It's how you replace a lost passkey."}
       </p>
       <form
@@ -757,7 +735,7 @@ function EmailConfirmGate() {
         noValidate
         onSubmit={submit}
       >
-        {settings !== null &&
+        {loaded &&
           (onCode ? (
             <label className="si-f">
               <span>Code</span>
@@ -788,12 +766,11 @@ function EmailConfirmGate() {
                   className="colo-how"
                   disabled={pending}
                   onClick={() => {
-                    setOther(true);
+                    setWaiting(null);
                     setEmail("");
                     setCode("");
                     setError("");
                     setNote("");
-                    setSettings({ ...settings, pendingEmail: null });
                   }}
                 >
                   use another address
@@ -833,7 +810,7 @@ function EmailConfirmGate() {
           <button
             className="btn primary"
             type="submit"
-            disabled={pending || settings === null}
+            disabled={pending || !loaded}
           >
             {pending ? "Saving…" : onCode ? "Confirm" : "Send the code"}
           </button>

@@ -58,7 +58,6 @@ function settingsOf(json: unknown): AccountSettings | null {
     email,
     emailProven,
     emailOnFile,
-    emailOnFileMasked,
     emailNewUntil,
     pendingEmail,
     codeExpiresAt,
@@ -70,7 +69,6 @@ function settingsOf(json: unknown): AccountSettings | null {
     !textOrNull(email) ||
     typeof emailProven !== "boolean" ||
     typeof emailOnFile !== "boolean" ||
-    !textOrNull(emailOnFileMasked) ||
     !secondsOrNull(emailNewUntil) ||
     !textOrNull(pendingEmail) ||
     !secondsOrNull(codeExpiresAt) ||
@@ -83,7 +81,6 @@ function settingsOf(json: unknown): AccountSettings | null {
     email,
     emailProven,
     emailOnFile,
-    emailOnFileMasked,
     emailNewUntil,
     pendingEmail,
     codeExpiresAt,
@@ -183,11 +180,4 @@ export function cancelEmailChange(
   deps: SettingsClientDeps = {}
 ): Promise<AccountSettings> {
   return ask(deps, "/api/settings/email/cancel", {});
-}
-
-/** A code to the address on file Bench never proved, to confirm it as it is (since 2026-11-30). */
-export function confirmEmailOnFile(
-  deps: SettingsClientDeps = {}
-): Promise<AccountSettings> {
-  return ask(deps, "/api/settings/email/on-file", {});
 }

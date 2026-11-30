@@ -298,6 +298,10 @@ export function SignInStepsView() {
             setName(typed?.name ?? opening.step.signUp.name);
             setEmail(typed?.email ?? "");
           }
+          // A phase-1 member's email starts empty, or with what they typed
+          // in this tab: never with the address on file (T-02-1-V1).
+          if (opening.step.step === "create" && opening.step.emailToConfirm)
+            setEmail(readTypedForm()?.email ?? "");
           dispatch({
             kind: "opened",
             step: opening.step,
@@ -479,9 +483,19 @@ export function SignInStepsView() {
         return;
       case "sign_up": {
         if (step?.step !== "create" || screen.at !== "step") return;
-        // A phase-1 member's form: the passkey alone goes; the address on
-        // file is confirmed once signed in (sign-up-gates.tsx).
+        // A phase-1 member's form: the address they typed goes with the
+        // passkey, which approves it; its code is confirmed once signed in
+        // (sign-up-gates.tsx).
         if (!step.signUp) {
+          const typed = emailOf(email);
+          if (step.emailToConfirm && typed === null) {
+            dispatch({
+              kind: "refused",
+              code: "sign_up_refused",
+              message: `${EMAIL_RULE}.`,
+            });
+            return;
+          }
           const made = created.current;
           if (!screen.passkeyReady || made === null) {
             dispatch({
@@ -491,9 +505,14 @@ export function SignInStepsView() {
             });
             return;
           }
-          void run("sign_up", async () =>
-            signedIn(await finishFirstPasskey(made))
-          );
+          void run("sign_up", async () => {
+            const answer = await finishFirstPasskey(
+              made,
+              step.emailToConfirm && typed !== null ? { email: typed } : {}
+            );
+            keepTypedForm(null);
+            await signedIn(answer);
+          });
           return;
         }
         // The rules Bench's server checks too, said before it is asked.
@@ -519,10 +538,12 @@ export function SignInStepsView() {
         }
         void run("sign_up", async () => {
           const answer = await finishFirstPasskey(passkey, {
-            termsVersion: TERMS_VERSION,
-            benchHandle,
-            name: displayName,
-            email: address,
+            signUp: {
+              termsVersion: TERMS_VERSION,
+              benchHandle,
+              name: displayName,
+              email: address,
+            },
           });
           // Accepted with the sign-up: the welcome needn't come again here.
           noteTermsAccepted(TERMS_VERSION);
@@ -758,17 +779,30 @@ function SignUpFormLines({
   fields: SignUpFormFields;
   onPress: (action: SignInAction) => void;
 }) {
-  if (form.emailOnFile)
+  const emailLine = (
+    <label className="si-f">
+      <span>Email</span>
+      <span className="si-user">
+        <input
+          type="email"
+          maxLength={100}
+          value={fields.email}
+          placeholder="you@example.com"
+          disabled={form.disabled}
+          onChange={(event) => fields.onEmail(event.target.value)}
+        />
+      </span>
+      <small>
+        We send a code to confirm it. Used for notices and to replace a lost
+        passkey, never shown to others.
+      </small>
+    </label>
+  );
+  // A phase-1 member's form: the email they type, and the passkey's line.
+  if (form.emailOnly)
     return (
       <div className="mt-5 flex flex-col gap-3 text-left">
-        <div className="si-f">
-          <span>Email</span>
-          <span className="si-user si-on-file">{form.emailOnFile}</span>
-          <small>
-            We send a code to it once you continue. It&apos;s how you replace a
-            lost passkey.
-          </small>
-        </div>
+        {emailLine}
         <PasskeyLine form={form} onPress={onPress} />
       </div>
     );
@@ -799,23 +833,7 @@ function SignUpFormLines({
           />
         </span>
       </label>
-      <label className="si-f">
-        <span>Email</span>
-        <span className="si-user">
-          <input
-            type="email"
-            maxLength={100}
-            value={fields.email}
-            placeholder="you@example.com"
-            disabled={form.disabled}
-            onChange={(event) => fields.onEmail(event.target.value)}
-          />
-        </span>
-        <small>
-          We send a code to confirm it. Used for notices and to replace a lost
-          passkey, never shown to others.
-        </small>
-      </label>
+      {emailLine}
       <PasskeyLine form={form} onPress={onPress} />
       {form.termsLine && (
         <p className="si-terms-line">

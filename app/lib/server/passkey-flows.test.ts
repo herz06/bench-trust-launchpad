@@ -77,6 +77,12 @@ import {
 } from "./passkey-flows";
 import { TEST_APP_ORIGIN } from "./test-env";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import {
+  accountSettings,
+  confirmEmailChange,
+  mailEmailChangeCode,
+  writeEmailChange,
+} from "./account-settings";
 import { emailCodeHash, OnboardingError, refusedOver } from "./onboarding";
 import {
   confirmationMacOf,
@@ -796,7 +802,7 @@ run(
             .where(eq(termsAcceptances.userId, userId))
         ).map((row) => row.version);
 
-      test("a new member's step offers the sign-up's form, filled in from X; a member who finished signing up gets none", async () => {
+      test("a new member's step offers the sign-up's form, filled in from X; a member who finished signing up gets none, only the email field where Bench proved no address", async () => {
         const step = await createStep("lena");
         expect(step.step.signUp).toEqual({
           benchHandle: "lena",
@@ -807,18 +813,19 @@ run(
           step: "create",
           signUp: { benchHandle: "lena", name: "Fake lena" },
         });
-        expect(step.step.emailOnFile).toBeNull();
-        // A phase-1 member, who has finished, with no address on file: the passkey alone.
+        expect(step.step.emailToConfirm).toBe(false);
+        // A phase-1 member, who has finished, with no address on file: the
+        // email field beside the passkey's line (since 2026-11-30).
         await database
           .update(users)
           .set({ onboardedAt: clock })
           .where(eq(users.id, step.start.userId));
         expect((await createStep("lena")).step).toMatchObject({
           signUp: null,
-          emailOnFile: null,
+          emailToConfirm: true,
         });
-        // With an address phase 1 left, which Bench never proved: that
-        // address, partly hidden, beside the passkey's line (since 2026-11-30).
+        // With an address phase 1 left, which Bench never proved: the same,
+        // and nothing of that address is in the step (T-02-1-V1).
         await database
           .update(users)
           .set({ email: "lena.phase1@example.com", emailVerifiedAt: clock })
@@ -826,11 +833,19 @@ run(
         const phaseOne = await createStep("lena");
         expect(phaseOne.step).toMatchObject({
           signUp: null,
-          emailOnFile: "l•••@e•••.com",
+          emailToConfirm: true,
         });
-        expect(JSON.stringify(phaseOne.step)).not.toContain("lena.phase1");
-        expect(await currentSignInStep(deps(), phaseOne.token)).toMatchObject({
-          emailOnFile: "l•••@e•••.com",
+        const again = await currentSignInStep(deps(), phaseOne.token);
+        expect(again).toMatchObject({ emailToConfirm: true });
+        for (const sent of [phaseOne.step, again]) {
+          expect(JSON.stringify(sent)).not.toContain("lena.phase1");
+          expect(JSON.stringify(sent)).not.toContain("•••");
+        }
+        // A proven address: the passkey alone.
+        await confirmEmail(step.start.userId, "lena@proven.example");
+        expect((await createStep("lena")).step).toMatchObject({
+          signUp: null,
+          emailToConfirm: false,
         });
       });
 
@@ -995,6 +1010,310 @@ run(
           )
         ).toBe("already_set_up");
         expect(await stored(step.start.userId)).toHaveLength(0);
+      });
+
+      // ---- a phase-1 member's typed address with the first passkey (since 2026-11-30) ----
+
+      const phaseOneDeps = (): PasskeyFlowDependencies => ({
+        ...signUpDeps(),
+        emailChange: { write: writeEmailChange, mail: mailEmailChangeCode },
+      });
+      /** A member as phase 1 left them (finished signing up, `onFile` never proven, no passkey), at their first passkey's step. */
+      async function phaseOneStep(handle: string, onFile: string | null) {
+        const first = await createStep(handle);
+        await database
+          .update(users)
+          .set({
+            onboardedAt: clock,
+            benchHandle: handle,
+            email: onFile,
+            emailVerifiedAt: onFile ? clock : null,
+          })
+          .where(eq(users.id, first.start.userId));
+        const step = await createStep(handle);
+        expect(step.step.emailToConfirm).toBe(true);
+        return step;
+      }
+      const addressRow = async (userId: string) =>
+        (
+          await database
+            .select({
+              email: users.email,
+              pendingEmail: users.pendingEmail,
+              emailCodeHash: users.emailCodeHash,
+            })
+            .from(users)
+            .where(eq(users.id, userId))
+        )[0];
+      const codeMailsTo = () =>
+        mails
+          .filter((mail) => mail.text.includes(SIGN_UP_CODE))
+          .map((mail) => mail.to);
+
+      test("a phase-1 member's typed address: the passkey, the address waiting and its code are written together, the code mailed to what was typed only, then the session opens; the code proves it", async () => {
+        const step = await phaseOneStep("pia", "pia.phase1@example.com");
+        const credential = await createSoftwareCredential(ORIGIN);
+        mails = [];
+        const signedIn = await finishWithFirstPasskey(
+          phaseOneDeps(),
+          step.token,
+          {
+            attestation: await attestationFor(credential, step.step.options),
+            publicKey: step.key.publicKey,
+            email: "pia.phase1@example.com",
+          }
+        );
+        await settled();
+        expect(await canStamp(step.key, signedIn.userId)).toBe(true);
+        expect(await stored(signedIn.userId)).toHaveLength(1);
+        const row = await addressRow(signedIn.userId);
+        expect(row).toMatchObject({
+          email: "pia.phase1@example.com",
+          pendingEmail: "pia.phase1@example.com",
+        });
+        expect(row.emailCodeHash).toBe(
+          emailCodeHash(signedIn.userId, "pia.phase1@example.com", SIGN_UP_CODE)
+        );
+        // One code, to what was typed: here the same address as on file.
+        expect(codeMailsTo()).toEqual(["pia.phase1@example.com"]);
+        // The pop-up's code field: the address waiting, Bench's own.
+        expect(
+          await accountSettings(signedIn.userId, clock, database)
+        ).toMatchObject({
+          email: null,
+          emailProven: false,
+          pendingEmail: "pia.phase1@example.com",
+        });
+        // The code proves it; the address is the one on file, so nobody is told.
+        const told: string[] = [];
+        expect(
+          await confirmEmailChange(
+            signedIn.userId,
+            SIGN_UP_CODE,
+            {
+              now: () => clock,
+              tellReplaced: async (to) => {
+                told.push(to);
+                return true;
+              },
+            },
+            database
+          )
+        ).toEqual({ previousEmail: null, undo: null });
+        expect(told).toEqual([]);
+        expect(
+          await accountSettings(signedIn.userId, clock, database)
+        ).toMatchObject({
+          email: "pia.phase1@example.com",
+          emailProven: true,
+        });
+      });
+
+      test("another address typed: the code goes to it, never to the address on file, which is told once the code is entered, with no link back", async () => {
+        const step = await phaseOneStep("quin", "quin.lookalike@example.com");
+        mails = [];
+        const signedIn = await finishWithFirstPasskey(
+          phaseOneDeps(),
+          step.token,
+          {
+            attestation: await attestationFor(
+              await createSoftwareCredential(ORIGIN),
+              step.step.options
+            ),
+            publicKey: step.key.publicKey,
+            email: "quin@real.example",
+          }
+        );
+        await settled();
+        expect(codeMailsTo()).toEqual(["quin@real.example"]);
+        expect(
+          mails.some(
+            (mail) =>
+              mail.to === "quin.lookalike@example.com" &&
+              mail.text.includes(SIGN_UP_CODE)
+          )
+        ).toBe(false);
+        const told: { to: string; undo: unknown }[] = [];
+        expect(
+          await confirmEmailChange(
+            signedIn.userId,
+            SIGN_UP_CODE,
+            {
+              now: () => clock,
+              tellReplaced: async (to, undo) => {
+                told.push({ to, undo });
+                return true;
+              },
+            },
+            database
+          )
+        ).toMatchObject({ previousEmail: "quin.lookalike@example.com" });
+        expect(told).toEqual([
+          { to: "quin.lookalike@example.com", undo: null },
+        ]);
+        expect((await addressRow(signedIn.userId)).email).toBe(
+          "quin@real.example"
+        );
+      });
+
+      test("a phase-1 member with no address on file types one the same way", async () => {
+        const step = await phaseOneStep("rhea", null);
+        mails = [];
+        const signedIn = await finishWithFirstPasskey(
+          phaseOneDeps(),
+          step.token,
+          {
+            attestation: await attestationFor(
+              await createSoftwareCredential(ORIGIN),
+              step.step.options
+            ),
+            publicKey: step.key.publicKey,
+            email: "rhea@example.com",
+          }
+        );
+        expect(codeMailsTo()).toEqual(["rhea@example.com"]);
+        expect(await addressRow(signedIn.userId)).toMatchObject({
+          email: null,
+          pendingEmail: "rhea@example.com",
+        });
+      });
+
+      test("an address the rules refuse: refused before anything is asked, nothing written, the step kept for the same passkey", async () => {
+        const step = await phaseOneStep("sana", "sana.phase1@example.com");
+        const credential = await createSoftwareCredential(ORIGIN);
+        const attestation = await attestationFor(credential, step.step.options);
+        mails = [];
+        expect(
+          await formRefusal(
+            finishWithFirstPasskey(phaseOneDeps(), step.token, {
+              attestation,
+              publicKey: step.key.publicKey,
+              email: "not an address",
+            })
+          )
+        ).toBe("invalid_email");
+        expect(await stored(step.start.userId)).toHaveLength(0);
+        expect(await addressRow(step.start.userId)).toMatchObject({
+          pendingEmail: null,
+          emailCodeHash: null,
+        });
+        expect(mails).toEqual([]);
+        // The same passkey goes again with the address put right.
+        const signedIn = await finishWithFirstPasskey(
+          phaseOneDeps(),
+          step.token,
+          {
+            attestation,
+            publicKey: step.key.publicKey,
+            email: "sana@example.com",
+          }
+        );
+        expect(await stored(signedIn.userId)).toHaveLength(1);
+        expect(codeMailsTo()).toEqual(["sana@example.com"]);
+      });
+
+      test("an address from a member whose step offers no field is refused, nothing written: a proven address never moves this way", async () => {
+        const first = await createStep("tove");
+        await database
+          .update(users)
+          .set({ onboardedAt: clock, benchHandle: "tove" })
+          .where(eq(users.id, first.start.userId));
+        await confirmEmail(first.start.userId, "tove@proven.example");
+        const step = await createStep("tove");
+        expect(step.step.emailToConfirm).toBe(false);
+        mails = [];
+        expect(
+          await refusal(
+            finishWithFirstPasskey(phaseOneDeps(), step.token, {
+              attestation: await attestationFor(
+                await createSoftwareCredential(ORIGIN),
+                step.step.options
+              ),
+              publicKey: step.key.publicKey,
+              email: "attacker@example.com",
+            })
+          )
+        ).toBe("forbidden");
+        expect(await stored(step.start.userId)).toHaveLength(0);
+        expect(await addressRow(step.start.userId)).toMatchObject({
+          email: "tove@proven.example",
+          pendingEmail: null,
+          emailCodeHash: null,
+        });
+        expect(mails).toEqual([]);
+        // A new member's step neither: their address comes with the sign-up's form.
+        const fresh = await createStep("ulla");
+        expect(
+          await refusal(
+            finishWithFirstPasskey(phaseOneDeps(), fresh.token, {
+              attestation: await attestationFor(
+                await createSoftwareCredential(ORIGIN),
+                fresh.step.options
+              ),
+              publicKey: fresh.key.publicKey,
+              email: "ulla@example.com",
+            })
+          )
+        ).toBe("forbidden");
+        expect(await stored(fresh.start.userId)).toHaveLength(0);
+      });
+
+      test("the form and an address together are refused before anything is asked; so is an address where no change of address is wired", async () => {
+        const step = await phaseOneStep("vera", "vera.phase1@example.com");
+        const attestation = await attestationFor(
+          await createSoftwareCredential(ORIGIN),
+          step.step.options
+        );
+        expect(
+          await formRefusal(
+            finishWithFirstPasskey(phaseOneDeps(), step.token, {
+              attestation,
+              publicKey: step.key.publicKey,
+              signUp: signUpForm(),
+              email: "vera@example.com",
+            })
+          )
+        ).toContain("both");
+        expect(
+          await formRefusal(
+            finishWithFirstPasskey(signUpDeps(), step.token, {
+              attestation,
+              publicKey: step.key.publicKey,
+              email: "vera@example.com",
+            })
+          )
+        ).toContain("no change of address");
+        expect(await stored(step.start.userId)).toHaveLength(0);
+      });
+
+      test("a code whose mail doesn't go out is taken back; the passkey stays and the session opens, and the pop-up asks for the address again", async () => {
+        const step = await phaseOneStep("wren", "wren.phase1@example.com");
+        mailWorks = false;
+        try {
+          const signedIn = await finishWithFirstPasskey(
+            phaseOneDeps(),
+            step.token,
+            {
+              attestation: await attestationFor(
+                await createSoftwareCredential(ORIGIN),
+                step.step.options
+              ),
+              publicKey: step.key.publicKey,
+              email: "wren@example.com",
+            }
+          );
+          expect(await canStamp(step.key, signedIn.userId)).toBe(true);
+          expect(await stored(signedIn.userId)).toHaveLength(1);
+          expect(await addressRow(signedIn.userId)).toMatchObject({
+            email: "wren.phase1@example.com",
+            emailCodeHash: null,
+          });
+          expect(
+            await accountSettings(signedIn.userId, clock, database)
+          ).toMatchObject({ pendingEmail: null, emailProven: false });
+        } finally {
+          mailWorks = true;
+        }
       });
     });
 

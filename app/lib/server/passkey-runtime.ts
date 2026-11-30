@@ -8,6 +8,7 @@ import {
   DEVELOPMENT_CLIENT_ADDRESS,
   type ClientAddressSource,
 } from "./client-address";
+import { mailEmailChangeCode, writeEmailChange } from "./account-settings";
 import { allowCodeMail } from "./code-mail-limit";
 import { db } from "./db";
 import { serverEnv } from "./env";
@@ -254,9 +255,12 @@ export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies
       }),
     allowCodeMail: (address) => allowCodeMail(address, "sign-in"),
     newCode: newRecoveryCode,
-    // The sign-up's code, sent with a first passkey: the sign-up's own counts.
+    // The code sent with a first passkey, a new member's or a phase-1
+    // member's: the sign-up's own counts.
     sendSignUpCode: async (mail) =>
       allowCodeMail(mail.to, "onboarding") && (await mailer.send(mail)),
+    // A phase-1 member's typed address, written as Settings writes a change.
+    emailChange: { write: writeEmailChange, mail: mailEmailChangeCode },
     // No clock of its own: the flows read the database's (passkey-flows.ts: clockOf).
     rpId: serverEnv.PASSKEY_RP_ID,
     origin: serverEnv.PASSKEY_ORIGIN,
@@ -309,9 +313,10 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     signInFirst: async (token, input) => {
       // An address whose domain has no mail server gets no code (N-06), as
       // on the sign-up's own route: refused before the step is touched.
-      if (input.signUp)
+      const typed = input.signUp?.email ?? input.email;
+      if (typed !== undefined)
         await refuseUnmailableAddress(
-          input.signUp.email,
+          typed,
           serverMailDomainCheck(),
           () => new OnboardingError("invalid_email", 400, NO_MAIL_SERVER)
         );

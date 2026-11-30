@@ -372,7 +372,7 @@ describe("the passkey", () => {
         options: CREATION,
         // A member who has finished signing up: the passkey alone.
         signUp: null,
-        emailOnFile: null,
+        emailToConfirm: false,
         expiresAt: PASSKEY_STEP.expiresAt,
       });
     await client.openSignIn(backFromX());
@@ -396,7 +396,7 @@ describe("the passkey", () => {
         handle: "lena",
         options: CREATION,
         signUp: { benchHandle: "lena", name: "Lena B" },
-        emailOnFile: null,
+        emailToConfirm: false,
         expiresAt: PASSKEY_STEP.expiresAt,
       });
     await client.openSignIn(backFromX());
@@ -411,13 +411,27 @@ describe("the passkey", () => {
       name: "Lena B",
       email: "lena@example.com",
     };
-    await client.finishFirstPasskey(created, form);
+    await client.finishFirstPasskey(created, { signUp: form });
     expect(prompts).toEqual(["create"]);
     expect(calls).toEqual([
       {
         method: "POST",
         path: "/api/auth/passkey/create",
         body: { attestation: ATTESTATION, publicKey: KEY, signUp: form },
+      },
+    ]);
+    // A phase-1 member's typed address goes the same way, alone (since 2026-11-30).
+    calls.length = 0;
+    await client.finishFirstPasskey(created, { email: "lena@example.com" });
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/auth/passkey/create",
+        body: {
+          attestation: ATTESTATION,
+          publicKey: KEY,
+          email: "lena@example.com",
+        },
       },
     ]);
   });

@@ -329,18 +329,12 @@ describe("the settings routes", () => {
       "handleCancelEmailChange",
     ],
     ["app/api/settings/email/undo/route.ts", "POST", "handleUndoEmailChange"],
-    // Since 2026-11-30: a code to the address on file, to confirm it as it is.
-    [
-      "app/api/settings/email/on-file/route.ts",
-      "POST",
-      "handleConfirmEmailOnFile",
-    ],
   ];
   /** A source without its comments: what it does, not what it says about itself. */
   const codeOf = (source: string) =>
     source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-  test("every file under /api/settings is one of these seven", () => {
+  test("every file under /api/settings is one of these six", () => {
     const found: string[] = [];
     const walk = (directory: string) => {
       for (const name of readdirSync(directory)) {

@@ -147,13 +147,14 @@ export type SignInStep =
        */
       signUp: SignUpPrefill | null;
       /**
-       * A member who has finished signing up (a phase-1 member) with an
-       * address on file Bench never proved: that address, partly hidden
-       * ("e•••@g•••.com"), shown beside the passkey's line, which can't be
-       * skipped either. Once signed in they confirm it with a code mailed
-       * to it (since 2026-11-30). Null otherwise.
+       * A member who has finished signing up (a phase-1 member) with no
+       * address Bench proved: an email field beside the passkey's line, and
+       * neither can be skipped (since 2026-11-30). The member types the
+       * address, the passkey approves it, and once signed in they confirm
+       * it with the code mailed to it. Nothing of an address on file is
+       * sent: it may be a look-alike (T-02-1-V1).
        */
-      emailOnFile: string | null;
+      emailToConfirm: boolean;
       expiresAt: string;
     }
   | {
@@ -216,11 +217,18 @@ export const signUpRequestSchema = z.object({
 });
 export type SignUpRequest = z.infer<typeof signUpRequestSchema>;
 
-export const signInCreateRequestSchema = z.object({
-  attestation: attestationSchema,
-  publicKey: sessionPublicKeySchema,
-  signUp: signUpRequestSchema.optional(),
-});
+export const signInCreateRequestSchema = z
+  .object({
+    attestation: attestationSchema,
+    publicKey: sessionPublicKeySchema,
+    /** A new member's sign-up form. */
+    signUp: signUpRequestSchema.optional(),
+    /** A phase-1 member's typed address (the step's `emailToConfirm`). */
+    email: z.string().max(320).optional(),
+  })
+  .refine((body) => !(body.signUp && body.email !== undefined), {
+    message: "Send the sign-up's form or an address, not both",
+  });
 export const recoveryConfirmRequestSchema = z.object({
   code: recoveryCodeSchema,
 });

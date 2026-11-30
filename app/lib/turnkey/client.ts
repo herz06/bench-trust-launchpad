@@ -431,11 +431,14 @@ export async function makeFirstPasskey(
 /**
  * The sign-up's form with the passkey its line made: Bench saves both, or
  * neither, then opens the session (passkey-flows.ts: finishWithFirstPasskey).
+ * A new member's form goes as `signUp`; a phase-1 member's typed address as
+ * `email` (since 2026-11-30), confirmed with its code once signed in.
  */
 export async function finishFirstPasskey(
   created: CreatedPasskey,
-  /** A new member's form; none for a phase-1 member, whose address is confirmed once signed in. */
-  signUp?: SignUpRequest
+  form:
+    | { signUp?: SignUpRequest; email?: never }
+    | { email?: string; signUp?: never } = {}
 ): Promise<SignedIn> {
   const memo = openStep();
   const signedIn = await askStep(
@@ -443,7 +446,8 @@ export async function finishFirstPasskey(
     {
       attestation: created.attestation,
       publicKey: memo.publicKey,
-      ...(signUp ? { signUp } : {}),
+      ...(form.signUp ? { signUp: form.signUp } : {}),
+      ...(form.email !== undefined ? { email: form.email } : {}),
     },
     readSignedIn
   );

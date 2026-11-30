@@ -7,7 +7,7 @@ import {
   webauthnChallenges,
 } from "@bench-network/db";
 import { and, count, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { emailCodeOf } from "../onboarding/rules";
+import { EMAIL_RULE, emailCodeOf, emailOf } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
 import { base64url, bytesToHex, fromBase64url } from "../pull-keys/encoding";
 import {
@@ -33,6 +33,8 @@ import {
   type StopOptions,
   type StopResult,
 } from "../passkeys/wire";
+// Types only: account-settings.ts imports this module (PasskeyFlowError).
+import type { mailEmailChangeCode, writeEmailChange } from "./account-settings";
 import { databaseNow } from "./database-clock";
 import type { Database } from "./db";
 import {
@@ -50,6 +52,7 @@ import {
   firstPasskeySignUp,
   mailSignUpCode,
   newEmailCode,
+  OnboardingError,
   writeSignUp,
   type Transaction,
 } from "./onboarding";
@@ -267,14 +270,24 @@ export type PasskeyFlowDependencies = {
   /** A lost passkey's new code: eight digits (pending-sign-in.ts: newRecoveryCode). */
   newCode(): string;
   /**
-   * The sign-up's code mail, sent with a first passkey
-   * (finishWithFirstPasskey): held back by the counts per address and in
-   * all, as the sign-up's own route holds it (onboarding-runtime.ts).
-   * Without it, `send`.
+   * The code mail sent with a first passkey (finishWithFirstPasskey): a new
+   * member's sign-up's, or a phase-1 member's for the address they typed.
+   * Held back by the counts per address and in all, as the sign-up's own
+   * route holds it (onboarding-runtime.ts). Without it, `send`.
    */
   sendSignUpCode?(mail: Mail): Promise<boolean>;
-  /** The sign-up's six-digit code; onboarding.ts's newEmailCode by default. */
+  /** That code's six digits; onboarding.ts's newEmailCode by default. */
   newEmailCode?(): string;
+  /**
+   * A phase-1 member's address, typed beside their first passkey (since
+   * 2026-11-30): Settings' change of address (account-settings.ts), written
+   * in the passkey's transaction and mailed after it. The runtime wires it;
+   * without it such an address is refused, and nothing is written.
+   */
+  emailChange?: {
+    write: typeof writeEmailChange;
+    mail: typeof mailEmailChangeCode;
+  };
   /**
    * The clock every date of a flow comes from, read once per flow; without
    * one, the database's (`database`'s: database-clock.ts), as in
@@ -478,19 +491,20 @@ async function memberOf(tx: Transaction, userId: string, now: Date) {
 
 /**
  * What a first passkey's step offers with it (since 2026-11-30, UI round
- * 10), as the step's `signUp` and `emailOnFile`:
+ * 10), as the step's `signUp` and `emailToConfirm`:
  * - a member who hasn't finished signing up: the sign-up's form, filled in
  *   with the handle and the name Bench holds, or the X account's;
- * - one who has (a phase-1 member) with an address on file Bench never
- *   proved: that address, partly hidden, beside the passkey's line. Once
- *   signed in they confirm it with a code mailed to it, as it is
- *   (account-settings.ts: startConfirmOnFile; sign-up-gates.tsx);
+ * - one who has (a phase-1 member) with no address Bench proved, whatever
+ *   is on file: an email field beside the passkey's line. The member types
+ *   the address and the first passkey approves it; nothing of the address
+ *   on file goes to the page, and it is never mailed a code: it may be a
+ *   look-alike a writer of the database put there (T-02-1-V1);
  * - otherwise neither: the passkey alone.
  */
 async function firstPasskeyFormOf(
   tx: Transaction,
   userId: string
-): Promise<{ signUp: SignUpPrefill | null; emailOnFile: string | null }> {
+): Promise<{ signUp: SignUpPrefill | null; emailToConfirm: boolean }> {
   const [row] = await tx
     .select({
       onboardedAt: users.onboardedAt,
@@ -506,22 +520,16 @@ async function firstPasskeyFormOf(
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  if (!row) return { signUp: null, emailOnFile: null };
+  if (!row) return { signUp: null, emailToConfirm: false };
   if (!row.onboardedAt)
     return {
       signUp: {
         benchHandle: row.benchHandle ?? row.xHandle,
         name: row.name ?? row.xName ?? "",
       },
-      emailOnFile: null,
+      emailToConfirm: false,
     };
-  return {
-    signUp: null,
-    emailOnFile:
-      row.email && provenEmail(userId, row) === null
-        ? maskEmail(row.email)
-        : null,
-  };
+  return { signUp: null, emailToConfirm: provenEmail(userId, row) === null };
 }
 
 /**
@@ -828,11 +836,22 @@ export async function finishWithPasskey(
  * (`sign_up_refused` at the route) leaves the step and its challenge, so
  * the passkey just made goes again with the form put right.
  *
- * The address needs no passkey's approval here, as it does on the sign-up's
- * route after a sign-in (the second review's H-08: a copied session mustn't
- * be able to redirect the way back to a lost passkey): no session exists
- * yet, and the passkey that will open the first one is made by this same
- * request. The code's mail goes out after the transaction and before the
+ * **With an address** (`input.email`; since 2026-11-30, the user's
+ * decision): a phase-1 member's first sign-in, whose step offered the email
+ * field (firstPasskeyFormOf: finished signing up, no address Bench proved).
+ * In the same transaction the typed address is written as a change of
+ * address waiting for its code (account-settings.ts: writeEmailChange), or
+ * nothing is, the passkey neither; the code is confirmed once signed in
+ * (sign-up-gates.tsx: EmailConfirmGate). An address from a member whose
+ * step offered no field is refused before anything is checked or written:
+ * a proven address never moves this way. The address on file is never
+ * mailed a code (T-02-1-V1).
+ *
+ * Neither address needs a passkey's approval here, as one does on the
+ * sign-up's route and in Settings after a sign-in (the second review's
+ * H-08: a copied session mustn't be able to redirect the way back to a lost
+ * passkey): no session exists yet, and the passkey that will open the first
+ * one is made by this same request. The code's mail goes out after the transaction and before the
  * session is asked for, so the code is there however the session goes;
  * where it doesn't go out, the code is taken back and the member asks for
  * a new one once signed in.
@@ -844,11 +863,24 @@ export async function finishWithFirstPasskey(
     attestation: AttestationJSON;
     publicKey: string;
     signUp?: SignUpRequest;
+    email?: string;
   }
 ): Promise<SignedInMember> {
+  // The route takes one or the other (wire.ts).
+  if (input.signUp && input.email !== undefined)
+    throw new Error("passkeys: a sign-up's form and an address, both");
   // The form's own checks first: a refusal here asks nothing and counts nothing.
   const form = input.signUp ? firstPasskeySignUp(input.signUp) : null;
-  const code = form ? (deps.newEmailCode ?? newEmailCode)() : null;
+  let typed: string | null = null;
+  if (input.email !== undefined) {
+    typed = emailOf(input.email);
+    if (typed === null)
+      throw new OnboardingError("invalid_email", 400, `${EMAIL_RULE}.`);
+    if (!deps.emailChange)
+      throw new Error("passkeys: no change of address is wired");
+  }
+  const code =
+    form || typed !== null ? (deps.newEmailCode ?? newEmailCode)() : null;
   // A code that couldn't be typed in must never be mailed.
   if (code !== null && emailCodeOf(code) !== code)
     throw new Error("passkeys: a sign-up code is six digits");
@@ -866,6 +898,14 @@ export async function finishWithFirstPasskey(
         await deletePendingSignIn(tx, pending.id);
         return fail(refuse.hasPasskey());
       }
+      // An address goes only where the step offered its field: never one
+      // that would move a proven address. Refused before the passkey is
+      // checked, nothing written, the step kept.
+      if (
+        typed !== null &&
+        !(await firstPasskeyFormOf(tx, pending.userId)).emailToConfirm
+      )
+        return fail(refuse.forbidden());
       const verified = await checkedAttestation(
         deps,
         input.attestation,
@@ -916,6 +956,23 @@ export async function finishWithFirstPasskey(
         if (refused) throw refused;
         signUp = { email: form.email, code, hash };
       }
+      let change: { email: string; code: string; hash: string } | null = null;
+      if (typed !== null && code !== null && deps.emailChange) {
+        // For the address it is mailed to, as written beside it (02-1).
+        const hash = emailCodeHash(pending.userId, typed, code);
+        // The approval: the first passkey checked above, made by this
+        // request. A refusal is thrown, and ends this transaction with
+        // nothing written.
+        const refused = await deps.emailChange.write(
+          tx,
+          pending.userId,
+          typed,
+          { now, hash },
+          async () => {}
+        );
+        if (refused) throw refused;
+        change = { email: typed, code, hash };
+      }
       const oidcToken = tokenOf(pending);
       await deletePendingSignIn(tx, pending.id);
       return ok({
@@ -925,6 +982,7 @@ export async function finishWithFirstPasskey(
         // address on file that their X account made a passkey (F-H003-V1).
         email: (await memberOf(tx, pending.userId, now)).noticeEmail,
         signUp,
+        change,
       });
     })
   );
@@ -934,6 +992,15 @@ export async function finishWithFirstPasskey(
       checked.signUp.email,
       checked.signUp.code,
       { now, hash: checked.signUp.hash },
+      (mail) => (deps.sendSignUpCode ?? deps.send)(mail),
+      deps.database
+    );
+  if (checked.change && deps.emailChange)
+    await deps.emailChange.mail(
+      checked.userId,
+      checked.change.email,
+      checked.change.code,
+      { now, hash: checked.change.hash },
       (mail) => (deps.sendSignUpCode ?? deps.send)(mail),
       deps.database
     );

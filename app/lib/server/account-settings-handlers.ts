@@ -28,9 +28,6 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  *                                     passkey of the member's
  *   POST /api/settings/email/confirm  { code }: confirm the new address
  *   POST /api/settings/email/cancel   {}: drop a change that is waiting
- *   POST /api/settings/email/on-file  {}: mail a code to the address on
- *                                     file Bench never proved (since
- *                                     2026-11-30), to confirm it as it is
  *   POST /api/settings/email/undo     { member, token }: change a confirmed
  *                                     change back, with the link mailed to
  *                                     the address it replaced (signed out
@@ -115,8 +112,6 @@ export type SettingsHandlerDependencies = {
     tellReplaced: (to: string, undo: EmailUndoLink | null) => Promise<boolean>
   ): Promise<{ previousEmail: string | null; undo: EmailUndoLink | null }>;
   cancelEmailChange(memberId: string): Promise<void>;
-  /** A code to the address on file Bench never proved (account-settings.ts: startConfirmOnFile). */
-  confirmOnFile(memberId: string): Promise<void>;
   /**
    * Mails the address that was replaced that the account's address was
    * changed, with the undo link where there is one. Whether the mail went
@@ -178,7 +173,6 @@ function settingsOf(settings: AccountSettings): AccountSettings {
     email: settings.email,
     emailProven: settings.emailProven,
     emailOnFile: settings.emailOnFile,
-    emailOnFileMasked: settings.emailOnFileMasked,
     emailNewUntil: settings.emailNewUntil,
     pendingEmail: settings.pendingEmail,
     codeExpiresAt: settings.codeExpiresAt,
@@ -331,22 +325,6 @@ export function handleCancelEmailChange(
     if (!parsed.success)
       return errorResponse(400, "bad_request", "Send an empty object");
     await deps.cancelEmailChange(memberId);
-    return settingsResponse(deps, memberId);
-  });
-}
-
-/** POST /api/settings/email/on-file (see above): counted as asking for a code. */
-export function handleConfirmEmailOnFile(
-  request: Request,
-  deps: SettingsHandlerDependencies
-): Promise<Response> {
-  return handle(request, deps, "email", async (memberId) => {
-    const requestBody = await readJsonBody(request);
-    if (requestBody.tooLarge) return bodyTooLarge();
-    const parsed = cancelSchema.safeParse(requestBody.value);
-    if (!parsed.success)
-      return errorResponse(400, "bad_request", "Send an empty object");
-    await deps.confirmOnFile(memberId);
     return settingsResponse(deps, memberId);
   });
 }
