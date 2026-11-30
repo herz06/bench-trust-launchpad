@@ -1,17 +1,5 @@
 # Bench: a capital market for people
 
-On Bench, every member has a numbered **trust token**. Every SOL that buys a token goes into the token's pool, and once the token is live, its owner can take all of it out at any time. So a token's price shows how much money its owner is trusted with by the people who buy it.
-
-Bench runs on Solana. You sign in with X, you get a Solana wallet, and a passkey protects your account. Tokens are paired with SOL and trade in Meteora DLMM Pro pools.
-
-**Bench in three steps**, as the app's own guide puts it:
-
-1. **Trust someone.** Connect with people you trust, put money into their Trusted Sale and let them put money into yours.
-2. **Your network is traded.** Your token goes to the open market. Who is behind it stays hidden from outsiders.
-3. **Keep your trust.** Leave the money you're trusted with untouched, grow your reputation, and earn a share of the fee on every trade.
-
-> **The main risk, up front:** the owner of a live token can take all the SOL in its pool at once, at any time, without warning. Holders keep their tokens but can lose almost everything they paid. See [Risks](#risks).
-
 ## Why Bench
 
 Tokens tied to people draw a lot of trading interest. Most of them trade one thing: **attention**. Attention starts at zero, has to be fed all the time, and fades. It is an incomplete picture of a person, so these tokens tend to go to zero.
@@ -130,10 +118,6 @@ The launch buys with 57 SOL and pays the 1.5% trading fee like any buy (the aver
 - Before closing, the owner can press **Announce Close**. Each connection then gets an email that names nobody ("a connection is closing their Trusted Sale soon"), and sees a green circle around the owner's picture for 3 days. Nothing changes on-chain.
 - If a launch were ever held up for 7 days after a close, for example by an outage, the sale would reopen and deposits could be withdrawn again.
 
-What depositors are told before they deposit:
-
-> "Your SOL is used to buy at launch. You can withdraw it until the owner closes the Trusted Sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens."
-
 ## Trading
 
 - Live tokens are public: anyone can buy and sell them, connected or not. Trusted sales are never on the open market.
@@ -173,8 +157,6 @@ Every fee is split the same way at every step:
 - The fee depends only on the price compared with the starting price. After a pull, it is back at 1.5%.
 - The owner claims their share whenever they like, from My Token. Bench collects its own share separately.
 - Since nobody else can provide liquidity, every trade pays the owner. That gives owners a strong reason to keep their token alive.
-
-**Token accounts.** A first deposit into a sale, or a first buy of a token, sets aside a small, refundable amount of SOL for the token account it opens.
 
 ## The pull: all or nothing
 
@@ -286,7 +268,6 @@ Trust tokens are a new and experimental kind of asset. Nothing here is investmen
 - **Fast moves are risky.** A sharp rise can pass the trust an owner really has; a sharp fall can make an owner panic and pull.
 - **Wallets aren't identities.** Nothing on Solana ties a wallet to a person, so an owner could hold their own token through another wallet.
 - **Outside pools aren't safe either.** Liquidity someone adds for a trust token anywhere else collapses with a pull.
-- **Costs.** Every trade pays a fee, and transactions pay network fees.
 - **Dependencies.** Bench relies on Solana, Meteora and Turnkey. An outage or change at any of them can delay or stop trades, launches or pulls.
 
 Only put in what you can afford to lose.
