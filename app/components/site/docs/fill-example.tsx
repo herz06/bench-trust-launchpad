@@ -37,7 +37,7 @@ export function FillExample() {
   return (
     <figure className="docs-fill">
       <div className="docs-fill-head">
-        <b>Example: three orders in one trusted sale</b>
+        <b>Example: three orders in one Trusted Sale</b>
         <small>In SOL, for a token that starts at {EXAMPLE_START} SOL</small>
       </div>
       <p>

@@ -8,32 +8,33 @@ import page2 from "./assets/guide/page2.png";
 import page3 from "./assets/guide/page3.png";
 
 /**
- * "How it works", from the Connections page: the prototype's three pages.
- * Two sentences say what the docs say, where the prototype's said
- * otherwise. The first page's: connections put money into each other's
- * trusted sale, and it is a live token's pool that its owner can take the
- * money out of (docs/creator-withdrawal-model.md). The second page's: who
- * is behind a token is hidden from outsiders only until its owner
- * publishes their profile or pulls (docs/README__Bench.md, Profile).
+ * "How it works", from the Connections page: the prototype's three pages,
+ * in the user's words of 2026-11-30 (UI round 10). The first page says
+ * that connections put money into each other's Trusted Sale, and that a
+ * live token's owner can take the money at any time
+ * (docs/creator-withdrawal-model.md). The second says no more than that
+ * who is behind a token stays hidden from outsiders: when that ends (a
+ * published profile, a pull: docs/README__Bench.md, Profile) is no longer
+ * said here.
  */
 const pages = [
   {
     image: page1,
     title: "1. Trust someone",
     description:
-      "Connect with people you trust, put money into their trusted sale and let them put money into yours. Remember: once a token is live, its owner can take the money in its pool at any time.",
+      "Connect with people you trust, put money into their Trusted Sale and let them put money into yours. Remember: once a token is live, its owner can take the money at any time.",
   },
   {
     image: page2,
     title: "2. Your network is traded",
     description:
-      "Bring your token to the open market. Who is behind it stays hidden from outsiders until you publish your profile or pull its liquidity. Trading decisions are driven by the trust in your network.",
+      "Bring your token to the open market. Who is behind it stays hidden from outsiders. Trading decisions are driven by the trust in your network.",
   },
   {
     image: page3,
     title: "3. Keep your trust",
     description:
-      "Leave the money you’re trusted with untouched, grow your trust and earn fees on every trade.",
+      "Leave the money you’re trusted with untouched, grow your reputation and earn fees on every trade.",
   },
 ] as const;
 

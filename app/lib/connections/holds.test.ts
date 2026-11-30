@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Address } from "@solana/kit";
 import type { MarketAmount, MarketToken } from "../market/types";
 import type { Position } from "../portfolio/positions";
-import { theyHoldByNumber, youHoldByNumber } from "./holds";
+import { youHoldByNumber } from "./holds";
 
 const amount = (lamports: bigint): MarketAmount => ({
   usd: null,
@@ -62,51 +62,5 @@ describe("what the viewer holds of each connection's token", () => {
   test("nothing read yet is no answer; nothing held is an empty one", () => {
     expect(youHoldByNumber(null)).toBeNull();
     expect(youHoldByNumber([])).toEqual(new Map());
-  });
-});
-
-describe("what each connection holds of the viewer's token", () => {
-  test("a live token: the owner's holders at the market's price; wallets without a number left out", () => {
-    // 2 tokens (2,000,000 base units) at 0.5 SOL each is 1 SOL.
-    const held = theyHoldByNumber({
-      myToken: token(9, "0.5"),
-      holders: [
-        { party: { tt: 11 }, amount: "2000000", via: null },
-        { party: { wallet: "7T4J" }, amount: "9000000", via: "market" },
-        { party: { tt: 19 }, amount: "1000000", via: "trusted_sale" },
-      ],
-      participants: null,
-    });
-    expect(held).toEqual(
-      new Map([
-        [11, 1_000_000_000n],
-        [19, 500_000_000n],
-      ])
-    );
-  });
-
-  test("a sale still running: each depositor's deposit", () => {
-    const held = theyHoldByNumber({
-      myToken: null,
-      holders: null,
-      participants: [
-        { party: { tt: 11 }, amount: amount(3_000_000n) },
-        { party: { wallet: "7T4J" }, amount: amount(5n) },
-      ],
-    });
-    expect(held).toEqual(new Map([[11, 3_000_000n]]));
-  });
-
-  test("what isn't read yet is no answer", () => {
-    expect(
-      theyHoldByNumber({
-        myToken: token(9, "0.5"),
-        holders: null,
-        participants: [],
-      })
-    ).toBeNull();
-    expect(
-      theyHoldByNumber({ myToken: null, holders: [], participants: null })
-    ).toBeNull();
   });
 });

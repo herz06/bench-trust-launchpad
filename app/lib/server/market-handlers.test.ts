@@ -1744,7 +1744,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       expect(await response.json()).toEqual({
         error: {
           code: "unavailable",
-          message: "The trusted sale can't be read right now",
+          message: "The Trusted Sale can't be read right now",
         },
       });
     }

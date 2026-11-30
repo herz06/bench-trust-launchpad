@@ -90,7 +90,7 @@ const notFound = () =>
   errorResponse(
     404,
     "not_found",
-    "No token with this number has a trusted sale that runs"
+    "No token with this number has a Trusted Sale that runs"
   );
 const unavailable = () =>
   errorResponse(503, "unavailable", "The participants can't be read right now");

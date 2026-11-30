@@ -176,7 +176,7 @@ export function depositRefusal(input: {
     return {
       code: "sale_closed",
       message:
-        "The owner has closed this trusted sale. The token is launching, and nothing can be deposited now.",
+        "The owner has closed this Trusted Sale. The token is launching, and nothing can be deposited now.",
     };
   if (!typed) return { code: "no_amount", message: "Enter an amount." };
   if (lamports === null)
@@ -450,7 +450,7 @@ export function mayTakeBack(input: {
  * wording").
  */
 export const DEPOSIT_DISCLOSURE =
-  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the trusted sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
+  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the Trusted Sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
 
 /** A participant's share of what is committed, as a list writes it: one decimal, "<0.1%" for less. */
 export function shareLabel(lamports: bigint, total: bigint): string {
@@ -543,17 +543,30 @@ function typedDollars(text: string): string {
 }
 
 /**
+ * A level as the member sets it: as typed ("$5,000", "32.1 SOL"), the SOL
+ * it is fixed at where nothing typed came back, "No limit" for none. No SOL
+ * beside dollars: setting a level doesn't show it (the user, 2026-11-30, UI
+ * round 10); the member's view of their own order does (`levelLabel`).
+ */
+export function typedLevelLabel(level: OwnLevel): string {
+  if (level.level === NO_LIMIT) return "No limit";
+  if (level.typed?.unit === "usd") return typedDollars(level.typed.text);
+  if (level.typed?.unit === "sol") return `${grouped(level.typed.text)} SOL`;
+  return formatSol(level.level);
+}
+
+/**
  * A member's own level as their view writes it: as typed, with the SOL it
  * is fixed at beside dollars ("$5,000 (32.1 SOL)"); in SOL as typed ("32.1
- * SOL"); the SOL alone where nothing typed came back; "No limit" for none.
+ * SOL"); the SOL alone where nothing typed came back; "No limit" for none
+ * (docs/creator-withdrawal-model.md, Presale and launch 1: the member sees
+ * their own level as typed, with the SOL it is fixed at).
  */
 export function levelLabel(level: OwnLevel): string {
-  if (level.level === NO_LIMIT) return "No limit";
-  const fixed = formatSol(level.level);
-  if (level.typed?.unit === "usd")
-    return `${typedDollars(level.typed.text)} (${fixed})`;
-  if (level.typed?.unit === "sol") return `${grouped(level.typed.text)} SOL`;
-  return fixed;
+  const typed = typedLevelLabel(level);
+  return level.level !== NO_LIMIT && level.typed?.unit === "usd"
+    ? `${typed} (${formatSol(level.level)})`
+    : typed;
 }
 
 /** A level in a sentence: "no limit", or "a trust level of $5,000 (32.1 SOL)". */
@@ -714,7 +727,11 @@ export function orderPlan(input: {
 
 /**
  * What the box says its button will do, with `moved` writing an amount of
- * SOL as the box does. `opens`: the deposit opens the member's token
+ * SOL as the box does: "You deposit $50.00 (0.698 SOL) with a max trust
+ * level of $20,000.", or "… without a limit.", whether the order's level is
+ * new, kept or changed (the user's words, 2026-11-30, UI round 10). The
+ * level as the member set it, with no SOL beside its dollars
+ * (`typedLevelLabel`). `opens`: the deposit opens the member's token
  * account too (`tokenAccountNote` says what that takes), so a level change
  * moves SOL into that account, if none into the sale.
  */
@@ -723,18 +740,18 @@ export function orderSentence(
   moved: (lamports: bigint) => string,
   opens = false
 ): string {
-  const phrase = levelPhrase(action.order);
-  if (action.kind === "level")
+  const { order } = action;
+  const limited = order.level !== NO_LIMIT;
+  if (action.kind === "level") {
+    const gets = limited
+      ? `Your order gets a max trust level of ${typedLevelLabel(order)}.`
+      : "Your order gets no limit.";
     return opens
-      ? `Your order gets ${phrase}. No SOL goes into the sale.`
-      : `Your order gets ${phrase}. No SOL moves.`;
-  const deposits = `You deposit ${moved(action.lamports)}`;
-  switch (action.level) {
-    case "new":
-      return `${deposits}, with ${phrase}.`;
-    case "kept":
-      return `${deposits}. Your order keeps ${phrase}.`;
-    case "changed":
-      return `${deposits}, and your order gets ${phrase}.`;
+      ? `${gets} No SOL goes into the sale.`
+      : `${gets} No SOL moves.`;
   }
+  const deposits = `You deposit ${moved(action.lamports)}`;
+  return limited
+    ? `${deposits} with a max trust level of ${typedLevelLabel(order)}.`
+    : `${deposits} without a limit.`;
 }

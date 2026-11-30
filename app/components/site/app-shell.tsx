@@ -149,7 +149,7 @@ function WalletTopRight({
       </span>
       <span
         className="bal"
-        title="What your tokens and trusted sale deposits are worth"
+        title="What your tokens and Trusted Sale deposits are worth"
       >
         <small>Portfolio</small>
         <b className="num">{portfolio}</b>

@@ -48,21 +48,22 @@ import { TradeBox } from "./trade-box";
 
 export type { From };
 
-/** One connection: its TT number in a circle; on hover, who it is where the viewer may see them, and what its owner is trusted with. */
+/**
+ * One connection: its TT number in a circle; on hover, who it is where the
+ * viewer may see them, and what its owner is trusted with. The viewer's own
+ * connections come first, with no ring and no "your connection" since
+ * 2026-11-30 (UI round 10: their name already shows who they are).
+ */
 function ConnectionCircleView({ circle }: { circle: ConnectionCircle }) {
   const name = tokenLabel(circle.number, circle.person ?? undefined);
   const tip = `${name} · ${
     circle.trustedWith
       ? `trusted with ${money(circle.trustedWith)}`
       : "not live yet"
-  }${circle.mutual ? " · your connection" : ""}`;
+  }`;
   return (
     <TapTooltip tip={tip}>
-      <button
-        type="button"
-        className={`cn-tt${circle.mutual ? " mut" : ""}`}
-        aria-label={tip}
-      >
+      <button type="button" className="cn-tt" aria-label={tip}>
         <small>TT</small>
         <b>{circle.number}</b>
       </button>
@@ -299,7 +300,7 @@ function TokenActivity({
             setHoldersOpened(true);
           }}
         >
-          Top holders
+          Top Holders
         </button>
       </nav>
       <div className="hl-stack">
@@ -314,7 +315,7 @@ function TokenActivity({
         {holdersOpened && (
           <div
             role="tabpanel"
-            aria-label="Top holders"
+            aria-label="Top Holders"
             data-shown={tab === "holders"}
           >
             <TopHoldersList number={number} people={people} />

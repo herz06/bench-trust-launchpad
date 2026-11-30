@@ -119,7 +119,7 @@ async function handle(
     return errorResponse(
       403,
       "forbidden",
-      "Send trusted-sale requests from Bench's own page"
+      "Send Trusted Sale requests from Bench's own page"
     );
   try {
     const member = await deps.sessionUser();
@@ -147,7 +147,7 @@ async function handle(
       return errorResponse(
         503,
         "unavailable",
-        "Trusted-sale deposits aren't available right now"
+        "Trusted Sale deposits aren't available right now"
       );
     }
     // The member's limit was asked above, once.

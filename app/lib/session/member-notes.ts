@@ -11,6 +11,8 @@
  *   (app/lib/passkeys/settings-client.ts).
  * - `bench:portfolio-costs:…:<wallet>`: what the wallet's tokens cost
  *   (app/lib/portfolio/cost-store.ts), a cache the next visit reads again.
+ * - `bench-buy-warning-hidden`: "Don't show this again" before a buy
+ *   (app/lib/trade/buy-warning.ts; since 2026-11-30).
  *
  * The slippage setting stays: it names nobody
  * (docs/creator-withdrawal-model.md, Trading).
@@ -22,7 +24,12 @@ export const MEMBER_NOTE_PREFIXES: readonly string[] = [
   "bench:portfolio-costs:",
 ];
 /** Items of exactly these names. */
-export const MEMBER_NOTE_KEYS: readonly string[] = ["bench-sign-in-passkeys"];
+export const MEMBER_NOTE_KEYS: readonly string[] = [
+  "bench-sign-in-passkeys",
+  // "Don't show this again" before a buy (app/lib/trade/buy-warning.ts):
+  // the next person on a shared browser reads the warning again.
+  "bench-buy-warning-hidden",
+];
 
 /** What clearing needs of `localStorage`: tests pass their own. */
 export type NoteStorage = Pick<Storage, "length" | "key" | "removeItem">;

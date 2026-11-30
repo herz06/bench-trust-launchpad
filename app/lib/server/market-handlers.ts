@@ -493,7 +493,7 @@ async function saleResponse(
     return errorResponse(
       503,
       "unavailable",
-      "The trusted sale can't be read right now"
+      "The Trusted Sale can't be read right now"
     );
   const now = BigInt(Math.floor((deps.now ?? Date.now)() / 1000));
   const phase = salePhaseOf(figures, now);

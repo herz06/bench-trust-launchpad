@@ -38,13 +38,13 @@ import { membersForWallets } from "./wallets";
 export function levelPublicMail(input: { to: string; appUrl: string }): Mail {
   const subject = "Your trust level in a sale on Bench is public";
   const paragraphs = [
-    "A trusted sale you have a deposit in was closed, and didn't launch within 7 days, so it is open again.",
+    "A Trusted Sale you have a deposit in was closed, and didn't launch within 7 days, so it is open again.",
     "When it closed, its orders were revealed on the chain, yours included: anyone can read the trust level you set. It stays your order's level until you change it.",
     "If you want your level hidden again, change it on the sale's page before its owner closes the sale again, which they can do a day after it reopened at the earliest. You can also take your deposit back.",
   ];
   const button = { label: "Open Bench", href: input.appUrl };
   const footer =
-    "You get this email because you have a deposit in that trusted sale.";
+    "You get this email because you have a deposit in that Trusted Sale.";
   const text = [
     ...paragraphs.flatMap((paragraph) => [paragraph, ""]),
     `${button.label}: ${button.href}`,

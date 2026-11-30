@@ -374,7 +374,7 @@ export async function checkPrepared(
       config.priorityFeeLamports !== undefined ||
       config.heapSize !== undefined
     )
-      throw wrong("its budget isn't a trusted-sale transaction's");
+      throw wrong("its budget isn't a Trusted Sale transaction's");
   }
 
   let mint: Address;

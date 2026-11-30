@@ -19,10 +19,10 @@ export const CLOSING_SOON_DONE = "Announced";
 
 export const CLOSING_SOON_CONFIRM_TITLE = "Announce that you're closing soon?";
 export const CLOSING_SOON_CONFIRM_TEXT =
-  "Each of your connections gets an email saying that a connection is closing their trusted sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain.";
+  "Each of your connections gets an email saying that a connection is closing their Trusted Sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain.";
 
 /** What a connection's green circle says on hover, and to whoever can't see it. */
-export const CLOSING_SOON_LABEL = "Closing their trusted sale soon";
+export const CLOSING_SOON_LABEL = "Closing their Trusted Sale soon";
 
 /** What My Token's "Closing soon" box offers. */
 export type ClosingSoonBox =
@@ -61,7 +61,7 @@ export function closingSoonBoxOf(input: {
 }
 
 const OFFER_TEXT =
-  "Let your connections know you mean to close your trusted sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
+  "Let your connections know you mean to close your Trusted Sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
 
 /** What the box says; `when` writes a moment (Unix seconds) in the reader's own time zone. */
 export function closingSoonBoxText(

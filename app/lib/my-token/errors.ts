@@ -293,11 +293,11 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "launches_not_open":
       return "Bench hasn't opened launches yet.";
     case "sale_not_open":
-      return "Your trusted sale is closed already: the token is launching.";
+      return "Your Trusted Sale is closed already: the token is launching.";
     case "reopened":
       return "Your sale opened again less than a day ago: depositors get that day to take their SOL back, and you can close it once it is over.";
     case "empty_sale":
-      return "Nothing is committed in your trusted sale yet.";
+      return "Nothing is committed in your Trusted Sale yet.";
     case "no_pull_key":
       return "Set up your passkey for pulls in Settings first: a sale can't be closed without it.";
     case "payer_low":

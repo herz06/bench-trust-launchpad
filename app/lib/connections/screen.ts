@@ -146,19 +146,28 @@ export type ConnectConfirm = {
   busyLabel: string;
 };
 
-/** What both get once two people are connected (docs/connections-and-approvals.md, section 1). */
-const connectionPoints = (handle: string): string[] => [
-  `You and @${handle} can put money into each other's trusted sale while it is open.`,
-  `You each see whose token the other's is.`,
-  `You each see which tokens the other invests in.`,
+/**
+ * What both get once two people are connected
+ * (docs/connections-and-approvals.md, section 1), in the user's words of
+ * 2026-11-30 (UI round 10).
+ */
+const connectionPoints = (): string[] => [
+  "You can put money into each other's Trusted Sale while it is open.",
+  "You see whose token the other's is.",
+  "You see which tokens the other invests in.",
 ];
 
-/** The pop-up before an invite goes out. */
+/**
+ * The pop-up before an invite goes out. What the invite itself shows (who
+ * sent it, nothing of their token: decided 2026-11-27) is no longer said
+ * here since 2026-11-30 (UI round 10): only what follows once it is
+ * accepted.
+ */
 export function inviteConfirm(handle: string): ConnectConfirm {
   return {
     title: `Invite @${handle}?`,
-    intro: `@${handle} sees who sent the invite: your name, X handle and picture, nothing of your token. Once they accept:`,
-    points: connectionPoints(handle),
+    intro: `Once @${handle} accepts:`,
+    points: connectionPoints(),
     confirmLabel: "Yes, invite",
     busyLabel: "Sending…",
   };
@@ -172,7 +181,7 @@ export function acceptConfirm(
   return {
     title: `Connect with @${handle}?`,
     intro: `${name ?? `@${handle}`} asked to connect with you. Once you accept:`,
-    points: connectionPoints(handle),
+    points: connectionPoints(),
     confirmLabel: "Yes, accept",
     busyLabel: "Accepting…",
   };

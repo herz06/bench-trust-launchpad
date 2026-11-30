@@ -25,6 +25,7 @@ import {
   shareLabel,
   tokenAccountNote,
   tokenAccountRentDue,
+  typedLevelLabel,
   type AmountWords,
   type LevelForm,
   type OrderAction,
@@ -624,7 +625,7 @@ describe("a deposit that opens the member's token account (the second review's H
         (lamports) => `${lamports} lamports`,
         true
       )
-    ).toBe("You deposit 5 lamports, with no limit.");
+    ).toBe("You deposit 5 lamports without a limit.");
   });
 });
 
@@ -873,6 +874,25 @@ describe("a member's own level, as their view writes it", () => {
       "a trust level of 32.1 SOL"
     );
   });
+
+  test("as the member sets it: as typed, with no SOL beside dollars", () => {
+    expect(
+      typedLevelLabel({
+        level: 32_103_000_000n,
+        typed: { text: "5000.5", unit: "usd" },
+      })
+    ).toBe("$5,000.50");
+    expect(
+      typedLevelLabel({
+        level: 1_234_500_000_000n,
+        typed: { text: "1234.5", unit: "sol" },
+      })
+    ).toBe("1,234.5 SOL");
+    expect(typedLevelLabel({ level: 32_100_000_000n, typed: null })).toBe(
+      "32.1 SOL"
+    );
+    expect(typedLevelLabel({ level: NO_LIMIT, typed: null })).toBe("No limit");
+  });
 });
 
 describe("what the deposit box's button does (step 15)", () => {
@@ -1096,20 +1116,45 @@ describe("what the deposit box's button does (step 15)", () => {
       order,
       level,
     });
-    expect(orderSentence(deposit("new"), moved)).toBe(
-      "You deposit 5 lamports, with a trust level of 32.1 SOL."
-    );
-    expect(orderSentence(deposit("kept"), moved)).toBe(
-      "You deposit 5 lamports. Your order keeps a trust level of 32.1 SOL."
-    );
-    expect(orderSentence(deposit("changed"), moved)).toBe(
-      "You deposit 5 lamports, and your order gets a trust level of 32.1 SOL."
-    );
+    // One sentence whether the order's level is new, kept or changed (the
+    // user's words, 2026-11-30, UI round 10).
+    for (const level of ["new", "kept", "changed"] as const)
+      expect(orderSentence(deposit(level), moved)).toBe(
+        "You deposit 5 lamports with a max trust level of 32.1 SOL."
+      );
+    expect(
+      orderSentence(
+        { ...deposit("kept"), order: { level: NO_LIMIT, typed: null } },
+        moved
+      )
+    ).toBe("You deposit 5 lamports without a limit.");
     expect(
       orderSentence(
         { kind: "level", order: { level: NO_LIMIT, typed: null } },
         moved
       )
     ).toBe("Your order gets no limit. No SOL moves.");
+  });
+
+  test("a level typed in dollars is said as typed, with no SOL beside it", () => {
+    // The box's own way of writing what moves: dollars, then the SOL.
+    const moved = (lamports: bigint) =>
+      lamports === 698_000_000n ? "$50.00 (0.698 SOL)" : `${lamports}`;
+    const order = {
+      level: 279_365_000_000n,
+      typed: { text: "20000", unit: "usd" as const },
+    };
+    expect(
+      orderSentence(
+        { kind: "deposit", lamports: 698_000_000n, order, level: "changed" },
+        moved
+      )
+    ).toBe("You deposit $50.00 (0.698 SOL) with a max trust level of $20,000.");
+    expect(orderSentence({ kind: "level", order }, moved)).toBe(
+      "Your order gets a max trust level of $20,000. No SOL moves."
+    );
+    expect(orderSentence({ kind: "level", order }, moved, true)).toBe(
+      "Your order gets a max trust level of $20,000. No SOL goes into the sale."
+    );
   });
 });

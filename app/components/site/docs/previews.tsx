@@ -182,9 +182,8 @@ type Connection = {
   /** How often they have pulled their token's liquidity: the red circle. */
   pulls: number;
   at: string;
-  /** In dollars: what the viewer holds of their token, and they of the viewer's. */
+  /** In dollars: what the viewer holds of their token. */
   youHold: number;
-  theyHold: number;
 };
 
 const INVITATIONS: Invitation[] = [
@@ -198,7 +197,6 @@ const CONNECTIONS: Connection[] = [
     pulls: 0,
     at: "3d ago",
     youHold: 2780,
-    theyHold: 150,
   },
   {
     who: THEO,
@@ -206,7 +204,6 @@ const CONNECTIONS: Connection[] = [
     pulls: 1,
     at: "5d ago",
     youHold: 0,
-    theyHold: 0,
   },
   {
     who: JUNO,
@@ -214,7 +211,6 @@ const CONNECTIONS: Connection[] = [
     pulls: 0,
     at: "9d ago",
     youHold: 400,
-    theyHold: 0,
   },
 ];
 
@@ -308,7 +304,6 @@ export function ConnectionsPreview() {
         pulls: 0,
         at: "just now",
         youHold: 0,
-        theyHold: 0,
       },
       ...connected,
     ]);
@@ -326,7 +321,7 @@ export function ConnectionsPreview() {
           <Mark className="colo-mark" />
           <div className="dp-h dp-hero">You are part of the network</div>
           <div className="colo-lead">
-            Invite people you trust with your money.
+            Enter X handles below to connect with others.
           </div>
           <form className="colo-invite" autoComplete="off" onSubmit={invite}>
             <div
@@ -510,7 +505,6 @@ export function ConnectionsPreview() {
                   </div>
                   <div className="cl-hold">
                     <Hold label="You hold" value={connection.youHold} />
-                    <Hold label="They hold" value={connection.theyHold} />
                   </div>
                   <div className="cl-acts">
                     <button type="button" className="btn cl-go">
@@ -1146,12 +1140,12 @@ function TokenConnections() {
             circle.trusted > 0
               ? `trusted with ${usd(circle.trusted)}`
               : "not live yet"
-          }${circle.mutual ? " · your connection" : ""}`;
+          }`;
           return (
             <button
               key={circle.number}
               type="button"
-              className={`cn-tt${circle.mutual ? " mut" : ""}`}
+              className="cn-tt"
               title={tip}
               aria-label={tip}
             >
@@ -1810,16 +1804,16 @@ export function ProfilePreview() {
                 ) : (
                   <>
                     <Stat
-                      label="Committed in your trusted sale"
+                      label="Committed in your Trusted Sale"
                       value={dollars(COMMITTED)}
                     />
                     <Stat label="Depositors" value={9} />
                     <Stat
-                      label="Opening market cap, at most"
+                      label="Max opening market cap"
                       value={usd(OPENING_CAP)}
                     />
                     <Stat
-                      label="The sale would hold at most"
+                      label="Max sold in Trusted Sale"
                       value="10.91% of supply"
                     />
                   </>
@@ -1846,7 +1840,7 @@ export function ProfilePreview() {
                 </div>
               ) : (
                 <div className="ctl">
-                  <b>Close trusted sale</b>
+                  <b>Close Trusted Sale</b>
                   <div className="dp-p">
                     Launch your token: the orders in your sale,{" "}
                     {dollars(COMMITTED)} now, buy tokens at the opening, each
@@ -1860,7 +1854,7 @@ export function ProfilePreview() {
                     className="btn primary"
                     onClick={() => setLive(true)}
                   >
-                    Close trusted sale
+                    Close Trusted Sale
                   </button>
                 </div>
               )}
@@ -1956,7 +1950,7 @@ export function ProfilePreview() {
                   <b>{tokenName(33)}</b>
                   <small>
                     <span className="pill presale" style={{ fontSize: 11 }}>
-                      Trusted sale
+                      Trusted Sale
                     </span>{" "}
                     your deposit
                   </small>

@@ -386,7 +386,7 @@ function PasskeyPanel({
         Signing in to Bench takes your X account and your passkey. It stays on
         its device, which asks for your PIN, your fingerprint or your face.
         {network &&
-          " A pull of your token's liquidity is approved with it too: closing your trusted sale sets it up for pulls, if it isn't yet."}
+          " A pull of your token's liquidity is approved with it too: closing your Trusted Sale sets it up for pulls, if it isn't yet."}
       </p>
       {!promptable && (
         <p className="callout" role="status">

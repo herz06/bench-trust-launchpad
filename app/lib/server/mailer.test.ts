@@ -1479,11 +1479,11 @@ describe("the mail that a connection is closing their trusted sale soon", () => 
     const sent = closingSoonMail({ to: TO, appUrl });
     expect(sent.to).toBe(TO);
     expect(sent.subject).toBe(
-      "A connection is closing their trusted sale soon"
+      "A connection is closing their Trusted Sale soon"
     );
     expect(sent.text).toBe(
       [
-        "A connection of yours on Bench is closing their trusted sale soon.",
+        "A connection of yours on Bench is closing their Trusted Sale soon.",
         "",
         "Sign in to see who: for the next 3 days, their picture has a green circle in your Connections.",
         "",
@@ -1495,7 +1495,7 @@ describe("the mail that a connection is closing their trusted sale soon", () => 
     expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
     expect(sent.html).toEndWith("</html>");
     expect(sent.html).toContain("Sign in to Bench to see who.");
-    expect(sent.html).toContain("A trusted sale is closing soon");
+    expect(sent.html).toContain("A Trusted Sale is closing soon");
     expect(sent.html).toContain('<a href="https://bench.example" ');
     // One link, and no other address of any kind.
     expect(sent.html.split("href=")).toHaveLength(2);

@@ -11,10 +11,9 @@ export function SignedOutHero() {
     <div className="colo">
       <div className="colo-hero">
         <Mark className="colo-mark" />
-        <h1>An invite-only network backed by trust</h1>
+        <h1>The Capital Market for People</h1>
         <p className="colo-lead">
-          Sign in with X and your passkey to see your connections and invite
-          people. People find you by your X handle.
+          Sign in with X, connect with others and trade their reputation.
         </p>
         <div className="si-hero">
           <button

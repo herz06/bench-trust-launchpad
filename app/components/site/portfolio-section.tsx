@@ -26,7 +26,7 @@ import {
   type PositionCost,
 } from "@/app/lib/portfolio/positions";
 import {
-  outcomeSentence,
+  outcomeNotice,
   waitingSentence,
   type SaleOutcome,
 } from "@/app/lib/portfolio/sale-outcome";
@@ -59,16 +59,17 @@ function percent(pnl: bigint, invested: bigint): string | null {
  * What a position cost is the average cost of the tokens held now, from the
  * history of its accounts. Where that history doesn't add up, or reaches
  * further back than is read, it isn't guessed: the position shows no profit
- * or loss, and neither do the totals.
+ * or loss, and neither do the totals (said nowhere since 2026-11-30, UI
+ * round 10: the user had the note removed).
  *
- * Beside a token that came by a trusted sale, the member's own outcome
- * there (step 15): what bought how many tokens at what average price, and
- * what came back (app/lib/hooks/use-sale-outcomes.ts). Its tokens cost what
- * bought them, not the whole deposit. Tokens that wait for the member
- * after the payout are said there too, with why and what to do: Open
- * account where they have none, Receive in a new account where their
- * account has someone else's close authority or another wallet holds it
- * (the second review's H-04).
+ * Beside a token that came by a trusted sale, what of the member's outcome
+ * there still waits for them (step 15; app/lib/hooks/use-sale-outcomes.ts):
+ * its tokens, with why and what to do (Open account where they have none,
+ * Receive in a new account where their account has someone else's close
+ * authority or another wallet holds it: the second review's H-04), and a
+ * refund their wallet can't take yet. What bought how many tokens, at what
+ * average price, isn't said since 2026-11-30 (UI round 10). Its tokens cost
+ * what bought them, not the whole deposit.
  *
  * Above the positions, what others may do with the member's accounts of
  * Bench's tokens and their wrapped-SOL account
@@ -180,7 +181,7 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
           <Link prefetch={false} href="/trade">
             Trade
           </Link>
-          , or deposit into a connection&apos;s trusted sale.
+          , or deposit into a connection&apos;s Trusted Sale.
         </div>
       ) : (
         <div className="list pf">
@@ -209,17 +210,10 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
         </div>
       )}
 
-      {totals.invested === null && !costsPending && positions.length > 0 && (
-        <p className="note">
-          What some of your tokens cost can&apos;t be told from their history,
-          so it isn&apos;t guessed: the totals show no cost and no profit or
-          loss.
-        </p>
-      )}
       {totals.received && (
         <p className="note">
           Some of your tokens came other than through your own buys on Bench or
-          a trusted sale&apos;s payout (sent to you, or bought elsewhere). They
+          a Trusted Sale&apos;s payout (sent to you, or bought elsewhere). They
           count as costing nothing.
         </p>
       )}
@@ -259,7 +253,7 @@ function PositionRow({
           <b>{label}</b>
           <small>
             <span className="pill presale" style={{ fontSize: 11 }}>
-              Trusted sale
+              Trusted Sale
             </span>{" "}
             your deposit
           </small>
@@ -294,9 +288,9 @@ function PositionRow({
   // Nothing held (only tokens that wait): no profit or loss to show yet.
   const pnl =
     invested === null || position.amount === 0n ? null : worth - invested;
-  // What the trusted sale came to, and what of it waits for the member.
+  // What of the trusted sale still waits for the member, if anything.
   const sale = outcome
-    ? outcomeSentence(outcome, money, solUsd, waiting ?? null)
+    ? outcomeNotice(outcome, money, waiting ?? null)
     : waiting
       ? waitingSentence(waiting)
       : null;

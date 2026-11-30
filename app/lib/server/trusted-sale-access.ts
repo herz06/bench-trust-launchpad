@@ -325,7 +325,7 @@ export async function checkDepositAccess(
   );
   if (!token) return refuse("not_a_bench_token", "Not a Bench token");
   if (token.phase !== SALE_PHASE_OPEN)
-    return refuse("sale_not_open", "This trusted sale isn't open");
+    return refuse("sale_not_open", "This Trusted Sale isn't open");
 
   // 3. The owner, from the token state's wallet.
   const ownerId = await deps.memberIdForWallet(token.owner);
@@ -334,18 +334,18 @@ export async function checkDepositAccess(
   if (await deps.memberBarred(ownerId))
     return refuse(
       "owner_barred",
-      "This trusted sale takes no deposits for now"
+      "This Trusted Sale takes no deposits for now"
     );
 
   // 4. Not the owner.
   if (ownerId === member.id)
-    return refuse("own_token", "You can't deposit into your own trusted sale");
+    return refuse("own_token", "You can't deposit into your own Trusted Sale");
 
   // 5. Connected.
   if (!(await deps.areConnected(member.id, ownerId)))
     return refuse(
       "not_connected",
-      "Only the owner's connections can enter this trusted sale"
+      "Only the owner's connections can enter this Trusted Sale"
     );
 
   // 6. The buyer wallet is the member's own, decrypted on the server.
@@ -370,7 +370,7 @@ export async function checkDepositAccess(
     )
       return refuse(
         "no_ticket",
-        "You have no deposit in this trusted sale to change the level of"
+        "You have no deposit in this Trusted Sale to change the level of"
       );
   } else if (lamports < MIN_DEPOSIT_LAMPORTS)
     return refuse("below_minimum", "The minimum deposit is 0.001 SOL");

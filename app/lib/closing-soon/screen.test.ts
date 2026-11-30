@@ -109,7 +109,7 @@ describe("My Token's box", () => {
     expect(CLOSING_SOON_BUTTON).toBe("Announce Close");
     expect(CLOSING_SOON_DONE).toBe("Announced");
     const offer =
-      "Let your connections know you mean to close your trusted sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
+      "Let your connections know you mean to close your Trusted Sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
     expect(closingSoonBoxText({ kind: "offer" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "loading" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "active", until: 42 }, when)).toBe(
@@ -125,7 +125,7 @@ describe("My Token's box", () => {
       "Announce that you're closing soon?"
     );
     expect(CLOSING_SOON_CONFIRM_TEXT).toBe(
-      "Each of your connections gets an email saying that a connection is closing their trusted sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain."
+      "Each of your connections gets an email saying that a connection is closing their Trusted Sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain."
     );
   });
 
@@ -157,7 +157,7 @@ describe("a connection's green circle", () => {
 
   test("while their signal shows and their token's sale runs", () => {
     expect(closingSoonShown(NOW + 1, { kind: "sale" }, NOW)).toBe(true);
-    expect(CLOSING_SOON_LABEL).toBe("Closing their trusted sale soon");
+    expect(CLOSING_SOON_LABEL).toBe("Closing their Trusted Sale soon");
   });
 
   test("not once the signal has ended, nor without one", () => {

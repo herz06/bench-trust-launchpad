@@ -7,9 +7,8 @@ import {
 } from "../../generated/bench";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import {
-  averagePriceLabel,
   loadSaleOutcome,
-  outcomeSentence,
+  outcomeNotice,
   SALE_OUTCOME_LISTED,
   SALE_OUTCOME_MOST_FETCHED,
   tokensWaitingSentence,
@@ -294,26 +293,6 @@ describe("a member's own outcome in a trusted sale", () => {
   });
 });
 
-describe("the tokens' average price", () => {
-  test("what the fill took over the tokens, per whole token: dollars at the rate, SOL without one", () => {
-    // 8 SOL for 1,186,939 tokens: 0.00000674 SOL a token.
-    expect(
-      averagePriceLabel(
-        { filled: 8_000_000_000n, tokens: 1_186_939_000_000n },
-        null
-      )
-    ).toBe("0.00000674 SOL");
-    // At $150 a SOL.
-    expect(
-      averagePriceLabel(
-        { filled: 8_000_000_000n, tokens: 1_186_939_000_000n },
-        150
-      )
-    ).toBe("$0.00101");
-    expect(averagePriceLabel({ filled: 0n, tokens: 0n }, 150)).toBeNull();
-  });
-});
-
 describe("what My Portfolio says of it", () => {
   const money = (lamports: bigint) => `${Number(lamports) / 1e9} SOL`;
   const outcome: SaleOutcome = {
@@ -325,34 +304,35 @@ describe("what My Portfolio says of it", () => {
     tokensWait: false,
   };
 
-  test("what bought how many tokens, at what average price, and what came back", () => {
-    expect(outcomeSentence(outcome, money, null)).toBe(
-      "Trusted sale: 8 SOL bought 1,186,939 tokens, 0.00000674 SOL each on average. 2 SOL came back."
-    );
+  test("nothing where nothing waits: what bought how many tokens, and what came back, aren't said (since 2026-11-30)", () => {
+    expect(outcomeNotice(outcome, money)).toBeNull();
     expect(
-      outcomeSentence(
-        { ...outcome, filled: outcome.deposit, refund: 0n },
-        money,
-        150
+      outcomeNotice({ ...outcome, filled: outcome.deposit, refund: 0n }, money)
+    ).toBeNull();
+    expect(
+      outcomeNotice(
+        { ...outcome, filled: 0n, tokens: 0n, refund: outcome.deposit },
+        money
       )
-    ).toBe(
-      "Trusted sale: 10 SOL bought 1,186,939 tokens, $0.00126 each on average."
-    );
+    ).toBeNull();
   });
 
-  test("a refund that waits, and an order that bought nothing", () => {
-    expect(
-      outcomeSentence({ ...outcome, refundWaits: true }, money, null)
-    ).toBe(
-      "Trusted sale: 8 SOL bought 1,186,939 tokens, 0.00000674 SOL each on average. 2 SOL comes back once your wallet can take it."
+  test("a refund that waits is said", () => {
+    expect(outcomeNotice({ ...outcome, refundWaits: true }, money)).toBe(
+      "Trusted Sale: 2 SOL comes back once your wallet can take it."
     );
     expect(
-      outcomeSentence(
-        { ...outcome, filled: 0n, tokens: 0n, refund: outcome.deposit },
-        money,
-        null
+      outcomeNotice(
+        {
+          ...outcome,
+          filled: 0n,
+          tokens: 0n,
+          refund: outcome.deposit,
+          refundWaits: true,
+        },
+        money
       )
-    ).toBe("Trusted sale: nothing bought. 10 SOL came back.");
+    ).toBe("Trusted Sale: 10 SOL comes back once your wallet can take it.");
   });
 });
 
@@ -412,12 +392,17 @@ describe("tokens that wait for the member (the second review's H-04)", () => {
       refundWaits: false,
       tokensWait: true,
     };
-    const head =
-      "Trusted sale: 8 SOL bought 1,186,939 tokens, 0.00000674 SOL each on average.";
+    const head = "Trusted Sale: 1,186,939 tokens.";
+    expect(outcomeNotice(outcome, money, { reason: "no_account" })).toBe(
+      `${head} Your tokens are waiting: you have no account of this token yet. Open it, and they are paid to you automatically.`
+    );
+    // A refund that waits as well: said after them.
     expect(
-      outcomeSentence(outcome, money, null, { reason: "no_account" })
+      outcomeNotice({ ...outcome, refundWaits: true }, money, {
+        reason: "no_account",
+      })
     ).toBe(
-      `${head} Your tokens are waiting: you have no account of this token yet. Open it, and they are paid to you automatically. 2 SOL came back.`
+      `${head} Your tokens are waiting: you have no account of this token yet. Open it, and they are paid to you automatically. 2 SOL comes back once your wallet can take it.`
     );
     expect(tokensWaitingSentence("delegate")).toBe(
       "Your tokens are waiting: someone else may move tokens out of your account of this token. Revoke that, and they are paid to you automatically."
@@ -435,29 +420,25 @@ describe("tokens that wait for the member (the second review's H-04)", () => {
       "Your tokens are waiting: your account of this token can take them now, and they are paid to you automatically."
     );
     // Where the page can't tell why.
-    expect(outcomeSentence(outcome, money, null)).toBe(
-      `${head} Your tokens are waiting: they are paid to you automatically once your account of this token can take them. 2 SOL came back.`
+    expect(outcomeNotice(outcome, money)).toBe(
+      `${head} Your tokens are waiting: they are paid to you automatically once your account of this token can take them.`
     );
     // The ticket says they wait though the events read didn't: said all the same.
     expect(
-      outcomeSentence({ ...outcome, tokensWait: false }, money, null, {
+      outcomeNotice({ ...outcome, tokensWait: false }, money, {
         reason: "delegate",
       })
     ).toContain("Revoke that");
-    // Paid: nothing of it.
-    expect(
-      outcomeSentence({ ...outcome, tokensWait: false }, money, null)
-    ).toBe(`${head} 2 SOL came back.`);
+    // Paid: nothing to say.
+    expect(outcomeNotice({ ...outcome, tokensWait: false }, money)).toBeNull();
     // The ticket says nothing waits any more, though the events read a while
-    // ago say they did (a claim that landed a moment ago): nothing of it.
-    expect(outcomeSentence(outcome, money, null, null)).toBe(
-      `${head} 2 SOL came back.`
-    );
+    // ago say they did (a claim that landed a moment ago): nothing to say.
+    expect(outcomeNotice(outcome, money, null)).toBeNull();
     // Without an outcome to say them with.
     expect(
       waitingSentence({ tokens: 1_186_939_000_000n, reason: "handed_away" })
     ).toBe(
-      "Trusted sale: 1,186,939 tokens. Your tokens are waiting: your account of this token was handed to another wallet. Your tokens will go to a new account of yours."
+      "Trusted Sale: 1,186,939 tokens. Your tokens are waiting: your account of this token was handed to another wallet. Your tokens will go to a new account of yours."
     );
   });
 });
