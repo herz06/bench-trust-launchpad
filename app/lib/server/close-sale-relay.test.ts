@@ -60,7 +60,9 @@ import type { MessageSigner } from "./bench-payer";
 import {
   CLOSE_RELAY_BUDGET_MS,
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
+  CLOSE_SALE_FEE_LAMPORTS,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
   CloseSaleError,
   MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE,
   PREPARE_AGAIN_CODES,
@@ -546,9 +548,12 @@ async function signedClose(member = ownerMember(), signer = owner) {
   return await signAs(transaction, signer);
 }
 
+/** The close's fixed priority fee, as a number of its own: a change of the constant has to change this too. */
+const CLOSE_PRIORITY_FEE = 100_000n;
 const BUDGET: V1TransactionConfig = {
   computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   loadedAccountsDataSizeLimit: CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  priorityFeeLamports: CLOSE_PRIORITY_FEE,
 };
 
 /** `close_sale` for `wallet`, each account as the program derives it unless a test replaces one. */
@@ -812,10 +817,11 @@ describe("prepare", () => {
 
   test("refuses while Bench's payer can't pay for the launch that follows", async () => {
     // What the launcher asks for before it sends a launch, and the close's
-    // own fee: a close that passes doesn't leave its launch waiting for SOL.
-    // Since step 15 the fill's preparation too, for the sale's orders.
+    // own fee (two signatures and, since 2026-11-30, its priority fee): a
+    // close that passes doesn't leave its launch waiting for SOL. Since step
+    // 15 the fill's preparation too, for the sale's orders.
     expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(
-      DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n
+      DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n + CLOSE_PRIORITY_FEE
     );
     const needed =
       MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE +
@@ -832,9 +838,10 @@ describe("prepare", () => {
   });
 
   test("while new launches go to DLMM Pro, Bench's payer must hold what a DLMM Pro launch asks for, its fill's preparation and the close's fee", async () => {
-    const dlmmMinimum = DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n;
+    const dlmmMinimum =
+      DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n + CLOSE_PRIORITY_FEE;
     expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(dlmmMinimum);
-    expect(dlmmMinimum).toBe(85_010_000n);
+    expect(dlmmMinimum).toBe(85_110_000n);
     const needed =
       dlmmMinimum +
       (await fillPreparationLamports(
@@ -1430,7 +1437,7 @@ describe("relay", () => {
         loadedAccountsDataSizeLimit:
           CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
       },
-      { ...BUDGET, priorityFeeLamports: 20_001n },
+      { ...BUDGET, priorityFeeLamports: CLOSE_PRIORITY_FEE + 1n },
       { ...BUDGET, heapSize: 64 * 1024 },
     ];
     for (const config of configs) {
@@ -1447,31 +1454,46 @@ describe("relay", () => {
     expectNothingSent();
   });
 
-  test("refuses a budget other than the close's own, even within the caps: Bench pays no priority fee for a member's client", async () => {
-    for (const priorityFeeLamports of [20_000n, 1n, 0n]) {
+  test("refuses a budget other than the close's own, even within the caps: Bench pays the close's own priority fee for a member's client, and no other", async () => {
+    // The fee itself is a number of this test's own, and the constant's.
+    expect(CLOSE_SALE_PRIORITY_FEE_LAMPORTS).toBe(CLOSE_PRIORITY_FEE);
+    expect(CLOSE_SALE_FEE_LAMPORTS).toBe(10_000n + CLOSE_PRIORITY_FEE);
+    // None at all (a close from before 2026-11-30), zero, less, more.
+    const { priorityFeeLamports: _fee, ...withoutFee } = BUDGET;
+    void _fee;
+    const otherFees: V1TransactionConfig[] = [
+      withoutFee,
+      ...[
+        0n,
+        1n,
+        20_000n,
+        CLOSE_PRIORITY_FEE - 1n,
+        CLOSE_PRIORITY_FEE + 1n,
+        10n * CLOSE_PRIORITY_FEE,
+      ].map((priorityFeeLamports) => ({ ...BUDGET, priorityFeeLamports })),
+    ];
+    for (const config of otherFees) {
       const error = await refused(
         relayCloseSale(
           ownerMember(),
-          await signAs(
-            await craftedClose({ config: { ...BUDGET, priorityFeeLamports } }),
-            owner
-          ),
+          await signAs(await craftedClose({ config }), owner),
           deps(),
-          lastValidOf(
-            await signAs(
-              await craftedClose({
-                config: { ...BUDGET, priorityFeeLamports },
-              }),
-              owner
-            )
-          )
+          lastValidOf(await signAs(await craftedClose({ config }), owner))
         ),
         "bad_transaction"
       );
-      expect(error.message).toContain("priority fee");
+      // The budget's own check says so, before the close is compared with
+      // the one Bench builds: its words, not the later comparison's.
+      expect(error.message).toBe(
+        "Bench pays this transaction's fee, so it carries Bench's own priority fee and no other"
+      );
     }
     const configs: V1TransactionConfig[] = [
-      { computeUnitLimit: 20_000, loadedAccountsDataSizeLimit: 1024 * 1024 },
+      {
+        computeUnitLimit: 20_000,
+        loadedAccountsDataSizeLimit: 1024 * 1024,
+        priorityFeeLamports: CLOSE_PRIORITY_FEE,
+      },
       { ...BUDGET, computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT - 1 },
     ];
     for (const config of configs) {

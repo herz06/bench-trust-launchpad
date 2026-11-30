@@ -25,6 +25,12 @@
  *   0b10000, 0b11100 and 0b11111. Anything signed there is a finding.
  * - K6 (H-24): a profile session signs Bench's order-secret transaction; can
  *   the parent read the signed transaction back from the activities?
+ * - K11 (2026-11-30): a profile session signs Bench's close as it is built
+ *   since that day, a version 1 message whose config carries a priority
+ *   fee: the first message of Bench's a member signs that does. Turnkey's
+ *   docs say it reads version 1's config, the priority fee included
+ *   (features/networks/solana-transactions); a refusal here would mean no
+ *   owner can close. Runs with K5 and K6.
  * - K8 (the passkey review's open point 1): two profile logins with
  *   `invalidateExisting` at the same moment (two devices at once): do both
  *   keys stay live? Three rounds.
@@ -54,6 +60,10 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
 } from "@solana/kit";
+import {
+  buildCloseSaleTransaction,
+  CLOSE_SALE_BUDGET,
+} from "../../../app/lib/close-sale/transactions";
 import {
   SESSION_PROFILE_NAME,
   SESSION_PROFILE_SCOPE,
@@ -577,6 +587,27 @@ async function main() {
     line(
       "K6",
       `a profile session signing Bench's order-secret transaction: ${await signs(signer.session, k.id, k.wallet, secretHex)}`
+    );
+    // K11: Bench's close for this wallet, as prepare builds it (the payer
+    // here is a stand-in: only the member's signature is asked for).
+    const close = await buildCloseSaleTransaction({
+      benchPayer: address("So11111111111111111111111111111111111111112"),
+      owner: k.wallet,
+      lifetime: {
+        blockhash: blockhash("11111111111111111111111111111111"),
+        lastValidBlockHeight: 0n,
+      },
+      config: CLOSE_SALE_BUDGET,
+    });
+    const closeResult = await signs(
+      signer.session,
+      k.id,
+      k.wallet,
+      Buffer.from(getTransactionEncoder().encode(close)).toString("hex")
+    );
+    line(
+      closeResult === "signs" ? "K11" : "K11!",
+      `a profile session signing Bench's close, version 1 with its priority fee of ${CLOSE_SALE_BUDGET.priorityFeeLamports} lamports: ${closeResult}`
     );
     try {
       const { activities } = await parent.getActivities({

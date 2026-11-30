@@ -1,7 +1,7 @@
 /**
  * The close's transaction decodes back to exactly the shape Bench's relay and
  * the owner's browser rebuild: a version 1 message with the close's budget
- * in its config and no priority fee, fee payer bench_payer, a recent
+ * in its config, its fixed priority fee included, fee payer bench_payer, a recent
  * blockhash, `close_sale` alone, and empty signatures. Since 2026-11-15 no
  * durable nonce: nothing of the System Program's. The builder asks nobody
  * anything:
@@ -29,6 +29,7 @@ import {
   CLOSE_SALE_BUDGET,
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
   type CloseSaleTransactionInput,
 } from "./transactions";
 
@@ -62,9 +63,13 @@ describe("the close's transaction", () => {
     expect(message.config).toEqual({
       computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      priorityFeeLamports: CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
     });
-    // No priority fee: Bench pays the close, and sets none.
-    expect(message.config?.priorityFeeLamports).toBeUndefined();
+    // The close's one priority fee, which Bench pays: 0.0001 SOL in all
+    // (decided 2026-11-30). A number of this test's own, so a change of
+    // the constant has to be made here too.
+    expect(message.config?.priorityFeeLamports).toBe(100_000n);
+    expect(CLOSE_SALE_BUDGET.priorityFeeLamports).toBe(100_000n);
 
     expect(message.instructions).toHaveLength(1);
     const [close] = message.instructions;
@@ -99,8 +104,9 @@ describe("the close's transaction", () => {
 
   test("its size: smaller than with the nonce's advance (493 bytes on devnet, 2026-11-10)", async () => {
     const transaction = await buildCloseSaleTransaction(input);
-    // 386 bytes until the Instructions sysvar became its fifth account (2026-11-26).
-    expect(getTransactionSize(transaction)).toBe(419);
+    // 386 bytes until the Instructions sysvar became its fifth account
+    // (2026-11-26), 419 until its priority fee's 8 bytes (2026-11-30).
+    expect(getTransactionSize(transaction)).toBe(427);
   });
 
   test("the last valid block height isn't in the message: any value builds the same bytes", async () => {
