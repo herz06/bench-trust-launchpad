@@ -1,12 +1,14 @@
 "use client";
 
 /*
- * Small clickable copies of Bench's pages for the Docs page, one under each
- * "How it works" section (UI round 6, 2026-11-23; the user: "add
+ * Small clickable copies of Bench's pages for the Docs page, under the
+ * "How it works" sections (UI round 6, 2026-11-23; the user: "add
  * interactive clicking dummies in the how it works pages, scaled down by a
- * lot. they dont need to do anything, just be a bit reactive"): the header
- * with signing in and Deposit, Connections, Trade, a token's page, the
- * Leaderboard and the profile.
+ * lot. they dont need to do anything, just be a bit reactive"):
+ * Connections, Trade, a token's page, the Leaderboard and the profile; and
+ * since UI round 9 (2026-11-30) one row of the Trade page under Trust
+ * Tokens. The header's preview under Sign Up & Deposits was taken out in
+ * round 9 (the user: "remove the signing up and deposits image").
  *
  * Each is its page's own markup and classes, laid out at a desktop width
  * and shrunk (bench.css: "Docs: How it works previews"). Tabs, filters and
@@ -18,16 +20,10 @@
  * 0, which no Solana address has, so none of them can be sent to.
  */
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { KnownPerson, Relation } from "@/app/lib/identity/types";
 import { AnonAvatar, Avatar, BackIcon, Spark, XLogoIcon } from "../bench-ui";
-import { LogoImage, Mark } from "../shared";
+import { Mark } from "../shared";
 import { TokenAvatar } from "../token-avatar";
 
 /* ---------- Shared ---------- */
@@ -115,8 +111,7 @@ const INES = person(9, "ines", "published");
  */
 const KAI = person(41, "kai", "connection");
 
-/** The viewer's wallet and token (made up, with 0s in them), balance and portfolio in dollars. */
-const MY_WALLET = "4hX0nT8wQm2Rb0sLp7Vd0cJk9Ye3Fa0gHu6Nz1Tr0Wqx";
+/** The viewer's token (made up, with 0s in it), balance and portfolio in dollars. */
 const MY_TOKEN_MINT = "Mt0kP3rV8bQ0xN5wL2cH0jY7sD4fG0aZ9eK1uR6t0Bn";
 const MY_BALANCE = 1240;
 const MY_PORTFOLIO = 3180;
@@ -169,340 +164,6 @@ function Stat({ label, value }: { label: string; value: ReactNode }) {
       <small>{label}</small>
       <b className="num">{value}</b>
     </div>
-  );
-}
-
-/* ---------- 8.1 Signing up and deposits: the header ---------- */
-
-const HEADER_TABS = [
-  ["connect", "Connections"],
-  ["trade", "Trade"],
-  ["leaderboard", "Leaderboard"],
-] as const;
-type HeaderTab = (typeof HEADER_TABS)[number][0];
-
-/** The light/dark switch's icons (theme-switch.tsx): a moon in light mode, a sun in dark mode. */
-function ThemeIcons() {
-  return (
-    <>
-      <svg
-        className="theme-ic theme-ic-moon"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
-        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-      </svg>
-      <svg
-        className="theme-ic theme-ic-sun"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
-        <circle cx="12" cy="12" r="4" />
-        <path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-      </svg>
-    </>
-  );
-}
-
-/** The account menu's arrow at the end of a row. */
-function MenuArrow() {
-  return (
-    <svg className="pmenu-end" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M6 3.5 10.5 8 6 12.5" />
-    </svg>
-  );
-}
-
-/**
- * The account menu (profile-menu.tsx), opened in the preview: its rows close
- * it, and "Sign out" goes back to the signed-out header.
- */
-function AccountMenu({
-  onClose,
-  onSignOut,
-}: {
-  onClose: () => void;
-  onSignOut: () => void;
-}) {
-  return (
-    <div
-      className="dp-menu"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
-    >
-      <button type="button" className="pmenu-row" onClick={onClose}>
-        <svg className="pmenu-start" viewBox="0 0 16 16" aria-hidden="true">
-          <circle cx="8" cy="5.5" r="2.75" />
-          <path d="M2.75 13.5c.6-2.4 2.7-4 5.25-4s4.65 1.6 5.25 4" />
-        </svg>
-        <b>Profile</b>
-        <MenuArrow />
-      </button>
-      <button type="button" className="pmenu-row" onClick={onClose}>
-        <svg className="pmenu-start" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="2" y="4" width="12" height="9.5" rx="2" />
-          <path d="M4.5 4V3.5A1.5 1.5 0 0 1 6 2h5.5M10.5 8.75h1" />
-        </svg>
-        <b>Wallet</b>
-        <span className="mono pmenu-addr">
-          {`${MY_WALLET.slice(0, 6)}…${MY_WALLET.slice(-6)}`}
-        </span>
-        <svg className="pmenu-end" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-          <path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H11" />
-        </svg>
-      </button>
-      <button type="button" className="pmenu-row" onClick={onClose}>
-        <svg className="pmenu-start" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 10.5v-8M4.5 6 8 2.5 11.5 6M2.5 13.5h11" />
-        </svg>
-        <span>Withdraw</span>
-      </button>
-      <button type="button" className="pmenu-row" onClick={onClose}>
-        <svg className="pmenu-start" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M6.81 3.25L6.93 1.59A6.5 6.5 0 0 1 9.07 1.59L9.19 3.25A4.9 4.9 0 0 1 10.52 3.8L11.77 2.71A6.5 6.5 0 0 1 13.29 4.23L12.2 5.48A4.9 4.9 0 0 1 12.75 6.81L14.41 6.93A6.5 6.5 0 0 1 14.41 9.07L12.75 9.19A4.9 4.9 0 0 1 12.2 10.52L13.29 11.77A6.5 6.5 0 0 1 11.77 13.29L10.52 12.2A4.9 4.9 0 0 1 9.19 12.75L9.07 14.41A6.5 6.5 0 0 1 6.93 14.41L6.81 12.75A4.9 4.9 0 0 1 5.48 12.2L4.23 13.29A6.5 6.5 0 0 1 2.71 11.77L3.8 10.52A4.9 4.9 0 0 1 3.25 9.19L1.59 9.07A6.5 6.5 0 0 1 1.59 6.93L3.25 6.81A4.9 4.9 0 0 1 3.8 5.48L2.71 4.23A6.5 6.5 0 0 1 4.23 2.71L5.48 3.8A4.9 4.9 0 0 1 6.81 3.25Z" />
-          <circle cx="8" cy="8" r="2" />
-        </svg>
-        <b>Settings</b>
-        <MenuArrow />
-      </button>
-      <button type="button" className="pmenu-row" onClick={onClose}>
-        <svg className="pmenu-start" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4 1.75h5.25L12 4.5v9.75H4Z" />
-          <path d="M9.25 1.75V4.5H12M6.25 8.25h3.5M6.25 10.75h3.5" />
-        </svg>
-        <b>Docs</b>
-        <svg className="pmenu-end" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M6.5 3.5h6v6M12.5 3.5 4.5 11.5" />
-        </svg>
-      </button>
-      <button type="button" className="pmenu-row" onClick={onSignOut}>
-        <span>Sign out</span>
-      </button>
-    </div>
-  );
-}
-
-/**
- * The deposit dialog (deposit-dialog.tsx) as a card in the preview: the
- * wallet's address, a grey square where the QR code stands, and what may be
- * sent to it. Focus moves into it, as into a dialog; Escape, the X and a
- * press beside it close it.
- */
-function DepositCard({ onClose }: { onClose: () => void }) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
-  return (
-    <div
-      className="dp-card"
-      role="dialog"
-      aria-label="Deposit SOL"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
-    >
-      <div className="dp-card-t">Deposit SOL</div>
-      <div className="dp-card-d">
-        Send SOL on Solana to this wallet address.
-      </div>
-      <div className="dp-qr" aria-hidden="true" />
-      <div className="dp-addr mono">{MY_WALLET}</div>
-      <div className="dp-card-n">Only send SOL on Solana</div>
-      <button
-        ref={closeRef}
-        type="button"
-        className="dp-x"
-        aria-label="Close"
-        onClick={onClose}
-      >
-        <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-          <path
-            d="m5 5 10 10M15 5 5 15"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth="1.5"
-          />
-        </svg>
-      </button>
-    </div>
-  );
-}
-
-/**
- * 8.1 Signing up and deposits: the header (app-shell.tsx), signed out until
- * "Sign in with X" is pressed, then with the light/dark switch, Deposit,
- * the balance, the portfolio and the account menu; the Connections band
- * under it. Deposit opens the address in a card; the switch only turns its
- * own icon, as the page's theme stays the reader's.
- */
-export function SignUpPreview() {
-  const [signedIn, setSignedIn] = useState(false);
-  const [tab, setTab] = useState<HeaderTab>("connect");
-  const [switched, setSwitched] = useState(false);
-  const [depositOpen, setDepositOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const depositRef = useRef<HTMLButtonElement>(null);
-  const pillRef = useRef<HTMLButtonElement>(null);
-
-  function closeDeposit() {
-    setDepositOpen(false);
-    depositRef.current?.focus({ preventScroll: true });
-  }
-  function closeMenu() {
-    setMenuOpen(false);
-    pillRef.current?.focus({ preventScroll: true });
-  }
-
-  return (
-    <Frame
-      label="Preview of the header: signing in and depositing"
-      caption="Preview: sign in with X and your passkey, then press Deposit"
-      view="v-connect dp-signup"
-    >
-      <div className="dp-top">
-        <span className="dp-logo">
-          <LogoImage />
-        </span>
-        <div className="dp-tabs">
-          {HEADER_TABS.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className="dp-tab"
-              aria-current={tab === key ? "page" : undefined}
-              onClick={() => setTab(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="dp-right">
-          <button
-            type="button"
-            className={`btn dp-round${switched ? " dp-flip" : ""}`}
-            aria-label="Dark mode"
-            aria-pressed={switched}
-            title="Dark mode"
-            onClick={() => setSwitched(!switched)}
-          >
-            <ThemeIcons />
-          </button>
-          {signedIn ? (
-            <>
-              <button
-                ref={depositRef}
-                type="button"
-                className="btn sm dp-dep"
-                aria-label="Deposit"
-                aria-expanded={depositOpen}
-                onClick={() => {
-                  setMenuOpen(false);
-                  setDepositOpen(true);
-                }}
-              >
-                <span>Deposit</span>
-                <svg
-                  viewBox="0 0 24 24"
-                  width="14"
-                  height="14"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-              </button>
-              <span className="dp-bal">
-                <small>Balance</small>
-                <b className="num">{dollars(MY_BALANCE)}</b>
-              </span>
-              <span className="dp-bal">
-                <small>Portfolio</small>
-                <b className="num">{dollars(MY_PORTFOLIO)}</b>
-              </span>
-              <button
-                ref={pillRef}
-                type="button"
-                className="dp-pill"
-                aria-label="Open account menu"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen(!menuOpen)}
-              >
-                <Avatar handle="@mira" url={null} size="sm" />
-                <span className="mono">@mira</span>
-              </button>
-              {menuOpen && (
-                <>
-                  <div
-                    className="dp-veil-clear"
-                    onClick={() => setMenuOpen(false)}
-                  />
-                  <AccountMenu
-                    onClose={closeMenu}
-                    onSignOut={() => {
-                      setMenuOpen(false);
-                      setSignedIn(false);
-                    }}
-                  />
-                </>
-              )}
-              {depositOpen && (
-                <>
-                  <div className="dp-veil" onClick={closeDeposit} />
-                  <DepositCard onClose={closeDeposit} />
-                </>
-              )}
-            </>
-          ) : (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => setSignedIn(true)}
-            >
-              <XLogoIcon />
-              <span>Sign in with X</span>
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="colo-hero">
-        <Mark className="colo-mark" />
-        {signedIn ? (
-          <>
-            <div className="dp-h dp-hero">You are part of the network</div>
-            <div className="colo-lead">
-              Invite people you trust with your money.
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="dp-h dp-hero">
-              An invite-only network backed by trust
-            </div>
-            <div className="colo-lead">
-              Sign in with X and your passkey to see your connections and
-              invite people. People find you by your X handle.
-            </div>
-            <div className="si-hero">
-              <button
-                type="button"
-                className="btn primary xl"
-                onClick={() => setSignedIn(true)}
-              >
-                <XLogoIcon />
-                Sign in with X
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </Frame>
   );
 }
 
@@ -1158,6 +819,25 @@ function TradeTable({ rows }: { rows: readonly TradeToken[] }) {
 }
 
 /**
+ * Under 6) Trust Tokens: one trust token as the Trade page lists it, TT 12
+ * of @lena, with the table's head (UI round 9, 2026-11-30; the user: "add a
+ * line of a trust token like they are in the trade page").
+ */
+export function TradeRowPreview() {
+  return (
+    <Frame
+      label="A trust token as the Trade page lists it"
+      caption="Preview: a trust token as the Trade page lists it"
+      view="v-trade"
+    >
+      <div className="dp-page dp-row">
+        <TradeTable rows={TOKENS.slice(0, 1)} />
+      </div>
+    </Frame>
+  );
+}
+
+/**
  * 8.3 Trade: the Trade page (trade-view.tsx). The filters reorder and cut
  * the rows, the search finds a TT number or a handle, rows light up under
  * the pointer.
@@ -1612,9 +1292,234 @@ function TokenActivity() {
 }
 
 /**
+ * TT 12's price, hour by hour, since it went live 3 days ago: made up, and
+ * the same on every render (no randomness, so the server's page and the
+ * browser's agree). It opens at $0.00143, runs up, gives some back, and
+ * ends at the page's $0.00196, 4.2% above where it was 24 hours earlier.
+ */
+const CHART_HOURS = 72;
+const CHART_OPEN = 0.00143;
+const CHART_KEYS: ReadonlyArray<readonly [number, number]> = [
+  [0, CHART_OPEN],
+  [9, 0.00171],
+  [20, 0.00201],
+  [31, 0.00179],
+  [40, 0.00186],
+  [47, PRICE / 1.042],
+  [58, 0.00184],
+  [66, 0.00199],
+  [71, PRICE],
+];
+type Candle = {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  /** In dollars. */
+  volume: number;
+};
+const CANDLES: readonly Candle[] = (() => {
+  /** A fixed wobble in −1…1 for hour `i` and stream `k`: whole-number hashing, the same in every engine. */
+  const wobble = (i: number, k: number) => {
+    let h = Math.imul(i + 1, 374_761_393) ^ Math.imul(k + 1, 668_265_263);
+    h = Math.imul(h ^ (h >>> 13), 1_274_126_177);
+    h ^= h >>> 16;
+    return ((h >>> 0) / 4_294_967_295) * 2 - 1;
+  };
+  const at = (i: number) => {
+    const next = CHART_KEYS.findIndex(([hour]) => hour >= i);
+    const [h1, p1] = CHART_KEYS[next];
+    if (h1 === i) return p1;
+    const [h0, p0] = CHART_KEYS[next - 1];
+    return p0 + ((p1 - p0) * (i - h0)) / (h1 - h0);
+  };
+  const keyHours = new Set(CHART_KEYS.map(([hour]) => hour));
+  const candles: Candle[] = [];
+  let open = CHART_OPEN;
+  for (let i = 0; i < CHART_HOURS; i += 1) {
+    const close = keyHours.has(i) ? at(i) : at(i) * (1 + wobble(i, 1) * 0.022);
+    const body = Math.abs(close - open);
+    const high =
+      Math.max(open, close) +
+      (body + close * 0.004) * (0.4 + Math.abs(wobble(i, 2)));
+    const low =
+      Math.min(open, close) -
+      (body + close * 0.004) * (0.3 + Math.abs(wobble(i, 3)));
+    const volume = (i < 12 ? 1400 : 420) * (0.55 + Math.abs(wobble(i, 4)));
+    candles.push({ open, high, low, close, volume });
+    open = close;
+  }
+  return candles;
+})();
+
+/** Dollars per token as the chart's axis writes them: "$0.00196". */
+function chartPrice(value: number): string {
+  return `$${value.toFixed(5)}`;
+}
+
+/**
+ * The token page's chart (UI round 9; the user: "draw a tentative price
+ * chart in the token page design"): where the page shows Birdeye's chart,
+ * a drawing of one, in candles of an hour with their volume, the price
+ * axis on the right and the last price marked. Under the pointer a candle
+ * shows its open, high, low and close above the chart.
+ */
+function PriceChart() {
+  const [hovered, setHovered] = useState<number | null>(null);
+  const width = 917;
+  const height = 399;
+  const top = 46;
+  const right = 82;
+  const bottom = 30;
+  const plotWidth = width - right;
+  const priceBottom = height - bottom - 64;
+  const lowest = Math.min(...CANDLES.map((c) => c.low));
+  const highest = Math.max(...CANDLES.map((c) => c.high));
+  const floor = Math.floor(lowest * 10_000) / 10_000;
+  const ceiling = Math.ceil(highest * 10_000) / 10_000;
+  const y = (price: number) =>
+    priceBottom - ((price - floor) / (ceiling - floor)) * (priceBottom - top);
+  const step = plotWidth / CHART_HOURS;
+  const x = (i: number) => i * step + step / 2;
+  const mostVolume = Math.max(...CANDLES.map((c) => c.volume));
+  const ticks: number[] = [];
+  for (let p = floor; p <= ceiling + 1e-9; p += 0.0001) ticks.push(p);
+  const shown = CANDLES[hovered ?? CANDLES.length - 1];
+  const last = CANDLES[CANDLES.length - 1];
+  return (
+    <svg
+      className="dp-pc"
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label={`TT 12's price over 3 days, made up for the preview: from ${chartPrice(CHART_OPEN)} to ${chartPrice(last.close)}`}
+      onPointerMove={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        const at = ((event.clientX - box.left) / box.width) * width;
+        setHovered(
+          at < plotWidth
+            ? Math.max(0, Math.min(CHART_HOURS - 1, Math.floor(at / step)))
+            : null
+        );
+      }}
+      onPointerLeave={() => setHovered(null)}
+    >
+      <text className="dp-pc-head" x={14} y={26}>
+        <tspan className="dp-pc-name">TT 12 · USD · 1H</tspan>
+        {(
+          [
+            ["O", shown.open],
+            ["H", shown.high],
+            ["L", shown.low],
+            ["C", shown.close],
+          ] as const
+        ).map(([label, value]) => (
+          <tspan key={label} dx={14}>
+            <tspan className="dp-pc-key">{label} </tspan>
+            <tspan
+              className={shown.close >= shown.open ? "dp-pc-up" : "dp-pc-down"}
+            >
+              {value.toFixed(6)}
+            </tspan>
+          </tspan>
+        ))}
+      </text>
+      {ticks.map((price) => (
+        <g key={price}>
+          <line
+            className="dp-pc-grid"
+            x1={0}
+            x2={plotWidth}
+            y1={y(price)}
+            y2={y(price)}
+          />
+          {/* No label where the last price's tag covers it. */}
+          {Math.abs(y(price) - y(last.close)) >= 16 && (
+            <text className="dp-pc-tick" x={plotWidth + 8} y={y(price) + 4}>
+              {chartPrice(price)}
+            </text>
+          )}
+        </g>
+      ))}
+      {[0, 12, 24, 36, 48, 60].map((hour) => (
+        <text
+          key={hour}
+          className="dp-pc-tick"
+          x={hour === 0 ? 4 : x(hour)}
+          y={height - 10}
+          textAnchor={hour === 0 ? "start" : "middle"}
+        >
+          {hour % 24 === 0 ? ["Mon", "Tue", "Wed"][hour / 24] : "12:00"}
+        </text>
+      ))}
+      <line
+        className="dp-pc-axis"
+        x1={plotWidth}
+        x2={plotWidth}
+        y1={top - 10}
+        y2={height - bottom}
+      />
+      {CANDLES.map((candle, i) => {
+        const up = candle.close >= candle.open;
+        const bar =
+          ((height - bottom - 6 - (priceBottom + 14)) * candle.volume) /
+          mostVolume;
+        return (
+          <g
+            key={i}
+            className={up ? "dp-pc-up" : "dp-pc-down"}
+            opacity={hovered === null || hovered === i ? 1 : 0.55}
+          >
+            <rect
+              className="dp-pc-vol"
+              x={x(i) - step * 0.34}
+              width={step * 0.68}
+              y={height - bottom - 6 - bar}
+              height={bar}
+            />
+            <line
+              className="dp-pc-wick"
+              x1={x(i)}
+              x2={x(i)}
+              y1={y(candle.high)}
+              y2={y(candle.low)}
+            />
+            <rect
+              className="dp-pc-body"
+              x={x(i) - step * 0.32}
+              width={step * 0.64}
+              y={y(Math.max(candle.open, candle.close))}
+              height={Math.max(1, Math.abs(y(candle.open) - y(candle.close)))}
+            />
+          </g>
+        );
+      })}
+      <line
+        className="dp-pc-last"
+        x1={0}
+        x2={plotWidth}
+        y1={y(last.close)}
+        y2={y(last.close)}
+      />
+      <rect
+        className="dp-pc-tag"
+        x={plotWidth + 2}
+        y={y(last.close) - 11}
+        width={right - 6}
+        height={22}
+        rx={5}
+      />
+      <text className="dp-pc-tag-text" x={plotWidth + 8} y={y(last.close) + 4}>
+        {chartPrice(last.close)}
+      </text>
+    </svg>
+  );
+}
+
+/**
  * 8.4 Token pages: a live token's page (token-view.tsx), TT 12 of @lena:
- * its head, figures, a block where the chart stands, the trade box and the
- * connections beside it, and its trades and top holders under it.
+ * its head, figures, its price chart (drawn: the page shows Birdeye's), the
+ * trade box and the connections beside it, and its trades and top holders
+ * under it.
  */
 export function TokenPagePreview() {
   return (
@@ -1668,7 +1573,7 @@ export function TokenPagePreview() {
           </div>
           <div className="tp-grid tp-live">
             <div className="tp-chart">
-              <div className="dp-chart">Price chart</div>
+              <PriceChart />
             </div>
             <div className="tp-side">
               <TradeBoxPreview />
@@ -1707,15 +1612,8 @@ const BOARD: BoardRow[] = [
   { rank: 8, who: INES, value: 2940, tt: 9, trusted: 12_250 },
   { rank: 9, who: null, wallet: "Cz5N…e1Wb", value: 2215.3, tt: null, trusted: null },
   { rank: 10, who: THEO, value: 1980, tt: 18, trusted: 396 },
-  { rank: 11, who: null, wallet: "Mt8Q…j4Ls", value: 1402.6, tt: null, trusted: null },
-  { rank: 12, who: JUNO, value: 1155, tt: 33, trusted: null },
-  { rank: 13, who: null, wallet: "Rf2V…p9Gc", value: 890.25, tt: 60, trusted: null },
-  { rank: 14, who: null, wallet: "Wd6K…h3Xn", value: 612, tt: null, trusted: null },
-  { rank: 15, who: null, wallet: "Kd4T…w7Hs", value: 480, tt: 41, trusted: null },
 ];
 const MY_RANK = 7;
-/** The rows at first, and how many more each "Load more" adds. */
-const BOARD_PAGE = 5;
 
 /** Who a row is: their picture and handle where the viewer may see them, their wallet otherwise (leaderboard-view.tsx). */
 function Who({ who, wallet }: { who: KnownPerson | null; wallet?: string }) {
@@ -1742,15 +1640,14 @@ function Who({ who, wallet }: { who: KnownPerson | null; wallet?: string }) {
 
 /**
  * 8.5 Leaderboard (leaderboard-view.tsx): the viewer's own row on top, then
- * the ranking, five rows at a time; their row in the ranking is tinted once
- * "Load more" reaches it.
+ * the ranking's first ten, their own row tinted in it. No "Load more" since
+ * UI round 9 (the user: "remove the load more button in the leaderboard").
  */
 export function LeaderboardPreview() {
-  const [shown, setShown] = useState(BOARD_PAGE);
   return (
     <Frame
       label="Preview of the Leaderboard"
-      caption="Preview: press Load more"
+      caption="Preview: every wallet ranked by its portfolio value, yours on top"
       view="v-leaderboard"
     >
       <div className="dp-page">
@@ -1782,7 +1679,7 @@ export function LeaderboardPreview() {
               </tr>
             </tbody>
             <tbody>
-              {BOARD.slice(0, shown).map((row) => (
+              {BOARD.map((row) => (
                 <tr
                   key={row.rank}
                   className={row.rank === MY_RANK ? "lb-mine" : undefined}
@@ -1803,17 +1700,6 @@ export function LeaderboardPreview() {
             </tbody>
           </table>
         </div>
-        {shown < BOARD.length && (
-          <div className="lb-more">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShown(shown + BOARD_PAGE)}
-            >
-              Load more ({BOARD_PAGE})
-            </button>
-          </div>
-        )}
       </div>
     </Frame>
   );

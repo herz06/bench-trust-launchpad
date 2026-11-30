@@ -10,13 +10,13 @@
  * Where the paper has a placeholder ("ANSEM VIDEO", "GRAPHIC", "FEE MODEL")
  * the page shows the clip, the graphic and the fee model; its table of
  * contents is the page's left column (CONTENTS), as written, and isn't
- * repeated in the text. Under each part of How it works stands a small
- * preview of the page it describes (docs/previews.tsx).
+ * repeated in the text. The page adds a Trade row under Trust Tokens, a
+ * worked example under Trusted Sale, and a small preview of the page under
+ * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx).
  */
 
-/** The pages How it works describes, each with a preview. */
+/** The pages How it works shows a preview of. */
 export type PreviewPage =
-  | "signUp"
   | "connections"
   | "trade"
   | "tokenPage"
@@ -34,8 +34,12 @@ export type PaperBlock =
   | { kind: "p"; text: string }
   /** Lines that follow each other without a gap, as the paper sets the two questions under "Why invest in trust tokens?". */
   | { kind: "list"; items: readonly string[] }
-  /** The file the opening asks to download and give to an agent. */
+  /** The link the opening asks to share with an agent. */
   | { kind: "file" }
+  /** A trust token as the Trade page lists it (the user, round 9: "add a line of a trust token like they are in the trade page"). */
+  | { kind: "tradeRow" }
+  /** A trusted sale of three orders worked through (the user, round 9: "an example for the trusted sale distribution, with refunds"). */
+  | { kind: "fillExample" }
   /** The paper's "ANSEM VIDEO": the clip's first 20 seconds. */
   | { kind: "video" }
   /** The paper's "GRAPHIC". */
@@ -121,10 +125,12 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "p", text: "The best way to think about launching a token on Bench is to do it once, connect with people you trust and passively earn trading fees. That’s it. Not a single person outside of your network needs to know that you issued a token or which one represents you." },
   { kind: "section", id: "trust-tokens", text: "Trust Tokens (TT)" },
   { kind: "p", text: "Every person signing up on Bench gets a trust token assigned to them. The trust token is numbered in the order that people sign up. Every trust token has a supply of 21 million. The token is not mintable, the liquidity is unlocked." },
+  { kind: "tradeRow" },
   { kind: "p", text: "A trust token is minted with a users’ first connection, which automatically opens the trusted sale. The trusted sale is a presale of the token that is limited to the token owners’ connections. It is open from the owners’ first connection until the owner decides to close it. The money deposited in it can always be withdrawn and cannot be taken by the token owner. The starting market cap for every token is 100.02 SOL. A minimum of 0.001 SOL needs to be deposited in the sale to close it. When the token goes live, it is publicly tradable for everyone." },
   { kind: "p", text: "The token owner has the possibility to pull liquidity from their TT. When that happens, the price drops all the way to its starting price. Token holders continue to hold their tokens, and can sell into new buys coming in. A liquidity pull starts a new cycle, which has thinner liquidity than the first since there are less tokens in the pool, the starting supply minus the amount that was purchased in previous cycles." },
   { kind: "subsection", id: "trusted-sale", text: "Trusted Sale" },
   { kind: "p", text: "The Trusted Sale is the phase before the token goes live. Only connections can participate. This ensures that there is a real connection between token holders and the token owner, which lowers the probability of the owner pulling liquidity. The total amount of money in the trusted sale determines the starting price of the token. Everybody who participated gets tokens at the same price. The token owner can decide when and if they want to close the trusted sale. Every person keeps full control over whether they want to have a live token or not." },
+  { kind: "fillExample" },
   { kind: "subsection", id: "token-launch-restriction", text: "Token Launch Restriction" },
   { kind: "p", text: "In the beginning, establishing the right behavior is important. For that reason, only people with at least one existing connection request can launch a token. The starting point for that network is the Bench team. This limits the amount of tokens that we are going to see from the start, which protects both traders and token owners: launching a trust token comes with responsibility and we want to make sure that the concept is fully understood by everyone who launches a token. Pulling the liquidity can have catastrophic social and economical consequences." },
   { kind: "p", text: "Sending connection requests is limited to 20 per person per day. While this is still a large amount of connections for a person to add in a day, it leaves room for growth and allows people to test out different strategies." },
@@ -176,7 +182,6 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "section", id: "how-it-works", text: "How it works" },
   { kind: "subsection", id: "signing-up-and-deposits", text: "Signing Up & Deposits" },
   { kind: "p", text: "Bench is optimized for a web experience. Signing up is only possible with an X account, powered by Turnkey. Every person that signs up gets their own Solana wallet and can deposit SOL into the platform. SOL is the currency used for buys and sells on Bench. Anybody can sign up, which assigns them with a token number and allows them to trade on Bench." },
-  { kind: "preview", page: "signUp" },
   { kind: "subsection", id: "connecting-with-others", text: "Connecting with others" },
   { kind: "p", text: "For now, finding others happens through X. This grows the network through people that are already connected, and makes invites possible even when the other person is not yet on the platform. This limits the network to people with an X account for now, which is going to change once we start catering for users outside of the crypto space." },
   { kind: "p", text: "For the time being, simply type the person’s X account in the field and confirm to send a request. Connections are permanent and requests cannot be taken back. This has a practical reason, as it stops whitewashing from connections with people that betrayed their trust." },
@@ -193,13 +198,13 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "preview", page: "leaderboard" },
   { kind: "subsection", id: "profile", text: "Profile" },
   { kind: "p", text: "The profile shows the stats, balance and portfolio. It is further divided into more detailed sections for the own token and portfolio." },
+  { kind: "preview", page: "profile" },
   { kind: "item", text: "My Token" },
   { kind: "p", text: "Here, the owner can see the address of their token and their token number. Further, the amount of money they are trusted with, the holder count, the token price and its market cap." },
   { kind: "p", text: "The following actions can be initiated here: closing the trusted sale. Once pressed, this transforms into a button to claim trading fees that are generated from people trading the token. Next to it is the button to make the profile public, which is permanent and reveals the token number to everyone. Lastly, there is the button to pull the liquidity. Doing that also makes the profile public." },
   { kind: "p", text: "Below that, it shows a list of the holders divided into connections and holders that bought on the open market." },
   { kind: "item", text: "My Portfolio" },
   { kind: "p", text: "The portfolio page shows details on open positions, the total amount invested, and the PnL. Token pages of open positions can be accessed right from there." },
-  { kind: "preview", page: "profile" },
   { kind: "section", id: "vision-and-product-ideas", text: "Vision and Product Ideas" },
   { kind: "p", text: "Lastly, a few product ideas and a look ahead." },
   { kind: "subsection", id: "connection-map-and-trust-score", text: "Connection Map & Trust Score" },
