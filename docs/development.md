@@ -91,6 +91,12 @@ To test against a local validator instead of devnet:
 
 3. **Switch to localnet** by setting `SOLANA_CLUSTER=localnet` in `.env.local` and restarting the dev server.
 
+**Which chain the app runs on** (`SOLANA_CLUSTER`: `localnet`, `devnet` or, since 2026-11-30, `mainnet`; `app/lib/server/env.ts`). The name decides how pulls and large trades leave (through Jito on mainnet), which treasury a trade names and where charts come from, so three rules hold it to the RPC (`docs/connections-and-approvals.md`, §5, Environments):
+
+- Production names its cluster; a dev machine's default is `localnet`.
+- Mainnet runs with `NODE_ENV=production` only: no dev mocks, fake Turnkey, fake storage or dev pages there.
+- A process checks at start that its RPC is that chain (`checkClusterAtStart` in `app/lib/server/server-keys-start.ts`; the server, the jobs that read or write the chain, and the devnet scripts that sign). A local chain's RPC is on this machine: with `SOLANA_CLUSTER` unset and an RPC elsewhere, nothing starts, so name the cluster. Mainnet's RPC is never on this machine: a local copy of mainnet (a Surfpool that forks it) runs as `localnet`. Devnet's and mainnet's RPC must answer with that chain's genesis hash; a local copy of devnet (an RPC on this machine with `SOLANA_CLUSTER=devnet`) isn't asked. On a dev machine an RPC that doesn't answer is one line in the log; in production, and always on mainnet, the process stops after three tries.
+
 ## Deploy Your Own Vault
 
 The included vault program is already deployed to devnet. To deploy your own:
@@ -336,7 +342,7 @@ Members sign in with X through Turnkey, as in phase 1, and since 2026-11-25 with
 3. The passkey: `POST /api/auth/passkey` (`/api/auth/passkey/create` for a first one) checks it on the server, then registers the browser's key with `oauthLogin` under the signing-only session profile and sets Bench's session. A lost passkey: `/api/auth/recovery/code`, `/confirm` and `/passkey` (a new passkey that works 7 days later, and no session); any current passkey stops it on `/passkey/stop` (`/api/passkey-stop/options`, `/api/passkey-stop`).
 4. The browser stores Turnkey's session token and signs with `signWithTurnkey` (`app/lib/turnkey/`). Sign-out ends Bench's session and deletes the key in the browser; the session at Turnkey ends at the next sign-in or its expiry, since its profile allows signing alone (`docs/connections-and-approvals.md`, Wallet authority, item 1).
 
-**Locally: the fake Turnkey organization.** With `BENCH_DEV_MOCKS=1` and `TURNKEY_FAKE=1`, a fake organization (`app/lib/server/fake-turnkey.dev.ts`) stands in for Turnkey, and `/dev/fake-x` stands in for X: pick a handle, and you go on as `fake_<handle>` to the passkey step (the browser's own passkey prompt; in a driven browser, a test authenticator). Its sessions are made under the fake's own signing-only profile: they read, sign and delete their own key, and nothing else. Bench's server and the real `@turnkey/core` in the browser make the same calls as with the real organization: stamps, the nonce rule and session tokens are checked the same way. Every fake wallet's key can be rebuilt by anyone, so use it on localnet and devnet only. Session keys live in the dev server's memory: after a restart, sign in again. Production builds contain none of it (`npm run check:production-build`).
+**Locally: the fake Turnkey organization.** With `BENCH_DEV_MOCKS=1` and `TURNKEY_FAKE=1`, a fake organization (`app/lib/server/fake-turnkey.dev.ts`) stands in for Turnkey, and `/dev/fake-x` stands in for X: pick a handle, and you go on as `fake_<handle>` to the passkey step (the browser's own passkey prompt; in a driven browser, a test authenticator). Its sessions are made under the fake's own signing-only profile: they read, sign and delete their own key, and nothing else. Bench's server and the real `@turnkey/core` in the browser make the same calls as with the real organization: stamps, the nonce rule and session tokens are checked the same way. Every fake wallet's key can be rebuilt by anyone, so use it on localnet and devnet only: mainnet takes none, since it runs with `NODE_ENV=production` alone (`app/lib/server/env.ts`). Session keys live in the dev server's memory: after a restart, sign in again. Production builds contain none of it (`npm run check:production-build`).
 
 **The real organization** is used only at go-live, with the `TURNKEY_*` settings in `.env.example`; production keeps phase 1's X app, Turnkey OAuth 2.0 credential and callback path. Before the first sign-in there, `npm run turnkey:session-profile -- --create` makes the signing-only session profile and prints its id for `TURNKEY_SESSION_PROFILE_ID`; after go-live, `npm run turnkey:drift-sweep` checks every member's Turnkey record, read-only. Check it there with one account before announcing.
 
@@ -453,18 +459,45 @@ Once Bench has opened launches, an owner closes their trusted sale with one sign
 
 In the app, the close is two endpoints and a browser helper, like a deposit: `POST /api/close-sale/prepare` builds the owner's close on a recent blockhash, the browser signs it (`app/lib/close-sale/client.ts`), and `POST /api/close-sale/relay` checks it again, adds `bench_payer`'s signature and sends it until it lands or its blockhash runs out. If the blockhash runs out first, the browser prepares a fresh close and signs it by itself, three closes at most; after a lost answer it asks again with the same signed close. Nothing about a close is kept (until 2026-11-15 it ran on one of Bench's durable nonce accounts and waited in a table). The relay then launches the token and pays its depositors (`app/lib/server/launcher.ts`); the settle job below finishes whatever that left.
 
-1. **The launch settings.** The admin keypair sets them, one script each, from the repository root. Each prints the settings before and after:
+1. **The launch settings.** The admin sets them, one script each, from the repository root, in this order. Each prints the settings afterwards:
 
    ```bash
    bun scripts/set-dlmm-template.ts <rpc-url> <admin-keypair.json> <M0 in SOL> <tick spacing> [order lamports]   # the template, e.g. 100 32
    bun scripts/set-treasury.ts      <rpc-url> <admin-keypair.json> <treasury address>   # where Bench's share of the fees is forwarded to
+   bun scripts/freeze-template.ts   <rpc-url> <admin-keypair.json> --irreversible       # the template can't change anymore
    bun scripts/open-launches.ts     <rpc-url> <admin-keypair.json> --irreversible       # from now on owners can close
-   bun scripts/freeze-template.ts   <rpc-url> <admin-keypair.json> --irreversible       # before the public mainnet launch
    ```
 
-   - Opening launches and freezing the template can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
-   - Launches open only once the template and the treasury are set. Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live.
+   - Freezing the template and opening launches can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
+   - Launches open only on a frozen template, with the treasury set (the program's rule since 2026-11-27, `TemplateNotFrozen`; `open-launches.ts` says so before it sends anything, since 2026-11-30). Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live. Until 2026-11-30 this list had the last two the other way round, which the program refuses.
    - `set-dlmm-template.ts` sets the whole template, the starting market cap included (Tokens on Meteora DLMM Pro, below), and sends that market cap's exact starting price. Before it sends anything it refuses what the program would refuse: a starting market cap above 97,867.749250274 SOL, or one without a fee step of its own. `set-damm-config.ts`, `set-template.ts` and `set-launch-amm.ts` went with DAMM v2 in step 12's second release.
+
+   **Where the admin is a Squads multisig** (mainnet: `docs/docs-index.md`, step 23), no key file can sign: its vault signs only through the Squads program. Every admin script takes `--squads <vault address>` in the key file's place (`scripts/lib/squads-export.ts`). It then makes the same reads and refusals with the vault as the admin, simulates the instruction, and prints it as a transaction for the Squads app instead of sending anything: Developers, Transaction Builder, Add instruction, "Import base58 encoded tx". The printed JSON also lists each instruction's program, accounts and data, to compare with what Squads shows before signing. What is printed is a legacy transaction with the vault as its fee payer and only signer, a signature and a blockhash of zeros: the form `solana-verify export-pda-tx` prints for Squads, which can't be sent as it stands.
+
+   ```bash
+   bun scripts/init-global.ts         <rpc-url> --squads <vault> <origin>            # initialize_global (the vault must be the upgrade authority), or set_passkey_origin once the settings exist
+   bun scripts/set-admin.ts           <rpc-url> --confirm --squads <vault>           # accept_admin, where a key named the vault; `--squads <vault> --name <address>` names a new admin
+   bun scripts/set-bench-payer.ts     <rpc-url> --squads <vault> <payer address>     # set_bench_payer: the payer then confirms with its own key (`--confirm <payer-keypair.json>`), which has no Squads mode
+   bun scripts/set-approval-signer.ts <rpc-url> --squads <vault> <address>
+   bun scripts/set-treasury.ts        <rpc-url> --squads <vault> <treasury address>
+   bun scripts/set-dlmm-template.ts   <rpc-url> --squads <vault> <M0 in SOL> <tick spacing> [order lamports] --freeze --irreversible   # the template and its freeze as ONE transaction (the audit's F-10 and F-13); without the two flags, the template alone
+   bun scripts/freeze-template.ts     <rpc-url> --squads <vault> --irreversible
+   bun scripts/open-launches.ts       <rpc-url> --squads <vault> --irreversible
+   ```
+
+   - `set-treasury.ts` and `set-dlmm-template.ts` take lamports from the admin (the fee account's and the settings' rent), so in this mode they refuse while the vault holds too little.
+   - The emergency plan's two transactions, `set_passkey_origin` (`init-global.ts`) and `set_approval_signer`, can be printed ahead of time the same way (`docs/connections-and-approvals.md`, §6).
+
+   **Reading the settings back** (`scripts/checks/settings.ts`, read-only; the audit's F-10, F-12, F-13, F-26 and F-28): after the admin, or its multisig, has changed them, and before launches open.
+
+   ```bash
+   bun scripts/checks/settings.ts [--mainnet | --local] --admin <address> --payer <address> --approval <address> \
+     --treasury <address> --origin <site address> --launches open|closed --frozen yes|no --template "<M0 in SOL> <tick spacing> [order lamports]"
+   ```
+
+   - The RPC is `SOLANA_RPC_URL` (devnet), or with `--mainnet` `MAINNET_RPC_URL`, from the environment and never an argument; the chain's genesis hash must be the cluster's. `--local` is for a chain on this machine.
+   - Each flag says what a setting should be; one that isn't given isn't compared, and its line says so. Always checked: nobody waiting to confirm as admin or payer, the approval key not the payer, no published test key in any role, the stored treasury the one the app pins for the cluster (`app/lib/server/treasury-pins.ts`), the fee account at its rent minimum, and the treasury's wrapped-SOL account in place. `--template` takes what `set-dlmm-template.ts` takes, and all eleven stored values are compared with what that script works out.
+   - Exit code 0 only when every check made passed.
 
 2. **A local surfnet** that doesn't fork a cluster has no DLMM Pro. Load mainnet's build from the test fixtures (Tokens on Meteora DLMM Pro, below), then set the template as above.
 
@@ -683,7 +716,7 @@ The end-to-end test is the pull's (`tests/dlmm-e2e/pull.e2e.test.ts`, above): it
 
 ## Trading
 
-A member buys and sells a live token from their own wallet. Their browser reads the pool, quotes the trade, builds it and signs it, and their wallet pays the network fee: no Bench server is in a trade's path (`docs/creator-withdrawal-model.md`, Fees and Who pays transaction fees and rent). Where trades go through Jito (none of today's clusters: `app/lib/server/trade-paths.ts`), a large trade also carries a small tip and goes from the browser straight to Jito first, then after about 3 seconds the normal way too, as the same signed transaction; nothing of it is shown (Fees: Large trades go privately through Jito).
+A member buys and sells a live token from their own wallet. Their browser reads the pool, quotes the trade, builds it and signs it, and their wallet pays the network fee: no Bench server is in a trade's path (`docs/creator-withdrawal-model.md`, Fees and Who pays transaction fees and rent). Where trades go through Jito (mainnet: `app/lib/server/trade-paths.ts`), a large trade also carries a small tip and goes from the browser straight to Jito first, then after about 3 seconds the normal way too, as the same signed transaction; nothing of it is shown (Fees: Large trades go privately through Jito).
 
 - `app/lib/dlmm/quote.ts`, through `app/lib/amm/trade.ts`, works out from the pool account what a trade fills for (what the trader receives, the fee, the price afterwards), the most that can be sold and the least a trade may bring, the member's slippage below its quote (`minimumOut` in `app/lib/trade/quote.ts`; 2.5% by default, set in the trade box and kept in the browser by `slippage-setting.ts`).
 - `app/lib/amm/trade-instructions.ts` builds the trade (`getTradeInstructionsFor`): one `swap` of Meteora's DLMM Pro, the whole amount for at least that minimum or nothing, between the member's token account and their wrapped-SOL account, which the trade creates and closes again (`wrapTradeSwap` in `app/lib/trade/instructions.ts`). A sale of everything closes the token account too. `tradeCosts` says what a trade needs in the wallet besides what it trades with.

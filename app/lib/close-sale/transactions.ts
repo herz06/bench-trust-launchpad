@@ -4,7 +4,8 @@
  * reliability). Its shape:
  *
  * - a version 1 message, fee payer `bench_payer`, a recent blockhash
- * - both resource limits in the message config, and no priority fee
+ * - both resource limits in the message config, and the close's fixed
+ *   priority fee, which Bench pays (`CLOSE_SALE_PRIORITY_FEE_LAMPORTS`)
  * - `close_sale` for the owner's wallet, whose token state and pull keys
  *   follow from it, and nothing else
  * - signers: `bench_payer` and the owner's wallet
@@ -53,10 +54,25 @@ import {
 export const CLOSE_SALE_COMPUTE_UNIT_LIMIT = 30_000;
 export const CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 
+/**
+ * The close's priority fee: a total in lamports (a v1 message states the
+ * fee whole, not per compute unit), fixed, and paid by Bench with the rest
+ * of the close's fee (decided 2026-11-30; docs/creator-withdrawal-model.md,
+ * Launch reliability, item 1). A close is the owner's one press and can
+ * land only while its blockhash lasts, so it shouldn't wait behind busier
+ * transactions. One amount on every close, never a rising one: the close
+ * stays one exact message, which prepare, the owner's browser and the relay
+ * each build and compare byte for byte. Over the close's 30,000 compute
+ * units it is about 3.3 lamports a unit, some forty times what mainnet's
+ * "high" level asked on the day it was set.
+ */
+export const CLOSE_SALE_PRIORITY_FEE_LAMPORTS = 100_000n;
+
 /** The budget every close Bench prepares states. */
 export const CLOSE_SALE_BUDGET: V1TransactionConfig = Object.freeze({
   computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   loadedAccountsDataSizeLimit: CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  priorityFeeLamports: CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
 });
 
 /** What a close's transaction is built from. */

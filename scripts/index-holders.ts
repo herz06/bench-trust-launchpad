@@ -13,7 +13,10 @@
  * 1). Exit code 0 when no token failed, 1 otherwise, 2 for a usage error.
  */
 import { serverEnv } from "../app/lib/server/env";
-import { checkDatabaseRoleAtStart } from "../app/lib/server/server-keys-start";
+import {
+  checkClusterAtStart,
+  checkDatabaseRoleAtStart,
+} from "../app/lib/server/server-keys-start";
 import {
   INDEX_HOLDERS_USAGE,
   indexHolders,
@@ -53,6 +56,8 @@ try {
   // The database connection's role first, as the server checks it (the
   // follow-up round's 04-14): in production nothing runs until it is read.
   await checkDatabaseRoleAtStart();
+  // And that the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30).
+  await checkClusterAtStart();
   const report = await indexHolders(
     createIndexHoldersDependencies({ print: (line) => console.log(line) }),
     parsed.options

@@ -805,8 +805,10 @@ function checkBudget(
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT} bytes`
     );
-  // Bench pays the fee, and its pages set no priority fee: a member's own
-  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  // Bench pays the fee, and its pages set no priority fee on a deposit or a
+  // take-back: a member's own client can't make Bench pay one (decided
+  // 2026-11-13, step 10; the close alone carries a fee, Bench's own, since
+  // 2026-11-30).
   if (priorityFeeLamports !== undefined)
     throw badTransaction(
       "Bench pays this transaction's fee, so it carries no priority fee"

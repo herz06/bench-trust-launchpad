@@ -247,9 +247,10 @@ function checkBudget(
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${MAX_PULL_LOADED_ACCOUNTS_DATA_SIZE} bytes`
     );
-  // Bench's pages set no priority fee, and the relays take none (decided
-  // 2026-11-13, step 10): where a pull goes through Jito, its tip is what
-  // gets it in first.
+  // Bench's pages set no priority fee on a pull, and this relay takes none
+  // (decided 2026-11-13, step 10; the close alone carries a fee, Bench's
+  // own, since 2026-11-30): where a pull goes through Jito, its tip is
+  // what gets it in first.
   if (priorityFeeLamports !== undefined)
     throw badTransaction("A pull carries no priority fee");
   if (heapSize !== undefined)

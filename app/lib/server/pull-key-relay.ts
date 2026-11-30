@@ -370,8 +370,10 @@ function checkBudget(config: V1TransactionConfig | undefined) {
       `The transaction must set a loaded accounts data size limit of at most ${MAX_LOADED_ACCOUNTS_DATA_SIZE} bytes`
     );
   }
-  // Bench pays the fee, and its pages set no priority fee: a member's own
-  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  // Bench pays the fee, and its pages set no priority fee on a pull-key
+  // change: a member's own client can't make Bench pay one (decided
+  // 2026-11-13, step 10; the close alone carries a fee, Bench's own, since
+  // 2026-11-30).
   if (priorityFeeLamports !== undefined)
     throw badTransaction(
       "Bench pays this transaction's fee, so it carries no priority fee"

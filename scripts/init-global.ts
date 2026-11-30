@@ -5,37 +5,42 @@
  *
  *   bun scripts/init-global.ts <rpc-url> <keypair.json> <origin>
  *   bun scripts/init-global.ts http://localhost:8899 anchor/keys/bench-local-admin-keypair.json http://localhost:3002
+ *   bun scripts/init-global.ts <rpc-url> --squads <vault address> <origin>
  *
  * The keypair file is the upgrade authority's (first run) or the admin's; it is read, never printed.
+ *
+ * With `--squads` the signer is a multisig's vault. The script reads no key file and sends
+ * nothing: it simulates the instruction and prints it as a transaction for the Squads app
+ * (scripts/lib/squads-export.ts). Where the settings don't exist yet, the vault must be the
+ * program's upgrade authority and hold the settings account's rent, which the instruction takes
+ * from it; where they exist, the vault must be their admin. The script refuses first otherwise.
+ * Afterwards scripts/checks/settings.ts reads the settings back.
  */
+import { createSolanaRpc } from "@solana/kit";
 import {
-  appendTransactionMessageInstruction,
-  createKeyPairSignerFromBytes,
-  createSolanaRpc,
-  createTransactionMessage,
-  estimateAndSetResourceLimitsFactory,
-  estimateResourceLimitsFactory,
-  fillTransactionMessageProvisoryResourceLimits,
-  getBase64EncodedWireTransaction,
-  getSignatureFromTransaction,
-  pipe,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-} from "@solana/kit";
-import {
+  BENCH_PROGRAM_ADDRESS,
   fetchMaybeGlobal,
   findGlobalPda,
+  getGlobalSize,
   getInitializeGlobalInstructionAsync,
   getSetPasskeyOriginInstruction,
 } from "../app/generated/bench";
+import { loadAdmin, sendAdminInstruction } from "./lib/admin-transaction";
 import { requireSecureRpcUrl } from "./lib/rpc-url";
-import { readKeypairFileBytes } from "./lib/keypair-file";
+import {
+  printForSquads,
+  rentShortfall,
+  requireAdminArgument,
+  requireUpgradeAuthority,
+} from "./lib/squads-export";
 
-const [rpcUrl, keypairPath, origin] = process.argv.slice(2);
-if (!rpcUrl || !keypairPath || !origin) {
+const [rpcUrl, ...afterUrl] = process.argv.slice(2);
+const who = requireAdminArgument(afterUrl);
+const origin = who?.rest[0];
+if (!rpcUrl || !who || !origin) {
   console.error(
-    "usage: bun scripts/init-global.ts <rpc-url> <keypair.json> <origin>"
+    "usage: bun scripts/init-global.ts <rpc-url> <keypair.json> <origin>\n" +
+      "       bun scripts/init-global.ts <rpc-url> --squads <vault address> <origin>"
   );
   process.exit(1);
 }
@@ -43,71 +48,64 @@ if (!rpcUrl || !keypairPath || !origin) {
 requireSecureRpcUrl(rpcUrl);
 
 const rpc = createSolanaRpc(rpcUrl);
-const signer = await createKeyPairSignerFromBytes(
-  readKeypairFileBytes(keypairPath)
-);
+const admin = await loadAdmin(who);
 const [global] = await findGlobalPda();
 const passkeyOrigin = new TextEncoder().encode(origin);
 const existing = await fetchMaybeGlobal(rpc, global);
 const instruction = existing.exists
-  ? getSetPasskeyOriginInstruction({ admin: signer, global, passkeyOrigin })
+  ? getSetPasskeyOriginInstruction({
+      admin: admin.signer,
+      global,
+      passkeyOrigin,
+    })
   : await getInitializeGlobalInstructionAsync({
-      authority: signer,
+      authority: admin.signer,
       passkeyOrigin,
     });
+const action = existing.exists ? "set_passkey_origin" : "initialize_global";
 
-const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-// Version 1: both resource limits go in the message config, measured by
-// simulation (on v1 an unset limit is zero, not a default).
-const message = await estimateAndSetResourceLimitsFactory(
-  estimateResourceLimitsFactory({ rpc })
-)(
-  pipe(
-    createTransactionMessage({ version: 1 }),
-    (m) => setTransactionMessageFeePayerSigner(signer, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstruction(instruction, m),
-    (m) => fillTransactionMessageProvisoryResourceLimits(m)
-  )
-);
-const transaction = await signTransactionMessageWithSigners(message);
-const signature = getSignatureFromTransaction(transaction);
-await rpc
-  .sendTransaction(getBase64EncodedWireTransaction(transaction), {
-    encoding: "base64",
-  })
-  .send();
-
-let confirmed = false;
-for (let attempt = 0; attempt < 60 && !confirmed; attempt++) {
-  const {
-    value: [status],
-  } = await rpc.getSignatureStatuses([signature]).send();
-  if (status?.err) {
-    throw new Error(`transaction failed: ${JSON.stringify(status.err)}`);
+if (admin.mode === "squads") {
+  if (existing.exists) {
+    if (existing.data.admin !== admin.vault)
+      throw new Error("the vault isn't the global settings' admin");
+    await printForSquads(rpc, {
+      action,
+      vault: admin.vault,
+      instructions: [instruction],
+    });
+  } else {
+    // The program takes `initialize_global` from its upgrade authority alone.
+    await requireUpgradeAuthority(rpc, BENCH_PROGRAM_ADDRESS, admin.vault);
+    await printForSquads(rpc, {
+      action,
+      vault: admin.vault,
+      instructions: [instruction],
+      // The settings account is created at the vault's cost.
+      takes: {
+        lamports: await rentShortfall(rpc, global, getGlobalSize()),
+        purpose: "the rent of the global settings account",
+      },
+    });
   }
-  confirmed =
-    status?.confirmationStatus === "confirmed" ||
-    status?.confirmationStatus === "finalized";
-  if (!confirmed) await new Promise((resolve) => setTimeout(resolve, 1000));
-}
-if (!confirmed) throw new Error(`transaction ${signature} not confirmed`);
+} else {
+  const signature = await sendAdminInstruction(rpc, admin.key, instruction);
 
-const after = await fetchMaybeGlobal(rpc, global);
-if (!after.exists)
-  throw new Error("global settings not found after the transaction");
-console.log(
-  JSON.stringify(
-    {
-      action: existing.exists ? "set_passkey_origin" : "initialize_global",
-      signature,
-      global,
-      admin: after.data.admin,
-      passkeyOrigin: new TextDecoder().decode(
-        after.data.passkeyOrigin.slice(0, after.data.passkeyOriginLen)
-      ),
-    },
-    null,
-    2
-  )
-);
+  const after = await fetchMaybeGlobal(rpc, global);
+  if (!after.exists)
+    throw new Error("global settings not found after the transaction");
+  console.log(
+    JSON.stringify(
+      {
+        action,
+        signature,
+        global,
+        admin: after.data.admin,
+        passkeyOrigin: new TextDecoder().decode(
+          after.data.passkeyOrigin.slice(0, after.data.passkeyOriginLen)
+        ),
+      },
+      null,
+      2
+    )
+  );
+}

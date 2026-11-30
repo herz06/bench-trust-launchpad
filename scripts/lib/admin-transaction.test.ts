@@ -2,17 +2,25 @@
  * What the admin scripts say about Bench's DLMM Pro settings
  * (admin-transaction.ts): whether they hold a template, as
  * scripts/open-launches.ts and freeze-template.ts ask before they send
- * anything, and the settings as the scripts print them. No network:
+ * anything, what else opening launches needs, and the settings as the
+ * scripts print them. No network:
  *   bun test --conditions=react-server scripts/lib/admin-transaction.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import type { Address } from "@solana/kit";
 import {
   getDlmmSettingsDecoder,
   getDlmmSettingsEncoder,
   type DlmmSettings,
 } from "../../app/generated/bench";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
-import { dlmmSettingsOutput, templateProblem } from "./admin-transaction";
+import {
+  dlmmSettingsOutput,
+  loadAdmin,
+  openLaunchesProblem,
+  templateProblem,
+  ZERO_ADDRESS,
+} from "./admin-transaction";
 
 const SOL = 1_000_000_000n;
 const M0 = 100n * SOL;
@@ -54,6 +62,92 @@ describe("whether the template's switches can run on the settings", () => {
       expect(templateProblem({ ...set, ...unset })).toBe(
         "the template isn't set: run scripts/set-dlmm-template.ts first"
       );
+  });
+});
+
+describe("whether launches can open (scripts/open-launches.ts, before it sends or prints anything)", () => {
+  const TREASURY = "8dmKfrwCtjBiDE2dfoEUTEhWh6P8kq7FV3PHeB5bMG83" as Address;
+  const ready = {
+    launchesOpen: false,
+    templateFrozen: true,
+    treasury: TREASURY,
+  };
+
+  test("with a frozen template and a treasury they can", () => {
+    expect(openLaunchesProblem(ready, settingsFor(M0))).toBeNull();
+  });
+
+  test("a template that isn't frozen is refused, as the program refuses it (TemplateNotFrozen), with the script to run first", () => {
+    expect(
+      openLaunchesProblem({ ...ready, templateFrozen: false }, settingsFor(M0))
+    ).toBe(
+      "the template isn't frozen, and the program opens launches only on a frozen template: run scripts/freeze-template.ts first"
+    );
+  });
+
+  test("the other refusals, each alone: launches open already, no template, no treasury", () => {
+    expect(
+      openLaunchesProblem({ ...ready, launchesOpen: true }, settingsFor(M0))
+    ).toBe("launches are already open");
+    expect(openLaunchesProblem(ready, null)).toBe(
+      "there are no DLMM Pro settings yet: run scripts/set-dlmm-template.ts first"
+    );
+    expect(
+      openLaunchesProblem(ready, { ...settingsFor(M0), startingMarketCap: 0n })
+    ).toBe("the template isn't set: run scripts/set-dlmm-template.ts first");
+    expect(
+      openLaunchesProblem({ ...ready, treasury: ZERO_ADDRESS }, settingsFor(M0))
+    ).toBe("the treasury isn't set: run scripts/set-treasury.ts first");
+  });
+
+  test("where several are missing, the one a setup meets first is named", () => {
+    const nothing = {
+      launchesOpen: false,
+      templateFrozen: false,
+      treasury: ZERO_ADDRESS,
+    };
+    // The template before its freeze, the freeze before the treasury.
+    expect(openLaunchesProblem(nothing, null)).toBe(
+      "there are no DLMM Pro settings yet: run scripts/set-dlmm-template.ts first"
+    );
+    expect(openLaunchesProblem(nothing, settingsFor(M0))).toStartWith(
+      "the template isn't frozen"
+    );
+    expect(
+      openLaunchesProblem({ ...nothing, templateFrozen: true }, settingsFor(M0))
+    ).toBe("the treasury isn't set: run scripts/set-treasury.ts first");
+    // Open already: nothing else is asked.
+    expect(openLaunchesProblem({ ...nothing, launchesOpen: true }, null)).toBe(
+      "launches are already open"
+    );
+  });
+});
+
+describe("who an admin script acts for", () => {
+  test("in Squads mode the vault, which signs nothing here: no key file is read", async () => {
+    const vault = "8dmKfrwCtjBiDE2dfoEUTEhWh6P8kq7FV3PHeB5bMG83" as Address;
+    const admin = await loadAdmin({ mode: "squads", vault, rest: [] });
+    expect(admin.mode).toBe("squads");
+    expect(admin.label).toBe("the vault");
+    expect(admin.signer.address).toBe(vault);
+    // Nothing that could sign: no key, and no key pair behind the signer.
+    expect("key" in admin).toBe(false);
+    expect("keyPair" in admin.signer).toBe(false);
+  });
+
+  test("with a keypair file's path, that file is the key: one that isn't there is refused without the path's text", async () => {
+    let error: unknown;
+    try {
+      await loadAdmin({
+        mode: "key",
+        keypairPath: "/nowhere/secret-name-keypair.json",
+        rest: [],
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(String(error)).toContain("The keypair file can't be read (ENOENT)");
+    expect(String(error)).not.toContain("secret-name");
   });
 });
 

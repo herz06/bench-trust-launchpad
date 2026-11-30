@@ -7,44 +7,40 @@
  *   bun scripts/set-approval-signer.ts <rpc-url> <admin-keypair.json> <approval key address>
  *   bun scripts/set-approval-signer.ts http://localhost:8899 anchor/keys/bench-local-admin-keypair.json \
  *     "$(solana-keygen pubkey anchor/keys/bench-local-approval-keypair.json)"
+ *   bun scripts/set-approval-signer.ts <rpc-url> --squads <vault address> <approval key address>
  *
  * The keypair file is the admin's (the upgrade authority that ran
  * init-global.ts); it is read, never printed. The admin pays the fee. Only the
  * approval key's address goes on-chain: its private key stays with the
  * backend (APPROVAL_SIGNER_KEYPAIR_PATH on local and devnet; a key-management
  * service in production).
+ *
+ * With `--squads` the admin is a multisig's vault. The script makes the same
+ * checks with the vault in the admin's place, reads no key file and sends
+ * nothing: it simulates the instruction and prints it as a transaction for
+ * the Squads app (scripts/lib/squads-export.ts). Afterwards
+ * scripts/checks/settings.ts reads the key back.
  */
-import {
-  appendTransactionMessageInstruction,
-  createKeyPairSignerFromBytes,
-  createSolanaRpc,
-  createTransactionMessage,
-  estimateAndSetResourceLimitsFactory,
-  estimateResourceLimitsFactory,
-  fillTransactionMessageProvisoryResourceLimits,
-  getBase64EncodedWireTransaction,
-  getSignatureFromTransaction,
-  isAddress,
-  pipe,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-} from "@solana/kit";
+import { createSolanaRpc, isAddress } from "@solana/kit";
 import {
   fetchMaybeGlobal,
   findGlobalPda,
   getSetApprovalSignerInstructionAsync,
 } from "../app/generated/bench";
 import { PUBLIC_TEST_KEYS } from "../app/lib/chain/public-test-keys";
+import { loadAdmin, sendAdminInstruction } from "./lib/admin-transaction";
 import { requireSecureRpcUrl } from "./lib/rpc-url";
-import { readKeypairFileBytes } from "./lib/keypair-file";
+import { printForSquads, requireAdminArgument } from "./lib/squads-export";
 
 const ZERO_ADDRESS = "11111111111111111111111111111111";
 
-const [rpcUrl, keypairPath, approvalSigner] = process.argv.slice(2);
-if (!rpcUrl || !keypairPath || !approvalSigner) {
+const [rpcUrl, ...afterUrl] = process.argv.slice(2);
+const who = requireAdminArgument(afterUrl);
+const approvalSigner = who?.rest[0];
+if (!rpcUrl || !who || !approvalSigner) {
   console.error(
-    "usage: bun scripts/set-approval-signer.ts <rpc-url> <admin-keypair.json> <approval key address>"
+    "usage: bun scripts/set-approval-signer.ts <rpc-url> <admin-keypair.json> <approval key address>\n" +
+      "       bun scripts/set-approval-signer.ts <rpc-url> --squads <vault address> <approval key address>"
   );
   process.exit(1);
 }
@@ -65,16 +61,14 @@ if (PUBLIC_TEST_KEYS.has(approvalSigner)) {
 }
 
 const rpc = createSolanaRpc(rpcUrl);
-const admin = await createKeyPairSignerFromBytes(
-  readKeypairFileBytes(keypairPath)
-);
+const admin = await loadAdmin(who);
 const [global] = await findGlobalPda();
 const before = await fetchMaybeGlobal(rpc, global);
 if (!before.exists) {
   throw new Error("no global settings yet: run scripts/init-global.ts first");
 }
-if (before.data.admin !== admin.address) {
-  throw new Error("the keypair isn't the global settings' admin");
+if (before.data.admin !== admin.signer.address) {
+  throw new Error(`${admin.label} isn't the global settings' admin`);
 }
 // Two keys, never one: the approval key isn't Bench's payer (H-26).
 if (before.data.benchPayer === approvalSigner) {
@@ -85,63 +79,37 @@ if (before.data.benchPayer === approvalSigner) {
 }
 
 const instruction = await getSetApprovalSignerInstructionAsync({
-  admin,
+  admin: admin.signer,
   approvalSigner,
 });
-const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-// Version 1: both resource limits go in the message config, measured by
-// simulation (on v1 an unset limit is zero, not a default).
-const message = await estimateAndSetResourceLimitsFactory(
-  estimateResourceLimitsFactory({ rpc })
-)(
-  pipe(
-    createTransactionMessage({ version: 1 }),
-    (m) => setTransactionMessageFeePayerSigner(admin, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstruction(instruction, m),
-    (m) => fillTransactionMessageProvisoryResourceLimits(m)
-  )
-);
-const transaction = await signTransactionMessageWithSigners(message);
-const signature = getSignatureFromTransaction(transaction);
-await rpc
-  .sendTransaction(getBase64EncodedWireTransaction(transaction), {
-    encoding: "base64",
-  })
-  .send();
 
-let confirmed = false;
-for (let attempt = 0; attempt < 60 && !confirmed; attempt++) {
-  const {
-    value: [status],
-  } = await rpc.getSignatureStatuses([signature]).send();
-  if (status?.err) {
-    throw new Error(`transaction failed: ${JSON.stringify(status.err)}`);
-  }
-  confirmed =
-    status?.confirmationStatus === "confirmed" ||
-    status?.confirmationStatus === "finalized";
-  if (!confirmed) await new Promise((resolve) => setTimeout(resolve, 1000));
+if (admin.mode === "squads") {
+  await printForSquads(rpc, {
+    action: "set_approval_signer",
+    vault: admin.vault,
+    instructions: [instruction],
+  });
+} else {
+  const signature = await sendAdminInstruction(rpc, admin.key, instruction);
+
+  const after = await fetchMaybeGlobal(rpc, global);
+  if (!after.exists)
+    throw new Error("global settings not found after the transaction");
+  console.log(
+    JSON.stringify(
+      {
+        action: "set_approval_signer",
+        signature,
+        global,
+        admin: after.data.admin,
+        approvalSigner: after.data.approvalSigner,
+        previousApprovalSigner:
+          before.data.approvalSigner === ZERO_ADDRESS
+            ? null
+            : before.data.approvalSigner,
+      },
+      null,
+      2
+    )
+  );
 }
-if (!confirmed) throw new Error(`transaction ${signature} not confirmed`);
-
-const after = await fetchMaybeGlobal(rpc, global);
-if (!after.exists)
-  throw new Error("global settings not found after the transaction");
-console.log(
-  JSON.stringify(
-    {
-      action: "set_approval_signer",
-      signature,
-      global,
-      admin: after.data.admin,
-      approvalSigner: after.data.approvalSigner,
-      previousApprovalSigner:
-        before.data.approvalSigner === ZERO_ADDRESS
-          ? null
-          : before.data.approvalSigner,
-    },
-    null,
-    2
-  )
-);

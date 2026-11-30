@@ -1,12 +1,14 @@
 /**
- * Shared by the admin scripts for the launch settings (set-dlmm-template.ts,
- * freeze-template.ts, open-launches.ts): load the admin's keypair, check it
- * is the global settings' admin, and send one instruction as a version 1
- * transaction.
+ * Shared by the admin scripts: load the admin's keypair, check it is the
+ * global settings' admin, and send one instruction as a version 1
+ * transaction. With `--squads <vault address>` the admin is a multisig's
+ * vault instead: no key is loaded and nothing is sent, and the script
+ * prints its instructions for the Squads app (squads-export.ts).
  */
 import {
   appendTransactionMessageInstruction,
   createKeyPairSignerFromBytes,
+  createNoopSigner,
   createSolanaRpc,
   createTransactionMessage,
   estimateAndSetResourceLimitsFactory,
@@ -22,6 +24,7 @@ import {
   type Instruction,
   type KeyPairSigner,
   type Signature,
+  type TransactionSigner,
 } from "@solana/kit";
 import {
   fetchMaybeDlmmSettings,
@@ -33,6 +36,7 @@ import {
 } from "../../app/generated/bench";
 import { dlmmSettingsReadiness } from "../../app/lib/dlmm/bench-settings";
 import { readKeypairFileBytes } from "./keypair-file";
+import type { AdminArgument } from "./squads-export";
 
 export type Rpc = ReturnType<typeof createSolanaRpc>;
 
@@ -43,17 +47,56 @@ export async function loadKeypair(path: string): Promise<KeyPairSigner> {
   return await createKeyPairSignerFromBytes(readKeypairFileBytes(path));
 }
 
-/** The global settings; throws unless they exist and `admin` is their admin. */
+/**
+ * Who an admin script acts for. `signer` stands in the admin's place when
+ * an instruction is built, and `label` names it in a refusal. With a
+ * keypair file, `key` is that key and signs what is sent. In Squads mode
+ * the admin is the multisig's vault: nothing here can sign for it, and no
+ * key file is read.
+ */
+export type AdminSigner =
+  | {
+      mode: "key";
+      signer: TransactionSigner;
+      key: KeyPairSigner;
+      label: "the keypair";
+    }
+  | {
+      mode: "squads";
+      signer: TransactionSigner;
+      vault: Address;
+      label: "the vault";
+    };
+
+/** The admin a script's arguments name (squads-export.ts: parseAdminArgument). */
+export async function loadAdmin(who: AdminArgument): Promise<AdminSigner> {
+  if (who.mode === "squads")
+    return {
+      mode: "squads",
+      signer: createNoopSigner(who.vault),
+      vault: who.vault,
+      label: "the vault",
+    };
+  const key = await loadKeypair(who.keypairPath);
+  return { mode: "key", signer: key, key, label: "the keypair" };
+}
+
+/**
+ * The global settings; throws unless they exist and `admin` is their admin.
+ * `label` is what the refusal calls it: the keypair, or in Squads mode the
+ * vault.
+ */
 export async function readGlobalAsAdmin(
   rpc: Rpc,
-  admin: Address
+  admin: Address,
+  label: AdminSigner["label"] = "the keypair"
 ): Promise<{ address: Address; data: Global }> {
   const [address] = await findGlobalPda();
   const global = await fetchMaybeGlobal(rpc, address);
   if (!global.exists)
     throw new Error("no global settings yet: run scripts/init-global.ts first");
   if (global.data.admin !== admin)
-    throw new Error("the keypair isn't the global settings' admin");
+    throw new Error(`${label} isn't the global settings' admin`);
   return { address, data: global.data };
 }
 
@@ -148,6 +191,28 @@ export function templateProblem(
     "no-template":
       "the template isn't set: run scripts/set-dlmm-template.ts first",
   }[readiness];
+}
+
+/**
+ * Why `open_launches` can't run on these settings, with what to run first;
+ * null where it can. These are the program's own conditions
+ * (anchor/programs/bench/src/instructions/settings.rs), in the order a
+ * setup meets them: launches not open yet, a template, the template frozen
+ * (`TemplateNotFrozen`: a sale closed under one template must not launch
+ * under another), and the treasury.
+ */
+export function openLaunchesProblem(
+  global: Pick<Global, "launchesOpen" | "templateFrozen" | "treasury">,
+  settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null
+): string | null {
+  if (global.launchesOpen) return "launches are already open";
+  const problem = templateProblem(settings);
+  if (problem) return problem;
+  if (!global.templateFrozen)
+    return "the template isn't frozen, and the program opens launches only on a frozen template: run scripts/freeze-template.ts first";
+  if (global.treasury === ZERO_ADDRESS)
+    return "the treasury isn't set: run scripts/set-treasury.ts first";
+  return null;
 }
 
 /** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them. */

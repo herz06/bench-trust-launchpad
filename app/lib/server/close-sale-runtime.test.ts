@@ -5,7 +5,12 @@ import {
   type Base64EncodedWireTransaction,
   type Signature,
 } from "@solana/kit";
-import { createCloseSaleRpc, launchLine } from "./close-sale-runtime";
+import {
+  allowCloseSalePrepare,
+  allowCloseSaleRelay,
+  createCloseSaleRpc,
+  launchLine,
+} from "./close-sale-runtime";
 import { RelayTimeoutError } from "./relay-rpc";
 
 /**
@@ -209,6 +214,30 @@ describe("the close's RPC calls", () => {
     }
     expect(calls).toHaveLength(5);
     for (const call of calls) expect(call.signal?.aborted).toBe(true);
+  });
+});
+
+describe("the close's limits per member, which bound what closes can cost Bench", () => {
+  // Bench pays each close that lands, since 2026-11-30 its priority fee
+  // too, and closes are outside the payer's daily budget: these two numbers
+  // are the bound (docs/creator-withdrawal-model.md, Launch reliability).
+  test("ten prepared closes in ten minutes", () => {
+    const member = "44444444-4444-4444-8444-444444444444";
+    for (let i = 0; i < 10; i++)
+      expect(allowCloseSalePrepare(member)).toBe(true);
+    expect(allowCloseSalePrepare(member)).toBe(false);
+    expect(allowCloseSalePrepare("55555555-5555-4555-8555-555555555555")).toBe(
+      true
+    );
+  });
+
+  test("sixty relayed closes in ten minutes: a press's five minutes of asking again, and no more", () => {
+    const member = "66666666-6666-4666-8666-666666666666";
+    for (let i = 0; i < 60; i++) expect(allowCloseSaleRelay(member)).toBe(true);
+    expect(allowCloseSaleRelay(member)).toBe(false);
+    expect(allowCloseSaleRelay("77777777-7777-4777-8777-777777777777")).toBe(
+      true
+    );
   });
 });
 

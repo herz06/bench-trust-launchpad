@@ -110,13 +110,14 @@ import { within } from "./within";
 /**
  * Where each cluster's token charts come from (app/lib/market/types.ts):
  * Birdeye's embedded widget where Birdeye follows the cluster, nowhere where
- * it doesn't. Birdeye knows neither a local chain nor devnet. A cluster
- * added to `CLUSTERS` has to be given its source here, or this doesn't
- * compile: mainnet's is "birdeye".
+ * it doesn't. Birdeye knows neither a local chain nor devnet; it follows
+ * mainnet. A cluster added to `CLUSTERS` has to be given its source here,
+ * or this doesn't compile.
  */
 export const CHART_SOURCES: Record<Cluster, ChartSource> = {
   localnet: "none",
   devnet: "none",
+  mainnet: "birdeye",
 };
 
 /** The least time between two reads of the list of every token, which says which are live. */

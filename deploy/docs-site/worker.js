@@ -15,6 +15,8 @@ const PAGE_HEADERS = {
   "Content-Security-Policy": "frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
+  // The app's https-only rule (next.config.ts): a year, subdomains too, not preloaded.
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
 /** What a file that exists also says: a browser may keep it for a day, and may ask for parts. */

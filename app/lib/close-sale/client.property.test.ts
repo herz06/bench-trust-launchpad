@@ -125,7 +125,8 @@ beforeAll(async () => {
     caps: {
       computeUnitLimit: 30_000,
       loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
-      priorityFee: 20_000,
+      // The close's own fee (since 2026-11-30): the fee's "edge" is then no change.
+      priorityFee: 100_000,
       heapSize: 256 * 1024,
     },
     pool: {

@@ -54,10 +54,11 @@ describe("GET /api/pull/config", () => {
 });
 
 describe("how a pull reaches each cluster", () => {
-  test("every cluster has a path; localnet and devnet have no Jito", () => {
+  test("every cluster has a path; localnet and devnet have no Jito; mainnet's pulls go as Jito bundles and no other way", () => {
     expect(Object.keys(PULL_PATHS).sort()).toEqual([...CLUSTERS].sort());
     expect(PULL_PATHS.localnet).toBe("plain");
     expect(PULL_PATHS.devnet).toBe("plain");
+    expect(PULL_PATHS.mainnet).toBe("jito");
   });
 
   test("the relay's dependencies for this server: no tip on the plain path", async () => {

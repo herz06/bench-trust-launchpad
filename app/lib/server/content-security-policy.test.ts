@@ -107,10 +107,22 @@ describe("what the browser fetches from", () => {
     const jito = connectOrigins(settings, {
       localnet: "plain",
       devnet: "jito",
+      mainnet: "jito",
     });
     expect(jito.slice(2)).toEqual(
       JITO_MAINNET_ENDPOINTS.map((endpoint) => new URL(endpoint).origin)
     );
+    // Mainnet's large trades go to Jito from the browser (trade-paths.ts),
+    // so its pages may reach the block engines; devnet's and a local
+    // chain's may not.
+    expect(
+      connectOrigins({ ...settings, SOLANA_CLUSTER: "mainnet" }).slice(2)
+    ).toEqual(
+      JITO_MAINNET_ENDPOINTS.map((endpoint) => new URL(endpoint).origin)
+    );
+    expect(
+      connectOrigins({ ...settings, SOLANA_CLUSTER: "localnet" })
+    ).toHaveLength(2);
   });
 
   test("from the server's settings: the fake organization is Bench's own, the cluster's public RPC where none is set", () => {

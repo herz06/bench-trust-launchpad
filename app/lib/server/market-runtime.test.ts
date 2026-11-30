@@ -142,10 +142,11 @@ afterEach(() => {
 });
 
 describe("where each cluster's charts come from", () => {
-  test("every cluster has a source; Birdeye follows neither a local chain nor devnet", () => {
+  test("every cluster has a source; Birdeye follows neither a local chain nor devnet, and follows mainnet", () => {
     expect(Object.keys(CHART_SOURCES).sort()).toEqual([...CLUSTERS].sort());
     expect(CHART_SOURCES.localnet).toBe("none");
     expect(CHART_SOURCES.devnet).toBe("none");
+    expect(CHART_SOURCES.mainnet).toBe("birdeye");
   });
 });
 

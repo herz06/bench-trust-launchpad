@@ -45,11 +45,21 @@ function clusterName(cluster: string): string {
 }
 
 /**
+ * The cluster a dialog names: a test cluster's, so nobody sends real SOL to
+ * a devnet wallet. Mainnet isn't named: its SOL is simply SOL (decided
+ * 2026-11-30, when mainnet became a cluster of the app).
+ */
+function namedCluster(cluster: string | null): string | null {
+  return cluster === null || cluster === "mainnet" ? null : cluster;
+}
+
+/**
  * The member's own wallet address, to send SOL to from outside: as a QR
  * code and as text to copy (docs/README__Bench.md, Header: deposits need to
- * be SOL on Solana). It names the cluster the app runs on, so nobody sends
- * real SOL to a devnet wallet, and shows the address only once it knows
- * that cluster (`cluster`; null while the trade config isn't loaded).
+ * be SOL on Solana). It names a test cluster the app runs on, so nobody
+ * sends real SOL to a devnet wallet (mainnet goes unnamed: `namedCluster`),
+ * and shows the address only once it knows the cluster (`cluster`; null
+ * while the trade config isn't loaded).
  * Nothing is asked of anyone: the address is the member's own, from their
  * session.
  */
@@ -66,6 +76,7 @@ export function DepositDialog({
 }) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const named = namedCluster(cluster);
 
   useEffect(
     () => () => {
@@ -90,10 +101,10 @@ export function DepositDialog({
     <ResponsiveDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={cluster ? `Deposit ${cluster} SOL` : "Deposit SOL"}
+      title={named ? `Deposit ${named} SOL` : "Deposit SOL"}
       description={
-        cluster
-          ? `Send SOL on Solana ${clusterName(cluster)} to this wallet address.`
+        named
+          ? `Send SOL on Solana ${clusterName(named)} to this wallet address.`
           : "Send SOL on Solana to this wallet address."
       }
     >
@@ -113,8 +124,8 @@ export function DepositDialog({
               bgColor="#ffffff"
               fgColor="#002B2F"
               title={
-                cluster
-                  ? `${clusterName(cluster)} SOL deposit address`
+                named
+                  ? `${clusterName(named)} SOL deposit address`
                   : "SOL deposit address"
               }
             />

@@ -78,7 +78,12 @@ describe("no other site may frame Bench's", () => {
             // HSTS in production builds only: the dev server answers over http.
             ...(phase === PHASE_DEVELOPMENT_SERVER
               ? {}
-              : { "strict-transport-security": ["max-age=31536000"] }),
+              : {
+                  // A year, and the domain's subdomains too (2026-11-30); no preload.
+                  "strict-transport-security": [
+                    "max-age=31536000; includeSubDomains",
+                  ],
+                }),
           },
         ]);
     });

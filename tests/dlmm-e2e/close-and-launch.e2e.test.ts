@@ -11,8 +11,8 @@
  * - The settings: new launches can go to DLMM Pro only while its template is
  *   for today's starting market cap.
  * - The close itself: one signature on a recent blockhash, two signatures'
- *   fee for Bench's payer, a frozen sale, and nothing sent for the same
- *   close asked about again.
+ *   fee and the close's fixed priority fee for Bench's payer, a frozen
+ *   sale, and nothing sent for the same close asked about again.
  * - A close whose blockhash runs out before it reaches the cluster: the
  *   browser's own code (app/lib/close-sale/client.ts) prepares and signs a
  *   fresh one, which lands, and the relay's own follow-up launches the
@@ -1068,9 +1068,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(state.phase).toBe(SalePhase.Closed);
       expect(state.presaleTotal).toBe(presale);
       expect(state.closedAt > 0n).toBe(true);
-      // It cost Bench's payer two signatures and nothing else.
+      // It cost Bench's payer two signatures and the close's fixed
+      // priority fee (0.0001 SOL, since 2026-11-30), and nothing else.
       expect(payerBefore - (await world.balance(world.payer.address))).toBe(
-        10_000n
+        10_000n + 100_000n
       );
 
       // The same signed close relayed again: closed, and nothing is sent.

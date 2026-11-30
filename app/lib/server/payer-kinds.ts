@@ -10,7 +10,10 @@
  * - **Never for what protects members' funds:** take-backs, closes, pulls
  *   and a replacement's cancel are paid whatever these say
  *   (docs/creator-withdrawal-model.md: withdrawals can't be blocked). None
- *   of them is a kind here.
+ *   of them is a kind here. A close costs Bench its two signatures and,
+ *   since 2026-11-30, its fixed priority fee, 110,000 lamports in all
+ *   (close-sale-relay.ts: CLOSE_SALE_FEE_LAMPORTS); what bounds a member's
+ *   closes is the relay's own limit (close-sale-runtime.ts).
  * - **The settle job has a daily ceiling of its own** (`SETTLE_JOB_KIND`),
  *   on top of its --max-sol per run: what it counts as it signs (fees and
  *   the rent it lends, bench-sender.ts: SpendCap), so that a lying RPC

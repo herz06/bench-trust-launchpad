@@ -304,8 +304,17 @@ describe("what the member's browser signs", () => {
   });
 
   test("a budget other than the one every close states is refused", async () => {
+    const fee = CLOSE_SALE_BUDGET.priorityFeeLamports as bigint;
+    // The close's own priority fee is part of that budget (since
+    // 2026-11-30): none, less or more is another transaction.
+    const { priorityFeeLamports: _fee, ...withoutFee } = CLOSE_SALE_BUDGET;
+    void _fee;
     for (const config of [
+      withoutFee,
+      { ...CLOSE_SALE_BUDGET, priorityFeeLamports: 0n },
       { ...CLOSE_SALE_BUDGET, priorityFeeLamports: 1n },
+      { ...CLOSE_SALE_BUDGET, priorityFeeLamports: fee - 1n },
+      { ...CLOSE_SALE_BUDGET, priorityFeeLamports: fee + 1n },
       {
         ...CLOSE_SALE_BUDGET,
         computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT + 1,

@@ -120,7 +120,7 @@ export type TokenImage = {
   sha256: string;
 };
 
-/** The clusters tokens are created on (env.ts's `Cluster` gains mainnet at go-live). */
+/** The clusters tokens are created on: env.ts's `Cluster`, which names mainnet too since 2026-11-30. */
 export type TokenCluster = "localnet" | "devnet" | "mainnet";
 
 /**

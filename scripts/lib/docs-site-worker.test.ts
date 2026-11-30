@@ -106,4 +106,15 @@ describe("the clip's answers", () => {
       );
     }
   });
+  test("every answer carries the app's https-only rule: a year, subdomains too, not preloaded", async () => {
+    for (const answer of [
+      await worker.fetch(ask(), files(true)),
+      await worker.fetch(ask("bytes=0-1"), files(true)),
+      await worker.fetch(ask("bytes=5000-"), files(true)),
+      await worker.fetch(ask(), files(false)),
+    ])
+      expect(answer.headers.get("Strict-Transport-Security")).toBe(
+        "max-age=31536000; includeSubDomains"
+      );
+  });
 });

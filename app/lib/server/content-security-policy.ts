@@ -24,7 +24,7 @@ import { TRADE_PATHS } from "./trade-paths";
  *   TURNKEY_API_URL; the fake organization's is Bench's own), the browser's
  *   RPC (PUBLIC_SOLANA_RPC_URL, or the cluster's public one), and Jito's
  *   block engines where large trades go to them from the browser
- *   (trade-paths.ts: none of today's clusters); in development the dev
+ *   (trade-paths.ts: mainnet); in development the dev
  *   server's websocket too. Birdeye isn't among them: its API is asked by
  *   Bench's server only, and the page shows its chart in a frame.
  * - **frame-src** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts),

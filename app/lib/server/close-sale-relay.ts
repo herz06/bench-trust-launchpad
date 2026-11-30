@@ -39,6 +39,7 @@ import {
   CLOSE_SALE_BUDGET,
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
 } from "../close-sale/transactions";
 import { closableFrom } from "../market/sale";
 import type { MessageSigner } from "./bench-payer";
@@ -105,14 +106,20 @@ import {
  * Nothing here logs, and refusals name no wallet, member or token.
  */
 
-/** The close's budget (../close-sale/transactions.ts), as the relay's caps. */
+/** The close's budget (../close-sale/transactions.ts), as the relay's caps, and its one priority fee. */
 export {
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  CLOSE_SALE_PRIORITY_FEE_LAMPORTS,
 };
 
-/** The close's fee: two signatures, bench_payer's and the owner's. Prepare sets no priority fee. */
-export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
+/**
+ * The close's fee: two signatures, bench_payer's and the owner's, and the
+ * close's fixed priority fee, which prepare sets on every close (decided
+ * 2026-11-30; before, a close carried none).
+ */
+export const CLOSE_SALE_FEE_LAMPORTS =
+  2n * LAMPORTS_PER_SIGNATURE + CLOSE_SALE_PRIORITY_FEE_LAMPORTS;
 
 /**
  * What bench_payer must hold before an owner may close: the launch follows
@@ -506,7 +513,7 @@ async function checkClosePreconditions(
 
 // ---------------------------------------------------------------- the transaction
 
-/** Refuses a budget that's missing, over the caps, or asks for more heap. */
+/** Refuses a budget that's missing, over the caps, without the close's own priority fee, or asks for more heap. */
 function checkBudget(
   config: V1TransactionConfig | undefined
 ): V1TransactionConfig {
@@ -527,11 +534,13 @@ function checkBudget(
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT} bytes`
     );
-  // Bench pays the fee, and its pages set no priority fee: a member's own
-  // client can't make Bench pay one (decided 2026-11-13, step 10).
-  if (priorityFeeLamports !== undefined)
+  // Bench pays the fee, so the priority fee is the one Bench's own page
+  // sets and no other (decided 2026-11-30: one fixed amount on every close;
+  // from 2026-11-13 until then, none): a member's own client can't make
+  // Bench pay more, and a close without it isn't the one Bench prepares.
+  if (priorityFeeLamports !== CLOSE_SALE_PRIORITY_FEE_LAMPORTS)
     throw badTransaction(
-      "Bench pays this transaction's fee, so it carries no priority fee"
+      "Bench pays this transaction's fee, so it carries Bench's own priority fee and no other"
     );
   if (heapSize !== undefined)
     throw badTransaction("A close doesn't need a larger heap");
@@ -543,7 +552,7 @@ function checkBudget(
  * member's own wallet:
  * - a version 1 message a cluster can read as kit does (malformedV1Message),
  *   paid by bench_payer, stating exactly the close's budget
- *   (CLOSE_SALE_BUDGET: no priority fee);
+ *   (CLOSE_SALE_BUDGET: both limits and the close's fixed priority fee);
  * - exactly one instruction, `close_sale` with the member's wallet as owner;
  * - and nothing else: the message must be, byte for byte, the one Bench
  *   builds from those parts on the blockhash the message names, which
@@ -571,11 +580,11 @@ async function checkCloseSaleTransaction(
     throw badTransaction("The fee payer must be Bench's payer");
   // Within the caps, and then exactly the budget Bench's own page states
   // (CLOSE_SALE_BUDGET): Bench pays the close, so a member's own client
-  // can't make it pay a priority fee.
+  // can't make it pay any priority fee but the close's own.
   const config = checkBudget(message.config);
   if (!areV1ConfigsEqual(config, CLOSE_SALE_BUDGET))
     throw badTransaction(
-      "A close states the budget Bench prepares it with, and no priority fee"
+      "A close states the budget Bench prepares it with, its priority fee included"
     );
 
   const instructions = message.instructions;

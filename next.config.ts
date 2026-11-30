@@ -34,9 +34,12 @@ const FRAMING_HEADERS = [
  *   signing session. Bench opens no window and its X sign-in is a redirect,
  *   so nothing of its own needs one.
  * - `Strict-Transport-Security`, in production builds only: a browser that
- *   has seen Bench once goes to it over https alone, for a year. Not for
- *   its subdomains and not preloaded: those are decisions of the domain's
- *   (the go-live list).
+ *   has seen Bench once goes to it, and to every subdomain of its domain,
+ *   over https alone, for a year (subdomains since 2026-11-30, the user's
+ *   decision: no subdomain may then be served over plain http). Not
+ *   preloaded: a browser's built-in list takes months to leave again, so
+ *   that waits until the setup has run for a while. The Docs page's own
+ *   answers say the same (deploy/docs-site/_headers, worker.js).
  */
 const SECURITY_HEADERS = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -45,7 +48,10 @@ const SECURITY_HEADERS = [
 ];
 /** HSTS, a production build's alone: `next dev` answers over http on this machine. */
 const TRANSPORT_HEADERS = [
-  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  {
+    key: "Strict-Transport-Security",
+    value: "max-age=31536000; includeSubDomains",
+  },
 ];
 
 /**

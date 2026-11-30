@@ -94,9 +94,14 @@ const RECENT_BLOCKHASHES = address(
 const INSTRUCTIONS_SYSVAR = address(
   "Sysvar1nstructions1111111111111111111111111"
 );
-/** The budget every close states: 30,000 compute units, 2 MiB of account data, no priority fee. */
+/**
+ * The budget every close states: 30,000 compute units, 2 MiB of account
+ * data, and since 2026-11-30 the close's fixed priority fee, 100,000
+ * lamports in all, which Bench pays.
+ */
 const CLOSE_CU = 30_000;
 const CLOSE_LOADED = 2 * 1024 * 1024;
+const CLOSE_PRIORITY_FEE = 100_000n;
 
 type Name = "owner" | "other";
 const ID: Record<Name, string> = {
@@ -214,7 +219,8 @@ beforeAll(async () => {
     caps: {
       computeUnitLimit: CLOSE_CU,
       loadedAccountsDataSizeLimit: CLOSE_LOADED,
-      priorityFee: 20_000,
+      // The fee's "edge" is then the close's own fee, which is no change.
+      priorityFee: Number(CLOSE_PRIORITY_FEE),
       heapSize: 256 * 1024,
     },
     pool: { addresses, programs },
@@ -261,8 +267,10 @@ async function theClose(
   const at = (account: Address) => order.indexOf(account);
   const tx: Omit<V1, "signatures"> = {
     header: { signers: 2, readonlySigners: 1, readonlyNonSigners: 4 },
-    configMask: 0b1100,
+    // Both of the priority fee's bits, and the two limits'.
+    configMask: 0b1111,
     config: {
+      priorityFee: CLOSE_PRIORITY_FEE,
       computeUnitLimit: CLOSE_CU,
       loadedAccountsDataSizeLimit: CLOSE_LOADED,
     },
@@ -453,6 +461,7 @@ const build = remembered(async function build(
     config: {
       computeUnitLimit: CLOSE_CU,
       loadedAccountsDataSizeLimit: CLOSE_LOADED,
+      priorityFeeLamports: CLOSE_PRIORITY_FEE,
     },
   });
   const parsed = parseV1(
