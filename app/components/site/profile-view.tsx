@@ -734,7 +734,7 @@ function MyTokenSection({
             <b>Close trusted sale</b>
             <p>
               {close.kind === "offer"
-                ? `Launch your token: everything committed, ${lamports(close.committed)} now, buys tokens at the opening. Nothing can be deposited or taken back after this. One signature, no passkey.`
+                ? `Launch your token: the orders in your sale, ${lamports(close.committed)} now, buy tokens at the opening, each until it is full or the sale reaches its trust level; what an order doesn't buy goes back to its depositor. Nothing can be deposited or taken back after this. One signature, no passkey.`
                 : close.kind === "closed"
                   ? "Your trusted sale is closed. Your token is launching."
                   : close.kind === "reopened"
@@ -855,10 +855,11 @@ function MyTokenSection({
         title="Close your trusted sale?"
       >
         <p>
-          Your token launches: everything committed buys tokens at the opening,
-          at the same price for every depositor. Nothing can be deposited or
-          taken back after this. Your wallet signs once; no passkey is asked
-          for.
+          Your token launches: each order buys tokens at the opening, from the
+          sale&apos;s start until it is full or the sale reaches its trust
+          level, and what it doesn&apos;t buy goes back to its depositor.
+          Nothing can be deposited or taken back after this. Your wallet signs
+          once; no passkey is asked for.
         </p>
         <div className="modal-acts">
           <button

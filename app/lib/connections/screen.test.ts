@@ -204,11 +204,13 @@ describe("the pop-ups before an invite is sent or accepted", () => {
   test("an invite: what the other sees at once, and what a connection gives both", () => {
     const asked = inviteConfirm("lena");
     expect(asked.title).toBe("Invite @lena?");
-    // An invite already shows the sender's token and what they are trusted
-    // with, before it is accepted (docs/README__Bench.md, Connections).
-    expect(asked.intro).toContain("as soon as the invite is sent");
-    expect(asked.intro).toContain("your token");
-    expect(asked.intro).toContain("how much you are trusted with");
+    // An invite shows who sent it and nothing of their token, which only a
+    // connection shows (decided 2026-11-27; docs/README__Bench.md,
+    // Connections). Until then this pop-up said the token showed at once.
+    expect(asked.intro).toBe(
+      "@lena sees who sent the invite: your name, X handle and picture, nothing of your token. Once they accept:"
+    );
+    expect(asked.intro).not.toContain("trusted with");
     expect(asked.points).toEqual([
       "You and @lena can put money into each other's trusted sale while it is open.",
       "You each see whose token the other's is.",

@@ -10,14 +10,15 @@ import {
   type PreviewPage,
 } from "./docs/concept-paper";
 import { FeeModel } from "./docs/fee-model";
+import { FillExample } from "./docs/fill-example";
 import { MissingPiece } from "./docs/missing-piece";
 import {
   ConnectionsPreview,
   LeaderboardPreview,
   ProfilePreview,
-  SignUpPreview,
   TokenPagePreview,
   TradePreview,
+  TradeRowPreview,
 } from "./docs/previews";
 
 /**
@@ -29,6 +30,9 @@ import {
  * Its table of contents is a column on the left that stays in view and
  * marks the part being read (the user: "to make it easier for the user to
  * navigate"); on a phone it folds into a "Contents" list under the title.
+ * Since UI round 9 (2026-11-30) it shows the paper's nine parts, and a part's
+ * own parts only once it is opened (the user: "topics in a point can be
+ * extended and arent visible by default").
  */
 export function DocsView() {
   return (
@@ -58,7 +62,7 @@ export function DocsPaper({
   return (
     <div className="docs">
       <nav className="docs-toc" aria-label="Contents">
-        <Contents active={active} />
+        <Contents active={active} place="column" />
       </nav>
       <article className="docs-body">
         <Block block={title} />
@@ -68,7 +72,11 @@ export function DocsPaper({
           onToggle={(event) => setContentsOpen(event.currentTarget.open)}
         >
           <summary>Contents</summary>
-          <Contents active={active} onPick={() => setContentsOpen(false)} />
+          <Contents
+            active={active}
+            place="phone"
+            onPick={() => setContentsOpen(false)}
+          />
         </details>
         {rest.map((block, index) => (
           <Block key={index} block={block} />
@@ -115,28 +123,102 @@ function useActiveSection(readingLine: number): string | null {
   return active;
 }
 
-/** The paper's table of contents, as written, each a link to its part. */
+type ContentsEntry = (typeof CONTENTS)[number];
+
+/** The contents as the paper numbers them: each of its nine parts ("6)") with its own parts ("6.1", "6.2"…) under it. */
+const CONTENTS_GROUPS: ReadonlyArray<{
+  part: ContentsEntry;
+  parts: ContentsEntry[];
+}> = CONTENTS.filter((entry) => !entry.number.includes(".")).map((part) => ({
+  part,
+  parts: CONTENTS.filter((entry) =>
+    entry.number.startsWith(`${part.number.replace(")", "")}.`)
+  ),
+}));
+
+/**
+ * The paper's table of contents, as written, each a link to its part. A
+ * part's own parts are hidden until it is opened, by its arrow or by its
+ * link; while they are hidden, the part stands for whichever of them is
+ * being read.
+ */
 function Contents({
   active,
+  place,
   onPick,
 }: {
   active: string | null;
+  /** Which of the page's two lists this is: its ids must differ from the other's. */
+  place: "column" | "phone";
   onPick?: () => void;
 }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const setPartOpen = (id: string, shown: boolean) =>
+    setOpen((now) => {
+      if (now.has(id) === shown) return now;
+      const next = new Set(now);
+      if (shown) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   return (
     <ol className="docs-toc-list">
-      {CONTENTS.map((entry) => (
-        <li key={entry.id} className={entry.number.includes(".") ? "sub" : ""}>
-          <a
-            href={`#${entry.id}`}
-            aria-current={active === entry.id ? "location" : undefined}
-            onClick={onPick}
-          >
-            <span className="num">{entry.number}</span>
-            <span>{entry.label}</span>
-          </a>
-        </li>
-      ))}
+      {CONTENTS_GROUPS.map(({ part, parts }) => {
+        const shown = open.has(part.id);
+        const reading =
+          active === part.id ||
+          (!shown && parts.some((entry) => entry.id === active));
+        const listId = `docs-toc-${place}-${part.id}`;
+        return (
+          <li key={part.id}>
+            <div className="docs-toc-part">
+              <a
+                href={`#${part.id}`}
+                aria-current={reading ? "location" : undefined}
+                onClick={() => {
+                  if (parts.length > 0) setPartOpen(part.id, true);
+                  onPick?.();
+                }}
+              >
+                <span className="num">{part.number}</span>
+                <span>{part.label}</span>
+              </a>
+              {parts.length > 0 && (
+                <button
+                  type="button"
+                  className="docs-toc-arrow"
+                  aria-expanded={shown}
+                  aria-controls={listId}
+                  aria-label={`${shown ? "Hide" : "Show"} the parts of ${part.label}`}
+                  onClick={() => setPartOpen(part.id, !shown)}
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M6 3.5 10.5 8 6 12.5" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            {parts.length > 0 && (
+              <ol id={listId} className="docs-toc-sub" hidden={!shown}>
+                {parts.map((entry) => (
+                  <li key={entry.id}>
+                    <a
+                      href={`#${entry.id}`}
+                      aria-current={
+                        active === entry.id ? "location" : undefined
+                      }
+                      onClick={onPick}
+                    >
+                      <span className="num">{entry.number}</span>
+                      <span>{entry.label}</span>
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -162,7 +244,11 @@ function Block({ block }: { block: PaperBlock }) {
         </ol>
       );
     case "file":
-      return <FileCard />;
+      return <LinkCard />;
+    case "tradeRow":
+      return <TradeRowPreview />;
+    case "fillExample":
+      return <FillExample />;
     case "video":
       return <Clip />;
     case "graphic":
@@ -174,15 +260,15 @@ function Block({ block }: { block: PaperBlock }) {
   }
 }
 
-/** The file the paper's opening asks to download and give to an agent: its place until the user's file comes. */
-function FileCard() {
+/** The link the paper's opening asks to share with an agent: its place until the user's link comes (a file until round 9). */
+function LinkCard() {
   return (
     <div className="docs-file">
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M6 2.75h8.5L19 7.25v14H6Z" />
-        <path d="M14.5 2.75v4.5H19M9.5 12.5h6M9.5 16h6" />
+        <path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.5 1.5" />
+        <path d="M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.5-1.5" />
       </svg>
-      <span>The file comes here soon.</span>
+      <span>The link comes here soon.</span>
     </div>
   );
 }
@@ -206,9 +292,8 @@ function Clip() {
   );
 }
 
-/** Under each part of How it works, a small working preview of the page it describes (docs/previews.tsx). */
+/** Under the parts of How it works, a small working preview of the page each describes (docs/previews.tsx); Sign Up & Deposits has none since round 9. */
 const PREVIEWS: Record<PreviewPage, ComponentType> = {
-  signUp: SignUpPreview,
   connections: ConnectionsPreview,
   trade: TradePreview,
   tokenPage: TokenPagePreview,
