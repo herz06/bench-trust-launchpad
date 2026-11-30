@@ -301,7 +301,10 @@ export async function findSessionUser(
     .from(unkeyedSessions)
     .where(eq(unkeyedSessions.id, unkeyedSessionIdOf(token)))
     .limit(1);
-  if (!listed) return null;
+  // Not on the list: either never an old session, or another request moved
+  // it between the two looks (the move's delete takes it off the list), so
+  // the keyed row is there now: look once more. Found 2026-11-30 in CI.
+  if (!listed) return memberOfSession(database, id, now);
   await rekeyUnkeyedSession(database, token, now);
   return memberOfSession(database, id, now);
 }

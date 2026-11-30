@@ -268,6 +268,41 @@ run("Bench sessions against Postgres", () => {
     expect(await listed()).toEqual([]);
   });
 
+  test("a first use whose session another request moved between its two looks still finds the member", async () => {
+    // The race the test above met now and then in CI (2026-11-30, #114): a
+    // request looks for the keyed row and finds none; before it looks at the
+    // list of old sessions, another request moves the session (its delete
+    // takes it off the list too), so the list says "not an old session"
+    // while the keyed row is there. Here the list is held locked, so the
+    // request waits between its two looks exactly, while the move commits.
+    const before = await sessionFromBefore();
+    const id = sessionIdOf(before.token);
+    let found: ReturnType<typeof findSessionUser> | undefined;
+    await owner.begin(async (tx) => {
+      await tx`lock table unkeyed_sessions in access exclusive mode`;
+      found = findSessionUser(before.token, appDb);
+      for (let waited = 0; ; waited += 10) {
+        const [{ waiting }] = await admin`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = ${DATABASE_NAME} and wait_event_type = 'Lock'`;
+        if (waiting > 0) break;
+        if (waited > 5_000) throw new Error("the request never waited");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // The other request's move, as rekeyUnkeyedSession makes it.
+      const [taken] = await tx`
+        delete from sessions where id = ${sha256(before.token)}
+        returning user_id, expires_at, created_at`;
+      await tx`
+        insert into sessions (id, user_id, expires_at, created_at, mac)
+        values (${id}, ${taken.user_id}, ${taken.expires_at}, ${taken.created_at},
+                ${sessionMacOf(id, member, before.expiresAt, 0)})`;
+    });
+    expect((await found)?.id).toBe(member);
+    expect(await ids()).toEqual([id]);
+    expect(await listed()).toEqual([]);
+  });
+
   test("an old-form session that 0018 didn't list opens nothing, and stays as it was", async () => {
     // Phase 1 still writes these until phase 2 replaces it: they don't carry over.
     const unlisted = await sessionFromBefore({ listed: false });
