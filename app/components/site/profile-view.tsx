@@ -136,7 +136,7 @@ export function ProfileView({
               <h2>Sign in to see your token</h2>
               <p className="note">
                 Your token opens with your first connection. Here you close its
-                trusted sale, claim its fees and see who holds it.
+                Trusted Sale, claim its fees and see who holds it.
               </p>
               <button
                 type="button"
@@ -286,7 +286,7 @@ function SignedInProfile({
           <h2>Your token opens with your first connection</h2>
           <p className="note">
             Someone in the network invites you on Connections. Once you accept,
-            your token and its trusted sale open.
+            your token and its Trusted Sale open.
           </p>
           <Link className="btn primary" href="/">
             Go to Connections
@@ -451,7 +451,7 @@ function MyTokenSection({
         <h2>Your token is being opened</h2>
         <p className="note">
           It opens with your first connection, which can take a few minutes. Its
-          trusted sale starts then.
+          Trusted Sale starts then.
         </p>
       </div>
     );
@@ -460,8 +460,8 @@ function MyTokenSection({
   function closed(outcome: CloseSaleOutcome) {
     toast(
       outcome.launch === "launched"
-        ? "Your trusted sale is closed and your token is live."
-        : "Your trusted sale is closed. Your token is launching."
+        ? "Your Trusted Sale is closed and your token is live."
+        : "Your Trusted Sale is closed. Your token is launching."
     );
   }
 
@@ -469,7 +469,7 @@ function MyTokenSection({
     setAsking(null);
     popup
       .run({
-        label: "Close your trusted sale",
+        label: "Close your Trusted Sale",
         run: (reached) =>
           runMyTokenAction(
             "close",
@@ -667,7 +667,7 @@ function MyTokenSection({
           </div>
           <div className="stats">
             <div className="stat">
-              <small>Committed in your trusted sale</small>
+              <small>Committed in your Trusted Sale</small>
               <b className="num">
                 {view.kind === "sale" ? lamports(view.sale.presaleTotal) : "—"}
               </b>
@@ -680,7 +680,7 @@ function MyTokenSection({
             </div>
             <div className="stat">
               {/* At most: every order fills only if no trust level stops it. */}
-              <small>Opening market cap, at most</small>
+              <small>Max opening market cap</small>
               <b className="num">
                 {marketSale?.projected
                   ? money(marketSale.projected.marketCap)
@@ -688,7 +688,7 @@ function MyTokenSection({
               </b>
             </div>
             <div className="stat">
-              <small>The sale would hold at most</small>
+              <small>Max sold in Trusted Sale</small>
               <b className="num">
                 {marketSale?.projected
                   ? `${supplyShareLabel(marketSale.projected.tokens)} of supply`
@@ -731,12 +731,12 @@ function MyTokenSection({
       <div className="ctl-grid" role="group" aria-label="Controls">
         {close && (
           <div className="ctl">
-            <b>Close trusted sale</b>
+            <b>Close Trusted Sale</b>
             <p>
               {close.kind === "offer"
                 ? `Launch your token: the orders in your sale, ${lamports(close.committed)} now, buy tokens at the opening, each until it is full or the sale reaches its trust level; what an order doesn't buy goes back to its depositor. Nothing can be deposited or taken back after this. One signature, no passkey.`
                 : close.kind === "closed"
-                  ? "Your trusted sale is closed. Your token is launching."
+                  ? "Your Trusted Sale is closed. Your token is launching."
                   : close.kind === "reopened"
                     ? `Your sale opened again because the launch didn't come within 7 days. Depositors get a day to take their SOL back: you can close it again from ${closableTime(close.from)}.`
                     : close.kind === "launches_closed"
@@ -756,7 +756,7 @@ function MyTokenSection({
                 disabled={busy || close.kind !== "offer"}
                 onClick={() => setAsking("close")}
               >
-                Close trusted sale
+                Close Trusted Sale
               </button>
             )}
           </div>
@@ -852,7 +852,7 @@ function MyTokenSection({
       <Modal
         open={asking === "close"}
         onClose={() => setAsking(null)}
-        title="Close your trusted sale?"
+        title="Close your Trusted Sale?"
       >
         <p>
           Your token launches: each order buys tokens at the opening, from the

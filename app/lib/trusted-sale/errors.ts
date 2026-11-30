@@ -166,17 +166,17 @@ function refusalText(action: SaleAction, code: string): string {
       return "This token can't be found on the chain.";
     case "sale_not_open":
       return deposit
-        ? "The owner has closed this trusted sale, and the token is launching: nothing can be deposited now."
-        : "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now.";
+        ? "The owner has closed this Trusted Sale, and the token is launching: nothing can be deposited now."
+        : "The owner has closed this Trusted Sale, and the token is launching: deposits can't be taken back now.";
     case "owner_unknown":
       return "Bench can't tell who owns this token, so nobody can deposit into its sale right now.";
     // The owner is barred (the verification round's N-26); take-backs stay open.
     case "owner_barred":
-      return "This trusted sale takes no deposits for now. You can still take a deposit back.";
+      return "This Trusted Sale takes no deposits for now. You can still take a deposit back.";
     case "own_token":
-      return "You can't deposit into your own trusted sale.";
+      return "You can't deposit into your own Trusted Sale.";
     case "not_connected":
-      return "Only the owner's connections can deposit into this trusted sale.";
+      return "Only the owner's connections can deposit into this Trusted Sale.";
     case "not_own_wallet":
       return "Deposits and take-backs go only through your own wallet.";
     case "below_minimum":
@@ -186,7 +186,7 @@ function refusalText(action: SaleAction, code: string): string {
     case "level_unconfirmed":
       return "Your trust level couldn't be confirmed. Set it again with Change level.";
     case "no_ticket":
-      return "You have no deposit in this trusted sale.";
+      return "You have no deposit in this Trusted Sale.";
     // A take-back into a wallet that isn't a plain wallet any more, which
     // the program refuses (app/lib/chain/plain-wallet.ts). Bench names no
     // other wallet to pay instead (decided 2026-11-26).

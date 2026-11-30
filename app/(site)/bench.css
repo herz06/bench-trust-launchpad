@@ -478,6 +478,13 @@ h1 .xlink{width:30px;height:30px}h1 .xlink svg{width:18px;height:18px}
 .si-f small{color:var(--muted);font-weight:400;font-size:12px}
 .si-user.bad{border-color:var(--down)}
 .si-user input[readonly]{color:var(--muted)}
+/* The sign-up form's passkey line, on a first passkey's step (UI round 10). */
+.si-key{display:flex;align-items:center;justify-content:center;height:46px;border:1px dashed var(--teal);border-radius:12px;background:none;color:var(--teal-text);font:inherit;font-weight:500;cursor:pointer}
+.si-key:hover:not(:disabled){background:var(--ink08)}
+.si-key:disabled{cursor:default;opacity:.6}
+.si-user.si-key-ready{color:var(--teal-text);font-weight:500}
+.si-terms-line{margin:0;font-size:12px;color:var(--muted)}
+.si-terms-line a{color:var(--teal-text);text-decoration:underline;text-underline-offset:3px}
 .modal h2{font-size:22px}
 .modal p{margin:0;color:var(--muted)}
 .modal ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
@@ -708,8 +715,6 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .tp-strip.ts-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media (max-width:640px){.tp-strip.ts-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-.ts-info{display:flex;gap:8px;align-items:flex-start}.ts-info svg{flex:none;margin-top:2px;color:var(--teal-text)}
-
 .ts-part th:nth-child(2),.ts-part td:nth-child(2){text-align:right}
 .ts-part{min-width:0}
 
@@ -717,8 +722,10 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .ts-main{display:flex;flex-direction:column;gap:20px;min-width:0}
 .ts-panel{padding:16px 18px}
 .ts-panel h3{margin:0 0 8px}
-.ts-info{display:flex;gap:10px;align-items:flex-start;line-height:1.5}
-.ts-info svg{flex:none;margin-top:1px;color:var(--teal-text)}
+/* The info mark stands in front of the panel's heading (UI round 10). */
+.ts-head{display:flex;align-items:center;gap:8px}
+.ts-head svg{flex:none;color:var(--teal-text)}
+.ts-info{line-height:1.5}
 .ts-parts{display:flex;flex-direction:column;gap:12px}
 /* connections box on token pages */
 .cn-list{display:flex;flex-direction:column}
@@ -808,6 +815,9 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* the warning inside the buy popup */
 .owner-warning{border:1px solid color-mix(in srgb,var(--down) 35%,transparent);background:color-mix(in srgb,var(--down) 8%,transparent);border-radius:12px;padding:12px 14px;font-size:13px;color:var(--fg);display:flex;flex-direction:column;gap:4px}
 .owner-warning b{font-weight:600;color:var(--down)}
+/* "Don't show this again" under the warning before a buy (UI round 10). */
+.tb-dont-show{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;color:var(--ink60);cursor:pointer}
+.tb-dont-show input{width:16px;height:16px;margin:0;accent-color:var(--teal)}
 
 /* leaderboard */
 .lb-rank{width:56px;color:var(--ink45)}
@@ -958,7 +968,6 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .cn-tt{display:inline-flex;width:40px;height:40px;padding:0;border-radius:50%;flex-direction:column;align-items:center;justify-content:center;gap:0;background:var(--bg);border:1px solid var(--ink10);color:var(--ink);line-height:1;font:inherit;cursor:default}
 .cn-tt small{font-size:8.5px;font-weight:500;color:var(--ink60)}
 .cn-tt b{font-size:12.5px;font-weight:600}
-.cn-tt.mut{border-color:transparent;box-shadow:0 0 0 2px var(--gap),0 0 0 4px var(--teal)}
 .cn-tt:hover,.cn-tt:focus-visible{transform:translateY(-1px)}
 .cn-showmore{margin-left:4px}
 .cn-grid{gap:10px}
@@ -968,7 +977,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .mt-head .num{color:var(--ink);font-weight:500}
 .v-profile .mt-box .stats{border:0!important;border-radius:0!important}
 /* A connection's row, as the user's design has it: who, when, what each holds of the other's token, the way to their token (connections-view.tsx). */
-.cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 230px 104px}
+.cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 120px 104px}
 .cl-conn .cl-hold{justify-content:flex-end}
 .cl-conn .cl-acts{justify-content:flex-end}
 .cl-name{font-size:16px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1191,7 +1200,7 @@ main.wrap:has(>.docs){max-width:1480px}
 .dp-stage .colo-invite{grid-template-columns:minmax(0,1fr) auto}
 .dp-stage .cx{width:min(100% - 64px,1100px);padding:40px 0 48px}
 .dp-stage .cl-row{grid-template-columns:auto minmax(0,1fr) auto auto;gap:28px;padding:12px 20px}
-.dp-stage .cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 230px 104px}
+.dp-stage .cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 120px 104px}
 .dp-stage .cl-status,.dp-stage .cl-hold,.dp-stage .cl-acts{grid-column:auto}
 .dp-stage .cl-status{align-items:flex-end;text-align:right}
 .dp-stage .cl-status.cl-when{align-items:flex-start;text-align:left}

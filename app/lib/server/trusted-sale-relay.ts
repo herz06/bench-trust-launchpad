@@ -744,13 +744,13 @@ export async function prepareTrustedSaleTransaction(
   if (!token)
     throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
   if (token.phase !== SALE_PHASE_OPEN)
-    throw new TrustedSaleError("sale_not_open", "This trusted sale isn't open");
+    throw new TrustedSaleError("sale_not_open", "This Trusted Sale isn't open");
   const ticket = await findTicketAddress(token.mint, wallet, programAddress);
   const existing = await readTicket(deps.accounts, ticket, programAddress);
   if (!existing || existing.amount === 0n)
     throw new TrustedSaleError(
       "no_ticket",
-      "You have no deposit in this trusted sale"
+      "You have no deposit in this Trusted Sale"
     );
   // The program pays the deposit back only into a plain wallet, by its
   // program and data: one that isn't any more gets nothing to sign.
@@ -813,7 +813,7 @@ function checkBudget(
     );
   if (heapSize !== undefined)
     throw badTransaction(
-      "A trusted-sale transaction doesn't need a larger heap"
+      "A Trusted Sale transaction doesn't need a larger heap"
     );
 }
 
@@ -919,7 +919,7 @@ async function checkTrustedSaleTransaction(
       : null;
   if (!action)
     throw badTransaction(
-      "The Bench instruction isn't a trusted-sale deposit or withdrawal"
+      "The Bench instruction isn't a Trusted Sale deposit or withdrawal"
     );
 
   const [global] = await findGlobalPda({ programAddress });
@@ -1058,7 +1058,7 @@ async function checkTrustedSaleTransaction(
     if (token.phase !== SALE_PHASE_OPEN)
       throw new TrustedSaleError(
         "sale_not_open",
-        "This trusted sale isn't open"
+        "This Trusted Sale isn't open"
       );
     mint = token.mint;
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
@@ -1091,7 +1091,7 @@ async function checkTrustedSaleTransaction(
   ]);
   if (accounts.some((account) => !allowed.has(account)))
     throw badTransaction(
-      "The transaction names accounts a trusted-sale transaction doesn't use"
+      "The transaction names accounts a Trusted Sale transaction doesn't use"
     );
   const signers = accounts.slice(0, numSignerAccounts);
   if (

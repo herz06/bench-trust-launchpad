@@ -25,6 +25,7 @@ import type { Address, ReadonlyUint8Array } from "@solana/kit";
 import {
   approveWithOptions,
   createPasskeyFromOptions,
+  type CreatedPasskey,
 } from "../passkeys/browser";
 import {
   askBench,
@@ -50,6 +51,7 @@ import {
   type ReplacementRequested,
   type SignedIn,
   type SignInStep,
+  type SignUpRequest,
 } from "../passkeys/wire";
 import { safeReturnTo } from "../return-to";
 import {
@@ -404,6 +406,49 @@ export async function createFirstPasskey(
   const signedIn = await askStep(
     PASSKEY_ROUTES.signInCreate,
     { attestation: created.attestation, publicKey: memo.publicKey },
+    readSignedIn
+  );
+  browserPasskeyNote.remember(created.credentialId);
+  return signedIn;
+}
+
+/**
+ * The sign-up's passkey line (since 2026-11-30): the passkey made on this
+ * device, and nothing sent. It goes to Bench with the form
+ * (finishFirstPasskey). The prompt opens straight from the press.
+ */
+export async function makeFirstPasskey(
+  options: CreationOptionsJSON
+): Promise<CreatedPasskey> {
+  openStep();
+  try {
+    return await createPasskeyFromOptions(options);
+  } catch (error) {
+    throw promptFailed(error);
+  }
+}
+
+/**
+ * The sign-up's form with the passkey its line made: Bench saves both, or
+ * neither, then opens the session (passkey-flows.ts: finishWithFirstPasskey).
+ * A new member's form goes as `signUp`; a phase-1 member's typed address as
+ * `email` (since 2026-11-30), confirmed with its code once signed in.
+ */
+export async function finishFirstPasskey(
+  created: CreatedPasskey,
+  form:
+    | { signUp?: SignUpRequest; email?: never }
+    | { email?: string; signUp?: never } = {}
+): Promise<SignedIn> {
+  const memo = openStep();
+  const signedIn = await askStep(
+    PASSKEY_ROUTES.signInCreate,
+    {
+      attestation: created.attestation,
+      publicKey: memo.publicKey,
+      ...(form.signUp ? { signUp: form.signUp } : {}),
+      ...(form.email !== undefined ? { email: form.email } : {}),
+    },
     readSignedIn
   );
   browserPasskeyNote.remember(created.credentialId);

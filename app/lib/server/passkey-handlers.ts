@@ -17,6 +17,8 @@ import {
   type StopOptions,
   type StopResult,
 } from "../passkeys/wire";
+import { SettingsError } from "./account-settings";
+import { OnboardingError } from "./onboarding";
 import { PasskeyFlowError, type StartedStep } from "./passkey-flows";
 import type { SignedInMember } from "./passkey-flows";
 import {
@@ -224,6 +226,18 @@ function failure(route: string, error: unknown): Response {
       error.retryAfterSeconds
     );
   }
+  // The sign-up's form, or a phase-1 member's typed address, sent with a
+  // first passkey: its own sentence, the step kept (passkey-flows.ts:
+  // finishWithFirstPasskey).
+  if (error instanceof OnboardingError || error instanceof SettingsError) {
+    console.error(`[passkeys] ${route} refused: sign-up ${error.code}`);
+    return refusal(
+      "sign_up_refused",
+      error.message,
+      error.status,
+      error.retryAfterSeconds
+    );
+  }
   if (error instanceof WalletMismatchError) {
     console.error(`[passkeys] ${route} refused: wallet mismatch`);
     return refusal(
@@ -360,7 +374,11 @@ export async function handleSignInPasskey(
   }
 }
 
-/** POST /api/auth/passkey/create: a first passkey; the sessions open. */
+/**
+ * POST /api/auth/passkey/create: a first passkey, with the sign-up's form
+ * for a member who hasn't finished signing up (since 2026-11-30); the
+ * sessions open.
+ */
 export async function handleSignInCreate(
   request: Request,
   deps: PasskeyRouteDependencies

@@ -325,6 +325,33 @@ export async function accountSettings(
   };
 }
 
+/**
+ * Whether a member who has finished signing up has no address Bench proved
+ * (an address on file from before, or none): the page asks them to confirm
+ * one before anything else (since 2026-11-30, the user: "Everybody who signs
+ * in should have to have their email confirmed"). They type it: Bench never
+ * mails a code to an address it didn't write (T-02-1-V1). False for anyone
+ * else.
+ */
+export async function emailToConfirm(
+  memberId: string,
+  database: Database = db
+): Promise<boolean> {
+  if (!isMemberId(memberId)) return false;
+  const [row] = await database
+    .select({
+      onboardedAt: users.onboardedAt,
+      email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
+      emailMac: users.emailMac,
+      emailEpoch: users.emailEpoch,
+    })
+    .from(users)
+    .where(eq(users.id, memberId))
+    .limit(1);
+  return Boolean(row?.onboardedAt) && provenEmail(memberId, row!) === null;
+}
+
 /** What this module reads of a member's row. */
 const MEMBER_COLUMNS = {
   onboardedAt: users.onboardedAt,
@@ -457,57 +484,11 @@ export async function startEmailChange(
   const hash = emailCodeHash(memberId, address, code);
 
   const refused = await inDatabase(() =>
-    database.transaction(async (tx): Promise<SettingsError | null> => {
-      const member = await lockedMember(tx, memberId);
-      if (!member) throw refusal.signedOut();
-      if (!member.onboardedAt) throw refusal.notSetUp();
-      // Compared without their case: the unique index, too, takes addresses
-      // that differ only in it for one. One Bench's code never confirmed (no
-      // MAC: phase 1's, or one from before migration 0019) is confirmed again.
-      const proven = provenEmail(memberId, member);
-      if (proven !== null && proven.toLowerCase() === address.toLowerCase())
-        throw refusal.sameEmail();
-
-      // The times of the last code, which a cancelled change keeps: only
-      // while that code could still have been entered does it hold the
-      // next one up. One without the time it was sent holds nobody up.
-      // Before the approval: a refusal after it would hand its challenge
-      // back, for the same answer to be used again.
-      if (
-        member.emailCodeExpiresAt !== null &&
-        member.emailCodeExpiresAt.getTime() > now.getTime()
-      ) {
-        const wait =
-          (member.emailCodeSentAt?.getTime() ?? 0) +
-          EMAIL_CODE_RESEND_MS -
-          now.getTime();
-        if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
-      }
-
-      try {
-        await deps.approve(tx, address);
-      } catch (error) {
-        // Returned, not thrown: the challenge it took stays taken.
-        if (error instanceof PasskeyFlowError) return passkeyRefusal(error);
-        throw error;
-      }
-
-      await tx
-        .update(users)
-        .set({
-          pendingEmail: address,
-          // Bench's own: only an address written with it is shown, or sent
-          // a new code (T-02-1-V1).
-          pendingEmailMac: pendingEmailMacOf(memberId, address, now),
-          emailCodeHash: hash,
-          emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
-          emailCodeSentAt: now,
-          emailCodeAttempts: 0,
-          updatedAt: now,
-        })
-        .where(setUpMember(memberId));
-      return null;
-    })
+    database.transaction((tx) =>
+      writeEmailChange(tx, memberId, address, { now, hash }, (into, typed) =>
+        deps.approve(into, typed)
+      )
+    )
   );
   if (refused) throw refused;
   try {
@@ -515,36 +496,137 @@ export async function startEmailChange(
   } catch {
     // A notice never fails the change: it is written.
   }
+  if (
+    !(await mailEmailChangeCode(
+      memberId,
+      address,
+      code,
+      { now, hash },
+      deps.send,
+      database
+    ))
+  )
+    throw refusal.mailUnavailable();
+}
 
-  // After the transaction: a slow mail must not hold a database connection,
-  // or the member's row.
+/**
+ * Writes a change of the member's address in `tx`, the change's own
+ * transaction: `address` becomes the one that is waited for, with its MAC
+ * and the new code's hash (`written.hash`, made for that address: 02-1).
+ * Throws a `SettingsError`, before anything is written, for a member who is
+ * gone (`signed_out`) or hasn't finished signing up (`not_set_up`), the
+ * address the member has proven already (`same_email`), and a code that went
+ * out less than a minute ago and hasn't run out (`code_just_sent`). Then
+ * `approve` is asked; a passkey's refusal is answered, not thrown, so that
+ * the caller commits with the approval's challenge taken (H-30). Null once
+ * the change is written.
+ *
+ * Settings' change uses it (startEmailChange), and so does a phase-1
+ * member's first passkey, which approves the address it is sent with
+ * (passkey-flows.ts: finishWithFirstPasskey; since 2026-11-30, UI round
+ * 10): either way the member typed the address, and Bench never mails a code
+ * to one it didn't write (T-02-1-V1).
+ */
+export async function writeEmailChange(
+  tx: Transaction,
+  memberId: string,
+  address: string,
+  written: { now: Date; hash: string },
+  approve: (tx: Transaction, address: string) => Promise<void>
+): Promise<SettingsError | null> {
+  const { now, hash } = written;
+  const member = await lockedMember(tx, memberId);
+  if (!member) throw refusal.signedOut();
+  if (!member.onboardedAt) throw refusal.notSetUp();
+  // Compared without their case: the unique index, too, takes addresses
+  // that differ only in it for one. One Bench's code never confirmed (no
+  // MAC: phase 1's, or one from before migration 0019) is confirmed again.
+  const proven = provenEmail(memberId, member);
+  if (proven !== null && proven.toLowerCase() === address.toLowerCase())
+    throw refusal.sameEmail();
+
+  // The times of the last code, which a cancelled change keeps: only
+  // while that code could still have been entered does it hold the
+  // next one up. One without the time it was sent holds nobody up.
+  // Before the approval: a refusal after it would hand its challenge
+  // back, for the same answer to be used again.
+  if (
+    member.emailCodeExpiresAt !== null &&
+    member.emailCodeExpiresAt.getTime() > now.getTime()
+  ) {
+    const wait =
+      (member.emailCodeSentAt?.getTime() ?? 0) +
+      EMAIL_CODE_RESEND_MS -
+      now.getTime();
+    if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+  }
+
+  try {
+    await approve(tx, address);
+  } catch (error) {
+    // Returned, not thrown: the challenge it took stays taken.
+    if (error instanceof PasskeyFlowError) return passkeyRefusal(error);
+    throw error;
+  }
+
+  await tx
+    .update(users)
+    .set({
+      pendingEmail: address,
+      // Bench's own: only an address written with it is shown, or sent
+      // a new code (T-02-1-V1).
+      pendingEmailMac: pendingEmailMacOf(memberId, address, now),
+      emailCodeHash: hash,
+      emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
+      emailCodeSentAt: now,
+      emailCodeAttempts: 0,
+      updatedAt: now,
+    })
+    .where(setUpMember(memberId));
+  return null;
+}
+
+/**
+ * Mails a change's code to `address`, after the transaction that wrote it
+ * (writeEmailChange): a slow mail must not hold a database connection, or
+ * the member's row. Answers whether it went out. If it didn't, the code this
+ * call wrote is taken back: by its hash, or, if its change was cancelled
+ * meanwhile and the hash is gone, by the moment it was sent. Never a newer
+ * one, whose mail went out.
+ */
+export async function mailEmailChangeCode(
+  memberId: string,
+  address: string,
+  code: string,
+  written: { now: Date; hash: string },
+  send: (mail: Mail) => Promise<boolean>,
+  database: Database = db
+): Promise<boolean> {
   let sent = false;
   try {
-    sent =
-      (await deps.send(confirmationCodeMail({ to: address, code }))) === true;
+    sent = (await send(confirmationCodeMail({ to: address, code }))) === true;
   } catch {
     // A mailer never throws (mailer.ts). One that did sent nothing.
   }
-  if (!sent) {
-    // Only the code this call wrote: by its hash, or, if its change was
-    // cancelled meanwhile and the hash is gone, by the moment it was sent.
-    // Never a newer one, whose mail went out.
+  if (!sent)
     await inDatabase(() =>
       database
         .update(users)
-        .set(withoutCode(now))
+        .set(withoutCode(written.now))
         .where(
           and(
             setUpMember(memberId),
             or(
-              eq(users.emailCodeHash, hash),
-              and(isNull(users.emailCodeHash), eq(users.emailCodeSentAt, now))
+              eq(users.emailCodeHash, written.hash),
+              and(
+                isNull(users.emailCodeHash),
+                eq(users.emailCodeSentAt, written.now)
+              )
             )
           )
         )
     );
-    throw refusal.mailUnavailable();
-  }
+  return sent;
 }
 
 /** The link that changes a confirmed change back, for the address it replaced: its token, mailed and never stored, and until when it holds. */

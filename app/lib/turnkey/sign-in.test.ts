@@ -370,6 +370,9 @@ describe("the passkey", () => {
         step: "create",
         handle: "lena",
         options: CREATION,
+        // A member who has finished signing up: the passkey alone.
+        signUp: null,
+        emailToConfirm: false,
         expiresAt: PASSKEY_STEP.expiresAt,
       });
     await client.openSignIn(backFromX());
@@ -382,6 +385,53 @@ describe("the passkey", () => {
         method: "POST",
         path: "/api/auth/passkey/create",
         body: { attestation: ATTESTATION, publicKey: KEY },
+      },
+    ]);
+  });
+
+  test("the sign-up's passkey line makes the passkey and sends nothing; the form takes it to Bench with the step's key", async () => {
+    answers["/api/auth/x"] = () =>
+      json({
+        step: "create",
+        handle: "lena",
+        options: CREATION,
+        signUp: { benchHandle: "lena", name: "Lena B" },
+        emailToConfirm: false,
+        expiresAt: PASSKEY_STEP.expiresAt,
+      });
+    await client.openSignIn(backFromX());
+    answers["/api/auth/passkey/create"] = () => json(SIGNED_IN);
+    calls.length = 0;
+    const created = await client.makeFirstPasskey(CREATION);
+    expect(prompts).toEqual(["create"]);
+    expect(calls).toEqual([]);
+    const form = {
+      termsVersion: "v1",
+      benchHandle: "lena",
+      name: "Lena B",
+      email: "lena@example.com",
+    };
+    await client.finishFirstPasskey(created, { signUp: form });
+    expect(prompts).toEqual(["create"]);
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/auth/passkey/create",
+        body: { attestation: ATTESTATION, publicKey: KEY, signUp: form },
+      },
+    ]);
+    // A phase-1 member's typed address goes the same way, alone (since 2026-11-30).
+    calls.length = 0;
+    await client.finishFirstPasskey(created, { email: "lena@example.com" });
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/auth/passkey/create",
+        body: {
+          attestation: ATTESTATION,
+          publicKey: KEY,
+          email: "lena@example.com",
+        },
       },
     ]);
   });

@@ -6,9 +6,9 @@ Bench runs on Solana. You sign in with X, you get a Solana wallet, and a passkey
 
 **Bench in three steps**, as the app's own guide puts it:
 
-1. **Trust someone.** Connect with people you trust, put money into their trusted sale and let them put money into yours.
-2. **Your network is traded.** Your token goes to the open market. Who is behind it stays hidden from outsiders unless you publish your profile or pull its liquidity.
-3. **Keep your trust.** Leave the money you're trusted with untouched, grow your trust, and earn a share of the fee on every trade.
+1. **Trust someone.** Connect with people you trust, put money into their Trusted Sale and let them put money into yours.
+2. **Your network is traded.** Your token goes to the open market. Who is behind it stays hidden from outsiders.
+3. **Keep your trust.** Leave the money you're trusted with untouched, grow your reputation, and earn a share of the fee on every trade.
 
 > **The main risk, up front:** the owner of a live token can take all the SOL in its pool at once, at any time, without warning. Holders keep their tokens but can lose almost everything they paid. See [Risks](#risks).
 
@@ -54,7 +54,7 @@ Bench started in January 2026 as a protocol for opportunity markets. Its people-
 
 ## How a token's life goes
 
-1. **Sign up.** Sign in with X and make a passkey right away, with one touch on your phone or computer. Accept the terms, choose your Bench handle and confirm an email address. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
+1. **Sign up.** Accept the terms when you first open the site. Then sign in with X and fill in one form: your Bench handle, your name, your email address and a passkey, made with one touch on your phone or computer. Confirm the address with the code we send you. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
 2. **Join the network.** Connecting is invite-only. Your first invitation from someone already in the network unlocks the Connections page for good. Bench's founders started the network.
 3. **Connect.** Invite people by their X handle, up to 20 invitations a day. They don't need to be on Bench yet. Invitations and connections are permanent: nothing can be withdrawn or removed, so broken trust can't be washed away later.
 4. **Your trusted sale opens.** At your first connection your token is created on-chain and your trusted sale opens. This is automatic: you sign nothing and need no SOL, as the terms you accepted say.
@@ -125,18 +125,18 @@ The launch buys with 57 SOL and pays the 1.5% trading fee like any buy (the aver
 - The sale has no deadline. The owner decides when to close it, and whether to close it at all. Until then, depositors can leave at any time.
 - To close, the sale must hold at least one deposit, and the owner must first turn on their passkey for pulls in Settings. Closing is possible once Bench has opened launches, a single step for all tokens at once that can't be reversed.
 - Whatever is in the sale when the close lands is what fills. Deposits and withdrawals after it are refused.
-- Before closing, the owner can press **Announce Close**. Each connection then gets an email that names nobody ("a connection is closing their trusted sale soon"), and sees a green circle around the owner's picture for 3 days. Nothing changes on-chain.
+- Before closing, the owner can press **Announce Close**. Each connection then gets an email that names nobody ("a connection is closing their Trusted Sale soon"), and sees a green circle around the owner's picture for 3 days. Nothing changes on-chain.
 - If a launch were ever held up for 7 days after a close, for example by an outage, the sale would reopen and deposits could be withdrawn again.
 
 What depositors are told before they deposit:
 
-> "Your SOL is used to buy at launch. You can withdraw it until the owner closes the trusted sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens."
+> "Your SOL is used to buy at launch. You can withdraw it until the owner closes the Trusted Sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens."
 
 ## Trading
 
 - Live tokens are public: anyone can buy and sell them, connected or not. Trusted sales are never on the open market.
 - On a token's page you type amounts in dollars, and the box shows the SOL, the tokens, the fee and the share of the supply. You set your own slippage limit.
-- Before every buy, a pop-up states what the owner can do: _"The creator can withdraw all SOL in the pool at once, which drops the price to near zero, and can claim trading fees in SOL. The creator holds no tokens, and nobody can mint new tokens."_
+- Before a buy, a pop-up states what the owner can do: _"The creator can withdraw all liquidity in the pool at once, which drops the price to near zero."_ A member can tick "Don't show this again".
 - Only Bench's program can add liquidity or place orders in a token's pool. Everyone else can only trade, so every SOL in the pool is the owner's to pull.
 - The owner's own wallet can't trade their token on Bench.
 
@@ -229,7 +229,7 @@ Who is behind a token is hidden by default.
 - **Token page:** one page per token for its whole life. During the trusted sale it shows your deposit, the total committed, depositors, the opening market cap and share of the supply at most, the participants, and the box to deposit or withdraw with your trust level. Once live: price, 24-hour change, market cap, "trusted with", holders, volume, a chart, the trade box, the owner's connections by token number, and tabs for trades and top holders.
 - **Leaderboard:** ranks wallets by portfolio value in dollars: live tokens at the market price, and open trusted-sale deposits at what was deposited. Rows show the person where you may see them, otherwise the wallet address, plus its own token number and "trusted with". Your own row is pinned on top. It shows no profit and loss, on purpose: it shows who is most invested in people.
 - **Profile:** your name, X account, Bench handle, token status, whether your profile is private or public, and your total on Bench (balance and portfolio).
-  - **My Token:** your token's address and figures (during the sale: what is committed and the opening figures at most; once live: claimable fees, market cap, "trusted with", holders). Its controls: Close trusted sale, which becomes Claim fees; Publish profile; Announce Close, which becomes Pull liquidity. Below them, your depositors or your holders, split into connections and market buyers.
+  - **My Token:** your token's address and figures (during the sale: what is committed and the opening figures at most; once live: claimable fees, market cap, "trusted with", holders). Its controls: Close Trusted Sale, which becomes Claim fees; Publish profile; Announce Close, which becomes Pull liquidity. Below them, your depositors or your holders, split into connections and market buyers.
   - **My Portfolio:** open positions, what you invested, current value and profit or loss, each with a 7-day price line and a link to the token.
 - **Settings:** your passkey ("Use for pulls", "Replace my passkey"), your email, your display name, and how signing in works.
 - **Everywhere:** Deposit (your wallet's address; send only SOL on Solana), your balance, Withdraw (send SOL to another wallet), a light and dark theme, and the Docs: Bench's concept paper, with previews of the pages and an interactive fee chart.

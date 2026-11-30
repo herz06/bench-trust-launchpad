@@ -52,7 +52,6 @@ import {
 import { paidOutEventsOf, payoutEventsOf } from "../chain/payouts";
 import { readProgramData } from "../chain/program-data";
 import type { ChainTransaction } from "../chain/transactions";
-import { formatSolPrice, formatUsdPrice } from "../money";
 import { formatTokens } from "../trade/amounts";
 import { findTicketAddress } from "../trusted-sale/ticket";
 import type { TokenHistoryReader } from "./history";
@@ -221,24 +220,6 @@ export async function loadSaleOutcome(
 }
 
 /**
- * The average price of the tokens, per whole token, as a page writes a
- * token's price: dollars at `solUsd` where there is a rate, SOL otherwise;
- * null without tokens.
- */
-export function averagePriceLabel(
-  outcome: Pick<SaleOutcome, "filled" | "tokens">,
-  solUsd: number | null
-): string | null {
-  if (outcome.tokens <= 0n) return null;
-  // Lamports per base unit, times 10^6 base units per token over 10^9
-  // lamports per SOL.
-  const solPerToken = Number(outcome.filled) / Number(outcome.tokens) / 1_000;
-  if (solUsd !== null && Number.isFinite(solUsd) && solUsd > 0)
-    return formatUsdPrice(solPerToken * solUsd);
-  return formatSolPrice(String(solPerToken));
-}
-
-/**
  * What the line says of a sale's tokens that wait for the member, by why
  * they wait as the page sees it now (holdings.ts: WaitingReason); null
  * where that can't be told. What the member can put right: an account
@@ -268,11 +249,12 @@ export function tokensWaitingSentence(reason: WaitingReason | null): string {
 }
 
 /**
- * The outcome as My Portfolio says it beside the token, with `money`
- * writing lamports as the page does: what bought how many tokens, at what
- * average price, whether they wait and why, and what came back (or comes
- * back, once the wallet can take it). Without an outcome, what waits alone
- * (`waitingSentence`).
+ * What My Portfolio says of the member's outcome beside the token, with
+ * `money` writing lamports as the page does: only what still waits for
+ * them, the sale's tokens (why, and what to do) and a refund their wallet
+ * can't take yet; null where nothing waits. What bought how many tokens, at
+ * what average price, and what came back are no longer said (the user,
+ * 2026-11-30, UI round 10: "remove this line").
  *
  * Whether the tokens wait is what the wallet's ticket says now (`waiting`,
  * holdings.ts: null where it says nothing waits), read every few seconds,
@@ -280,31 +262,24 @@ export function tokensWaitingSentence(reason: WaitingReason | null): string {
  * a claim that landed a moment ago (Receive in a new account) isn't among
  * them yet. Without it (`undefined`), the events decide.
  */
-export function outcomeSentence(
+export function outcomeNotice(
   outcome: SaleOutcome,
   money: (lamports: bigint) => string,
-  solUsd: number | null,
   waiting?: Pick<HeldWaiting, "reason"> | null
-): string {
-  const back =
-    outcome.refund === 0n
-      ? ""
-      : outcome.refundWaits
-        ? ` ${money(outcome.refund)} comes back once your wallet can take it.`
-        : ` ${money(outcome.refund)} came back.`;
-  const price = averagePriceLabel(outcome, solUsd);
-  if (outcome.tokens === 0n || price === null)
-    return `Trusted sale: nothing bought.${back}`;
+): string | null {
+  const refund =
+    outcome.refund > 0n && outcome.refundWaits
+      ? ` ${money(outcome.refund)} comes back once your wallet can take it.`
+      : "";
   const wait = waiting === undefined ? outcome.tokensWait : waiting !== null;
-  const waits = wait
-    ? ` ${tokensWaitingSentence(waiting?.reason ?? null)}`
-    : "";
-  return `Trusted sale: ${money(outcome.filled)} bought ${formatTokens(outcome.tokens)} tokens, ${price} each on average.${waits}${back}`;
+  if (wait && outcome.tokens > 0n)
+    return `Trusted Sale: ${formatTokens(outcome.tokens)} tokens. ${tokensWaitingSentence(waiting?.reason ?? null)}${refund}`;
+  return refund ? `Trusted Sale:${refund}` : null;
 }
 
 /** What My Portfolio says of a sale's tokens that wait, where it has no outcome to say them with. */
 export function waitingSentence(
   waiting: Pick<HeldWaiting, "tokens" | "reason">
 ): string {
-  return `Trusted sale: ${formatTokens(waiting.tokens)} tokens. ${tokensWaitingSentence(waiting.reason)}`;
+  return `Trusted Sale: ${formatTokens(waiting.tokens)} tokens. ${tokensWaitingSentence(waiting.reason)}`;
 }

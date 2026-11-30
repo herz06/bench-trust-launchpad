@@ -201,20 +201,18 @@ describe("what a row says about the other's token", () => {
 });
 
 describe("the pop-ups before an invite is sent or accepted", () => {
-  test("an invite: what the other sees at once, and what a connection gives both", () => {
+  test("an invite: what a connection gives both, once it is accepted", () => {
     const asked = inviteConfirm("lena");
     expect(asked.title).toBe("Invite @lena?");
-    // An invite shows who sent it and nothing of their token, which only a
-    // connection shows (decided 2026-11-27; docs/README__Bench.md,
-    // Connections). Until then this pop-up said the token showed at once.
-    expect(asked.intro).toBe(
-      "@lena sees who sent the invite: your name, X handle and picture, nothing of your token. Once they accept:"
-    );
+    // Since 2026-11-30 (UI round 10) the pop-up says only what follows the
+    // accept. It never says the invite shows the sender's token: it shows
+    // nothing of it (decided 2026-11-27; docs/README__Bench.md, Connections).
+    expect(asked.intro).toBe("Once @lena accepts:");
     expect(asked.intro).not.toContain("trusted with");
     expect(asked.points).toEqual([
-      "You and @lena can put money into each other's trusted sale while it is open.",
-      "You each see whose token the other's is.",
-      "You each see which tokens the other invests in.",
+      "You can put money into each other's Trusted Sale while it is open.",
+      "You see whose token the other's is.",
+      "You see which tokens the other invests in.",
     ]);
     expect([asked.confirmLabel, asked.busyLabel]).toEqual([
       "Yes, invite",

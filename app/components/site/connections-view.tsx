@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   useEffect,
   useLayoutEffect,
@@ -9,7 +10,6 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import useSWR from "swr";
 import {
   acceptInvite,
   ConnectionsRequestError,
@@ -39,11 +39,9 @@ import type {
 import { useConnections } from "@/app/lib/hooks/use-connections";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import type { MarketToken } from "@/app/lib/market/types";
-import { theyHoldByNumber, youHoldByNumber } from "@/app/lib/connections/holds";
+import { youHoldByNumber } from "@/app/lib/connections/holds";
 import { closingSoonShown } from "@/app/lib/closing-soon/screen";
-import { useMyHolders } from "@/app/lib/hooks/use-my-token";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
-import { fetchSaleParticipants } from "@/app/lib/market/client";
 import { agoLabel, balanceLabel } from "@/app/lib/money";
 import type { MePayload } from "@/app/lib/session/types";
 import { Avatar, useToast, XLink } from "./bench-ui";
@@ -176,8 +174,9 @@ function HoldFigure({
  * (the token's, with its red circle once pulled, or its green one while
  * they are closing their trusted sale soon), the Bench handle with where
  * the token stands (Live or Trusted Sale) and its number, the X handle
- * under it; when they connected; what the viewer holds of their token and
- * what they hold of the viewer's; and the way to their token.
+ * under it; when they connected; what the viewer holds of their token; and
+ * the way to their token. What they hold of the viewer's ("They hold")
+ * left the row on 2026-11-30 (UI round 10).
  */
 function ConnectedRow({
   connection,
@@ -185,7 +184,6 @@ function ConnectedRow({
   pulls,
   now,
   youHold,
-  theyHold,
   solUsd,
 }: {
   connection: Connected;
@@ -196,7 +194,6 @@ function ConnectedRow({
   now: number;
   /** In lamports; null while not read, undefined where nothing is held. */
   youHold: bigint | null | undefined;
-  theyHold: bigint | null | undefined;
   solUsd: number | null;
 }) {
   const { person } = connection;
@@ -232,7 +229,6 @@ function ConnectedRow({
       </div>
       <div className="cl-hold">
         <HoldFigure label="You hold" lamports={youHold} solUsd={solUsd} />
-        <HoldFigure label="They hold" lamports={theyHold} solUsd={solUsd} />
       </div>
       <div className="cl-acts">
         {action && (
@@ -249,31 +245,20 @@ function ConnectedRow({
   );
 }
 
-/** What someone who isn't in the network yet sees in the page's place, and why. */
-function NotInNetwork({ me }: { me: MePayload }) {
-  return (
-    <div className="colo">
-      <div className="colo-hero">
-        <Mark className="colo-mark" />
-        <h1>The network is invite-only</h1>
-        <p className="colo-lead">
-          Someone who is already in the network has to invite you first: they
-          invite your X handle, @{me.xHandle}. Their invitation opens this page
-          for good, and you can then accept it and invite others.
-        </p>
-        <p className="colo-lead">
-          Until then you can still trade every live token.
-        </p>
-        <Link
-          className="btn primary"
-          href="/trade"
-          style={{ textDecoration: "none" }}
-        >
-          Go to Trade
-        </Link>
-      </div>
-    </div>
-  );
+/**
+ * Someone who isn't in the network yet has no Connections page: they go on
+ * to Trade (the user, 2026-11-30, UI round 10: "when somebody logs in who
+ * doesnt have an invite, they should land on the trade page directly"). The
+ * home page's server sends them there before anything is drawn
+ * (app/(site)/page.tsx); this is for a page whose member came only once it
+ * ran here.
+ */
+function ToTrade() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/trade");
+  }, [router]);
+  return null;
 }
 
 function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
@@ -292,31 +277,9 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
     [market]
   );
   // What the member holds of each connection's token, read by their own
-  // browser, and what each connection holds of the member's: from the
-  // member's list of holders once their token is live, from their sale's
-  // deposits while it runs (app/lib/connections/holds.ts).
+  // browser (app/lib/connections/holds.ts).
   const { positions, solUsd } = usePortfolio(me.wallet);
-  const myToken = live?.get(me.tokenNumber) ?? null;
-  const { holders: myHolders } = useMyHolders(myToken !== null, me.wallet);
-  const { data: mySale } = useSWR(
-    live && !myToken && me.network
-      ? (["market", "participants", me.tokenNumber] as const)
-      : null,
-    ([, , number]) => fetchSaleParticipants(number),
-    { refreshInterval: 30_000, revalidateOnFocus: true }
-  );
   const youHold = useMemo(() => youHoldByNumber(positions), [positions]);
-  const theyHold = useMemo(
-    () =>
-      live === null
-        ? null
-        : theyHoldByNumber({
-            myToken,
-            holders: myHolders?.holders ?? null,
-            participants: mySale?.participants ?? null,
-          }),
-    [live, myToken, myHolders, mySale]
-  );
   // The list's room never shrinks during a visit, so switching tabs doesn't
   // move the page (instead of a list as tall as the window, which left a
   // short one in blank room: decided 2026-11-14).
@@ -451,7 +414,9 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
       <div className="colo-hero">
         <Mark className="colo-mark" />
         <h1>You are part of the network</h1>
-        <p className="colo-lead">Invite people you trust with your money.</p>
+        <p className="colo-lead">
+          Enter X handles below to connect with others.
+        </p>
         <form className="colo-invite" autoComplete="off" onSubmit={askToInvite}>
           <div className="colo-field" style={{ position: "relative" }}>
             <svg
@@ -626,11 +591,6 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
                     ? null
                     : youHold.get(connection.person.tokenNumber)
                 }
-                theyHold={
-                  theyHold === null
-                    ? null
-                    : theyHold.get(connection.person.tokenNumber)
-                }
                 solUsd={solUsd}
               />
             ))
@@ -683,8 +643,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
 /**
  * The Connections page of a signed-in member (docs/README__Bench.md,
  * Connections): invite by X handle, the invites received and sent, and the
- * connections. Someone who isn't in the network yet reads why the page is
- * closed to them. Whether they may is checked by the server on every
+ * connections. Someone who isn't in the network yet goes on to Trade. Whether they may is checked by the server on every
  * request: this only decides what to show.
  */
 export function ConnectionsView({
@@ -695,9 +654,5 @@ export function ConnectionsView({
   /** An X handle the invite field starts with; "" for none. */
   invite?: string;
 }) {
-  return me.network ? (
-    <InNetwork me={me} invite={invite} />
-  ) : (
-    <NotInNetwork me={me} />
-  );
+  return me.network ? <InNetwork me={me} invite={invite} /> : <ToTrade />;
 }

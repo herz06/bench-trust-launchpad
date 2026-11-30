@@ -1827,6 +1827,8 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
           user: { id: "AAAA", name: "@lena", displayName: "@lena" },
           excludeCredentials: [],
         },
+        signUp: null,
+        emailToConfirm: false,
         expiresAt: new Date(0).toISOString(),
       },
     }),

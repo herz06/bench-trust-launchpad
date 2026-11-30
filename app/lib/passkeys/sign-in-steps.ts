@@ -76,7 +76,9 @@ export type SignInErrorCode =
   /** The browser's passkey prompt didn't finish: cancelled, timed out, refused. */
   | "prompt_failed"
   /** The browser keeps no site data, where the signing key lives. */
-  | "storage_blocked";
+  | "storage_blocked"
+  /** The sign-up's form sent before its passkey line was done (since 2026-11-30). */
+  | "passkey_needed";
 
 /** A refusal or a failure on the way, with a sentence for the member. */
 export class SignInError extends Error {
@@ -116,6 +118,7 @@ const FALLBACK: Record<SignInErrorCode, string> = {
     "Bench couldn't confirm that a person is signing in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
   barred: "This account is barred from signing in. Please contact Bench.",
+  sign_up_refused: "Bench couldn't save that. Check the form and try again.",
   sign_in_failed: "Signing in failed. Sign in with X again.",
   request_failed: "Bench didn't answer. Check your connection and try again.",
   unreadable: "Bench's answer can't be read. Sign in with X again.",
@@ -123,6 +126,7 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   prompt_failed: "The passkey prompt didn't finish.",
   storage_blocked:
     "This browser blocks site storage, where your signing key lives. Allow site data for Bench and try again.",
+  passkey_needed: "Set up your passkey first.",
 };
 
 /** `text` as a sentence: trimmed, with a full stop if it has none. */
@@ -207,6 +211,8 @@ export function refusalOutcome(code: SignInErrorCode): RefusalOutcome {
     case "rate_limited":
     case "request_failed":
     case "prompt_failed":
+    case "sign_up_refused":
+    case "passkey_needed":
       return "stay";
     case "has_passkey":
       return "refresh";
@@ -329,6 +335,13 @@ const signInStepSchema = z.discriminatedUnion("step", [
     step: z.literal("create"),
     handle: handleSchema,
     options: creationOptionsSchema,
+    signUp: z
+      .object({
+        benchHandle: z.string().max(64),
+        name: z.string().max(200),
+      })
+      .nullable(),
+    emailToConfirm: z.boolean(),
     expiresAt: isoDate,
   }),
   z.object({
@@ -479,8 +492,10 @@ export function signInOpening(input: {
 export type SignInBusy =
   /** The passkey prompt, then Bench's check. */
   | "passkey"
-  /** A new passkey's prompt, then Bench's check. */
+  /** A new passkey's prompt, then Bench's check; on the sign-up's form, the prompt alone. */
   | "create"
+  /** The sign-up's form with its passkey, to Bench. */
+  | "sign_up"
   | "send_code"
   | "confirm_code"
   /** Asking Bench where the step stands. */
@@ -495,6 +510,8 @@ export type StepScreen = {
   replacing: boolean;
   /** Bench said there is no confirmed email after all. */
   noEmail: boolean;
+  /** The sign-up's passkey line is done: a passkey made on this device waits to go with the form. */
+  passkeyReady: boolean;
   busy: SignInBusy | null;
   error: string | null;
   note: string | null;
@@ -575,6 +592,8 @@ export type SignInEvent =
   | { kind: "retrying" }
   /** A press set a prompt or a request going. */
   | { kind: "busy"; busy: SignInBusy }
+  /** The sign-up's passkey line: the passkey is made, and waits for the form. */
+  | { kind: "passkey_made" }
   /** "Lost your passkey?", and back from it. */
   | { kind: "lost" }
   | { kind: "back" }
@@ -608,6 +627,7 @@ const onStep = (step: SignInStep, replacing = false): StepScreen => ({
   lost: replacing && step.step === "passkey",
   replacing,
   noEmail: false,
+  passkeyReady: false,
   busy: null,
   error: null,
   note: null,
@@ -681,6 +701,18 @@ export function signInAfter(page: SignInPage, event: SignInEvent): SignInPage {
       return {
         ...page,
         screen: { ...screen, busy: event.busy, error: null, note: null },
+      };
+    case "passkey_made":
+      if (screen.at !== "step" || screen.step.step !== "create") return page;
+      return {
+        ...page,
+        screen: {
+          ...screen,
+          passkeyReady: true,
+          busy: null,
+          error: null,
+          note: null,
+        },
       };
     case "lost":
       if (screen.at !== "step" || screen.step.step !== "passkey") return page;
@@ -819,7 +851,17 @@ function refusedPage(
       return {
         ...page,
         returnTo,
-        screen: { ...screen, busy: null, error: message, note: null },
+        screen: {
+          ...screen,
+          // A passkey Bench refused can't go again: the line is done anew.
+          passkeyReady:
+            screen.passkeyReady &&
+            event.code !== "passkey_refused" &&
+            event.code !== "wrong_passkey",
+          busy: null,
+          error: message,
+          note: null,
+        },
       };
     case "refresh":
       return {
@@ -858,6 +900,10 @@ export type SignInAction =
   | "approve"
   /** "Create your passkey": the first one. */
   | "create"
+  /** The sign-up's passkey line: the prompt, nothing sent yet. */
+  | "make_passkey"
+  /** The sign-up's "Continue": the form and its passkey, to Bench. */
+  | "sign_up"
   | "lost"
   | "back"
   | "send_code"
@@ -902,6 +948,12 @@ export type SignInView = {
   notice: string | null;
   /** The code's field, on the code's step. */
   codeField: boolean;
+  /**
+   * The sign-up's form, on a first passkey's step for a member who hasn't
+   * finished signing up (since 2026-11-30): the handle, the name, the email
+   * and the passkey line. Its fields' values are the page's own.
+   */
+  signUpForm: SignUpFormView | null;
   /** The main button. */
   primary: SignInButton | null;
   /** Quieter buttons under it. */
@@ -912,9 +964,34 @@ export type SignInView = {
   loading: boolean;
 };
 
+/** What the sign-up's form shows besides its fields. */
+export type SignUpFormView = {
+  /**
+   * A phase-1 member's form (since 2026-11-30): only the email, which they
+   * type, and the passkey's line; false for a new member's whole form.
+   */
+  emailOnly: boolean;
+  /** The passkey line is done. */
+  passkeyReady: boolean;
+  /** The passkey line's prompt is open. */
+  passkeyBusy: boolean;
+  /** The fields and the line while something runs. */
+  disabled: boolean;
+  /**
+   * A line saying that continuing accepts the terms: where this browser
+   * didn't accept them before signing in (a browser that keeps nothing).
+   */
+  termsLine: boolean;
+};
+
 export type SignInViewContext = {
   /** The clock, for when a new code may be asked for. */
   now: number;
+  /**
+   * Whether this browser accepted the terms as they stand before signing in
+   * (app/lib/onboarding/visitor-terms.ts); true when left out.
+   */
+  termsAcceptedHere?: boolean;
   /** The site's host, as the stop page's address is written ("bench.markets"). */
   host: string;
   /** The member's time zone; their browser's own when left out. */
@@ -971,6 +1048,7 @@ const BLANK: Omit<SignInView, "title"> = {
   text: [],
   notice: null,
   codeField: false,
+  signUpForm: null,
   primary: null,
   secondary: [],
   error: null,
@@ -1171,6 +1249,50 @@ function stepView(
       };
     }
     case "create":
+      if (step.signUp)
+        return {
+          ...BLANK,
+          ...shown,
+          title: "Set up your account",
+          text: [
+            `Welcome, ${handleLabel(step.handle)}. Choose your Bench handle, add your name and email, and create your passkey.`,
+          ],
+          signUpForm: {
+            emailOnly: false,
+            passkeyReady: screen.passkeyReady,
+            passkeyBusy: screen.busy === "create",
+            disabled: busy,
+            termsLine: context.termsAcceptedHere === false,
+          },
+          primary: button(
+            "sign_up",
+            screen.busy === "sign_up" ? "Saving…" : "Continue",
+            busy
+          ),
+          secondary: [cancel],
+        };
+      // A phase-1 member with no address Bench proved: the email they type
+      // beside the passkey's line, as a new member's form has them.
+      if (step.emailToConfirm)
+        return {
+          ...BLANK,
+          ...shown,
+          title: `Welcome back, ${handleLabel(step.handle)}`,
+          text: ["Add your email and create your passkey."],
+          signUpForm: {
+            emailOnly: true,
+            passkeyReady: screen.passkeyReady,
+            passkeyBusy: screen.busy === "create",
+            disabled: busy,
+            termsLine: context.termsAcceptedHere === false,
+          },
+          primary: button(
+            "sign_up",
+            screen.busy === "sign_up" ? "Saving…" : "Continue",
+            busy
+          ),
+          secondary: [cancel],
+        };
       return {
         ...BLANK,
         ...shown,

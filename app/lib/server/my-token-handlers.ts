@@ -145,7 +145,7 @@ export async function handleMyTokenHolders(
       return errorResponse(
         404,
         "not_live",
-        "Your token isn't live yet: its trusted sale has participants, not holders"
+        "Your token isn't live yet: its Trusted Sale has participants, not holders"
       );
 
     const [read, sale] = await Promise.all([

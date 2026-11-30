@@ -137,7 +137,7 @@ async function handle(
       return errorResponse(
         503,
         "unavailable",
-        "Closing a trusted sale isn't available right now"
+        "Closing a Trusted Sale isn't available right now"
       );
     }
     // The member's limit was asked above, once.

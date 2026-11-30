@@ -528,11 +528,11 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
 export function closingSoonMail(input: { to: string; appUrl: string }): Mail {
   const mail = noticeMail({
     to: input.to,
-    subject: "A connection is closing their trusted sale soon",
+    subject: "A connection is closing their Trusted Sale soon",
     preview: "Sign in to Bench to see who.",
-    heading: "A trusted sale is closing soon",
+    heading: "A Trusted Sale is closing soon",
     paragraphs: [
-      "A connection of yours on Bench is closing their trusted sale soon.",
+      "A connection of yours on Bench is closing their Trusted Sale soon.",
       "Sign in to see who: for the next 3 days, their picture has a green circle in your Connections.",
     ],
     button: { label: "Open Connections", href: input.appUrl },

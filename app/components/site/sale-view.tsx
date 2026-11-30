@@ -31,9 +31,7 @@ import {
   depositPlan,
   depositWords,
   figuresTooOld,
-  levelLabel,
   levelPhrase,
-  levelPlan,
   mayTakeBack,
   notOpenedOf,
   orderPlan,
@@ -42,6 +40,7 @@ import {
   shareLabel,
   tokenAccountNote,
   tokenAccountRentDue,
+  typedLevelLabel,
   type DepositBox as DepositBoxState,
   type LevelForm,
   type OrderAction,
@@ -110,7 +109,7 @@ function DepositConfirmation({
     <Modal
       open={sentence !== null}
       onClose={onCancel}
-      title={`Deposit into ${label}'s trusted sale?`}
+      title={`Deposit into ${label}'s Trusted Sale?`}
     >
       <div className="owner-warning" role="alert">
         <span>{DEPOSIT_DISCLOSURE}</span>
@@ -285,7 +284,7 @@ function DepositBox({
       );
     case "visitor":
       return (
-        <BoxNote text="Only the owner's connections can deposit into a trusted sale.">
+        <BoxNote text="Only the owner's connections can deposit into a Trusted Sale.">
           <SignInButton />
         </BoxNote>
       );
@@ -293,7 +292,7 @@ function DepositBox({
       return <BoxNote text="Loading…" />;
     case "owner":
       return (
-        <BoxNote text="This is your own trusted sale. Closing it launches your token: that is done on your profile, once Bench has opened launches, and it needs your passkey set up for pulls in Settings.">
+        <BoxNote text="This is your own Trusted Sale. Closing it launches your token: that is done on your profile, once Bench has opened launches, and it needs your passkey set up for pulls in Settings.">
           <BoxLink href="/profile">Go to Profile</BoxLink>
         </BoxNote>
       );
@@ -387,11 +386,6 @@ function DepositBox({
       walletMinimum,
     },
   });
-  // The level typed, as it is fixed now: for the SOL beside the dollars.
-  const typedLevel =
-    shownLevelForm?.kind === "typed"
-      ? levelPlan({ form: shownLevelForm, solUsd, words }).level
-      : null;
   const refusal = plan.refusal;
   // What is still to be typed is said on the press; where the order's own
   // level stands, the level part says.
@@ -462,10 +456,10 @@ function DepositBox({
       .run({
         label:
           what === "withdraw"
-            ? `Withdraw from ${label}'s trusted sale`
+            ? `Withdraw from ${label}'s Trusted Sale`
             : what === "level"
-              ? `Change your trust level in ${label}'s trusted sale`
-              : `Deposit into ${label}'s trusted sale`,
+              ? `Change your trust level in ${label}'s Trusted Sale`
+              : `Deposit into ${label}'s Trusted Sale`,
         run: (reached) =>
           runSaleAction(
             errorsAs,
@@ -492,7 +486,7 @@ function DepositBox({
               ? "Your deposit is back in your wallet."
               : what === "level"
                 ? "Your trust level is changed."
-                : `Deposited into ${label}'s trusted sale.`
+                : `Deposited into ${label}'s Trusted Sale.`
           );
           setAll(false);
           setTyped({ text: "", unit });
@@ -685,20 +679,14 @@ function DepositBox({
                             });
                         }}
                       />
-                      {/* In dollars, the SOL the level is fixed at; in SOL, the unit. */}
-                      <span className="note num">
-                        {unit === "sol"
-                          ? "SOL"
-                          : typedLevel !== null
-                            ? `~${formatSol(typedLevel)}`
-                            : ""}
-                      </span>
+                      {/* In SOL, the unit. In dollars nothing: setting a level doesn't show the SOL it is fixed at (UI round 10). */}
+                      {unit === "sol" && <span className="note num">SOL</span>}
                     </label>
                   )}
                   <p className="note" style={{ margin: 0 }}>
                     {shownLevelForm.kind === "none"
                       ? "Your order buys in full, whatever the sale's total."
-                      : "The biggest the trusted sale may grow while you still buy."}
+                      : "The biggest the Trusted Sale may grow while you still buy."}
                   </p>
                 </>
               )}
@@ -722,7 +710,8 @@ function DepositBox({
               <div className="note" role="status">
                 The live dollar rate is unavailable. Dollar amounts use the last
                 known rate and may be off: the SOL beside them is what the
-                deposit moves, and what a trust level is fixed at.
+                deposit moves. A trust level typed in dollars is fixed in SOL at
+                that rate.
               </div>
             )}
             {shownRefusal && (
@@ -742,7 +731,7 @@ function DepositBox({
               onClick={submit}
             >
               {plan.action?.kind === "level"
-                ? `Change level | ${levelLabel(plan.action.order)}`
+                ? `Change level | ${typedLevelLabel(plan.action.order)}`
                 : `Deposit${buttonAmount ? ` | ${buttonAmount}` : ""}`}
             </button>
           </>
@@ -980,7 +969,8 @@ export function SalePage({
     nowSeconds - market.readAt >= 10;
   const deposit = own.position?.deposit ?? null;
   const closed = sale.phase === "closed";
-  const whose = owner ? `@${handleOf(owner)}'s` : "the owner's";
+  const who = owner ? `@${handleOf(owner)}` : "the owner";
+  const whose = owner ? `${who}'s` : "the owner's";
 
   function readAgain() {
     void own.refresh();
@@ -999,11 +989,11 @@ export function SalePage({
             {label}
             {owner && <XLink handle={owner.xHandle} />}
           </h1>
+          {/* The owner's display name on Bench (the title holds their handle), where the viewer may see it, and no address (UI round 10: the token's address beside the name read as their wallet's). */}
           <div className="note">
             {owner?.name ? `${owner.name} · ` : ""}
-            <CopyAddress address={sale.mint} label="Token address" /> ·{" "}
             <span className="pill presale" style={{ fontSize: 11 }}>
-              {launched ? "Launched" : closed ? "Launching" : "Trusted sale"}
+              {launched ? "Launched" : closed ? "Launching" : "Trusted Sale"}
             </span>
           </div>
         </div>
@@ -1033,13 +1023,13 @@ export function SalePage({
           <b className="num">{sale.depositors.toLocaleString("en-US")}</b>
         </div>
         <div>
-          <small>Opening market cap, at most</small>
+          <small>Max opening market cap</small>
           <b className="num">
             {sale.projected ? money(sale.projected.marketCap) : "—"}
           </b>
         </div>
         <div>
-          <small>The sale would hold at most</small>
+          <small>Max sold in Trusted Sale</small>
           <b className="num">
             {sale.projected
               ? `${supplyShareLabel(sale.projected.tokens)} of supply`
@@ -1071,8 +1061,7 @@ export function SalePage({
           />
           {/* Under the deposit box (decided 2026-11-14), the participants first on the left. */}
           <div className="panel ts-panel">
-            <h3>Trusted sale</h3>
-            <p className="note ts-info" style={{ margin: 0 }}>
+            <h3 className="ts-head">
               <svg
                 viewBox="0 0 24 24"
                 width="18"
@@ -1086,13 +1075,15 @@ export function SalePage({
                 <circle cx="12" cy="12" r="9.5" />
                 <path d="M12 11v5.5M12 7.6h.01" />
               </svg>
-              <span>
-                {launched
-                  ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
-                  : closed
-                    ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
-                    : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches. Each order has a trust level that only its depositor is shown. It buys from the sale's start until it is full or the sale reaches that level, and what it doesn't buy comes back after the launch, so the opening figures above are the most they can be. A deposit can be withdrawn in full until the owner closes the sale.`}
-              </span>
+              Trusted Sale
+            </h3>
+            <p className="note ts-info" style={{ margin: 0 }}>
+              {launched
+                ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
+                : closed
+                  ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
+                  : // The user's words, 2026-11-30 (UI round 10). How an order's trust level buys is said before every deposit (DEPOSIT_DISCLOSURE), and the figures above say "Max".
+                    `Only ${whose} connections can deposit. When ${who} closes the sale, the token launches. Deposits can be withdrawn in full until the owner closes the sale.`}
             </p>
           </div>
         </aside>
@@ -1171,11 +1162,11 @@ export function SaleNotOpen({
       </div>
       <div className="tp-grid">
         <div className="panel ts-panel">
-          <h3>Trusted sale</h3>
+          <h3>Trusted Sale</h3>
           <p className="note" style={{ margin: 0 }} role="status">
             {state === "opening"
-              ? `Bench is opening ${mine ? "your token" : "this token"} and its trusted sale. That can take a few minutes, and this page shows the sale once Bench has it.`
-              : "Your token isn't open yet. A member's token is opened at their first connection, and its trusted sale with it."}
+              ? `Bench is opening ${mine ? "your token" : "this token"} and its Trusted Sale. That can take a few minutes, and this page shows the sale once Bench has it.`
+              : "Your token isn't open yet. A member's token is opened at their first connection, and its Trusted Sale with it."}
           </p>
         </div>
         <aside className="tp-side">

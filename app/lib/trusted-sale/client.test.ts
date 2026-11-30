@@ -1610,7 +1610,7 @@ describe("the browser holds what Bench prepared to what the relay holds it to (t
       ).rejects.toMatchObject({
         code: "wrong_transaction",
         message:
-          "Bench prepared a transaction that isn't this deposit: its budget isn't a trusted-sale transaction's",
+          "Bench prepared a transaction that isn't this deposit: its budget isn't a Trusted Sale transaction's",
       });
     // A take-back's cap is its own: 40,000.
     await expect(

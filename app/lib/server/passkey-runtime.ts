@@ -8,9 +8,16 @@ import {
   DEVELOPMENT_CLIENT_ADDRESS,
   type ClientAddressSource,
 } from "./client-address";
+import { mailEmailChangeCode, writeEmailChange } from "./account-settings";
 import { allowCodeMail } from "./code-mail-limit";
 import { db } from "./db";
 import { serverEnv } from "./env";
+import {
+  NO_MAIL_SERVER,
+  refuseUnmailableAddress,
+  serverMailDomainCheck,
+} from "./mail-domain";
+import { OnboardingError } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import {
   confirmRecoveryCode,
@@ -248,6 +255,12 @@ export async function passkeyFlowDependencies(): Promise<PasskeyFlowDependencies
       }),
     allowCodeMail: (address) => allowCodeMail(address, "sign-in"),
     newCode: newRecoveryCode,
+    // The code sent with a first passkey, a new member's or a phase-1
+    // member's: the sign-up's own counts.
+    sendSignUpCode: async (mail) =>
+      allowCodeMail(mail.to, "onboarding") && (await mailer.send(mail)),
+    // A phase-1 member's typed address, written as Settings writes a change.
+    emailChange: { write: writeEmailChange, mail: mailEmailChangeCode },
     // No clock of its own: the flows read the database's (passkey-flows.ts: clockOf).
     rpId: serverEnv.PASSKEY_RP_ID,
     origin: serverEnv.PASSKEY_ORIGIN,
@@ -297,8 +310,18 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     currentStep: async (token) => currentSignInStep(await deps(), token),
     signIn: async (token, input) =>
       finishWithPasskey(await deps(), token, input),
-    signInFirst: async (token, input) =>
-      finishWithFirstPasskey(await deps(), token, input),
+    signInFirst: async (token, input) => {
+      // An address whose domain has no mail server gets no code (N-06), as
+      // on the sign-up's own route: refused before the step is touched.
+      const typed = input.signUp?.email ?? input.email;
+      if (typed !== undefined)
+        await refuseUnmailableAddress(
+          typed,
+          serverMailDomainCheck(),
+          () => new OnboardingError("invalid_email", 400, NO_MAIL_SERVER)
+        );
+      return finishWithFirstPasskey(await deps(), token, input);
+    },
     requestCode: async (token) => requestRecoveryCode(await deps(), token),
     confirmCode: async (token, code) =>
       confirmRecoveryCode(await deps(), token, code),

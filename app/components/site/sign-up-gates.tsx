@@ -1,7 +1,14 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import { Dialog } from "radix-ui";
 import {
   acceptTerms,
@@ -29,6 +36,12 @@ import {
 } from "@/app/lib/onboarding/setup";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import {
+  noteTermsAccepted,
+  subscribeTermsNote,
+  termsAcceptedHere,
+  termsStepOf,
+} from "@/app/lib/onboarding/visitor-terms";
+import {
   EMAIL_UNDO_PAGE,
   SIGN_IN_PAGE_PATH,
   STOP_PAGE,
@@ -40,6 +53,12 @@ import {
 import { passkeySettingsMessage } from "@/app/lib/passkeys/settings-panel";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
+import {
+  confirmEmailChange,
+  fetchAccountSettings,
+  SettingsRequestError,
+  startEmailChange,
+} from "@/app/lib/settings/client";
 import { Modal } from "./bench-ui";
 import { LogoImage } from "./shared";
 
@@ -52,52 +71,24 @@ const sentenceOf = (cause: unknown, fallback: string) =>
       : fallback;
 
 /**
- * The terms, in front of every page until the member has accepted them as
- * they stand now (docs/creator-withdrawal-model.md, Token creation, rule 3:
- * signing up is the consent). A small welcome, as Meteora's is (decided
- * 2026-11-14): pressing Enter accepts the terms, which are on their own
- * page behind the link. Accepting is stored on the server, per version of
- * the text. The X in the corner is the way out: it signs the member out.
+ * The welcome that asks for the terms, as Meteora's does (decided
+ * 2026-11-14): pressing Enter accepts them; they are on their own page
+ * behind the link. It can't be closed by Escape or a click outside. `onLeave`
+ * puts an X in its corner, the way out for a signed-in member (it signs them
+ * out); a visitor's welcome has none.
  */
-function TermsGate() {
-  const { refresh, signOut } = useSession();
-  const [busy, setBusy] = useState<"accept" | "leave" | null>(null);
-  const [error, setError] = useState("");
+function WelcomeDialog({
+  busy,
+  error,
+  onEnter,
+  onLeave,
+}: {
+  busy: "accept" | "leave" | null;
+  error: string;
+  onEnter: () => void;
+  onLeave?: () => void;
+}) {
   const enterRef = useRef<HTMLButtonElement>(null);
-
-  async function accept() {
-    if (busy) return;
-    setBusy("accept");
-    setError("");
-    try {
-      await acceptTerms(TERMS_VERSION);
-      await refresh();
-    } catch (cause) {
-      // The text has changed since this page was loaded: ask for the new one.
-      if (
-        cause instanceof OnboardingRequestError &&
-        cause.code === "terms_changed"
-      ) {
-        window.location.reload();
-        return;
-      }
-      setError(sentenceOf(cause, "Could not save that. Try again."));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function leave() {
-    if (busy) return;
-    setBusy("leave");
-    try {
-      // Ends in a full page load.
-      await signOut();
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <Dialog.Root open>
       <Dialog.Portal>
@@ -110,23 +101,25 @@ function TermsGate() {
             event.preventDefault();
             enterRef.current?.focus();
           }}
-          // Escape or a click outside does nothing: the X is the way out.
+          // Escape or a click outside does nothing.
           onEscapeKeyDown={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
         >
           <div className="welcome-band">
             <LogoImage />
-            <button
-              type="button"
-              className="welcome-x"
-              aria-label="Close and sign out"
-              disabled={busy !== null}
-              onClick={() => void leave()}
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M4 4l8 8M12 4l-8 8" />
-              </svg>
-            </button>
+            {onLeave && (
+              <button
+                type="button"
+                className="welcome-x"
+                aria-label="Close and sign out"
+                disabled={busy !== null}
+                onClick={onLeave}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            )}
           </div>
           <div className="welcome-body">
             <Dialog.Title asChild>
@@ -152,7 +145,7 @@ function TermsGate() {
               type="button"
               className="btn primary welcome-enter"
               disabled={busy !== null}
-              onClick={() => void accept()}
+              onClick={onEnter}
             >
               {busy === "accept"
                 ? "Saving…"
@@ -165,6 +158,110 @@ function TermsGate() {
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+/**
+ * The terms before signing in (since 2026-11-30, UI round 10;
+ * app/lib/onboarding/visitor-terms.ts): the welcome in front of every page
+ * until this browser has accepted the terms as they stand now. Enter keeps
+ * that here; it is recorded for the account once the visitor signs in
+ * (RecordTerms). No X: the terms come before anything else.
+ */
+function VisitorTermsGate() {
+  return (
+    <WelcomeDialog
+      busy={null}
+      error=""
+      onEnter={() => noteTermsAccepted(TERMS_VERSION)}
+    />
+  );
+}
+
+/** Reads `cause`: new terms since this page was loaded reload it, to show the new text. */
+function reloadOnNewTerms(cause: unknown): boolean {
+  if (
+    cause instanceof OnboardingRequestError &&
+    cause.code === "terms_changed"
+  ) {
+    window.location.reload();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The terms for a signed-in member whose account doesn't hold them as they
+ * stand now, in a browser that didn't accept them before signing in (new
+ * terms, or a browser that keeps nothing): the welcome, in front of every
+ * page (docs/creator-withdrawal-model.md, Token creation, rule 3: signing up
+ * is the consent). Accepting is stored on the server, per version of the
+ * text, and noted in this browser too. The X in the corner is the way out:
+ * it signs the member out.
+ */
+function TermsGate({ failure = "" }: { failure?: string }) {
+  const { refresh, signOut } = useSession();
+  const [busy, setBusy] = useState<"accept" | "leave" | null>(null);
+  const [error, setError] = useState(failure);
+
+  async function accept() {
+    if (busy) return;
+    setBusy("accept");
+    setError("");
+    try {
+      await acceptTerms(TERMS_VERSION);
+      noteTermsAccepted(TERMS_VERSION);
+      await refresh();
+    } catch (cause) {
+      if (reloadOnNewTerms(cause)) return;
+      setError(sentenceOf(cause, "Could not save that. Try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function leave() {
+    if (busy) return;
+    setBusy("leave");
+    try {
+      // Ends in a full page load.
+      await signOut();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <WelcomeDialog
+      busy={busy}
+      error={error}
+      onEnter={() => void accept()}
+      onLeave={() => void leave()}
+    />
+  );
+}
+
+/**
+ * A member who accepted the terms in this browser before signing in: the
+ * page records that for their account, once, with nothing in front of the
+ * page meanwhile. Should it fail, the welcome asks as after signing in
+ * (TermsGate), with what went wrong.
+ */
+function RecordTerms() {
+  const { refresh } = useSession();
+  const [failure, setFailure] = useState<string | null>(null);
+  const started = useRef(false);
+  useEffect(() => {
+    // Once per mount, also where development runs effects twice.
+    if (started.current) return;
+    started.current = true;
+    acceptTerms(TERMS_VERSION)
+      .then(() => refresh())
+      .catch((cause: unknown) => {
+        if (reloadOnNewTerms(cause)) return;
+        setFailure(sentenceOf(cause, "Could not save that. Try again."));
+      });
+  }, [refresh]);
+  return failure === null ? null : <TermsGate failure={failure} />;
 }
 
 /** The code of a refusal as the dialog's steps go by it (app/lib/onboarding/setup.ts). */
@@ -513,16 +610,236 @@ function AccountSetupGate({ me }: { me: MePayload }) {
   );
 }
 
+/** A settings route's sentence, or a general one. */
+const settingsSentence = (cause: unknown, fallback: string) =>
+  cause instanceof SettingsRequestError
+    ? cause.message
+    : cause instanceof PasskeySettingsError
+      ? passkeySettingsMessage(cause, "email")
+      : fallback;
+
 /**
- * What stands between a new member and the pages: the terms, then the
- * account's setup. Both sit in front of every page, the trade box
+ * The member's address confirmed before anything else (since 2026-11-30, the
+ * user's decision: everybody who signs in has a confirmed address). The
+ * member types it. A phase-1 member typed it on the sign-in's form, where
+ * their first passkey approved it, and the code Bench mailed to it waits
+ * here. A member who had a passkey already, or whose code ran out, types it
+ * here, approved with the passkey, as in Settings. Bench never mails a code
+ * to the address on file, which may be a look-alike a writer of the
+ * database put there (T-02-1-V1). It can't be closed: Sign out is the way
+ * out.
+ */
+function EmailConfirmGate() {
+  const { refresh, signOut } = useSession();
+  /** The address a code waits for, which Bench wrote itself; null for none. */
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [pending, setPending] = useState(false);
+  const opened = useRef(false);
+
+  // Where Bench stands: a code that waits, or none yet.
+  useEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    fetchAccountSettings()
+      .then((state) => setWaiting(state.pendingEmail))
+      .catch(() => {
+        // Not known: the address's field, which sends a code anew.
+      })
+      .finally(() => setLoaded(true));
+  }, []);
+
+  const onCode = waiting !== null;
+
+  async function run(work: () => Promise<void>, fallback: string) {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    setNote("");
+    try {
+      await work();
+    } catch (cause) {
+      setError(settingsSentence(cause, fallback));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  /** The typed address, approved with the passkey, then its code. */
+  function sendToTyped() {
+    const address = emailOf(email);
+    if (address === null) {
+      setError(`${EMAIL_RULE}.`);
+      return;
+    }
+    void run(async () => {
+      const state = await startEmailChange(
+        address,
+        await approveEmailChange(address)
+      );
+      setWaiting(state.pendingEmail);
+      setCode("");
+      setEmail("");
+    }, "Could not send the code. Try again.");
+  }
+
+  /** "Send a new code": to the address that waits, approved again. */
+  function sendAgain() {
+    const address = waiting;
+    if (address === null) return;
+    void run(async () => {
+      const state = await startEmailChange(
+        address,
+        await approveEmailChange(address)
+      );
+      setWaiting(state.pendingEmail);
+      setNote("A new code is on its way.");
+    }, "Could not send the code. Try again.");
+  }
+
+  function confirm() {
+    const digits = emailCodeOf(code);
+    if (digits === null) {
+      setError("Enter the six digits from the mail.");
+      return;
+    }
+    void run(async () => {
+      await confirmEmailChange(digits);
+      // Confirmed: the page behind this dialog is the member's now.
+      await refresh();
+    }, "Could not confirm that. Try again.");
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (onCode) confirm();
+    else sendToTyped();
+  }
+
+  return (
+    <Modal open onClose={() => {}} blocking title="Confirm your email address">
+      <p>
+        {!loaded
+          ? "One moment…"
+          : onCode
+            ? `Enter the six-digit code we sent to ${waiting}. Your email is how you replace a lost passkey.`
+            : "Enter your email address. Your passkey approves it, then we send a code to confirm it. It's how you replace a lost passkey."}
+      </p>
+      <form
+        style={{ display: "flex", flexDirection: "column", gap: 12 }}
+        autoComplete="off"
+        noValidate
+        onSubmit={submit}
+      >
+        {loaded &&
+          (onCode ? (
+            <label className="si-f">
+              <span>Code</span>
+              <span className="si-user">
+                <input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  maxLength={12}
+                  value={code}
+                  placeholder="123456"
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </span>
+              <small>
+                No mail?{" "}
+                <button
+                  type="button"
+                  className="colo-how"
+                  disabled={pending}
+                  onClick={sendAgain}
+                >
+                  Send a new code
+                </button>{" "}
+                or{" "}
+                <button
+                  type="button"
+                  className="colo-how"
+                  disabled={pending}
+                  onClick={() => {
+                    setWaiting(null);
+                    setEmail("");
+                    setCode("");
+                    setError("");
+                    setNote("");
+                  }}
+                >
+                  use another address
+                </button>
+                .
+              </small>
+            </label>
+          ) : (
+            <label className="si-f">
+              <span>Email</span>
+              <span className="si-user">
+                <input
+                  type="email"
+                  maxLength={100}
+                  value={email}
+                  placeholder="you@example.com"
+                  onChange={(event) => setEmail(event.target.value)}
+                />
+              </span>
+            </label>
+          ))}
+        {note && !error && <p role="status">{note}</p>}
+        {error && (
+          <p className="err" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-acts">
+          <button
+            type="button"
+            className="btn"
+            disabled={pending}
+            onClick={() => void signOut()}
+          >
+            Sign out
+          </button>
+          <button
+            className="btn primary"
+            type="submit"
+            disabled={pending || !loaded}
+          >
+            {pending ? "Saving…" : onCode ? "Confirm" : "Send the code"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** This browser's note of the terms; null on the server and while the page hydrates, where it isn't known. */
+function useTermsAcceptedHere(): boolean | null {
+  return useSyncExternalStore(
+    subscribeTermsNote,
+    () => termsAcceptedHere(TERMS_VERSION),
+    () => null
+  );
+}
+
+/**
+ * What stands between a visitor or a new member and the pages: the terms,
+ * before signing in since 2026-11-30 (VisitorTermsGate), then, once signed
+ * in, the account's setup. Both sit in front of every page, the trade box
  * included, and neither can be closed. A member who has done both sees
  * nothing of this.
  */
 export function SignUpGates() {
   const { me } = useSession();
   const pathname = usePathname();
-  if (!me) return null;
+  const acceptedHere = useTermsAcceptedHere();
   // The terms' own page, which the welcome links to, and the privacy
   // policy and the docs, which the footer links to, can be read before the
   // terms are accepted. So can the sign-in's own steps, the stop page for
@@ -538,8 +855,22 @@ export function SignUpGates() {
     pathname === EMAIL_UNDO_PAGE
   )
     return null;
-  // A key per member: nothing typed for one stays for another.
-  if (!me.terms) return <TermsGate key={me.tokenNumber} />;
+  if (!me || !me.terms) {
+    // What this browser accepted is known only once the page runs here.
+    if (acceptedHere === null) return null;
+    const step = termsStepOf({
+      signedIn: me !== null,
+      memberAccepted: me?.terms ?? false,
+      acceptedHere,
+    });
+    if (step === "visitor") return <VisitorTermsGate />;
+    // A key per member: nothing typed for one stays for another.
+    if (me && step === "record") return <RecordTerms key={me.tokenNumber} />;
+    if (me && step === "member") return <TermsGate key={me.tokenNumber} />;
+    return null;
+  }
   if (!me.onboarded) return <AccountSetupGate key={me.tokenNumber} me={me} />;
+  // Since 2026-11-30: an address Bench never proved is confirmed first.
+  if (me.emailToConfirm) return <EmailConfirmGate key={me.tokenNumber} />;
   return null;
 }

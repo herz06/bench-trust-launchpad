@@ -480,7 +480,7 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
       ok: false,
       code: "no_ticket",
       message:
-        "You have no deposit in this trusted sale to change the level of",
+        "You have no deposit in this Trusted Sale to change the level of",
     });
     expect(DEPOSIT_REFUSAL_STATUS.no_ticket).toBe(404);
     const ticket = await writeTicket(0n);

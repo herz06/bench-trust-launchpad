@@ -447,7 +447,7 @@ run("closing soon, against Postgres", () => {
         ])
           expect(whole).not.toContain(named);
         expect(mail.subject).toBe(
-          "A connection is closing their trusted sale soon"
+          "A connection is closing their Trusted Sale soon"
         );
       }
       // The same mail for both, but for whom it goes to.

@@ -246,14 +246,14 @@ describe("what the member is told", () => {
         failed("deposit", "preparing", answered("not_connected", 403))
       )
     ).toBe(
-      "Only the owner's connections can deposit into this trusted sale. Nothing was deposited."
+      "Only the owner's connections can deposit into this Trusted Sale. Nothing was deposited."
     );
     expect(
       saleErrorMessage(
         "withdraw",
         failed("withdraw", "preparing", answered("no_ticket", 404))
       )
-    ).toBe("You have no deposit in this trusted sale. Nothing was taken back.");
+    ).toBe("You have no deposit in this Trusted Sale. Nothing was taken back.");
     // The same refusal at the relay: it checks everything again.
     expect(
       saleErrorMessage(
@@ -270,7 +270,7 @@ describe("what the member is told", () => {
         failed("deposit", "preparing", answered("sale_not_open", 409))
       )
     ).toBe(
-      "The owner has closed this trusted sale, and the token is launching: nothing can be deposited now. Nothing was deposited."
+      "The owner has closed this Trusted Sale, and the token is launching: nothing can be deposited now. Nothing was deposited."
     );
     expect(
       saleErrorMessage(
@@ -278,7 +278,7 @@ describe("what the member is told", () => {
         failed("withdraw", "preparing", answered("sale_not_open", 409))
       )
     ).toBe(
-      "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now. Nothing was taken back."
+      "The owner has closed this Trusted Sale, and the token is launching: deposits can't be taken back now. Nothing was taken back."
     );
   });
 

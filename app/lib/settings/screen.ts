@@ -167,15 +167,15 @@ export function nameChanged(
 }
 
 /**
- * What the Settings page says ends a session (the second review's H-09):
- * a sign-in on any device ends the others, signing key and all; signing
- * out, changing the email or a new passkey taking over (one passkey per
- * member since 2026-11-28) ends only Bench's sessions on the other
- * devices, so a copy of a signing key someone took keeps working until the
- * member's next sign-in or the 30 days are over
- * (docs/connections-and-approvals.md, Wallet authority, item 1).
+ * What the Settings page says of sessions. Until 2026-11-30 it said, as the
+ * second review's H-09 asked, what ends one: a sign-in on any device ends
+ * the others, signing key and all; signing out, changing the email or a new
+ * passkey taking over ends only Bench's sessions on the other devices, so a
+ * copy of a signing key someone took keeps working until the member's next
+ * sign-in or the 30 days are over. Since then it says only the user's two
+ * sentences (UI round 10: the warning about a copied key left on their
+ * decision; docs/connections-and-approvals.md, Wallet authority, item 1).
  */
 export const SESSIONS_NOTE: readonly string[] = [
-  "You stay signed in on a device for up to 30 days. Signing in again, on any device, signs out every other one, its signing key included.",
-  "Signing out, changing your email, or a new passkey taking over from your old one signs your other devices out of Bench. A copy of a signing key that someone took from one of them still works until your next sign-in, or for up to 30 days: if you think that happened, sign in again.",
+  "You stay signed in on a device for up to 30 days. After that, or signing in on other devices, requires the passkey.",
 ];

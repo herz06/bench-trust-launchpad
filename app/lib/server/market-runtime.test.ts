@@ -1219,7 +1219,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(await response.json()).toEqual({
         error: {
           code: "not_found",
-          message: "No token with this number has a trusted sale that runs",
+          message: "No token with this number has a Trusted Sale that runs",
         },
       });
       expect((await participantsRoute("abc")).status).toBe(400);

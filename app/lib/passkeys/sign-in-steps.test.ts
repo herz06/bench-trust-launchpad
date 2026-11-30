@@ -75,10 +75,22 @@ const PASSKEY_STEP: SignInStep = {
   recoveryEmail: "l•••@example.com",
   expiresAt: EXPIRES,
 };
+/** A first passkey for a member who has finished signing up and has a proven address: it comes alone. */
 const CREATE_STEP: SignInStep = {
   step: "create",
   handle: "lena",
   options: CREATION_OPTIONS,
+  signUp: null,
+  emailToConfirm: false,
+  expiresAt: EXPIRES,
+};
+/** A new member's first passkey: a line of the sign-up's form (since 2026-11-30). */
+const SIGN_UP_STEP: SignInStep = {
+  step: "create",
+  handle: "lena",
+  options: CREATION_OPTIONS,
+  signUp: { benchHandle: "lena", name: "Lena B" },
+  emailToConfirm: false,
   expiresAt: EXPIRES,
 };
 const CODE_STEP: SignInStep = {
@@ -104,6 +116,7 @@ const ALL_CODES: SignInErrorCode[] = [
   "x_callback",
   "prompt_failed",
   "storage_blocked",
+  "passkey_needed",
 ];
 
 const after = (...events: SignInEvent[]): SignInPage =>
@@ -383,12 +396,16 @@ describe("what a refusal leaves of the step", () => {
       bot_check: "restart",
       wallet_mismatch: "restart",
       barred: "restart",
+      // The sign-up's form, refused: put right on the step, the passkey kept.
+      sign_up_refused: "stay",
       sign_in_failed: "restart",
       request_failed: "stay",
       unreadable: "restart",
       x_callback: "restart",
       prompt_failed: "stay",
       storage_blocked: "restart",
+      // Continue before the passkey line: the step stays.
+      passkey_needed: "stay",
     });
   });
 
@@ -685,6 +702,172 @@ describe("a first passkey", () => {
       at: "step",
       error: "Refused: passkey_refused.",
     });
+  });
+});
+
+/** A phase-1 member's first passkey: no address Bench proved, so an email field beside the passkey's line. */
+const PHASE_ONE_STEP: SignInStep = {
+  step: "create",
+  handle: "lena",
+  options: CREATION_OPTIONS,
+  signUp: null,
+  emailToConfirm: true,
+  expiresAt: EXPIRES,
+};
+
+describe("a phase-1 member's first passkey, with the email they type (since 2026-11-30)", () => {
+  test("the email field and the passkey's line; Continue", () => {
+    expect(readSignInStep(PHASE_ONE_STEP)).toEqual(PHASE_ONE_STEP);
+    const shown = view(after(opened(PHASE_ONE_STEP)));
+    expect(shown.title).toBe("Welcome back, @lena");
+    expect(shown.text).toEqual(["Add your email and create your passkey."]);
+    expect(shown.signUpForm).toEqual({
+      emailOnly: true,
+      passkeyReady: false,
+      passkeyBusy: false,
+      disabled: false,
+      termsLine: false,
+    });
+    expect(shown.primary).toEqual({
+      action: "sign_up",
+      label: "Continue",
+      disabled: false,
+    });
+  });
+
+  test("the step says only that an address is to be typed, never one: an address in it is dropped or refused (T-02-1-V1)", () => {
+    expect(
+      readSignInStep({ ...PHASE_ONE_STEP, emailOnFile: "l•••@e•••.com" })
+    ).toEqual(PHASE_ONE_STEP);
+    expect(
+      readSignInStep({ ...PHASE_ONE_STEP, emailToConfirm: "lena@old.example" })
+    ).toBeNull();
+  });
+
+  test("neither line can be skipped: Continue says which; once the passkey is made, it is ready", () => {
+    const noEmail = after(
+      opened(PHASE_ONE_STEP),
+      refused("sign_up_refused", "That doesn't look like an email address.")
+    );
+    expect(noEmail.screen).toMatchObject({
+      at: "step",
+      error: "That doesn't look like an email address.",
+    });
+    const needed = after(
+      opened(PHASE_ONE_STEP),
+      refused("passkey_needed", "Set up your passkey first.")
+    );
+    expect(needed.screen).toMatchObject({
+      at: "step",
+      passkeyReady: false,
+      error: "Set up your passkey first.",
+    });
+    const ready = signInAfter(needed, { kind: "passkey_made" });
+    expect(view(ready).signUpForm).toMatchObject({
+      emailOnly: true,
+      passkeyReady: true,
+    });
+    expect(view(ready).error).toBeNull();
+  });
+});
+
+describe("the sign-up's form, with the passkey as its last line (since 2026-11-30)", () => {
+  test("a new member's first passkey comes with the form", () => {
+    expect(readSignInStep(SIGN_UP_STEP)).toEqual(SIGN_UP_STEP);
+    const shown = view(after(opened(SIGN_UP_STEP)));
+    expect(shown.title).toBe("Set up your account");
+    expect(shown.text).toEqual([
+      "Welcome, @lena. Choose your Bench handle, add your name and email, and create your passkey.",
+    ]);
+    expect(shown.signUpForm).toEqual({
+      emailOnly: false,
+      passkeyReady: false,
+      passkeyBusy: false,
+      disabled: false,
+      termsLine: false,
+    });
+    expect(shown.primary).toEqual({
+      action: "sign_up",
+      label: "Continue",
+      disabled: false,
+    });
+    // A member who has finished and has a proven address: no form.
+    expect(view(after(opened(CREATE_STEP))).signUpForm).toBeNull();
+  });
+
+  test("the passkey line: its prompt, then ready, with nothing sent", () => {
+    const prompting = after(opened(SIGN_UP_STEP), {
+      kind: "busy",
+      busy: "create",
+    });
+    expect(view(prompting).signUpForm).toMatchObject({
+      passkeyBusy: true,
+      disabled: true,
+    });
+    expect(view(prompting).primary?.disabled).toBe(true);
+    const ready = signInAfter(prompting, { kind: "passkey_made" });
+    expect(ready.screen).toMatchObject({ passkeyReady: true, busy: null });
+    expect(view(ready).signUpForm).toMatchObject({
+      passkeyReady: true,
+      passkeyBusy: false,
+      disabled: false,
+    });
+    expect(view(ready).primary?.label).toBe("Continue");
+    expect(
+      view(signInAfter(ready, { kind: "busy", busy: "sign_up" })).primary
+    ).toEqual({ action: "sign_up", label: "Saving…", disabled: true });
+  });
+
+  test("Continue without the passkey: the step stays and says it comes first", () => {
+    const next = after(
+      opened(SIGN_UP_STEP),
+      refused("passkey_needed", "Set up your passkey first.")
+    );
+    expect(next.screen).toMatchObject({
+      at: "step",
+      passkeyReady: false,
+      error: "Set up your passkey first.",
+    });
+    expect(fallbackMessage("passkey_needed")).toBe(
+      "Set up your passkey first."
+    );
+  });
+
+  test("a refusal of the form keeps the passkey; Bench refusing the passkey drops it; a new step too", () => {
+    const ready = after(opened(SIGN_UP_STEP), { kind: "passkey_made" });
+    const taken = signInAfter(
+      ready,
+      refused("sign_up_refused", "That handle is taken. Choose another.")
+    );
+    expect(taken.screen).toMatchObject({
+      at: "step",
+      passkeyReady: true,
+      error: "That handle is taken. Choose another.",
+    });
+    for (const code of ["passkey_refused", "wrong_passkey"] as const)
+      expect(signInAfter(ready, refused(code)).screen).toMatchObject({
+        passkeyReady: false,
+      });
+    expect(
+      signInAfter(ready, { kind: "refreshed", step: SIGN_UP_STEP }).screen
+    ).toMatchObject({ passkeyReady: false });
+  });
+
+  test("a passkey made is only for a first passkey's step", () => {
+    const onPasskey = after(opened(PASSKEY_STEP));
+    expect(signInAfter(onPasskey, { kind: "passkey_made" })).toBe(onPasskey);
+  });
+
+  test("the terms' line where this browser didn't accept them before signing in", () => {
+    const page = after(opened(SIGN_UP_STEP));
+    expect(
+      signInView(page, { ...CONTEXT, termsAcceptedHere: false }).signUpForm
+        ?.termsLine
+    ).toBe(true);
+    expect(
+      signInView(page, { ...CONTEXT, termsAcceptedHere: true }).signUpForm
+        ?.termsLine
+    ).toBe(false);
   });
 });
 

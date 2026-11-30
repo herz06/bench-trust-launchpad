@@ -203,6 +203,9 @@ function WithdrawForm({
             className={`${INPUT_CLASS} num pr-16`}
             value={amount}
             onChange={(event) => {
+              // Figures only, as in the trade box (UI round 10): a letter
+              // isn't taken; a comma is, so that its refusal can say why.
+              if (!/^[0-9.,]*$/.test(event.target.value)) return;
               setAmount(event.target.value);
               setPressed(false);
             }}

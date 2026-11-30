@@ -139,6 +139,22 @@ export type SignInStep =
       step: "create";
       handle: string;
       options: CreationOptionsJSON;
+      /**
+       * A member who hasn't finished signing up: the first passkey comes
+       * with the sign-up's form, its fields filled in with what Bench holds
+       * (since 2026-11-30, UI round 10). Null for a member who has finished
+       * (a phase-1 member's first passkey): the passkey alone.
+       */
+      signUp: SignUpPrefill | null;
+      /**
+       * A member who has finished signing up (a phase-1 member) with no
+       * address Bench proved: an email field beside the passkey's line, and
+       * neither can be skipped (since 2026-11-30). The member types the
+       * address, the passkey approves it, and once signed in they confirm
+       * it with the code mailed to it. Nothing of an address on file is
+       * sent: it may be a look-alike (T-02-1-V1).
+       */
+      emailToConfirm: boolean;
       expiresAt: string;
     }
   | {
@@ -184,10 +200,35 @@ export const signInPasskeyRequestSchema = z.object({
   assertion: assertionSchema,
   publicKey: sessionPublicKeySchema,
 });
-export const signInCreateRequestSchema = z.object({
-  attestation: attestationSchema,
-  publicKey: sessionPublicKeySchema,
+/** What the sign-up's form starts with: the handle and the name Bench holds, or the X account's. */
+export type SignUpPrefill = { benchHandle: string; name: string };
+
+/**
+ * The sign-up's form, sent with a first passkey (since 2026-11-30): the
+ * terms' version the browser accepted before signing in, the Bench handle,
+ * the display name and the email address. Bench's own rules check each
+ * (app/lib/onboarding/rules.ts): these bounds only keep the body small.
+ */
+export const signUpRequestSchema = z.object({
+  termsVersion: z.string().min(1).max(64),
+  benchHandle: z.string().max(64),
+  name: z.string().max(200),
+  email: z.string().max(320),
 });
+export type SignUpRequest = z.infer<typeof signUpRequestSchema>;
+
+export const signInCreateRequestSchema = z
+  .object({
+    attestation: attestationSchema,
+    publicKey: sessionPublicKeySchema,
+    /** A new member's sign-up form. */
+    signUp: signUpRequestSchema.optional(),
+    /** A phase-1 member's typed address (the step's `emailToConfirm`). */
+    email: z.string().max(320).optional(),
+  })
+  .refine((body) => !(body.signUp && body.email !== undefined), {
+    message: "Send the sign-up's form or an address, not both",
+  });
 export const recoveryConfirmRequestSchema = z.object({
   code: recoveryCodeSchema,
 });
@@ -287,6 +328,12 @@ export const PASSKEY_ERROR_CODES = [
   "wallet_mismatch",
   /** A member Bench barred (scripts/bar-member.ts): no sign-in. */
   "barred",
+  /**
+   * The sign-up's form, sent with a first passkey, isn't one Bench takes (a
+   * handle that is taken, an address with no mail server, new terms...):
+   * the step stays, and so does the passkey just made.
+   */
+  "sign_up_refused",
   "sign_in_failed",
 ] as const;
 export type PasskeyErrorCode = (typeof PASSKEY_ERROR_CODES)[number];

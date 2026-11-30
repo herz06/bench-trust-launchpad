@@ -2032,7 +2032,7 @@ describe("relay: a deposit opens the member's own token account, paid by their w
       );
       await refusedBeforeSigning(
         await signAs(wire, buyer),
-        /accounts a trusted-sale transaction doesn't use/
+        /accounts a Trusted Sale transaction doesn't use/
       );
     }
   });

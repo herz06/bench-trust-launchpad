@@ -20,6 +20,7 @@ import {
   typedLamports,
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
+import { buyWarningHidden, hideBuyWarning } from "@/app/lib/trade/buy-warning";
 import { makeTrade, type TradeDeps } from "@/app/lib/trade/client";
 import { tradeMayBeRetried } from "@/app/lib/trade/errors";
 import {
@@ -77,9 +78,11 @@ const WARNED: readonly TradeRefusalCode[] = [
 ];
 
 /**
- * The pop-up before every buy, with the wording the spec gives for buyers
- * (docs/creator-withdrawal-model.md, Consequences). Nothing is built or
- * signed until "I understand, buy".
+ * The pop-up before a buy, with the wording the spec gives for buyers
+ * (docs/creator-withdrawal-model.md, Consequences; the user's shorter words
+ * since 2026-11-30, UI round 10). Nothing is built or signed until "I
+ * understand, buy". "Don't show this again", ticked, skips it from then on
+ * in this browser (app/lib/trade/buy-warning.ts), until sign-out.
  */
 function BuyConfirmation({
   open,
@@ -96,18 +99,27 @@ function BuyConfirmation({
   /** The member's slippage (slippage-setting.ts). */
   slippageBps: bigint;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `dontShowAgain`: the box under the warning was ticked. */
+  onConfirm: (dontShowAgain: boolean) => void;
 }) {
   const quote = plan && orderOf(plan, slippageBps) ? plan.quote : null;
+  const [dontShowAgain, setDontShowAgain] = useState(false);
   return (
     <Modal open={open} onClose={onCancel} title={`Buy ${label}?`}>
       <div className="owner-warning" role="alert">
         <span>
-          The creator can withdraw all SOL in the pool at once, which drops the
-          price to near zero, and can claim trading fees in SOL. The creator
-          holds no tokens, and nobody can mint new tokens.
+          The creator can withdraw all liquidity in the pool at once, which
+          drops the price to near zero.
         </span>
       </div>
+      <label className="tb-dont-show">
+        <input
+          type="checkbox"
+          checked={dontShowAgain}
+          onChange={(event) => setDontShowAgain(event.target.checked)}
+        />
+        Don&apos;t show this again
+      </label>
       {!quote && (
         <p>
           {plan?.refusal?.message ?? "This amount can't be bought right now."}
@@ -121,7 +133,7 @@ function BuyConfirmation({
           type="button"
           className="btn primary rd"
           disabled={!quote}
-          onClick={onConfirm}
+          onClick={() => onConfirm(dontShowAgain)}
         >
           I understand, buy
         </button>
@@ -304,12 +316,14 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
     }
     const order = orderOf(plan, slippageBps);
     if (!order) return;
-    if (order.side === "buy") setConfirming(true);
+    // The warning before a buy, unless this browser was told not to show it again.
+    if (order.side === "buy" && !buyWarningHidden()) setConfirming(true);
     else send(order);
   }
 
-  function confirmBuy() {
+  function confirmBuy(dontShowAgain: boolean) {
     setConfirming(false);
+    if (dontShowAgain) hideBuyWarning();
     // The buy as it stands on the screen at this press.
     const order =
       plan && plan.side === "buy" ? orderOf(plan, slippageBps) : null;
@@ -499,17 +513,17 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
               <dt>Fee</dt>
               <dd className="num">{formatFee(quote.feeNumerator)}</dd>
             </div>
-            {/* The member's own (decided 2026-11-19): a press opens the choice. */}
+            {/* The member's own (decided 2026-11-19): a press opens the choice, in a pop-up since 2026-11-30 (UI round 10). */}
             <div>
               <dt>Slippage</dt>
               <dd className="num">
                 <button
                   type="button"
                   className="linkish"
-                  aria-expanded={choosingSlippage}
+                  aria-haspopup="dialog"
                   onClick={() => {
                     setSlippageText("");
-                    setChoosingSlippage(!choosingSlippage);
+                    setChoosingSlippage(true);
                   }}
                 >
                   {slippageLabel(slippageBps)}
@@ -517,62 +531,6 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
               </dd>
             </div>
           </dl>
-          {choosingSlippage && (
-            <div className="chips" role="group" aria-label="Slippage">
-              {SLIPPAGE_PRESETS_BPS.map((bps) => (
-                <button
-                  key={bps.toString()}
-                  type="button"
-                  className="chip"
-                  aria-pressed={bps === slippageBps}
-                  onClick={() => chooseSlippage(bps)}
-                >
-                  {slippageLabel(bps)}
-                </button>
-              ))}
-              <label
-                className="chip"
-                style={{ display: "inline-flex", alignItems: "center" }}
-              >
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  aria-label="Slippage, in percent, from 0.1 to 25"
-                  placeholder="Other"
-                  value={slippageText}
-                  onChange={(event) => {
-                    // Figures and a point only, as in the amount field.
-                    const next = event.target.value;
-                    if (!/^[0-9.]*$/.test(next)) return;
-                    setSlippageText(next);
-                    const bps = slippageFromPercent(next);
-                    if (bps !== null) slippageSetting.write(bps);
-                  }}
-                  style={{
-                    width: "3.5em",
-                    border: 0,
-                    padding: 0,
-                    background: "none",
-                    font: "inherit",
-                    color: "inherit",
-                    outline: "none",
-                  }}
-                />
-                %
-              </label>
-            </div>
-          )}
-          {choosingSlippage &&
-            slippageText.trim() !== "" &&
-            slippageFromPercent(slippageText) === null && (
-              <div
-                className="note"
-                role="status"
-                style={{ color: "var(--down)" }}
-              >
-                Slippage is from 0.1% to 25%.
-              </div>
-            )}
           {slippageBps > SLIPPAGE_WARNING_ABOVE_BPS && (
             <div className="note" role="status">
               With {slippageLabel(slippageBps)} slippage, a bot can take up to{" "}
@@ -638,6 +596,71 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         onCancel={() => setConfirming(false)}
         onConfirm={confirmBuy}
       />
+      {/* The slippage, chosen in a pop-up (since 2026-11-30, UI round 10). */}
+      <Modal
+        open={choosingSlippage}
+        onClose={() => setChoosingSlippage(false)}
+        title="Slippage"
+      >
+        <div className="chips" role="group" aria-label="Slippage">
+          {SLIPPAGE_PRESETS_BPS.map((bps) => (
+            <button
+              key={bps.toString()}
+              type="button"
+              className="chip"
+              aria-pressed={bps === slippageBps}
+              onClick={() => chooseSlippage(bps)}
+            >
+              {slippageLabel(bps)}
+            </button>
+          ))}
+          <label
+            className="chip"
+            style={{ display: "inline-flex", alignItems: "center" }}
+          >
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Slippage, in percent, from 0.1 to 25"
+              placeholder="Other"
+              value={slippageText}
+              onChange={(event) => {
+                // Figures and a point only, as in the amount field.
+                const next = event.target.value;
+                if (!/^[0-9.]*$/.test(next)) return;
+                setSlippageText(next);
+                const bps = slippageFromPercent(next);
+                if (bps !== null) slippageSetting.write(bps);
+              }}
+              style={{
+                width: "3.5em",
+                border: 0,
+                padding: 0,
+                background: "none",
+                font: "inherit",
+                color: "inherit",
+                outline: "none",
+              }}
+            />
+            %
+          </label>
+        </div>
+        {slippageText.trim() !== "" &&
+          slippageFromPercent(slippageText) === null && (
+            <p className="note" role="status" style={{ color: "var(--down)" }}>
+              Slippage is from 0.1% to 25%.
+            </p>
+          )}
+        <div className="modal-acts">
+          <button
+            type="button"
+            className="btn primary rd"
+            onClick={() => setChoosingSlippage(false)}
+          >
+            Done
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

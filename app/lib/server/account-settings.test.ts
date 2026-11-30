@@ -34,6 +34,7 @@ import type { SettingsErrorCode } from "../settings/types";
 import {
   accountSettings,
   cancelEmailChange,
+  emailToConfirm,
   changeDisplayName,
   confirmEmailChange as confirmChange,
   type EmailUndo,
@@ -2117,6 +2118,51 @@ run(
             )
           )
         ).toEqual(["same_email", 400]);
+      });
+
+      test("a member who has finished signing up with no address Bench proved confirms one before anything else (since 2026-11-30): typed, approved, and proven by the code mailed to what was typed", async () => {
+        // Phase 1's address, never proven, and no address at all: both to confirm.
+        const veteran = await addMember("to_confirm", {
+          email: "Veteran.ToConfirm@Example.com",
+          emailVerifiedAt: at(-30 * DAY),
+          onboardedAt: at(-30 * DAY),
+          benchHandle: "to_confirm",
+        });
+        expect(await emailToConfirm(veteran.id, appDb)).toBe(true);
+        const bare = await addMember("bare_to_confirm", {
+          onboardedAt: at(-DAY),
+          benchHandle: "bare_to_confirm",
+        });
+        expect(await emailToConfirm(bare.id, appDb)).toBe(true);
+        // Signing up (the sign-up's own code proves it), proven, or nobody: nothing.
+        const signing = await signingUp("signing_to_confirm");
+        expect(await emailToConfirm(signing.id, appDb)).toBe(false);
+        const done = await finished("done_to_confirm");
+        expect(await emailToConfirm(done.id, appDb)).toBe(false);
+        expect(await emailToConfirm(NOBODY, appDb)).toBe(false);
+        // The address on file is never mailed a code: the member types theirs,
+        // approved, and the code goes to what they typed (T-02-1-V1). Typed as
+        // it is on file, the code proves it, and nobody else is told.
+        const sentBefore = outbox.length;
+        await startEmailChange(
+          veteran.id,
+          "veteran.toconfirm@example.com",
+          deps(T0, "333333"),
+          appDb
+        );
+        expect(outbox.slice(sentBefore).map((mail) => mail.to)).toEqual([
+          "veteran.toconfirm@example.com",
+        ]);
+        expect(await confirm(veteran, "333333")).toEqual({
+          previousEmail: null,
+          undo: null,
+        });
+        expect(outbox.length).toBe(sentBefore + 1);
+        expect(await emailToConfirm(veteran.id, appDb)).toBe(false);
+        expect(await accountSettings(veteran.id, T0, appDb)).toMatchObject({
+          email: "veteran.toconfirm@example.com",
+          emailProven: true,
+        });
       });
 
       test("the replaced address's link changes it back once, proves it anew, ends every session for good, and drops a change waiting", async () => {

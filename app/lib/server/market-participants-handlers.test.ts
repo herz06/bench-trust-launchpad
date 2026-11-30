@@ -411,7 +411,7 @@ describe("GET /api/market/tokens/<number>/participants", () => {
     expect(await response.json()).toEqual({
       error: {
         code: "not_found",
-        message: "No token with this number has a trusted sale that runs",
+        message: "No token with this number has a Trusted Sale that runs",
       },
     });
     expect(asked).toEqual(["snapshot"]);
@@ -459,7 +459,7 @@ describe("GET /api/market/tokens/<number>/participants", () => {
       expect(await response.json()).toEqual({
         error: {
           code: "not_found",
-          message: "No token with this number has a trusted sale that runs",
+          message: "No token with this number has a Trusted Sale that runs",
         },
       });
       expect(asked).toEqual(["snapshot", "listed 31", "figures 31"]);

@@ -157,7 +157,7 @@ function TokenDetail({ number }: { number: number }) {
   if (!market.token)
     return (
       <p className="text-sm text-muted">
-        TT {number} isn&apos;t live: its trusted sale{" "}
+        TT {number} isn&apos;t live: its Trusted Sale{" "}
         {market.sale.phase === "open" ? "is open" : `is ${market.sale.phase}`}.
       </p>
     );

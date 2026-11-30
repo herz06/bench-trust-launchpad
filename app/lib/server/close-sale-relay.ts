@@ -427,7 +427,7 @@ const saleNotOpen = (token: OwnToken) =>
     "sale_not_open",
     token.state.phase === SalePhase.Live
       ? "Your token is already live"
-      : "Your trusted sale is already closed; its launch follows"
+      : "Your Trusted Sale is already closed; its launch follows"
   );
 
 /**
@@ -472,12 +472,12 @@ async function checkClosePreconditions(
   if (!settings?.launchesOpen)
     throw new CloseSaleError(
       "launches_not_open",
-      "Launches aren't open yet, so no trusted sale can close"
+      "Launches aren't open yet, so no Trusted Sale can close"
     );
   if (token.state.presaleTotal === 0n)
     throw new CloseSaleError(
       "empty_sale",
-      "Your trusted sale holds no deposits; it can close once it does"
+      "Your Trusted Sale holds no deposits; it can close once it does"
     );
   if (
     !isProgramAccount(
@@ -593,7 +593,7 @@ async function checkCloseSaleTransaction(
   if (named[0] !== wallet)
     throw new CloseSaleError(
       "not_own_wallet",
-      "You can only close your own trusted sale"
+      "You can only close your own Trusted Sale"
     );
 
   const blockhash = compiled.lifetimeToken as string as Blockhash;

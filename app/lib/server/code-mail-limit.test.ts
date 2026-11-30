@@ -125,7 +125,7 @@ describe("this server's count", () => {
     }
   });
 
-  test("each caller passes its own word: the sign-up's runtime the sign-up's, the settings' runtime the settings', the passkeys' the sign-in's", () => {
+  test("each caller passes its own word: the sign-up's runtime the sign-up's, the settings' runtime the settings', the passkeys' the sign-in's, and the sign-up's for a code sent with a first passkey", () => {
     const callsIn = (file: string) =>
       [
         ...readFileSync(path.join(import.meta.dir, file), "utf8")
@@ -136,7 +136,13 @@ describe("this server's count", () => {
     expect(callsIn("account-settings-runtime.ts")).toEqual([
       'mail.to, "settings"',
     ]);
-    expect(callsIn("passkey-runtime.ts")).toEqual(['address, "sign-in"']);
+    // Since 2026-11-30 a new member's sign-up, and a phase-1 member's typed
+    // address, come with their first passkey (passkey-flows.ts:
+    // finishWithFirstPasskey): that code counts as the sign-up's.
+    expect(callsIn("passkey-runtime.ts")).toEqual([
+      'address, "sign-in"',
+      'mail.to, "onboarding"',
+    ]);
   });
 
   test("a lost passkey's codes have their own count per address: a used-up sign-up count doesn't hold them back, nor the other way round", () => {

@@ -186,7 +186,7 @@ export async function handleAnnounceClosingSoon(
       return errorResponse(
         409,
         "sale_not_open",
-        "Your trusted sale is closed already: your token is launching"
+        "Your Trusted Sale is closed already: your token is launching"
       );
     if (sale.kind === "live")
       return errorResponse(409, "sale_not_open", "Your token is live already");
@@ -194,7 +194,7 @@ export async function handleAnnounceClosingSoon(
       return errorResponse(
         409,
         "launches_not_open",
-        "Bench hasn't opened launches yet, so no trusted sale can close"
+        "Bench hasn't opened launches yet, so no Trusted Sale can close"
       );
 
     const addresses = await deps.recipients(member.id);

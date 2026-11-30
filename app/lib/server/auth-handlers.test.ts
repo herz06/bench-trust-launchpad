@@ -38,6 +38,7 @@ describe("POST /api/auth/logout and GET /api/me", () => {
       memberWallet: async () => "So1Address",
       isNetworkMember: async () => true,
       acceptedTerms: async () => true,
+      emailToConfirm: async () => false,
     });
     expect(signedOut.status).toBe(401);
     expect(signedOut.headers.get("cache-control")).toBe("private, no-store");
@@ -59,6 +60,7 @@ describe("POST /api/auth/logout and GET /api/me", () => {
         userId === "user-1" ? "So1Address" : null,
       isNetworkMember: async (member) => member.xUserId === "x-1",
       acceptedTerms: async (userId) => userId === "user-1",
+      emailToConfirm: async () => false,
     });
     expect(me.status).toBe(200);
     expect(me.headers.get("cache-control")).toBe("private, no-store");
