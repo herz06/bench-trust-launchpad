@@ -157,7 +157,7 @@ const connectionPoints = (handle: string): string[] => [
 export function inviteConfirm(handle: string): ConnectConfirm {
   return {
     title: `Invite @${handle}?`,
-    intro: `@${handle} sees your token and how much you are trusted with as soon as the invite is sent. Once they accept:`,
+    intro: `@${handle} sees who sent the invite: your name, X handle and picture, nothing of your token. Once they accept:`,
     points: connectionPoints(handle),
     confirmLabel: "Yes, invite",
     busyLabel: "Sending…",

@@ -1848,8 +1848,10 @@ export function ProfilePreview() {
                 <div className="ctl">
                   <b>Close trusted sale</b>
                   <div className="dp-p">
-                    Launch your token: everything committed,{" "}
-                    {dollars(COMMITTED)} now, buys tokens at the opening.
+                    Launch your token: the orders in your sale,{" "}
+                    {dollars(COMMITTED)} now, buy tokens at the opening, each
+                    until it is full or the sale reaches its trust level; what
+                    an order doesn&apos;t buy goes back to its depositor.
                     Nothing can be deposited or taken back after this. One
                     signature; your passkey isn&apos;t asked for again.
                   </div>
