@@ -28,6 +28,7 @@ const SETTINGS: AccountSettings = {
   email: "lena@old.example",
   emailProven: true,
   emailOnFile: false,
+  emailOnFileMasked: null,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_794_400_600,
@@ -100,6 +101,9 @@ function deps(
       if (!sent)
         throw new SettingsError("notice_unavailable", 503, NOTICE_UNSENT);
       return { previousEmail: "lena@old.example", undo: UNDO };
+    },
+    confirmOnFile: async (memberId) => {
+      asked.push(`confirmOnFile ${memberId}`);
     },
     cancelEmailChange: async (memberId) => {
       asked.push(`cancelEmailChange ${memberId}`);
@@ -431,6 +435,7 @@ describe("GET /api/settings", () => {
       "email",
       "emailProven",
       "emailOnFile",
+      "emailOnFileMasked",
       "emailNewUntil",
       "pendingEmail",
       "codeExpiresAt",
@@ -463,6 +468,7 @@ describe("GET /api/settings", () => {
       email: null,
       emailProven: false,
       emailOnFile: false,
+      emailOnFileMasked: null,
       emailNewUntil: null,
       pendingEmail: null,
       codeExpiresAt: null,

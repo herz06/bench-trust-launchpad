@@ -34,6 +34,8 @@ import type { SettingsErrorCode } from "../settings/types";
 import {
   accountSettings,
   cancelEmailChange,
+  emailToConfirm,
+  startConfirmOnFile,
   changeDisplayName,
   confirmEmailChange as confirmChange,
   type EmailUndo,
@@ -2119,6 +2121,110 @@ run(
         ).toEqual(["same_email", 400]);
       });
 
+      test("an address phase 1 left gets a code without being typed (since 2026-11-30): the code proves it as it is, and nobody else is told", async () => {
+        const veteran = await addMember("onfile", {
+          email: "Veteran.OnFile@Example.com",
+          emailVerifiedAt: at(-30 * DAY),
+          onboardedAt: at(-30 * DAY),
+          benchHandle: "onfile",
+          name: "On File",
+        });
+        expect(await emailToConfirm(veteran.id, appDb)).toBe(true);
+        const sentBefore = outbox.length;
+        await startConfirmOnFile(veteran.id, deps(T0, "333333"), appDb);
+        // The code went to the address on file, and nowhere else.
+        expect(outbox.slice(sentBefore).map((mail) => mail.to)).toEqual([
+          "Veteran.OnFile@Example.com",
+        ]);
+        expect(outbox.at(-1)?.text).toContain("333333");
+        expect(await accountSettings(veteran.id, T0, appDb)).toMatchObject({
+          email: null,
+          emailOnFile: true,
+          emailOnFileMasked: "V•••@E•••.com",
+          pendingEmail: "Veteran.OnFile@Example.com",
+        });
+        // Asked again within the minute: refused, nothing more mailed.
+        expect(
+          await refusal(
+            startConfirmOnFile(
+              veteran.id,
+              deps(at(30 * SECOND), "444444"),
+              appDb
+            )
+          )
+        ).toEqual(["code_just_sent", 429, 30]);
+        expect(outbox.length).toBe(sentBefore + 1);
+        // The code confirms it as it is: no address replaced, no link.
+        expect(await confirm(veteran, "333333")).toEqual({
+          previousEmail: null,
+          undo: null,
+        });
+        const row = await rowOf(veteran);
+        expect(row.email).toBe("Veteran.OnFile@Example.com");
+        expect(row.emailMac).toBe(
+          emailMacOf(veteran.id, "Veteran.OnFile@Example.com", T0, 1)
+        );
+        expect(await emailToConfirm(veteran.id, appDb)).toBe(false);
+        // Proven now: nothing more to confirm this way.
+        expect(
+          await refusal(
+            startConfirmOnFile(
+              veteran.id,
+              deps(at(2 * MINUTE), "555555"),
+              appDb
+            )
+          )
+        ).toEqual(["same_email", 400]);
+      });
+
+      test("a code for the address on file: none without an address, nor for one that isn't one, nor while signing up; a mail that doesn't go out takes the code back", async () => {
+        const bare = await addMember("bare_onfile", {
+          onboardedAt: at(-DAY),
+          benchHandle: "bare_onfile",
+        });
+        // No address: one has to be entered (and approved), not confirmed as is.
+        expect(await emailToConfirm(bare.id, appDb)).toBe(true);
+        expect(
+          await refusal(startConfirmOnFile(bare.id, deps(T0), appDb))
+        ).toEqual(["invalid_email", 400]);
+        const junk = await addMember("junk_onfile", {
+          onboardedAt: at(-DAY),
+          benchHandle: "junk_onfile",
+          email: "nobody-at-nowhere",
+        });
+        expect(
+          await refusal(startConfirmOnFile(junk.id, deps(T0), appDb))
+        ).toEqual(["invalid_email", 400]);
+        const signing = await signingUp("signing_onfile");
+        expect(await emailToConfirm(signing.id, appDb)).toBe(false);
+        expect(
+          await refusal(startConfirmOnFile(signing.id, deps(at(DAY)), appDb))
+        ).toEqual(["not_set_up", 403]);
+        // The mail doesn't go out: no code waits, and another can be asked at once.
+        const veteran = await addMember("mailless_onfile", {
+          email: "mailless@example.com",
+          emailVerifiedAt: at(-30 * DAY),
+          onboardedAt: at(-30 * DAY),
+          benchHandle: "mailless_onfile",
+        });
+        expect(
+          await refusal(
+            startConfirmOnFile(
+              veteran.id,
+              deps(T0, "666666", async () => false),
+              appDb
+            )
+          )
+        ).toEqual(["mail_unavailable", 503]);
+        const row = await rowOf(veteran);
+        expect(row.pendingEmail).toBeNull();
+        expect(row.emailCodeHash).toBeNull();
+        await startConfirmOnFile(veteran.id, deps(T0, "777777"), appDb);
+        expect((await rowOf(veteran)).pendingEmail).toBe(
+          "mailless@example.com"
+        );
+      });
+
       test("the replaced address's link changes it back once, proves it anew, ends every session for good, and drops a change waiting", async () => {
         const member = await finished("undoer", "undoer@old.example", LONG_AGO);
         await startEmailChange(
@@ -2299,6 +2405,7 @@ run(
           email: "jane@company.example",
           emailProven: true,
           emailOnFile: false,
+          emailOnFileMasked: null,
         });
         // As the app's role, without the server's key: a look-alike, and one
         // letter for letter the same on screen (a Cyrillic o).
@@ -2317,6 +2424,10 @@ run(
             email: null,
             emailProven: false,
             emailOnFile: true,
+            // Since 2026-11-30 (the user's decision: the member confirms the
+            // address on file with a code sent to it) it is sent partly
+            // hidden, never whole.
+            emailOnFileMasked: "j•••@c•••.example",
             emailNewUntil: null,
             pendingEmail: null,
             codeExpiresAt: null,
@@ -2336,6 +2447,7 @@ run(
           email: null,
           emailProven: false,
           emailOnFile: true,
+          emailOnFileMasked: "v•••@e•••.com",
         });
         expect(JSON.stringify(old)).not.toContain("veteran.lookalike");
         // Without any address on file, there is none to confirm either.
@@ -2347,6 +2459,7 @@ run(
           email: null,
           emailProven: false,
           emailOnFile: false,
+          emailOnFileMasked: null,
         });
       });
 
@@ -2757,6 +2870,7 @@ run(
           // Proven by the sign-up's code at T0: new for 7 days (R-H-08-V1).
           emailProven: true,
           emailOnFile: false,
+          emailOnFileMasked: null,
           emailNewUntil: unix(at(7 * DAY)),
           pendingEmail: null,
           codeExpiresAt: null,
@@ -3534,6 +3648,7 @@ run(
           email: "Stages@Old.Example",
           emailProven: true,
           emailOnFile: false,
+          emailOnFileMasked: null,
           emailNewUntil: unix(at(7 * DAY)) as number | null,
           pendingEmail: null,
           codeExpiresAt: null,
@@ -3715,6 +3830,7 @@ run(
           "email",
           "emailNewUntil",
           "emailOnFile",
+          "emailOnFileMasked",
           "emailProven",
           "name",
           "pendingEmail",
@@ -4003,6 +4119,7 @@ run(
             // Proven at the sign-up (T0), more than 7 days before today.
             emailProven: true,
             emailOnFile: false,
+            emailOnFileMasked: null,
             emailNewUntil: null as number | null,
             pendingEmail: null,
             codeExpiresAt: null,
@@ -4174,6 +4291,7 @@ run(
               email: "cancel@old.settings.example",
               emailProven: true,
               emailOnFile: false,
+              emailOnFileMasked: null,
               emailNewUntil: null,
               pendingEmail: null,
               codeExpiresAt: null,
@@ -4292,11 +4410,13 @@ run(
               benchHandle: "routed_veteran",
               name: "Routed Veteran",
               // Phase 1's address: no code of Bench's proved it (R-H-08), so
-              // the page isn't sent it, only that there is one: the member
-              // types the address they confirm (T-02-1-V1).
+              // the page isn't sent it, only that there is one, partly hidden:
+              // since 2026-11-30 Bench mails a code to it for the member to
+              // confirm it as it is.
               email: null,
               emailProven: false,
               emailOnFile: true,
+              emailOnFileMasked: "v•••@s•••.example",
               emailNewUntil: null,
               pendingEmail: null,
               codeExpiresAt: null,

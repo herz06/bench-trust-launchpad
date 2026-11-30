@@ -2,6 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import { TERMS_VERSION } from "../onboarding/terms";
+import { emailToConfirm } from "./account-settings";
 import type { MePayload } from "../session/types";
 import { isNetworkMember } from "./network";
 import { hasAcceptedTerms } from "./onboarding";
@@ -29,6 +30,8 @@ export type MeDependencies = {
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
   /** Whether the member accepted the terms as they stand now. */
   acceptedTerms(userId: string): Promise<boolean>;
+  /** Whether the member has finished signing up with no address Bench proved (account-settings.ts). */
+  emailToConfirm(userId: string): Promise<boolean>;
 };
 
 /**
@@ -40,7 +43,12 @@ export type MeDependencies = {
  */
 export function mePayloadOf(
   user: MeUser,
-  extras: { wallet: string | null; network: boolean; terms: boolean }
+  extras: {
+    wallet: string | null;
+    network: boolean;
+    terms: boolean;
+    emailToConfirm: boolean;
+  }
 ): MePayload {
   return {
     handle: user.benchHandle ?? user.xHandle,
@@ -53,6 +61,7 @@ export function mePayloadOf(
     network: extras.network,
     onboarded: user.onboardedAt !== null,
     terms: extras.terms,
+    emailToConfirm: extras.emailToConfirm,
     // Whether, not when: the time says nothing the page needs.
     published: user.profilePublishedAt !== null,
   };
@@ -62,12 +71,18 @@ export function mePayloadOf(
 export async function readMe(deps: MeDependencies): Promise<MePayload | null> {
   const user = await deps.sessionUser();
   if (!user) return null;
-  const [wallet, network, terms] = await Promise.all([
+  const [wallet, network, terms, toConfirm] = await Promise.all([
     deps.memberWallet(user.id),
     deps.isNetworkMember({ xUserId: user.xUserId }),
     deps.acceptedTerms(user.id),
+    deps.emailToConfirm(user.id),
   ]);
-  return mePayloadOf(user, { wallet, network, terms });
+  return mePayloadOf(user, {
+    wallet,
+    network,
+    terms,
+    emailToConfirm: toConfirm,
+  });
 }
 
 export const meDependencies: MeDependencies = {
@@ -75,6 +90,7 @@ export const meDependencies: MeDependencies = {
   memberWallet: (userId) => memberWallet(userId),
   isNetworkMember: (member) => isNetworkMember(member),
   acceptedTerms: (userId) => hasAcceptedTerms(userId, TERMS_VERSION),
+  emailToConfirm: (userId) => emailToConfirm(userId),
 };
 
 /**

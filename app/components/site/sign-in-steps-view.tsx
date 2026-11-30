@@ -9,8 +9,26 @@ import {
   useSyncExternalStore,
   type FormEvent,
 } from "react";
+import {
+  BENCH_HANDLE_RULE,
+  benchHandleOf,
+  DISPLAY_NAME_RULE,
+  displayNameOf,
+  EMAIL_RULE,
+  emailOf,
+  isReservedBenchHandle,
+} from "@/app/lib/onboarding/rules";
+import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import {
+  noteTermsAccepted,
+  subscribeTermsNote,
+  termsAcceptedHere,
+} from "@/app/lib/onboarding/visitor-terms";
 import { setBotCheckToken } from "@/app/lib/passkeys/bot-check-token";
-import { passkeysAvailable } from "@/app/lib/passkeys/browser";
+import {
+  passkeysAvailable,
+  type CreatedPasskey,
+} from "@/app/lib/passkeys/browser";
 import {
   pullKeyFollowUp,
   pullKeyFollowUpText,
@@ -69,7 +87,9 @@ import {
   confirmRecoveryCode,
   createFirstPasskey,
   createRecoveryPasskey,
+  finishFirstPasskey,
   forgetSignIn,
+  makeFirstPasskey,
   openSignIn,
   requestRecoveryCode,
   restartSignIn,
@@ -89,6 +109,42 @@ import {
 import { useTransactionPopup } from "./transaction-popup-provider";
 
 const subscribe = () => () => {};
+
+/**
+ * What the sign-up's form holds, kept in this tab only (sessionStorage) while
+ * it is open: X's step lasts about 4 minutes, and whoever runs past it signs
+ * in with X again and finds what they typed. Gone once the sign-up is sent
+ * or left.
+ */
+const SIGN_UP_FORM_KEY = "bench-sign-up-form";
+type TypedForm = { handle: string; name: string; email: string };
+function readTypedForm(): TypedForm | null {
+  try {
+    const raw = window.sessionStorage.getItem(SIGN_UP_FORM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TypedForm>;
+    return typeof parsed.handle === "string" &&
+      typeof parsed.name === "string" &&
+      typeof parsed.email === "string"
+      ? { handle: parsed.handle, name: parsed.name, email: parsed.email }
+      : null;
+  } catch {
+    return null;
+  }
+}
+function keepTypedForm(form: TypedForm | null) {
+  try {
+    if (form)
+      window.sessionStorage.setItem(SIGN_UP_FORM_KEY, JSON.stringify(form));
+    else window.sessionStorage.removeItem(SIGN_UP_FORM_KEY);
+  } catch {
+    // A browser that keeps nothing: the form starts from Bench's again.
+  }
+}
+
+const termsHere = () => termsAcceptedHere(TERMS_VERSION);
+// No line on the server's page: the browser says once it runs.
+const termsOnServer = () => true;
 const serverHost = () => "bench.markets";
 const browserHost = () => window.location.host;
 const serverSupport = () => true;
@@ -182,6 +238,17 @@ export function SignInStepsView() {
   const botBox = useRef<HTMLDivElement | null>(null);
   const pullKeyOffer = useRef<PullKeyOffer | null>(null);
   const [code, setCode] = useState("");
+  // The sign-up's form (a first passkey's step for a member who hasn't
+  // finished signing up), and the passkey its line made, which goes with it.
+  const [handle, setHandle] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const created = useRef<CreatedPasskey | null>(null);
+  const acceptedHere = useSyncExternalStore(
+    subscribeTermsNote,
+    termsHere,
+    termsOnServer
+  );
   const [now, setNow] = useState(0);
   const supported = useSyncExternalStore(
     subscribe,
@@ -223,6 +290,14 @@ export function SignInStepsView() {
     })()
       .then((opening) => {
         if (opening.kind === "step") {
+          // The sign-up's form starts with what this tab kept of it (a
+          // sign-in with X again), else what Bench holds or the X account's.
+          if (opening.step.step === "create" && opening.step.signUp) {
+            const typed = readTypedForm();
+            setHandle(typed?.handle ?? opening.step.signUp.benchHandle);
+            setName(typed?.name ?? opening.step.signUp.name);
+            setEmail(typed?.email ?? "");
+          }
           dispatch({
             kind: "opened",
             step: opening.step,
@@ -286,7 +361,22 @@ export function SignInStepsView() {
   const shownPage: SignInPage = supported
     ? page
     : { ...page, screen: { at: "unsupported" } };
-  const view = signInView(shownPage, { now, host });
+  const view = signInView(shownPage, {
+    now,
+    host,
+    termsAcceptedHere: acceptedHere,
+  });
+  // What the sign-up's form holds, kept in this tab while it is shown.
+  const onSignUpForm = view.signUpForm !== null;
+  useEffect(() => {
+    if (onSignUpForm) keepTypedForm({ handle, name, email });
+  }, [onSignUpForm, handle, name, email]);
+  // A passkey that can't go with the form any more (a new step, or one
+  // Bench refused) is dropped: the line is done anew.
+  const passkeyReady = page.screen.at === "step" && page.screen.passkeyReady;
+  useEffect(() => {
+    if (!passkeyReady) created.current = null;
+  }, [passkeyReady]);
 
   /** Runs a press's work; a refusal is shown, and Bench asked again where it says so. */
   async function run(busy: SignInBusy, work: () => Promise<void>) {
@@ -350,8 +440,9 @@ export function SignInStepsView() {
     });
   }
 
-  /** Leaves the page; no step of this tab is left behind. */
+  /** Leaves the page; no step of this tab is left behind, nor the sign-up's form. */
   async function leave(to: string) {
+    keepTypedForm(null);
     await abandonSignIn();
     window.location.replace(to);
   }
@@ -376,6 +467,70 @@ export function SignInStepsView() {
           );
         }
         return;
+      case "make_passkey":
+        // The sign-up's passkey line: the prompt straight from the press, nothing sent.
+        if (step?.step === "create") {
+          const options = step.options;
+          void run("create", async () => {
+            created.current = await makeFirstPasskey(options);
+            dispatch({ kind: "passkey_made" });
+          });
+        }
+        return;
+      case "sign_up": {
+        if (step?.step !== "create" || screen.at !== "step") return;
+        // A phase-1 member's form: the passkey alone goes; the address on
+        // file is confirmed once signed in (sign-up-gates.tsx).
+        if (!step.signUp) {
+          const made = created.current;
+          if (!screen.passkeyReady || made === null) {
+            dispatch({
+              kind: "refused",
+              code: "passkey_needed",
+              message: "Set up your passkey first.",
+            });
+            return;
+          }
+          void run("sign_up", async () =>
+            signedIn(await finishFirstPasskey(made))
+          );
+          return;
+        }
+        // The rules Bench's server checks too, said before it is asked.
+        const benchHandle = benchHandleOf(handle);
+        const displayName = displayNameOf(name);
+        const address = emailOf(email);
+        const refuse = (message: string) =>
+          dispatch({ kind: "refused", code: "sign_up_refused", message });
+        if (benchHandle === null) return refuse(`${BENCH_HANDLE_RULE}.`);
+        if (isReservedBenchHandle(benchHandle))
+          return refuse("That handle is taken. Choose another.");
+        if (displayName === null) return refuse(`${DISPLAY_NAME_RULE}.`);
+        if (address === null) return refuse(`${EMAIL_RULE}.`);
+        // The passkey can't be skipped (the user, 2026-11-30).
+        const passkey = created.current;
+        if (!screen.passkeyReady || passkey === null) {
+          dispatch({
+            kind: "refused",
+            code: "passkey_needed",
+            message: "Set up your passkey first.",
+          });
+          return;
+        }
+        void run("sign_up", async () => {
+          const answer = await finishFirstPasskey(passkey, {
+            termsVersion: TERMS_VERSION,
+            benchHandle,
+            name: displayName,
+            email: address,
+          });
+          // Accepted with the sign-up: the welcome needn't come again here.
+          noteTermsAccepted(TERMS_VERSION);
+          keepTypedForm(null);
+          await signedIn(answer);
+        });
+        return;
+      }
       case "create_recovery":
         if (step?.step === "recovery_passkey") {
           const options = step.options;
@@ -529,6 +684,14 @@ export function SignInStepsView() {
         code={code}
         codeDisabled={page.screen.at === "step" && page.screen.busy !== null}
         onCode={setCode}
+        form={{
+          handle,
+          name,
+          email,
+          onHandle: setHandle,
+          onName: setName,
+          onEmail: setEmail,
+        }}
         onPress={press}
       />
       {/* Cloudflare Turnstile's widget: it shows itself only when it needs the member. */}
@@ -537,24 +700,159 @@ export function SignInStepsView() {
   );
 }
 
+/** The sign-up form's fields, held by the page. */
+export type SignUpFormFields = {
+  handle: string;
+  name: string;
+  email: string;
+  onHandle: (value: string) => void;
+  onName: (value: string) => void;
+  onEmail: (value: string) => void;
+};
+
+/** The passkey's line of a first passkey's form: it can't be skipped (Continue says so). */
+function PasskeyLine({
+  form,
+  onPress,
+}: {
+  form: NonNullable<SignInView["signUpForm"]>;
+  onPress: (action: SignInAction) => void;
+}) {
+  return (
+    <div className="si-f">
+      <span>Passkey</span>
+      {form.passkeyReady ? (
+        <span className="si-user si-key-ready" role="status">
+          ✓ Passkey created on this device
+        </span>
+      ) : (
+        <button
+          type="button"
+          className="si-key"
+          disabled={form.disabled}
+          onClick={() => onPress("make_passkey")}
+        >
+          {form.passkeyBusy ? "Creating your passkey…" : "Create passkey"}
+        </button>
+      )}
+      <small>
+        Face ID, Touch ID or Windows Hello. Bench asks for it each time you sign
+        in on a new browser.
+      </small>
+    </div>
+  );
+}
+
+/**
+ * The sign-up's form on a first passkey's step (since 2026-11-30): the
+ * Bench handle, the name, the email, and the passkey as its last line,
+ * which can't be skipped. Its button opens the prompt; the passkey goes to
+ * Bench with the form, on Continue.
+ */
+function SignUpFormLines({
+  form,
+  fields,
+  onPress,
+}: {
+  form: NonNullable<SignInView["signUpForm"]>;
+  fields: SignUpFormFields;
+  onPress: (action: SignInAction) => void;
+}) {
+  if (form.emailOnFile)
+    return (
+      <div className="mt-5 flex flex-col gap-3 text-left">
+        <div className="si-f">
+          <span>Email</span>
+          <span className="si-user si-on-file">{form.emailOnFile}</span>
+          <small>
+            We send a code to it once you continue. It&apos;s how you replace a
+            lost passkey.
+          </small>
+        </div>
+        <PasskeyLine form={form} onPress={onPress} />
+      </div>
+    );
+  return (
+    <div className="mt-5 flex flex-col gap-3 text-left">
+      <label className="si-f">
+        <span>Bench handle</span>
+        <span className="si-user">
+          <span>@</span>
+          <input
+            maxLength={21}
+            value={fields.handle}
+            placeholder="handle"
+            disabled={form.disabled}
+            onChange={(event) => fields.onHandle(event.target.value)}
+          />
+        </span>
+      </label>
+      <label className="si-f">
+        <span>Name</span>
+        <span className="si-user">
+          <input
+            maxLength={50}
+            value={fields.name}
+            placeholder="Your full name"
+            disabled={form.disabled}
+            onChange={(event) => fields.onName(event.target.value)}
+          />
+        </span>
+      </label>
+      <label className="si-f">
+        <span>Email</span>
+        <span className="si-user">
+          <input
+            type="email"
+            maxLength={100}
+            value={fields.email}
+            placeholder="you@example.com"
+            disabled={form.disabled}
+            onChange={(event) => fields.onEmail(event.target.value)}
+          />
+        </span>
+        <small>
+          We send a code to confirm it. Used for notices and to replace a lost
+          passkey, never shown to others.
+        </small>
+      </label>
+      <PasskeyLine form={form} onPress={onPress} />
+      {form.termsLine && (
+        <p className="si-terms-line">
+          By continuing, you accept the{" "}
+          <a href="/terms" target="_blank" rel="noopener">
+            terms of service
+          </a>
+          .
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * The card for `view`, as signInView says it: the text, a waiting
- * replacement's notice, the code's field, the buttons. Presses go to
- * `onPress`.
+ * replacement's notice, the code's field, the sign-up's form, the buttons.
+ * Presses go to `onPress`.
  */
 export function SignInCard({
   view,
   code,
   codeDisabled,
   onCode,
+  form,
   onPress,
 }: {
   view: SignInView;
   code: string;
   codeDisabled: boolean;
   onCode: (code: string) => void;
+  /** The sign-up form's fields, where the page has the form. */
+  form?: SignUpFormFields;
   onPress: (action: SignInAction) => void;
 }) {
+  // Enter in a field sends the form the card shows.
+  const submits = view.codeField || view.signUpForm !== null;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (view.primary && !view.primary.disabled) onPress(view.primary.action);
@@ -563,7 +861,7 @@ export function SignInCard({
   const buttonOf = (button: SignInButton, primary: boolean) => (
     <button
       key={button.action}
-      type={primary && view.codeField ? "submit" : "button"}
+      type={primary && submits ? "submit" : "button"}
       className={
         primary
           ? STEP_PRIMARY
@@ -572,9 +870,7 @@ export function SignInCard({
             : STEP_SECONDARY
       }
       disabled={button.disabled}
-      onClick={
-        primary && view.codeField ? undefined : () => onPress(button.action)
-      }
+      onClick={primary && submits ? undefined : () => onPress(button.action)}
     >
       {button.label}
     </button>
@@ -606,6 +902,13 @@ export function SignInCard({
               value={code}
               disabled={codeDisabled}
               onChange={(event) => onCode(event.target.value)}
+            />
+          )}
+          {view.signUpForm && form && (
+            <SignUpFormLines
+              form={view.signUpForm}
+              fields={form}
+              onPress={onPress}
             />
           )}
           {view.error && (

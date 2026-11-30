@@ -23,6 +23,12 @@ export type MePayload = {
   /** Accepted the terms as they stand now (app/lib/onboarding/terms.ts). */
   terms: boolean;
   /**
+   * Finished signing up but has no address Bench proved (an address on file
+   * from before, phase 1's among them): the page asks them to confirm it
+   * before anything else (since 2026-11-30). Only whether, never the address.
+   */
+  emailToConfirm: boolean;
+  /**
    * Published their own profile (`users.profile_published_at`, set once and
    * for good): everyone sees who is behind their token. Not whether they
    * have pulled, which makes a profile public too: that is the chain's to say.

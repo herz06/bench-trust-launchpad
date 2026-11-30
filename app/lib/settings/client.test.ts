@@ -44,6 +44,7 @@ const SETTINGS: AccountSettings = {
   email: "lena@old.example",
   emailProven: true,
   emailOnFile: false,
+  emailOnFileMasked: null,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_762_900_723,
@@ -93,6 +94,7 @@ describe("a member's settings", () => {
       email: null,
       emailProven: false,
       emailOnFile: false,
+      emailOnFileMasked: null,
       emailNewUntil: null,
       pendingEmail: null,
       codeExpiresAt: null,
@@ -107,7 +109,7 @@ describe("a member's settings", () => {
     );
   });
 
-  test("the answer's nine fields, and nothing else it holds", async () => {
+  test("the answer's ten fields, and nothing else it holds", async () => {
     const answered = await fetchAccountSettings(
       bench(() => json({ ...SETTINGS, id: "a-member", wallet: "an-address" }))
     );
@@ -118,6 +120,7 @@ describe("a member's settings", () => {
       "email",
       "emailProven",
       "emailOnFile",
+      "emailOnFileMasked",
       "emailNewUntil",
       "pendingEmail",
       "codeExpiresAt",

@@ -13,6 +13,7 @@ const lena: MePayload = {
   network: true,
   onboarded: true,
   terms: true,
+  emailToConfirm: false,
   published: false,
 };
 

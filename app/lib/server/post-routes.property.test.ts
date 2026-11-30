@@ -21,6 +21,7 @@ import { propertyOptions } from "../property-testing";
 import type { AccountSettings } from "../settings/types";
 import {
   handleCancelEmailChange,
+  handleConfirmEmailOnFile,
   handleChangeDisplayName,
   handleConfirmEmailChange,
   handleStartEmailChange,
@@ -839,13 +840,14 @@ const SETTINGS: AccountSettings = {
   email: "lena@old.example",
   emailProven: true,
   emailOnFile: false,
+  emailOnFileMasked: null,
   emailNewUntil: null,
   pendingEmail: "lena@new.example",
   codeExpiresAt: 1_794_400_600,
   resendAt: 1_794_400_060,
 };
 
-describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", () => {
+describe("POST /api/settings/name, /email, /email/confirm, /email/cancel and /email/on-file", () => {
   function deps(touches: Touches): SettingsHandlerDependencies {
     return {
       sameOrigin: () => true,
@@ -863,6 +865,9 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
         return { previousEmail: null, undo: null };
       },
       cancelEmailChange: async () => {
+        touches.sent += 1;
+      },
+      confirmOnFile: async () => {
         touches.sent += 1;
       },
       mailEmailChanged: async () => {
@@ -1006,6 +1011,27 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
             sent,
             call: (request) => handleCancelEmailChange(request, deps(touches)),
             path: "/api/settings/email/cancel",
+            touches,
+            documented: (body) => hasExactly(body, []),
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(150)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "email/on-file: anything but {} is a 4xx and mails no code",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleConfirmEmailOnFile(request, deps(touches)),
+            path: "/api/settings/email/on-file",
             touches,
             documented: (body) => hasExactly(body, []),
             allowedTouches: () => ({ sent: 1 }),
@@ -1827,6 +1853,8 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
           user: { id: "AAAA", name: "@lena", displayName: "@lena" },
           excludeCredentials: [],
         },
+        signUp: null,
+        emailOnFile: null,
         expiresAt: new Date(0).toISOString(),
       },
     }),

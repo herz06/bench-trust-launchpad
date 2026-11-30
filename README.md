@@ -54,7 +54,7 @@ Bench started in January 2026 as a protocol for opportunity markets. Its people-
 
 ## How a token's life goes
 
-1. **Sign up.** Sign in with X and make a passkey right away, with one touch on your phone or computer. Accept the terms, choose your Bench handle and confirm an email address. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
+1. **Sign up.** Accept the terms when you first open the site. Then sign in with X and fill in one form: your Bench handle, your name, your email address and a passkey, made with one touch on your phone or computer. Confirm the address with the code we send you. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
 2. **Join the network.** Connecting is invite-only. Your first invitation from someone already in the network unlocks the Connections page for good. Bench's founders started the network.
 3. **Connect.** Invite people by their X handle, up to 20 invitations a day. They don't need to be on Bench yet. Invitations and connections are permanent: nothing can be withdrawn or removed, so broken trust can't be washed away later.
 4. **Your trusted sale opens.** At your first connection your token is created on-chain and your trusted sale opens. This is automatic: you sign nothing and need no SOL, as the terms you accepted say.

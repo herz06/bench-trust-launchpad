@@ -11,7 +11,7 @@ import {
 import type { AccountSettings, SettingsErrorCode } from "../settings/types";
 import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
-import { PasskeyFlowError } from "./passkey-flows";
+import { maskEmail, PasskeyFlowError } from "./passkey-flows";
 import {
   codeOf,
   EMAIL_CODE_MAX_ATTEMPTS,
@@ -171,6 +171,12 @@ const refusal = {
   invalidEmail: () => new SettingsError("invalid_email", 400, EMAIL_RULE),
   sameEmail: () =>
     new SettingsError("same_email", 400, "That is already your email address"),
+  nothingOnFile: () =>
+    new SettingsError(
+      "invalid_email",
+      400,
+      "No email address is on file to confirm. Enter yours."
+    ),
   codeJustSent: (retryAfterSeconds: number) =>
     new SettingsError(
       "code_just_sent",
@@ -316,6 +322,9 @@ export async function accountSettings(
     email: proven,
     emailProven: proven !== null,
     emailOnFile: proven === null && Boolean(row.email),
+    // Partly hidden: the member confirms it with a code sent to it (UI round 10).
+    emailOnFileMasked:
+      proven === null && row.email ? maskEmail(row.email) : null,
     emailNewUntil: newUntil ? Math.ceil(newUntil.getTime() / 1000) : null,
     pendingEmail: waiting ? waiting.email : null,
     // Rounded to the safe side: a page stops taking the code no later than
@@ -323,6 +332,31 @@ export async function accountSettings(
     codeExpiresAt: waiting ? Math.floor(waiting.expiresAt / 1000) : null,
     resendAt: waiting ? Math.ceil(waiting.resendAt / 1000) : null,
   };
+}
+
+/**
+ * Whether a member who has finished signing up has no address Bench proved
+ * (an address on file from before, or none): the page asks them to confirm
+ * one before anything else (since 2026-11-30, the user: "Everybody who signs
+ * in should have to have their email confirmed"). False for anyone else.
+ */
+export async function emailToConfirm(
+  memberId: string,
+  database: Database = db
+): Promise<boolean> {
+  if (!isMemberId(memberId)) return false;
+  const [row] = await database
+    .select({
+      onboardedAt: users.onboardedAt,
+      email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
+      emailMac: users.emailMac,
+      emailEpoch: users.emailEpoch,
+    })
+    .from(users)
+    .where(eq(users.id, memberId))
+    .limit(1);
+  return Boolean(row?.onboardedAt) && provenEmail(memberId, row!) === null;
 }
 
 /** What this module reads of a member's row. */
@@ -541,6 +575,105 @@ export async function startEmailChange(
               and(isNull(users.emailCodeHash), eq(users.emailCodeSentAt, now))
             )
           )
+        )
+    );
+    throw refusal.mailUnavailable();
+  }
+}
+
+/**
+ * Sends a code to the address on file that Bench never proved (phase 1's, or
+ * one from before migration 0019), so the member confirms it without typing
+ * it (since 2026-11-30, the user's decision, UI round 10: phase 1's database
+ * was never touched, so the address on file is the member's, and every
+ * member confirms theirs once, at their first sign-in). Stores it as the
+ * address that is waited for, with a new code's hash, as a change does, and
+ * mails the code to it. The address doesn't change, so no passkey approves
+ * it: the approval guards a change of address (the second review's H-08),
+ * and a session can only send this address's own mailbox a code. The code
+ * then confirms it as a change's does (confirmEmailChange): proven, with no
+ * notice and no undo link, since the address it confirms is the one on file.
+ *
+ * Rejects with a `SettingsError`, and then nothing was written: for a member
+ * who hasn't finished signing up (`not_set_up`), one whose address is proven
+ * already (`same_email`), one with no address on file, or one that isn't an
+ * address by the rules (`invalid_email`), and a code that went out less than
+ * a minute ago and hasn't run out (`code_just_sent`). If the mail doesn't go
+ * out the code is taken back and the refusal is `mail_unavailable`.
+ */
+export async function startConfirmOnFile(
+  memberId: string,
+  deps: {
+    now(): Date | Promise<Date>;
+    newCode(): string;
+    send(mail: Mail): Promise<boolean>;
+  },
+  database: Database = db
+): Promise<void> {
+  if (!isMemberId(memberId)) throw refusal.signedOut();
+  const now = await deps.now();
+  const code = deps.newCode();
+  // A code that couldn't be typed in must never be mailed.
+  if (emailCodeOf(code) !== code)
+    throw new Error("account settings: a code is six digits");
+
+  const written = await inDatabase(() =>
+    database.transaction(async (tx) => {
+      const member = await lockedMember(tx, memberId);
+      if (!member) throw refusal.signedOut();
+      if (!member.onboardedAt) throw refusal.notSetUp();
+      if (provenEmail(memberId, member) !== null) throw refusal.sameEmail();
+      if (!member.email) throw refusal.nothingOnFile();
+      const address = emailOf(member.email);
+      if (address === null) throw refusal.invalidEmail();
+      // As for a change: only while the last code could still be entered
+      // does it hold the next one up.
+      if (
+        member.emailCodeExpiresAt !== null &&
+        member.emailCodeExpiresAt.getTime() > now.getTime()
+      ) {
+        const wait =
+          (member.emailCodeSentAt?.getTime() ?? 0) +
+          EMAIL_CODE_RESEND_MS -
+          now.getTime();
+        if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+      }
+      // For the address it is mailed to, as written beside it (02-1).
+      const hash = emailCodeHash(memberId, address, code);
+      await tx
+        .update(users)
+        .set({
+          pendingEmail: address,
+          pendingEmailMac: pendingEmailMacOf(memberId, address, now),
+          emailCodeHash: hash,
+          emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
+          emailCodeSentAt: now,
+          emailCodeAttempts: 0,
+          updatedAt: now,
+        })
+        .where(setUpMember(memberId));
+      return { address, hash };
+    })
+  );
+
+  // After the transaction: a slow mail must not hold a database connection,
+  // or the member's row.
+  let sent = false;
+  try {
+    sent =
+      (await deps.send(confirmationCodeMail({ to: written.address, code }))) ===
+      true;
+  } catch {
+    // A mailer never throws (mailer.ts). One that did sent nothing.
+  }
+  if (!sent) {
+    // Only the code this call wrote, never a newer one whose mail went out.
+    await inDatabase(() =>
+      database
+        .update(users)
+        .set(withoutCode(now))
+        .where(
+          and(setUpMember(memberId), eq(users.emailCodeHash, written.hash))
         )
     );
     throw refusal.mailUnavailable();

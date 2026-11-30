@@ -555,6 +555,203 @@ export const withoutCode = (now: Date) => ({
   updatedAt: now,
 });
 
+/** The sign-up's fields as the rules keep them (startSignUp, and a first passkey's sign-up at sign-in). */
+export type SignUpFields = { benchHandle: string; name: string; email: string };
+
+/**
+ * The sign-up's fields checked and kept as the rules give them. Throws an
+ * `OnboardingError` for a field that isn't one (`invalid_handle`,
+ * `invalid_name`, `invalid_email`) and for a handle that is one of Bench's
+ * own words (`handle_taken`), before any database is asked.
+ */
+export function signUpFields(input: SignUpFields): SignUpFields {
+  const benchHandle = benchHandleOf(input.benchHandle);
+  if (benchHandle === null) throw refusal.invalidHandle();
+  const name = displayNameOf(input.name);
+  if (name === null) throw refusal.invalidName();
+  const email = emailOf(input.email);
+  if (email === null) throw refusal.invalidEmail();
+  // One of Bench's own words is nobody's: answered as a handle that is
+  // another member's, before the database is asked.
+  if (isReservedBenchHandle(benchHandle)) throw refusal.handleTaken();
+  return { benchHandle, name, email };
+}
+
+/**
+ * The sign-up's form as a first passkey brings it at sign-in
+ * (passkey-flows.ts: finishWithFirstPasskey; since 2026-11-30): the terms'
+ * version the browser accepted before signing in must be the current one
+ * (`terms_changed` otherwise), and the fields are checked as signUpFields
+ * checks them.
+ */
+export function firstPasskeySignUp(
+  input: SignUpFields & { termsVersion: string }
+): SignUpFields {
+  if (input.termsVersion !== TERMS_VERSION) throw refusal.termsChanged();
+  return signUpFields(input);
+}
+
+/**
+ * The sign-up's checks and writes, in a transaction the caller holds:
+ * startSignUp's own, or a first passkey's at sign-in
+ * (passkey-flows.ts: finishWithFirstPasskey). Saves the Bench handle and the
+ * display name, and writes the code (`hash`, made for `fields.email`).
+ *
+ * Throws an `OnboardingError` for a refusal that comes before `approve`
+ * (startSignUp lists them): nothing of the sign-up is written, and the
+ * caller's transaction should end without it. Returns one that comes after
+ * it, which the caller commits (startSignUp: so the approval's challenge
+ * stays taken), or null once the handle, the name and the code are written.
+ */
+export async function writeSignUp(
+  tx: Transaction,
+  memberId: string,
+  fields: SignUpFields,
+  written: { now: Date; hash: string },
+  approve: (tx: Transaction, address: string) => Promise<void>
+): Promise<OnboardingError | null> {
+  const { benchHandle, name, email } = fields;
+  const { now, hash } = written;
+  const member = await lockedMember(tx, memberId);
+  if (!member) throw refusal.signedOut();
+  if (!(await accepted(tx, memberId, TERMS_VERSION)))
+    throw refusal.termsNotAccepted();
+  if (member.onboardedAt) throw refusal.alreadySetUp();
+
+  // Handles are stored lowercase; compared without their case all the
+  // same. Every other member's handle that is this one, or reads as it.
+  const holders = await tx
+    .select({
+      id: users.id,
+      benchHandle: users.benchHandle,
+      onboardedAt: users.onboardedAt,
+      heldSince:
+        sql<Date>`coalesce(${users.benchHandleAt}, ${users.updatedAt})`.mapWith(
+          (value: string | Date) => new Date(value)
+        ),
+    })
+    .from(users)
+    .where(
+      and(
+        or(
+          sql`lower(${users.benchHandle}) = ${benchHandle}`,
+          eq(users.benchHandleReadsAs, handleReadsAs(benchHandle))
+        ),
+        ne(users.id, memberId)
+      )
+    );
+  // A finished member's handle is theirs for good; an unfinished
+  // sign-up's for 7 days after it saved it. One's own saved handle,
+  // sent again, is kept, whatever reads like it (phase 1 may have left
+  // such pairs).
+  const held = (holder: (typeof holders)[number]) =>
+    holder.onboardedAt !== null ||
+    holder.heldSince.getTime() + HANDLE_HOLD_MS > now.getTime();
+  const own = member.benchHandle?.toLowerCase() === benchHandle;
+  for (const holder of holders) {
+    const same = holder.benchHandle?.toLowerCase() === benchHandle;
+    if (held(holder) && (same || !own))
+      throw same ? refusal.handleTaken() : refusal.handleLookalike();
+  }
+  const stale = holders.filter(
+    (holder) => holder.benchHandle?.toLowerCase() === benchHandle
+  );
+
+  const last = codeOf(member, member.emailCodeHash !== null);
+  if (last && last.expiresAt > now.getTime()) {
+    const wait = last.resendAt - now.getTime();
+    if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+  }
+
+  // Every check that needs no passkey comes before: a refusal from here
+  // on keeps the approval's challenge taken.
+  try {
+    await approve(tx, email);
+  } catch (error) {
+    if (error instanceof OnboardingError) return error;
+    throw error;
+  }
+
+  try {
+    // In a transaction of its own inside this one (a savepoint): a
+    // handle taken meanwhile leaves the approval's challenge taken.
+    await tx.transaction(async (attempt) => {
+      // Freed: an unfinished sign-up held it more than 7 days.
+      for (const holder of stale)
+        await attempt
+          .update(users)
+          .set({ benchHandle: null, benchHandleAt: null })
+          .where(
+            and(
+              eq(users.id, holder.id),
+              isNull(users.onboardedAt),
+              sql`lower(${users.benchHandle}) = ${benchHandle}`
+            )
+          );
+      await attempt
+        .update(users)
+        .set({ benchHandle, benchHandleAt: now, name, updatedAt: now })
+        .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+    });
+  } catch (error) {
+    // Someone took the handle between the look above and here.
+    if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
+      return refusal.handleTaken();
+    throw error;
+  }
+  await tx
+    .update(users)
+    .set({
+      pendingEmail: email,
+      // Bench's own: only an address written with it is shown, or sent
+      // a new code (T-02-1-V1).
+      pendingEmailMac: pendingEmailMacOf(memberId, email, now),
+      emailCodeHash: hash,
+      emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
+      emailCodeSentAt: now,
+      emailCodeAttempts: 0,
+      updatedAt: now,
+    })
+    .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+  return null;
+}
+
+/**
+ * Mails the sign-up's code, after the transaction that wrote it: a slow mail
+ * must not hold a database connection, or the member's row. Answers whether
+ * it went out; if it didn't, the code this call wrote is taken back (never a
+ * newer one, whose mail went out), and the handle and the name stay saved.
+ */
+export async function mailSignUpCode(
+  memberId: string,
+  email: string,
+  code: string,
+  written: { now: Date; hash: string },
+  send: (mail: Mail) => Promise<boolean>,
+  database: Database = db
+): Promise<boolean> {
+  let sent = false;
+  try {
+    sent = (await send(confirmationCodeMail({ to: email, code }))) === true;
+  } catch {
+    // A mailer never throws (mailer.ts). One that did sent nothing.
+  }
+  if (!sent)
+    await inDatabase(() =>
+      database
+        .update(users)
+        .set(withoutCode(written.now))
+        .where(
+          and(
+            eq(users.id, memberId),
+            isNull(users.onboardedAt),
+            eq(users.emailCodeHash, written.hash)
+          )
+        )
+    );
+  return sent;
+}
+
 /**
  * Saves the member's Bench handle and display name, and mails a new code to
  * `input.email`.
@@ -581,7 +778,7 @@ export const withoutCode = (now: Date) => ({
  */
 export async function startSignUp(
   memberId: string,
-  input: { benchHandle: string; name: string; email: string },
+  input: SignUpFields,
   deps: {
     now(): Date | Promise<Date>;
     newCode(): string;
@@ -604,15 +801,7 @@ export async function startSignUp(
   database: Database = db
 ): Promise<void> {
   // The caller has checked these: checked again, and kept as the rules give them.
-  const benchHandle = benchHandleOf(input.benchHandle);
-  if (benchHandle === null) throw refusal.invalidHandle();
-  const name = displayNameOf(input.name);
-  if (name === null) throw refusal.invalidName();
-  const email = emailOf(input.email);
-  if (email === null) throw refusal.invalidEmail();
-  // One of Bench's own words is nobody's: answered as a handle that is
-  // another member's, before the database is asked.
-  if (isReservedBenchHandle(benchHandle)) throw refusal.handleTaken();
+  const fields = signUpFields(input);
   if (!isMemberId(memberId)) throw refusal.signedOut();
 
   const now = await deps.now();
@@ -621,113 +810,14 @@ export async function startSignUp(
   if (emailCodeOf(code) !== code)
     throw new Error("onboarding: a code is six digits");
   // For the address it is mailed to, as written beside it (02-1).
-  const hash = emailCodeHash(memberId, email, code);
+  const hash = emailCodeHash(memberId, fields.email, code);
 
   const refused = await inDatabase(() =>
-    database.transaction(async (tx): Promise<OnboardingError | null> => {
-      const member = await lockedMember(tx, memberId);
-      if (!member) throw refusal.signedOut();
-      if (!(await accepted(tx, memberId, TERMS_VERSION)))
-        throw refusal.termsNotAccepted();
-      if (member.onboardedAt) throw refusal.alreadySetUp();
-
-      // Handles are stored lowercase; compared without their case all the
-      // same. Every other member's handle that is this one, or reads as it.
-      const holders = await tx
-        .select({
-          id: users.id,
-          benchHandle: users.benchHandle,
-          onboardedAt: users.onboardedAt,
-          heldSince:
-            sql<Date>`coalesce(${users.benchHandleAt}, ${users.updatedAt})`.mapWith(
-              (value: string | Date) => new Date(value)
-            ),
-        })
-        .from(users)
-        .where(
-          and(
-            or(
-              sql`lower(${users.benchHandle}) = ${benchHandle}`,
-              eq(users.benchHandleReadsAs, handleReadsAs(benchHandle))
-            ),
-            ne(users.id, memberId)
-          )
-        );
-      // A finished member's handle is theirs for good; an unfinished
-      // sign-up's for 7 days after it saved it. One's own saved handle,
-      // sent again, is kept, whatever reads like it (phase 1 may have left
-      // such pairs).
-      const held = (holder: (typeof holders)[number]) =>
-        holder.onboardedAt !== null ||
-        holder.heldSince.getTime() + HANDLE_HOLD_MS > now.getTime();
-      const own = member.benchHandle?.toLowerCase() === benchHandle;
-      for (const holder of holders) {
-        const same = holder.benchHandle?.toLowerCase() === benchHandle;
-        if (held(holder) && (same || !own))
-          throw same ? refusal.handleTaken() : refusal.handleLookalike();
-      }
-      const stale = holders.filter(
-        (holder) => holder.benchHandle?.toLowerCase() === benchHandle
-      );
-
-      const last = codeOf(member, member.emailCodeHash !== null);
-      if (last && last.expiresAt > now.getTime()) {
-        const wait = last.resendAt - now.getTime();
-        if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
-      }
-
-      // Every check that needs no passkey comes before: a refusal from here
-      // on keeps the approval's challenge taken.
-      try {
-        await deps.approve(tx, email);
-      } catch (error) {
-        if (error instanceof OnboardingError) return error;
-        throw error;
-      }
-
-      try {
-        // In a transaction of its own inside this one (a savepoint): a
-        // handle taken meanwhile leaves the approval's challenge taken.
-        await tx.transaction(async (attempt) => {
-          // Freed: an unfinished sign-up held it more than 7 days.
-          for (const holder of stale)
-            await attempt
-              .update(users)
-              .set({ benchHandle: null, benchHandleAt: null })
-              .where(
-                and(
-                  eq(users.id, holder.id),
-                  isNull(users.onboardedAt),
-                  sql`lower(${users.benchHandle}) = ${benchHandle}`
-                )
-              );
-          await attempt
-            .update(users)
-            .set({ benchHandle, benchHandleAt: now, name, updatedAt: now })
-            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
-        });
-      } catch (error) {
-        // Someone took the handle between the look above and here.
-        if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
-          return refusal.handleTaken();
-        throw error;
-      }
-      await tx
-        .update(users)
-        .set({
-          pendingEmail: email,
-          // Bench's own: only an address written with it is shown, or sent
-          // a new code (T-02-1-V1).
-          pendingEmailMac: pendingEmailMacOf(memberId, email, now),
-          emailCodeHash: hash,
-          emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
-          emailCodeSentAt: now,
-          emailCodeAttempts: 0,
-          updatedAt: now,
-        })
-        .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
-      return null;
-    })
+    database.transaction((tx) =>
+      writeSignUp(tx, memberId, fields, { now, hash }, (tx, address) =>
+        deps.approve(tx, address)
+      )
+    )
   );
   if (refused) throw refused;
   try {
@@ -736,31 +826,17 @@ export async function startSignUp(
     // A notice never fails the sign-up: its step is written.
   }
 
-  // After the transaction: a slow mail must not hold a database connection,
-  // or the member's row.
-  let sent = false;
-  try {
-    sent =
-      (await deps.send(confirmationCodeMail({ to: email, code }))) === true;
-  } catch {
-    // A mailer never throws (mailer.ts). One that did sent nothing.
-  }
-  if (!sent) {
-    // Only the code this call wrote: never a newer one, whose mail went out.
-    await inDatabase(() =>
+  if (
+    !(await mailSignUpCode(
+      memberId,
+      fields.email,
+      code,
+      { now, hash },
+      deps.send,
       database
-        .update(users)
-        .set(withoutCode(now))
-        .where(
-          and(
-            eq(users.id, memberId),
-            isNull(users.onboardedAt),
-            eq(users.emailCodeHash, hash)
-          )
-        )
-    );
+    ))
+  )
     throw refusal.mailUnavailable();
-  }
 }
 
 /** How a confirmation ended, as its transaction hands it out: only then is a refusal thrown, so a wrong guess stays counted. */

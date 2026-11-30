@@ -3,6 +3,7 @@ import { TERMS_VERSION } from "../onboarding/terms";
 import {
   accountSettings,
   cancelEmailChange,
+  startConfirmOnFile,
   changeDisplayName,
   confirmEmailChange,
   SettingsError,
@@ -214,6 +215,19 @@ export function accountSettingsDependencies(
       ),
     cancelEmailChange: (memberId) =>
       cancelEmailChange(memberId, { now }, database),
+    confirmOnFile: (memberId) =>
+      startConfirmOnFile(
+        memberId,
+        {
+          now,
+          newCode: newEmailCode,
+          // Held back by the counts per address and in all, as a change's.
+          send: async (mail) =>
+            allowCodeMail(mail.to, "settings") &&
+            (await serverMailer()).send(mail),
+        },
+        database
+      ),
     mailEmailChanged: async (to, undo) =>
       (await serverMailer()).send(
         emailChangedMail({

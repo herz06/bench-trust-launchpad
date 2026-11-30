@@ -16,6 +16,7 @@ import {
   recoveryCodeEvents,
   recoveryCodes,
   sessions,
+  termsAcceptances,
   users,
   webauthnChallenges,
 } from "@bench-network/db";
@@ -75,7 +76,8 @@ import {
   type PasskeyFlowDependencies,
 } from "./passkey-flows";
 import { TEST_APP_ORIGIN } from "./test-env";
-import { emailCodeHash, refusedOver } from "./onboarding";
+import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import { emailCodeHash, OnboardingError, refusedOver } from "./onboarding";
 import {
   confirmationMacOf,
   newRecoveryCode,
@@ -740,6 +742,258 @@ run(
             })
           )
         ).toBe("step_expired");
+        expect(await stored(step.start.userId)).toHaveLength(0);
+      });
+
+      // ---- the sign-up's form with the first passkey (since 2026-11-30) ----
+
+      const SIGN_UP_CODE = "246810";
+      const signUpDeps = (): PasskeyFlowDependencies => ({
+        ...deps(),
+        newEmailCode: () => SIGN_UP_CODE,
+      });
+      const signUpForm = (
+        changes: Partial<{
+          termsVersion: string;
+          benchHandle: string;
+          name: string;
+          email: string;
+        }> = {}
+      ) => ({
+        termsVersion: TERMS_VERSION,
+        benchHandle: "lena_b",
+        name: "Lena B",
+        email: "lena@example.com",
+        ...changes,
+      });
+      /** The form's refusal code; any other error answers its own text. */
+      async function formRefusal(promise: Promise<unknown>): Promise<string> {
+        try {
+          await promise;
+        } catch (error) {
+          return error instanceof OnboardingError ? error.code : String(error);
+        }
+        throw new Error("expected a refusal");
+      }
+      const signUpRow = async (userId: string) =>
+        (
+          await database
+            .select({
+              benchHandle: users.benchHandle,
+              name: users.name,
+              pendingEmail: users.pendingEmail,
+              emailCodeHash: users.emailCodeHash,
+              onboardedAt: users.onboardedAt,
+            })
+            .from(users)
+            .where(eq(users.id, userId))
+        )[0];
+      const termsOf = async (userId: string) =>
+        (
+          await database
+            .select({ version: termsAcceptances.version })
+            .from(termsAcceptances)
+            .where(eq(termsAcceptances.userId, userId))
+        ).map((row) => row.version);
+
+      test("a new member's step offers the sign-up's form, filled in from X; a member who finished signing up gets none", async () => {
+        const step = await createStep("lena");
+        expect(step.step.signUp).toEqual({
+          benchHandle: "lena",
+          name: "Fake lena",
+        });
+        // The same on a reload of the step.
+        expect(await currentSignInStep(deps(), step.token)).toMatchObject({
+          step: "create",
+          signUp: { benchHandle: "lena", name: "Fake lena" },
+        });
+        expect(step.step.emailOnFile).toBeNull();
+        // A phase-1 member, who has finished, with no address on file: the passkey alone.
+        await database
+          .update(users)
+          .set({ onboardedAt: clock })
+          .where(eq(users.id, step.start.userId));
+        expect((await createStep("lena")).step).toMatchObject({
+          signUp: null,
+          emailOnFile: null,
+        });
+        // With an address phase 1 left, which Bench never proved: that
+        // address, partly hidden, beside the passkey's line (since 2026-11-30).
+        await database
+          .update(users)
+          .set({ email: "lena.phase1@example.com", emailVerifiedAt: clock })
+          .where(eq(users.id, step.start.userId));
+        const phaseOne = await createStep("lena");
+        expect(phaseOne.step).toMatchObject({
+          signUp: null,
+          emailOnFile: "l•••@e•••.com",
+        });
+        expect(JSON.stringify(phaseOne.step)).not.toContain("lena.phase1");
+        expect(await currentSignInStep(deps(), phaseOne.token)).toMatchObject({
+          emailOnFile: "l•••@e•••.com",
+        });
+      });
+
+      test("with the form: the terms, the handle, the name and the code are written with the passkey, the code mailed, then the session opens", async () => {
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("lena");
+        const signedIn = await finishWithFirstPasskey(
+          signUpDeps(),
+          step.token,
+          {
+            attestation: await attestationFor(credential, step.step.options),
+            publicKey: step.key.publicKey,
+            signUp: signUpForm(),
+          }
+        );
+        expect(await canStamp(step.key, signedIn.userId)).toBe(true);
+        expect(await stored(signedIn.userId)).toHaveLength(1);
+        expect(await termsOf(signedIn.userId)).toEqual([TERMS_VERSION]);
+        const row = await signUpRow(signedIn.userId);
+        expect(row).toMatchObject({
+          benchHandle: "lena_b",
+          name: "Lena B",
+          pendingEmail: "lena@example.com",
+          onboardedAt: null,
+        });
+        // The code is the one mailed, bound to the address it went to.
+        expect(row.emailCodeHash).toBe(
+          emailCodeHash(signedIn.userId, "lena@example.com", SIGN_UP_CODE)
+        );
+        const sent = mails.filter((mail) => mail.to === "lena@example.com");
+        expect(sent).toHaveLength(1);
+        expect(sent[0].text).toContain(SIGN_UP_CODE);
+      });
+
+      test("a form Bench refuses writes nothing, the passkey neither; the same passkey goes again with the form put right", async () => {
+        // Another member, who has finished, holds the handle.
+        const other = await createStep("mira");
+        await database
+          .update(users)
+          .set({
+            benchHandle: "lena_b",
+            benchHandleAt: clock,
+            onboardedAt: clock,
+          })
+          .where(eq(users.id, other.start.userId));
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("lena");
+        const answer = {
+          attestation: await attestationFor(credential, step.step.options),
+          publicKey: step.key.publicKey,
+        };
+        expect(
+          await formRefusal(
+            finishWithFirstPasskey(signUpDeps(), step.token, {
+              ...answer,
+              signUp: signUpForm(),
+            })
+          )
+        ).toBe("handle_taken");
+        expect(await stored(step.start.userId)).toHaveLength(0);
+        expect(await termsOf(step.start.userId)).toEqual([]);
+        expect((await signUpRow(step.start.userId)).benchHandle).toBeNull();
+        expect(mails).toEqual([]);
+        expect(await canStamp(step.key, step.start.userId)).toBe(false);
+        // The step and its challenge stay: the same passkey, the form put right.
+        expect(await currentSignInStep(deps(), step.token)).toMatchObject({
+          step: "create",
+        });
+        await finishWithFirstPasskey(signUpDeps(), step.token, {
+          ...answer,
+          signUp: signUpForm({ benchHandle: "lena_c" }),
+        });
+        expect(await stored(step.start.userId)).toHaveLength(1);
+        expect((await signUpRow(step.start.userId)).benchHandle).toBe("lena_c");
+      });
+
+      test("the form's own checks come first: new terms, a field that isn't one; nothing is counted or written", async () => {
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("lena");
+        const answer = {
+          attestation: await attestationFor(credential, step.step.options),
+          publicKey: step.key.publicKey,
+        };
+        for (const [form, code] of [
+          [signUpForm({ termsVersion: "an-older-version" }), "terms_changed"],
+          [signUpForm({ benchHandle: "a" }), "invalid_handle"],
+          [signUpForm({ name: "" }), "invalid_name"],
+          [signUpForm({ email: "not an address" }), "invalid_email"],
+        ] as const)
+          expect(
+            await formRefusal(
+              finishWithFirstPasskey(signUpDeps(), step.token, {
+                ...answer,
+                signUp: form,
+              })
+            )
+          ).toBe(code);
+        expect(await stored(step.start.userId)).toHaveLength(0);
+        expect(await termsOf(step.start.userId)).toEqual([]);
+        // None of them counted as a wrong passkey: the step takes the form.
+        await finishWithFirstPasskey(signUpDeps(), step.token, {
+          ...answer,
+          signUp: signUpForm(),
+        });
+        expect(await stored(step.start.userId)).toHaveLength(1);
+      });
+
+      test("a passkey Bench refuses, with the form: counted as before, and nothing of the form written", async () => {
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("lena");
+        expect(
+          await refusal(
+            finishWithFirstPasskey(signUpDeps(), step.token, {
+              attestation: await attestationFor(credential, strayChallenge()),
+              publicKey: step.key.publicKey,
+              signUp: signUpForm(),
+            })
+          )
+        ).toBe("passkey_refused");
+        expect(await termsOf(step.start.userId)).toEqual([]);
+        expect((await signUpRow(step.start.userId)).benchHandle).toBeNull();
+      });
+
+      test("a code mail that doesn't go out: signed in all the same, the handle kept, and no code waiting", async () => {
+        mailWorks = false;
+        const credential = await createSoftwareCredential(ORIGIN);
+        const step = await createStep("lena");
+        const signedIn = await finishWithFirstPasskey(
+          signUpDeps(),
+          step.token,
+          {
+            attestation: await attestationFor(credential, step.step.options),
+            publicKey: step.key.publicKey,
+            signUp: signUpForm(),
+          }
+        );
+        expect(signedIn.sessionJwt).toEqual(expect.any(String));
+        expect(await signUpRow(signedIn.userId)).toMatchObject({
+          benchHandle: "lena_b",
+          pendingEmail: null,
+          emailCodeHash: null,
+        });
+      });
+
+      test("a member who has finished signing up and sends the form anyway: refused, nothing written", async () => {
+        const first = await createStep("lena");
+        await database
+          .update(users)
+          .set({ onboardedAt: clock })
+          .where(eq(users.id, first.start.userId));
+        const step = await createStep("lena");
+        expect(
+          await formRefusal(
+            finishWithFirstPasskey(signUpDeps(), step.token, {
+              attestation: await attestationFor(
+                await createSoftwareCredential(ORIGIN),
+                step.step.options
+              ),
+              publicKey: step.key.publicKey,
+              signUp: signUpForm(),
+            })
+          )
+        ).toBe("already_set_up");
         expect(await stored(step.start.userId)).toHaveLength(0);
       });
     });

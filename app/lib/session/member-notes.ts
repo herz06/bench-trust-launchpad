@@ -15,7 +15,9 @@
  *   (app/lib/trade/buy-warning.ts; since 2026-11-30).
  *
  * The slippage setting stays: it names nobody
- * (docs/creator-withdrawal-model.md, Trading).
+ * (docs/creator-withdrawal-model.md, Trading). So does the note of which
+ * terms this browser accepted before signing in
+ * (app/lib/onboarding/visitor-terms.ts).
  */
 
 /** Items whose name starts with one of these. */

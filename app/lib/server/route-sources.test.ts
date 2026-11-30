@@ -250,6 +250,7 @@ describe("the routes under /api/me/", () => {
           memberWallet: async () => null,
           isNetworkMember: async () => false,
           acceptedTerms: async () => false,
+          emailToConfirm: async () => false,
         }),
     },
     "app/api/me/people/route.ts": {

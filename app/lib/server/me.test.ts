@@ -28,6 +28,7 @@ describe("what a member's browser is told about them", () => {
       wallet: "So1Address",
       network: true,
       terms: true,
+      emailToConfirm: false,
     });
     expect(payload).toEqual({
       handle: "lena",
@@ -40,6 +41,7 @@ describe("what a member's browser is told about them", () => {
       network: true,
       onboarded: true,
       terms: true,
+      emailToConfirm: false,
       published: false,
     });
     const sent = JSON.stringify(payload);
@@ -59,12 +61,22 @@ describe("what a member's browser is told about them", () => {
     const at = new Date("2026-11-12T09:30:15.123Z");
     const payload = mePayloadOf(
       { ...row, profilePublishedAt: at },
-      { wallet: "So1Address", network: true, terms: true }
+      {
+        wallet: "So1Address",
+        network: true,
+        terms: true,
+        emailToConfirm: false,
+      }
     );
     expect(payload.published).toBe(true);
     // Every other field is as it was for the private profile.
     expect({ ...payload, published: false }).toEqual(
-      mePayloadOf(row, { wallet: "So1Address", network: true, terms: true })
+      mePayloadOf(row, {
+        wallet: "So1Address",
+        network: true,
+        terms: true,
+        emailToConfirm: false,
+      })
     );
     const sent = JSON.stringify(payload);
     for (const time of [
@@ -78,8 +90,13 @@ describe("what a member's browser is told about them", () => {
 
   test("a profile is private until it is published, whatever else is true of the member", () => {
     for (const extras of [
-      { wallet: null, network: false, terms: false },
-      { wallet: "So1Address", network: true, terms: true },
+      { wallet: null, network: false, terms: false, emailToConfirm: false },
+      {
+        wallet: "So1Address",
+        network: true,
+        terms: true,
+        emailToConfirm: false,
+      },
     ])
       expect(mePayloadOf({ ...row, onboardedAt: null }, extras).published).toBe(
         false
@@ -94,7 +111,12 @@ describe("what a member's browser is told about them", () => {
       onboardedAt: null,
     };
     expect(
-      mePayloadOf(fresh, { wallet: null, network: false, terms: false })
+      mePayloadOf(fresh, {
+        wallet: null,
+        network: false,
+        terms: false,
+        emailToConfirm: false,
+      })
     ).toMatchObject({
       handle: "lena_x",
       benchHandle: null,
@@ -103,6 +125,7 @@ describe("what a member's browser is told about them", () => {
       network: false,
       onboarded: false,
       terms: false,
+      emailToConfirm: false,
     });
   });
 
@@ -122,6 +145,7 @@ describe("what a member's browser is told about them", () => {
         asked += 1;
         return true;
       },
+      emailToConfirm: async () => false,
     });
     expect(me).toBeNull();
     expect(asked).toBe(0);
@@ -134,11 +158,13 @@ describe("what a member's browser is told about them", () => {
         userId === row.id ? "So1Address" : "SomeoneElses",
       isNetworkMember: async (member) => member.xUserId === row.xUserId,
       acceptedTerms: async (userId) => userId === row.id,
+      emailToConfirm: async () => false,
     });
     expect(me).toMatchObject({
       wallet: "So1Address",
       network: true,
       terms: true,
+      emailToConfirm: false,
     });
   });
 
@@ -148,6 +174,7 @@ describe("what a member's browser is told about them", () => {
       memberWallet: async () => "So1Address",
       isNetworkMember: async () => true,
       acceptedTerms: async () => false,
+      emailToConfirm: async () => false,
     });
     expect(me).toMatchObject({ onboarded: true, network: true, terms: false });
   });
@@ -168,6 +195,7 @@ describe("what a member's browser is told about them", () => {
         asked.push(`terms ${userId}`);
         return true;
       },
+      emailToConfirm: async () => false,
     });
     expect(await readMe(deps(new Date("2026-11-12T00:00:00Z")))).toMatchObject({
       published: true,

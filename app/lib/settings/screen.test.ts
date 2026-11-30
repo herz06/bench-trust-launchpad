@@ -20,6 +20,7 @@ const settings = (over: Partial<AccountSettings> = {}): AccountSettings => ({
   email: "lena@example.com",
   emailProven: true,
   emailOnFile: false,
+  emailOnFileMasked: null,
   emailNewUntil: null,
   pendingEmail: null,
   codeExpiresAt: null,
@@ -47,6 +48,7 @@ describe("what the email panel says of the address (the verification round's R-H
       email: null,
       emailProven: false,
       emailOnFile: true,
+      emailOnFileMasked: null,
     });
     expect(addressNote(onFile, day)).toEqual({
       text: "Your account has an email address from before that Bench hasn't confirmed. Enter your email address and confirm it with a code: until then Bench sends no code to replace your passkey.",

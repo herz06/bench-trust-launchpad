@@ -8,6 +8,7 @@
  *   POST /api/settings/email          { email } → AccountSettings
  *   POST /api/settings/email/confirm  { code }  → AccountSettings
  *   POST /api/settings/email/cancel   {}        → AccountSettings
+ *   POST /api/settings/email/on-file  {}        → AccountSettings (a code to the address on file)
  *   POST /api/settings/email/undo     { member, token } → { undone: true }
  *
  * The first five are the signed-in member's own (the undo is the link's,
@@ -111,6 +112,14 @@ export type AccountSettings = {
    * follow-up round's F-H003-V1).
    */
   emailOnFile: boolean;
+  /**
+   * That address on file, partly hidden ("e•••@g•••.com"), where
+   * `emailOnFile`: since 2026-11-30 (the user's decision, UI round 10) the
+   * member confirms it with a code Bench sends to it, without typing it
+   * (POST /api/settings/email/on-file), once, after signing in. null
+   * otherwise.
+   */
+  emailOnFileMasked: string | null;
   /**
    * Unix seconds: until when the address, confirmed less than 7 days ago,
    * gets no code to replace the passkey while the member has it (the
