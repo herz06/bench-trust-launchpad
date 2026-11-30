@@ -14,7 +14,11 @@ import {
 } from "./launcher";
 import { createLauncherDependencies } from "./launcher-runtime";
 import { createRpcPullSubmitter, type PullRpc } from "./pull-submitter";
-import { createInFlight, createRateLimiter } from "./rate-limit";
+import {
+  createInFlight,
+  createRateLimiter,
+  createRefusalCap,
+} from "./rate-limit";
 import {
   createRelayRpc,
   createSlotReader,
@@ -56,6 +60,26 @@ export const allowCloseSaleRelay = createRateLimiter(60, 10 * 60_000);
  * fee.
  */
 export const closeSaleInFlight = createInFlight();
+
+/** How many of a member's closes may land refused within a day (`closeSaleRefusals`). */
+export const CLOSE_REFUSALS_A_DAY = 3;
+
+/**
+ * Closes that landed and that the program refused: after 3 of a member's
+ * within a day, Bench prepares no close for them and sends none of theirs
+ * until a day after the first (decided 2026-11-30). Each costs Bench the
+ * close's fee, its priority fee included, and an owner can make one happen
+ * with a second account, which takes the sale's last deposit back between
+ * the relay's simulation and the block (`EmptySale`): by the route's limit
+ * alone that could cost Bench about 0.95 SOL a day, and with the cap it is
+ * 0.00033 SOL. An honest owner's close lands refused only in that same
+ * race, by chance. In memory, so per server instance, like the rate limits:
+ * a restart starts every count again.
+ */
+export const closeSaleRefusals = createRefusalCap(
+  CLOSE_REFUSALS_A_DAY,
+  24 * 60 * 60_000
+);
 
 /**
  * The close's RPC for an RPC URL (may carry an API key: never put its errors
@@ -211,9 +235,11 @@ export function launchLine(launch: LaunchFailure): string {
 
 /**
  * The dependencies of `prepareCloseSale` and `relayCloseSale`, with the
- * route's rate limit. The relay hands a signed close to the sender: the same
- * bytes every 2 seconds until it has landed or its blockhash has run out
- * (pull-submitter.ts: createRpcPullSubmitter, the plain path).
+ * route's rate limit, and for both routes the one-close-at-a-time guard and
+ * the cap on closes that landed refused. The relay hands a signed close to
+ * the sender: the same bytes every 2 seconds until it has landed or its
+ * blockhash has run out (pull-submitter.ts: createRpcPullSubmitter, the
+ * plain path).
  */
 export async function createCloseSaleDependencies(
   allow: (memberId: string) => boolean,
@@ -228,6 +254,7 @@ export async function createCloseSaleDependencies(
     memberWallet: (memberId) => memberWallet(memberId),
     allow,
     inFlight: closeSaleInFlight,
+    refusals: closeSaleRefusals,
     benchPayer: await benchPayer(),
     rpc,
     sender: createRpcPullSubmitter(

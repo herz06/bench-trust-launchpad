@@ -160,6 +160,74 @@ export function createInFlight() {
   };
 }
 
+/**
+ * A cap on what landed refused, per key and per server instance, like the
+ * limits. A relay notes each transaction of a member's that landed and that
+ * the program refused, at Bench's fee, and sends that member no more once
+ * there were `limit` of them within `windowMs` of the first:
+ * - `note(key, id)` counts one by an id of its own (its signature), so the
+ *   same transaction asked about again counts once;
+ * - `pausedFor(key)` is how long the key is paused from now, in
+ *   milliseconds, and 0 where it isn't.
+ *
+ * A key is held only from its first refusal until its window ends, with at
+ * most `limit` ids, and there are at most `maxKeys` of them (the oldest goes
+ * first): only transactions that each cost Bench a fee make it grow.
+ */
+export function createRefusalCap(
+  limit: number,
+  windowMs: number,
+  now: () => number = monotonicNow,
+  options: { maxKeys?: number } = {}
+) {
+  const maxKeys = options.maxKeys ?? RATE_LIMIT_MAX_KEYS;
+  if (!Number.isInteger(limit) || limit < 1)
+    throw new Error("limit must be a whole number from 1");
+  if (!Number.isInteger(maxKeys) || maxKeys < 1)
+    throw new Error("maxKeys must be a whole number from 1");
+  type Window = { ids: Set<string>; endsAt: number };
+  // In the order the windows end: each lasts as long, and a key whose
+  // window has ended is let go before it is noted again, at the end.
+  const windows = new Map<string, Window>();
+  /** Lets go of every window that has ended: from the front, and the first one still running ends it. */
+  function sweep(time: number): void {
+    for (const [key, window] of windows) {
+      if (window.endsAt > time) return;
+      windows.delete(key);
+    }
+  }
+  return {
+    note(key: string, id: string): void {
+      const time = now();
+      sweep(time);
+      const window = windows.get(key);
+      if (window) {
+        // At the limit nothing more is sent, so nothing more is held.
+        if (window.ids.size < limit) window.ids.add(id);
+        return;
+      }
+      if (windows.size >= maxKeys) {
+        const oldest = windows.keys().next();
+        if (!oldest.done) windows.delete(oldest.value);
+      }
+      windows.set(key, { ids: new Set([id]), endsAt: time + windowMs });
+    },
+    pausedFor(key: string): number {
+      const window = windows.get(key);
+      if (!window) return 0;
+      const left = window.endsAt - now();
+      if (left <= 0) {
+        windows.delete(key);
+        return 0;
+      }
+      return window.ids.size >= limit ? left : 0;
+    },
+    /** How many keys it holds now. */
+    size: (): number => windows.size,
+  };
+}
+export type RefusalCap = ReturnType<typeof createRefusalCap>;
+
 /** Relayed pull-key transactions: 10 per member per 10 minutes. */
 export const allowPullKeyRelay = createRateLimiter(10, 10 * 60_000);
 

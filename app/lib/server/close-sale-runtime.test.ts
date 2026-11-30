@@ -8,6 +8,8 @@ import {
 import {
   allowCloseSalePrepare,
   allowCloseSaleRelay,
+  CLOSE_REFUSALS_A_DAY,
+  closeSaleRefusals,
   createCloseSaleRpc,
   launchLine,
 } from "./close-sale-runtime";
@@ -238,6 +240,26 @@ describe("the close's limits per member, which bound what closes can cost Bench"
     expect(allowCloseSaleRelay("77777777-7777-4777-8777-777777777777")).toBe(
       true
     );
+  });
+
+  // Decided 2026-11-30: the sixty alone left about 0.95 SOL a day to an
+  // owner who makes closes land refused on purpose (8,640 closes at 110,000
+  // lamports); three a day is 0.00033 SOL.
+  test("three closes that landed refused within a day pause the member's closes, for a day from the first", () => {
+    const DAY = 24 * 60 * 60_000;
+    const member = "88888888-8888-4888-8888-888888888888";
+    // A number of its own: a change of the constant has to change this too.
+    expect(CLOSE_REFUSALS_A_DAY).toBe(3);
+    closeSaleRefusals.note(member, "first");
+    closeSaleRefusals.note(member, "second");
+    expect(closeSaleRefusals.pausedFor(member)).toBe(0);
+    closeSaleRefusals.note(member, "third");
+    const left = closeSaleRefusals.pausedFor(member);
+    expect(left).toBeGreaterThan(DAY - 60_000);
+    expect(left).toBeLessThanOrEqual(DAY);
+    expect(
+      closeSaleRefusals.pausedFor("99999999-9999-4999-8999-999999999999")
+    ).toBe(0);
   });
 });
 

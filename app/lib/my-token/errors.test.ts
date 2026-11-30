@@ -159,6 +159,7 @@ describe("how a failed action ended", () => {
       ["close", close("not_set_up", 403), "not_set_up"],
       ["close", close("empty_sale"), "empty_sale"],
       ["close", close("rate_limited", 429), "rate_limited"],
+      ["close", close("closes_paused", 429), "closes_paused"],
       ["claim", claim("nothing_to_claim"), "nothing_to_claim"],
       ["claim", claim("claim_pending"), "claim_pending"],
       ["claim", claim("retired", 410), "retired"],
@@ -303,6 +304,26 @@ describe("what the owner is told", () => {
     ).toBe(
       "Bench's settings couldn't be read from the network, so a close couldn't be checked. Try again in a moment. Nothing was sent."
     );
+  });
+
+  test("closes paused after several landed refused: said plainly at either stage, nothing sent, and not offered again", () => {
+    const text =
+      "Several of your closes landed and were refused, so Bench has paused closing your sale for up to a day. Try again tomorrow. Nothing was sent.";
+    // Prepare refuses it, and so does the relay for a close prepared before.
+    for (const stage of ["preparing", "confirming"] as const) {
+      const error = failed("close", stage, close("closes_paused", 429));
+      expect(myTokenErrorMessage(error)).toBe(text);
+      // Another press today would be refused the same way.
+      expect(myTokenMayBeRetried(error)).toBe(false);
+    }
+    // It is the close's alone: from a claim's or a pull's relay it is no
+    // answer Bench gives, so what became of those isn't known.
+    expect(
+      myTokenFailureOf(failed("claim", "confirming", claim("closes_paused")))
+    ).toEqual({ kind: "maybe_sent" });
+    expect(
+      myTokenFailureOf(failed("pull", "confirming", pull("closes_paused")))
+    ).toEqual({ kind: "maybe_sent" });
   });
 
   test("a claim whose payer couldn't be checked, or isn't Bench's: said so (H-37)", () => {
