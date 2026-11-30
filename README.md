@@ -54,10 +54,12 @@ Bench started in January 2026 as a protocol for opportunity markets. Its people-
 
 ## How a token's life goes
 
-1. **Sign up.** Accept the terms when you first open the site. Then sign in with X and fill in one form: your Bench handle, your name, your email address and a passkey, made with one touch on your phone or computer. Confirm the address with the code we send you. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
+> **Whether your token launches is always your choice.** Once you connect with someone, a token and a trusted sale are created for you automatically. That commits you to nothing: your token goes to the open market only if you close your sale and launch it yourself. If you never do, it never launches.
+
+1. **Sign up.** Sign in with X and fill in one form: your Bench handle, your name, your email address and a passkey, made with one touch. Confirm the address with the code we send you. You get a Solana wallet for SOL and your token number. Anyone with an X account can sign up and trade live tokens.
 2. **Join the network.** Connecting is invite-only. Your first invitation from someone already in the network unlocks the Connections page for good. Bench's founders started the network.
 3. **Connect.** Invite people by their X handle, up to 20 invitations a day. They don't need to be on Bench yet. Invitations and connections are permanent: nothing can be withdrawn or removed, so broken trust can't be washed away later.
-4. **Your trusted sale opens.** At your first connection your token is created on-chain and your trusted sale opens. This is automatic: you sign nothing and need no SOL, as the terms you accepted say.
+4. **Your trusted sale opens.** At your first connection your token is created on-chain and your trusted sale opens. This is automatic: you sign nothing. It launches nothing either: that step stays yours (step 6).
 5. **The trusted sale.** Your connections deposit SOL as orders, each with a hidden trust level. They can withdraw in full until you close the sale. You can't touch their money. There is no time limit.
 6. **Close and launch.** When you choose, you close the sale with one signature. Within seconds the orders fill, your token's pool is created and the sale's money buys the first tokens. Depositors' tokens, and any SOL their orders didn't use, are paid out right after.
 7. **Live trading.** Anyone can buy and sell your token. Every trade pays a fee, and your share builds up in SOL for you to claim.
@@ -172,7 +174,7 @@ Every fee is split the same way at every step:
 - The owner claims their share whenever they like, from My Token. Bench collects its own share separately.
 - Since nobody else can provide liquidity, every trade pays the owner. That gives owners a strong reason to keep their token alive.
 
-**Network costs.** Bench pays Solana's network costs where a member may hold no SOL: opening a token, trusted-sale deposits and withdrawals, closing and launching, payouts, and fee claims. Members pay for their own trades and for sending SOL out, and owners pay for their pulls. A first deposit into a sale, or a first buy of a token, also sets aside a small, refundable amount of SOL for the token account it opens.
+**Token accounts.** A first deposit into a sale, or a first buy of a token, sets aside a small, refundable amount of SOL for the token account it opens.
 
 ## The pull: all or nothing
 
@@ -251,7 +253,7 @@ None of this is built yet.
 - **Meteora DLMM Pro:** each token's pool, its falling fee schedule, and a pool that only Bench's program can add liquidity to.
 - **Turnkey:** members' wallets and signing.
 - **X:** sign-in, and finding people to invite.
-- **Passkeys:** the standard built into phones and computers.
+- **Passkeys:** the sign-in standard built into today's devices and browsers.
 
 ## Status
 
