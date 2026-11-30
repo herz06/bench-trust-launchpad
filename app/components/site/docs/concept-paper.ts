@@ -7,6 +7,10 @@
  * fixes are listed in docs/docs-index.md, step 9) and one figure brought in
  * line with what is built: the least a sale needs to close is 0.001 SOL
  * (the paper says 0.01; the user, asked in round 6: "Fix the two numbers").
+ * Where the PDF's contents and its headings disagree, the contents take the
+ * headings' names (the user, round 9: "actually make it All or Nothing .
+ * final decision"): "The Missing Piece" (they said "One Missing Piece") and
+ * "All or Nothing" (they said "Asset Price equals trust level").
  * Where the paper has a placeholder ("ANSEM VIDEO", "GRAPHIC", "FEE MODEL")
  * the page shows the clip, the graphic and the fee model; its table of
  * contents is the page's left column (CONTENTS), as written, and isn't
@@ -58,7 +62,7 @@ export const CONTENTS: ReadonlyArray<{
   { number: "1)", label: "Introduction", id: "introduction" },
   { number: "2)", label: "Crypto", id: "crypto" },
   { number: "3)", label: "The Holy Grail of Trading", id: "the-holy-grail-of-trading" },
-  { number: "4)", label: "One Missing Piece", id: "the-missing-piece" },
+  { number: "4)", label: "The Missing Piece", id: "the-missing-piece" },
   { number: "5)", label: "Preserving Privacy", id: "preserving-privacy" },
   { number: "6)", label: "Trust Tokens (TT)", id: "trust-tokens" },
   { number: "6.1", label: "Infrastructure", id: "infrastructure" },
@@ -71,7 +75,7 @@ export const CONTENTS: ReadonlyArray<{
   { number: "6.8", label: "Why invest in trust tokens?", id: "why-invest-in-trust-tokens" },
   { number: "7)", label: "Design Choices", id: "design-choices" },
   { number: "7.1", label: "Establishing the trust level", id: "establishing-the-trust-level" },
-  { number: "7.2", label: "Asset Price equals trust level", id: "all-or-nothing" },
+  { number: "7.2", label: "All or Nothing", id: "all-or-nothing" },
   { number: "7.3", label: "Connections", id: "connections" },
   { number: "7.4", label: "Trading & Price Discovery", id: "trading-and-price-discovery" },
   { number: "8)", label: "How it works", id: "how-it-works" },
