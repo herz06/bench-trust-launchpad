@@ -208,6 +208,7 @@ import {
   createClaimFeesDependencies,
 } from "../app/lib/server/claim-fees-runtime";
 import { serverEnv } from "../app/lib/server/env";
+import { checkClusterAtStart } from "../app/lib/server/server-keys-start";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import { readFeeState } from "../app/lib/server/fee-chain";
 import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
@@ -402,6 +403,9 @@ function parseSteps(args: readonly string[]): Step[] {
 const steps = parseSteps(process.argv.slice(2));
 const refusal = generatedMembersOnlyRefusal();
 if (refusal) refuse(refusal);
+// That the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30): this
+// script signs as generated members and as Bench's payer.
+await checkClusterAtStart();
 
 // ---------------------------------------------------------------- the chain
 

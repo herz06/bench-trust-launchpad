@@ -24,6 +24,7 @@
 import { db } from "../app/lib/server/db";
 import { connectDevMembers } from "../app/lib/server/dev-connect.dev";
 import { serverEnv } from "../app/lib/server/env";
+import { checkClusterAtStart } from "../app/lib/server/server-keys-start";
 import { openTokensForConnection } from "../app/lib/server/token-opening";
 import { createOpeningDependencies } from "../app/lib/server/token-opening-runtime";
 
@@ -53,6 +54,9 @@ try {
 }
 if (!LOCAL_HOSTS.has(host))
   refuse("only a local database: connections are permanent");
+// That the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30): the
+// connection opens tokens, which Bench's payer signs.
+await checkClusterAtStart();
 
 let code = 1;
 try {

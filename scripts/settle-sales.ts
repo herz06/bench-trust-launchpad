@@ -43,6 +43,7 @@ import {
   SettleUsageError,
 } from "../app/lib/server/launcher";
 import { createSettleDependencies } from "../app/lib/server/launcher-runtime";
+import { checkClusterAtStart } from "../app/lib/server/server-keys-start";
 
 /** An error's text without the server's RPC URL or any API key in it. */
 function redacted(error: unknown): string {
@@ -72,6 +73,10 @@ if (parsed.help) {
 
 let code = 1;
 try {
+  // That the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30), before
+  // anything is read or sent; the database's role is checked just after
+  // (createSettleDependencies).
+  await checkClusterAtStart();
   const report = await settleSales(
     await createSettleDependencies({ print: (line) => console.log(line) }),
     parsed.options

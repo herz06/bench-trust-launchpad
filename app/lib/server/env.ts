@@ -62,13 +62,31 @@ export const FAKE_X_CLIENT_ID = "fake-x-client";
 /** The fake organization's session profile: sessions that may only sign (fake-turnkey.dev.ts). */
 export const FAKE_SESSION_PROFILE_ID = "fake-bench-signing-profile";
 
-export const CLUSTERS = ["localnet", "devnet"] as const;
+/**
+ * The clusters the app runs on. Mainnet since 2026-11-30 (docs/docs-index.md,
+ * step 23). The cluster's name decides how pulls and large trades leave
+ * (pull-runtime.ts, trade-paths.ts), which treasury a trade names
+ * (treasury-pins.ts) and where charts come from (market-runtime.ts), so:
+ * production names it and never takes the default; mainnet runs with
+ * NODE_ENV=production alone (both below); and a process checks at start
+ * that its RPC is the chain named here (server-keys-start.ts:
+ * checkClusterAtStart).
+ */
+export const CLUSTERS = ["localnet", "devnet", "mainnet"] as const;
 export type Cluster = (typeof CLUSTERS)[number];
 
-/** Each cluster's public RPC endpoint: what the browser gets without PUBLIC_SOLANA_RPC_URL. */
+/**
+ * Each cluster's public RPC endpoint: what the browser gets without
+ * PUBLIC_SOLANA_RPC_URL, and the server without SOLANA_RPC_URL. Production
+ * names both (below), so mainnet's public endpoint, which limits requests
+ * hard, is never a default there. It is listed all the same: these are the
+ * endpoints that carry no key, so one of them may be both RPCs
+ * (`publicRpcProblem`).
+ */
 export const PUBLIC_RPC_URLS: Record<Cluster, string> = {
   localnet: "http://localhost:8899",
   devnet: "https://api.devnet.solana.com",
+  mainnet: "https://api.mainnet-beta.solana.com",
 };
 
 /** `value` as a URL; null for one that isn't. */
@@ -254,7 +272,12 @@ const runtimeEnvSchema = z
     BENCH_DEV_MOCKS: optionalString.transform((value) => value === "1"),
     /** Encrypts wallet details in the database. Base64 of 32 random bytes. Optional only with dev mocks. */
     WALLET_ENCRYPTION_KEY: optionalString,
-    SOLANA_CLUSTER: z.enum(CLUSTERS).default("localnet"),
+    /**
+     * Which chain this is: localnet where it isn't said, on a dev machine.
+     * Production says it (below): the default would send a mainnet server's
+     * pulls and large trades the plain way.
+     */
+    SOLANA_CLUSTER: z.enum(CLUSTERS).optional(),
     /**
      * The server's RPC: simulates, sends and confirms relayed transactions. It
      * may carry an API key, so it never goes into a response or a log. https,
@@ -430,6 +453,17 @@ const runtimeEnvSchema = z
           "must be production: this is a production build, which never runs with dev rules",
       });
     const production = env.NODE_ENV === "production" || built === "production";
+    const cluster: Cluster = env.SOLANA_CLUSTER ?? "localnet";
+    // Mainnet holds real SOL: production's rules alone. Outside production
+    // the dev mocks, the fake Turnkey and the fake storage may be on, both
+    // server keys are optional and the database's role isn't checked.
+    if (cluster === "mainnet" && env.NODE_ENV !== "production")
+      context.addIssue({
+        code: "custom",
+        path: ["SOLANA_CLUSTER"],
+        message:
+          "mainnet runs with NODE_ENV=production only: no dev rules where the SOL is real",
+      });
     const devMocks = env.BENCH_DEV_MOCKS && !production;
     if (env.BENCH_DEV_MOCKS && env.NODE_ENV === "production") {
       context.addIssue({
@@ -617,6 +651,8 @@ const runtimeEnvSchema = z
     if (env.NODE_ENV === "production") {
       // Defaults are for local development; production names everything.
       const required = {
+        // Which chain: never the default (see SOLANA_CLUSTER, above).
+        SOLANA_CLUSTER: env.SOLANA_CLUSTER,
         SOLANA_RPC_URL: env.SOLANA_RPC_URL,
         PASSKEY_RP_ID: env.PASSKEY_RP_ID,
         PASSKEY_ORIGIN: env.PASSKEY_ORIGIN,
@@ -672,7 +708,7 @@ const runtimeEnvSchema = z
           message: "must be APP_URL's host or a domain it ends in",
         });
     }
-    const publicRpcUrl = PUBLIC_RPC_URLS[env.SOLANA_CLUSTER];
+    const publicRpcUrl = PUBLIC_RPC_URLS[cluster];
     const appUrl = (env.APP_URL ?? "http://localhost:3002").replace(/\/+$/, "");
     const fake = Boolean(env.TURNKEY_FAKE && devMocks);
     // The fake organization answers on this app's own dev routes and pages.
@@ -746,7 +782,7 @@ const runtimeEnvSchema = z
       DATABASE_URL: env.DATABASE_URL,
       DEV_MOCKS: devMocks,
       WALLET_ENCRYPTION_KEY: env.WALLET_ENCRYPTION_KEY ?? "",
-      SOLANA_CLUSTER: env.SOLANA_CLUSTER,
+      SOLANA_CLUSTER: cluster,
       SOLANA_RPC_URL: env.SOLANA_RPC_URL ?? publicRpcUrl,
       PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL ?? publicRpcUrl,
       LEADERBOARD_LIVE_TOKENS: env.LEADERBOARD_LIVE_TOKENS ?? 50,

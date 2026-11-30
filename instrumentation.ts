@@ -19,11 +19,18 @@
  * connects as: never a superuser or the tables' owner, always a member of
  * bench_app (server-keys-start.ts; N-25). A database that doesn't answer
  * in three tries stops the process too, rather than let it serve unchecked
- * (the follow-up round's 04-14); the host starts it again.
+ * (the follow-up round's 04-14); the host starts it again. And which chain
+ * its RPC is (server-keys-start.ts: checkClusterAtStart; since 2026-11-30):
+ * the RPC's genesis hash must be the cluster's that SOLANA_CLUSTER names,
+ * the browser's RPC's too, because that name decides whether pulls and
+ * large trades leave privately. Another chain stops the process; so does,
+ * on mainnet and in production, an RPC that doesn't answer in three tries.
  *
  * Neither server key signs before the program's global settings on the
- * chain name it: that is checked before each role's signature, not here, so
- * a process starts while the chain can't be read, and signs once it can.
+ * chain name it: that is checked before each role's signature, not here.
+ * Until 2026-11-30 a process therefore started while the chain couldn't be
+ * read at all; since the check of the chain above, a production process
+ * waits for its RPC, as it waits for its database.
  *
  * Node.js only: the edge runtime holds no key. `next build` doesn't call
  * this (Next skips it while it builds).
@@ -33,7 +40,7 @@ export async function register(): Promise<void> {
   const [
     { checkClientAddressAtStart },
     { serverEnv },
-    { checkDatabaseRoleAtStart, checkKeysAtServerStart },
+    { checkClusterAtStart, checkDatabaseRoleAtStart, checkKeysAtServerStart },
     { checkTurnkeyKeyAtStart },
   ] = await Promise.all([
     import("./app/lib/server/client-address"),
@@ -49,4 +56,6 @@ export async function register(): Promise<void> {
   if ((await checkTurnkeyKeyAtStart()) === "loaded")
     console.info("[turnkey] the server's API key loaded");
   await checkDatabaseRoleAtStart();
+  // The browser's RPC too: members' own trades go through it.
+  await checkClusterAtStart({ browser: true });
 }

@@ -66,6 +66,7 @@ import { createSenderRpc } from "../app/lib/server/bench-sender";
 import { areConnected } from "../app/lib/server/connections";
 import { db } from "../app/lib/server/db";
 import { serverEnv } from "../app/lib/server/env";
+import { checkClusterAtStart } from "../app/lib/server/server-keys-start";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import { saleRoundThrough } from "../app/lib/chain/sale-round";
 import { createAccountReader } from "../app/lib/server/token-chain";
@@ -135,6 +136,9 @@ try {
 }
 if (!LOCAL_HOSTS.has(host))
   refuse("only a local database: generated members only, never real ones");
+// That the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30): this
+// script signs as generated members and as Bench's payer.
+await checkClusterAtStart();
 
 const solToLamports = (sol: string) => {
   const [whole, fraction = ""] = sol.split(".");

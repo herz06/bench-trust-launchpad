@@ -2,8 +2,10 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import { approvalSigner } from "./approval-signer";
 import { benchPayer, loadKeypairFile } from "./bench-payer";
+import { CLUSTER_GENESIS_HASHES } from "../chain/cluster-genesis";
+import { LOOPBACK_HOSTS } from "../chain/rpc-url";
 import { db, type Database } from "./db";
-import { serverEnv } from "./env";
+import { serverEnv, type Cluster } from "./env";
 import { checkServerKeysAtStart, ServerKeyError } from "./server-keys";
 
 /**
@@ -168,5 +170,185 @@ export async function checkDatabaseRoleAtStart(
     throw new ServerKeyError(
       `The database connection's role is refused: it ${problems.join(", ")}`
     );
+  return "checked";
+}
+
+// ---------------------------------------------------------------- which chain
+
+/** How long one try waits for an RPC to say which chain it is. */
+export const CLUSTER_WAIT_MS = 5_000;
+/** How many tries a process that must know makes before it stops. */
+export const CLUSTER_TRIES = 3;
+/** The pause between two tries. */
+export const CLUSTER_PAUSE_MS = 1_000;
+
+/** Asks an RPC which chain it is. `origin` where the RPC is the browser's, which a provider may open to Bench's site alone. */
+export type GenesisReader = (
+  url: string,
+  options?: { origin?: string }
+) => Promise<string>;
+
+/**
+ * The genesis hash `url` answers with: one `getGenesisHash` request. It
+ * rejects for anything else, and its callers never log why: an error's text
+ * can carry the URL, and the server's may hold an API key.
+ */
+export const readGenesisHash: GenesisReader = async (url, options = {}) => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(options.origin ? { origin: options.origin } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getGenesisHash" }),
+  });
+  if (!response.ok) throw new Error("no answer");
+  const answer = (await response.json()) as { result?: unknown };
+  if (typeof answer.result !== "string" || answer.result.length < 32)
+    throw new Error("no genesis hash");
+  return answer.result;
+};
+
+/** Whether `url` names an RPC on this machine; false for what isn't a URL. */
+function onThisMachine(url: string): boolean {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** One RPC, however its address ends. */
+const sameRpc = (a: string, b: string) =>
+  a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+
+export type ClusterCheckSettings = {
+  NODE_ENV: string;
+  SOLANA_CLUSTER: Cluster;
+  SOLANA_RPC_URL: string;
+  PUBLIC_SOLANA_RPC_URL: string;
+  APP_URL: string;
+};
+
+/**
+ * The check that a process's RPC is the chain its settings name, before it
+ * serves or runs (since 2026-11-30, when mainnet became a cluster of the
+ * app): the server at start (instrumentation.ts) and each job that reads
+ * or writes the chain, before its first step. The cluster's name decides
+ * how pulls and large trades leave, which treasury a trade names and where
+ * charts come from (env.ts: CLUSTERS), and no signature of Bench's stands
+ * behind a member's own trade: a server named devnet on a mainnet RPC
+ * would hand browsers the plain way and devnet's treasury.
+ *
+ * - **localnet** is a chain on this machine: both RPCs must be here, and
+ *   nothing is asked. So a process that names no cluster can't run against
+ *   a public one.
+ * - **mainnet** is never on this machine: a local copy of mainnet runs as
+ *   localnet, so that nothing of it goes to mainnet's own services (Jito's
+ *   block engines). Its RPC must answer with mainnet's genesis hash.
+ * - **devnet** on this machine is a local copy of devnet, as the rehearsals
+ *   use, and isn't asked; anywhere else it must answer with devnet's hash.
+ *
+ * Another chain's hash stops the process (it throws, as a key does), from
+ * the server's RPC and, with `browser`, from the browser's too
+ * (PUBLIC_SOLANA_RPC_URL, asked as Bench's site would ask it, and plainly
+ * where that gets no answer). A server's
+ * RPC that doesn't answer in `tries` tries stops it too on mainnet and in
+ * production, as the database does (checkDatabaseRoleAtStart): nothing runs
+ * unchecked, and the host starts it again. On a dev machine it is one try
+ * and one line. The browser's RPC that doesn't answer is one line, never a
+ * stop: a provider may answer browsers alone. No line names a URL or an
+ * error.
+ */
+export async function checkClusterAtStart(
+  options: {
+    settings?: ClusterCheckSettings;
+    read?: GenesisReader;
+    /** Ask the browser's RPC too: the server does, a job serves no browser. */
+    browser?: boolean;
+    waitMs?: number;
+    tries?: number;
+    pauseMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+): Promise<"checked" | "local" | "unread"> {
+  const settings = options.settings ?? serverEnv;
+  const read = options.read ?? readGenesisHash;
+  const waitMs = options.waitMs ?? CLUSTER_WAIT_MS;
+  const cluster = settings.SOLANA_CLUSTER;
+  const serverHere = onThisMachine(settings.SOLANA_RPC_URL);
+  const browserHere = onThisMachine(settings.PUBLIC_SOLANA_RPC_URL);
+  if (cluster === "localnet") {
+    if (!serverHere || !browserHere)
+      throw new ServerKeyError(
+        "SOLANA_CLUSTER is localnet (or isn't set), but an RPC isn't on this machine: name the cluster the RPC is, nothing runs until then"
+      );
+    return "local";
+  }
+  if (cluster === "mainnet" && (serverHere || browserHere))
+    throw new ServerKeyError(
+      "SOLANA_CLUSTER is mainnet, but an RPC is on this machine: a local copy of mainnet runs as localnet, so nothing of it reaches mainnet's own services"
+    );
+  if (serverHere) return "local";
+
+  const expected: string = CLUSTER_GENESIS_HASHES[cluster];
+  const strict = cluster === "mainnet" || settings.NODE_ENV === "production";
+  const tries = strict ? Math.max(1, options.tries ?? CLUSTER_TRIES) : 1;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  let hash: string | null = null;
+  for (let attempt = 1; attempt <= tries && hash === null; attempt++) {
+    if (attempt > 1) await sleep(options.pauseMs ?? CLUSTER_PAUSE_MS);
+    try {
+      hash = await withinTime(read(settings.SOLANA_RPC_URL), waitMs);
+    } catch {
+      console.error(
+        `[start] the RPC couldn't be asked which chain it is (try ${attempt} of ${tries})`
+      );
+    }
+  }
+  if (hash === null) {
+    if (strict)
+      throw new ServerKeyError(
+        `The RPC couldn't be asked which chain it is (${tries} tries): nothing runs until it is checked`
+      );
+    return "unread";
+  }
+  if (hash !== expected)
+    throw new ServerKeyError(
+      `SOLANA_CLUSTER is ${cluster}, but the RPC answers for another chain: nothing runs`
+    );
+
+  if (
+    options.browser &&
+    !browserHere &&
+    !sameRpc(settings.PUBLIC_SOLANA_RPC_URL, settings.SOLANA_RPC_URL)
+  ) {
+    let browserHash: string | null = null;
+    // Asked as Bench's site would ask it, since a provider may open its
+    // browser endpoint to that site alone; then plainly, since a public
+    // endpoint may refuse a site it doesn't know (mainnet's own does:
+    // 403 with an Origin, checked 2026-11-30).
+    for (const origin of [new URL(settings.APP_URL).origin, undefined]) {
+      try {
+        browserHash = await withinTime(
+          read(settings.PUBLIC_SOLANA_RPC_URL, origin ? { origin } : {}),
+          waitMs
+        );
+        break;
+      } catch {
+        // The other way, or no answer at all.
+      }
+    }
+    if (browserHash === null)
+      console.error(
+        "[start] the browser's RPC couldn't be asked which chain it is: unchecked"
+      );
+    if (browserHash !== null && browserHash !== expected)
+      throw new ServerKeyError(
+        `SOLANA_CLUSTER is ${cluster}, but the browser's RPC (PUBLIC_SOLANA_RPC_URL) answers for another chain: nothing runs`
+      );
+  }
   return "checked";
 }

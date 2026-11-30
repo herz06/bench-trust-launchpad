@@ -36,13 +36,15 @@ import { memberWallet } from "./wallets";
 /**
  * How a pull reaches each cluster (docs/creator-withdrawal-model.md, Pull
  * without warning 5): as a Jito bundle wherever Jito runs, through the
- * server's RPC where it doesn't. Localnet and devnet have no Jito. A cluster
- * added to `CLUSTERS` has to be given its path here, or this doesn't compile:
- * mainnet's is "jito".
+ * server's RPC where it doesn't. Localnet and devnet have no Jito; mainnet
+ * has, and its pulls go no other way (since 2026-11-30, when mainnet became
+ * a cluster of the app). A cluster added to `CLUSTERS` has to be given its
+ * path here, or this doesn't compile.
  */
 export const PULL_PATHS: Record<Cluster, "plain" | "jito"> = {
   localnet: "plain",
   devnet: "plain",
+  mainnet: "jito",
 };
 
 /**

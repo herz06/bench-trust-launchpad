@@ -34,6 +34,15 @@ function clusterName(cluster: string): string {
   return cluster.charAt(0).toUpperCase() + cluster.slice(1);
 }
 
+/**
+ * The cluster a dialog names: a test cluster's, so nobody sends real SOL to
+ * a devnet wallet. Mainnet isn't named: its SOL is simply SOL (decided
+ * 2026-11-30, when mainnet became a cluster of the app).
+ */
+function namedCluster(cluster: string | null): string | null {
+  return cluster === null || cluster === "mainnet" ? null : cluster;
+}
+
 /** Lamports as SOL, exactly and without the unit: what the amount field takes ("0.0375"). */
 function solDigits(lamports: bigint): string {
   const whole = lamports / 1_000_000_000n;
@@ -271,15 +280,15 @@ export function WithdrawDialog({
   walletAddress: string;
 }) {
   const { setup } = useTradeSetup();
-  const cluster = setup?.config.cluster ?? null;
+  const named = namedCluster(setup?.config.cluster ?? null);
   return (
     <ResponsiveDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={cluster ? `Withdraw ${cluster} SOL` : "Withdraw SOL"}
+      title={named ? `Withdraw ${named} SOL` : "Withdraw SOL"}
       description={
-        cluster
-          ? `Send SOL on Solana ${clusterName(cluster)} from your Bench wallet to another wallet.`
+        named
+          ? `Send SOL on Solana ${clusterName(named)} from your Bench wallet to another wallet.`
           : "Send SOL on Solana from your Bench wallet to another wallet."
       }
     >

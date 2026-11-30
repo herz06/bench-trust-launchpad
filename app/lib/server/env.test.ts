@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SECRET_RPC_URL } from "./test-env";
-import { parseServerEnv } from "./env";
+import { CLUSTERS, parseServerEnv, PUBLIC_RPC_URLS } from "./env";
 
 const base = {
   NODE_ENV: "development",
@@ -9,6 +9,8 @@ const base = {
 };
 const production = {
   NODE_ENV: "production",
+  // Production names its chain (since 2026-11-30); Bench's is mainnet.
+  SOLANA_CLUSTER: "mainnet",
   DATABASE_URL: "postgres://unused@localhost:5433/unused",
   WALLET_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   SOLANA_RPC_URL: SECRET_RPC_URL,
@@ -308,6 +310,65 @@ describe("server settings", () => {
     }
   });
 
+  test("the chain is said in production, never assumed: without SOLANA_CLUSTER nothing starts; a dev machine's default is a local chain", () => {
+    const unsaid: Record<string, string> = { ...production };
+    delete unsaid.SOLANA_CLUSTER;
+    for (const source of [unsaid, { ...production, SOLANA_CLUSTER: "" }])
+      expect(() => parseServerEnv(source)).toThrow(/SOLANA_CLUSTER/);
+    expect(() => parseServerEnv(unsaid)).toThrow(/SOLANA_CLUSTER: is required/);
+    // A word that names no cluster is refused everywhere.
+    expect(() =>
+      parseServerEnv({ ...base, SOLANA_CLUSTER: "testnet" })
+    ).toThrow(/SOLANA_CLUSTER/);
+    expect(parseServerEnv(base).SOLANA_CLUSTER).toBe("localnet");
+    for (const cluster of CLUSTERS)
+      expect(
+        parseServerEnv({ ...production, SOLANA_CLUSTER: cluster })
+          .SOLANA_CLUSTER
+      ).toBe(cluster);
+  });
+
+  test("mainnet runs with production's rules alone: no dev machine, and so no dev mocks, fake Turnkey or fake storage, names it", () => {
+    for (const source of [
+      { ...base, SOLANA_CLUSTER: "mainnet" },
+      { ...base, SOLANA_CLUSTER: "mainnet", BENCH_DEV_MOCKS: "" },
+      { ...base, SOLANA_CLUSTER: "mainnet", TURNKEY_FAKE: "1" },
+      { ...base, SOLANA_CLUSTER: "mainnet", PERMANENT_STORAGE_FAKE: "1" },
+      // Every production setting, on a dev machine.
+      { ...production, NODE_ENV: "development" },
+    ])
+      expect(() => parseServerEnv(source)).toThrow(
+        /SOLANA_CLUSTER: mainnet runs with NODE_ENV=production only/
+      );
+    // In production each stand-in is refused by its own rule, on mainnet too.
+    for (const fake of [
+      "BENCH_DEV_MOCKS",
+      "TURNKEY_FAKE",
+      "PERMANENT_STORAGE_FAKE",
+    ])
+      expect(() => parseServerEnv({ ...production, [fake]: "1" })).toThrow(
+        new RegExp(fake)
+      );
+    const env = parseServerEnv(production);
+    expect(env.SOLANA_CLUSTER).toBe("mainnet");
+    expect(env.DEV_MOCKS).toBe(false);
+    expect(env.TURNKEY_FAKE).toBe(false);
+    expect(env.PERMANENT_STORAGE_FAKE).toBe(false);
+    // Devnet and a local chain run on a dev machine as before.
+    expect(
+      parseServerEnv({ ...base, SOLANA_CLUSTER: "devnet" }).DEV_MOCKS
+    ).toBe(true);
+  });
+
+  test("every cluster has a public RPC of its own, none of which carries a key", () => {
+    expect(Object.keys(PUBLIC_RPC_URLS).sort()).toEqual([...CLUSTERS].sort());
+    expect(PUBLIC_RPC_URLS.mainnet).toBe("https://api.mainnet-beta.solana.com");
+    for (const url of Object.values(PUBLIC_RPC_URLS)) {
+      expect(new URL(url).search).toBe("");
+      expect(new URL(url).username).toBe("");
+    }
+  });
+
   test("the browser's RPC is the public one, never the server's", () => {
     const env = parseServerEnv({ ...base, SOLANA_RPC_URL: SECRET_RPC_URL });
     expect(env.SOLANA_RPC_URL).toBe(SECRET_RPC_URL);
@@ -439,6 +500,9 @@ describe("server settings", () => {
     expect(env.TURNKEY_API_URL).toBe("https://api.turnkey.com");
     const settings: Record<string, string> = { ...production };
     delete settings.NODE_ENV;
+    // A dev machine with every Turnkey setting: not mainnet, which runs in
+    // production alone.
+    delete settings.SOLANA_CLUSTER;
     expect(parseServerEnv({ ...base, ...settings }).SIGN_IN_CONFIGURED).toBe(
       true
     );

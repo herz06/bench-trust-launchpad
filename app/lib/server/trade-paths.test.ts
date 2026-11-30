@@ -11,4 +11,8 @@ describe("which way each cluster sends a large trade", () => {
     expect(TRADE_PATHS.localnet).toBe("plain");
     expect(TRADE_PATHS.devnet).toBe("plain");
   });
+
+  test("mainnet sends a large trade privately, through Jito", () => {
+    expect(TRADE_PATHS.mainnet).toBe("jito");
+  });
 });
