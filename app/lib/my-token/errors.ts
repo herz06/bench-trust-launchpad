@@ -116,6 +116,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "not_set_up",
     "unavailable",
     "rate_limited",
+    "closes_paused",
     "no_wallet",
     "no_token",
     "launches_not_open",
@@ -290,6 +291,10 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "simulation_failed":
       return "The network refused this before it was sent.";
     // The close.
+    // Too many of the owner's closes landed and were refused within a day
+    // (close-sale-runtime.ts: closeSaleRefusals): none is prepared or sent.
+    case "closes_paused":
+      return "Several of your closes landed and were refused, so Bench has paused closing your sale for up to a day. Try again tomorrow.";
     case "launches_not_open":
       return "Bench hasn't opened launches yet.";
     case "sale_not_open":

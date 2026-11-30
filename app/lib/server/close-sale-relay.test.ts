@@ -83,7 +83,11 @@ import {
   type PullSubmitter,
 } from "./pull-submitter";
 import { createCloseSaleRpc } from "./close-sale-runtime";
-import { createInFlight } from "./rate-limit";
+import {
+  createInFlight,
+  createRefusalCap,
+  type RefusalCap,
+} from "./rate-limit";
 import { SIMULATION_PASSED, silentNode } from "./test-silent-node";
 import {
   createFakeChain,
@@ -2364,5 +2368,231 @@ describe("N-23: after a height verdict, the sale is read from a node at that hei
       )
     ).toEqual({ status: "closed", launch: "launched" });
     expect(heldTo).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------- the cap
+
+describe("closes that landed refused: the member's cap (decided 2026-11-30)", () => {
+  const DAY_MS = 24 * 60 * 60_000;
+  /** A cap on the tests' clock (which every send's wait moves on): 3 within a day of the first. */
+  const capOf = (): RefusalCap => createRefusalCap(3, DAY_MS, () => time);
+
+  /** What a relay notes and asks of a cap that pauses nobody, or `paused`. */
+  function watchedCap(paused = false) {
+    const noted: Array<[string, string]> = [];
+    const asked: string[] = [];
+    const refusals: NonNullable<CloseSaleDependencies["refusals"]> = {
+      note: (memberId, signature) => void noted.push([memberId, signature]),
+      pausedFor(memberId) {
+        asked.push(memberId);
+        return paused ? 60_000 : 0;
+      },
+    };
+    return { noted, asked, refusals };
+  }
+
+  /** A new close of the owner's, on a blockhash of its own. */
+  async function nextClose() {
+    freshBlockhash();
+    return await signedClose();
+  }
+
+  /** A new close of the owner's that lands and that the program refuses. */
+  async function refusedClose(refusals: CloseSaleDependencies["refusals"]) {
+    const signed = await nextClose();
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ refusals }),
+        lastValidOf(signed)
+      ),
+      "close_failed"
+    );
+    return signed;
+  }
+
+  test("a close that lands refused is noted for its member by its signature, whatever the program's reason; one that takes isn't", async () => {
+    rpc.landEvery = true;
+    const { noted, refusals } = watchedCap();
+    // Refused, and the sale is still open.
+    rpc.landWithError = true;
+    const first = await refusedClose(refusals);
+    expect(noted).toEqual([[OWNER_ID, await closeSignatureOf(first)]]);
+    // Refused because another close closed the sale first: "closed" for the
+    // owner, and Bench paid this one's fee all the same.
+    rpc.landWithError = false;
+    const second = await nextClose();
+    rpc.beforeLanding = () =>
+      setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
+    expect(
+      await relayCloseSale(
+        ownerMember(),
+        second,
+        deps({ refusals }),
+        lastValidOf(second)
+      )
+    ).toEqual({ status: "closed", launch: "launched" });
+    expect(noted).toEqual([
+      [OWNER_ID, await closeSignatureOf(first)],
+      [OWNER_ID, await closeSignatureOf(second)],
+    ]);
+    // The other member's close lands and takes: nothing is noted.
+    rpc.beforeLanding = undefined;
+    freshBlockhash();
+    const theirs = await signedClose(memberOf(OTHER_ID), other);
+    expect(
+      (
+        await relayCloseSale(
+          memberOf(OTHER_ID),
+          theirs,
+          deps({ refusals }),
+          lastValidOf(theirs)
+        )
+      ).status
+    ).toBe("closed");
+    expect(noted).toHaveLength(2);
+  });
+
+  test("asked about again, a close that landed refused counts once", async () => {
+    rpc.landEvery = true;
+    rpc.landWithError = true;
+    const cap = capOf();
+    const signed = await refusedClose(cap);
+    // The owner's browser lost the answer and asks again, twice: the
+    // simulation says it has run, and its own status says how.
+    rpc.simulationError = "AlreadyProcessed";
+    for (let again = 0; again < 2; again++)
+      await refused(
+        relayCloseSale(
+          ownerMember(),
+          signed,
+          deps({ refusals: cap }),
+          lastValidOf(signed)
+        ),
+        "close_failed"
+      );
+    rpc.simulationError = undefined;
+    expect(rpc.sends).toHaveLength(1);
+    // One of three: two more closes of the owner's are still sent.
+    expect(cap.pausedFor(OWNER_ID)).toBe(0);
+    await refusedClose(cap);
+    expect(cap.pausedFor(OWNER_ID)).toBe(0);
+    await refusedClose(cap);
+    expect(cap.pausedFor(OWNER_ID)).toBeGreaterThan(0);
+    expect(rpc.sends).toHaveLength(3);
+  });
+
+  test("after three refused closes within the day Bench prepares none and sends none of the member's; the next day it does again", async () => {
+    rpc.landEvery = true;
+    rpc.landWithError = true;
+    const cap = capOf();
+    // Prepared before the third refusal, signed by the owner already.
+    const waiting = await nextClose();
+    for (let count = 0; count < 3; count++) await refusedClose(cap);
+    expect(rpc.sends).toHaveLength(3);
+    const signedByPayer = payer.signed.length;
+    const simulated = rpc.simulations.length;
+
+    // Prepare: refused before a blockhash is asked for or anything simulated.
+    await refused(
+      prepareCloseSale(ownerMember(), deps({ refusals: cap })),
+      "closes_paused"
+    );
+    expect(rpc.simulations).toHaveLength(simulated);
+    // The relay: everything is checked and simulated as ever, and the close
+    // is refused where Bench would sign and send it.
+    const error = await refused(
+      relayCloseSale(
+        ownerMember(),
+        waiting,
+        deps({ refusals: cap }),
+        lastValidOf(waiting)
+      ),
+      "closes_paused"
+    );
+    expect(error.status).toBe(429);
+    expect(rpc.simulations).toHaveLength(simulated + 1);
+    expect(payer.signed).toHaveLength(signedByPayer);
+    expect(rpc.sends).toHaveLength(3);
+    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Open);
+    // Nobody else is paused by it.
+    freshBlockhash();
+    await prepareCloseSale(memberOf(OTHER_ID), deps({ refusals: cap }));
+
+    // A day after the first refusal: prepared and sent again.
+    time += DAY_MS;
+    rpc.landWithError = false;
+    const next = await nextClose();
+    await prepareCloseSale(ownerMember(), deps({ refusals: cap }));
+    expect(
+      (
+        await relayCloseSale(
+          ownerMember(),
+          next,
+          deps({ refusals: cap }),
+          lastValidOf(next)
+        )
+      ).status
+    ).toBe("closed");
+    expect(rpc.sends).toHaveLength(4);
+  });
+
+  test("prepare says what the sale itself says first: a paused member's closed sale is still called closed", async () => {
+    const { asked, refusals } = watchedCap(true);
+    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
+    await refused(
+      prepareCloseSale(ownerMember(), deps({ refusals })),
+      "sale_not_open"
+    );
+    await setSale(owner.address, { phase: SalePhase.Open, presaleTotal: 0n });
+    await refused(
+      prepareCloseSale(ownerMember(), deps({ refusals })),
+      "empty_sale"
+    );
+    // Neither needed the cap's answer.
+    expect(asked).toEqual([]);
+    expectNothingSent();
+  });
+
+  test("a paused member is still told what became of a close already sent: closed, run out, landed", async () => {
+    const { asked, refusals } = watchedCap(true);
+    const signed = await signedClose();
+    const ask = () =>
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ refusals }),
+        lastValidOf(signed)
+      );
+    // It landed already, and the answer was lost: its own status decides.
+    rpc.simulationError = "AlreadyProcessed";
+    const statusOf = rpc.signatureStatus;
+    rpc.signatureStatus = async () => ({ confirmed: true, err: null });
+    expect(await ask()).toEqual({
+      status: "closed",
+      signature: await closeSignatureOf(signed),
+      launch: "launched",
+    });
+    rpc.signatureStatus = statusOf;
+    rpc.simulationError = undefined;
+    // Its blockhash ran out before it landed: expired, as for anyone.
+    height = lastValidOf(signed) + 1n;
+    await refused(ask(), "expired");
+    // The sale is closed (by an earlier send of it): closed.
+    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
+    expect(await ask()).toEqual({ status: "closed", launch: "launched" });
+    // None of these answers asked the cap, and none signed or sent anything
+    // but the signature the status question needs.
+    expect(asked).toEqual([]);
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("without a cap (tests, and the routes before it was built) nothing is noted or refused", async () => {
+    rpc.landEvery = true;
+    rpc.landWithError = true;
+    for (let count = 0; count < 4; count++) await refusedClose(undefined);
+    expect(rpc.sends).toHaveLength(4);
   });
 });

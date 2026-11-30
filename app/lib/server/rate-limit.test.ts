@@ -9,6 +9,7 @@ import {
   allowTrustedSaleRelay,
   createInFlight,
   createRateLimiter,
+  createRefusalCap,
   monotonicNow,
   pullKeyRelayInFlight,
   RATE_LIMIT_MAX_KEYS,
@@ -318,5 +319,109 @@ describe("one request per key at a time", () => {
     expect(trustedSaleRelayInFlight.begin(member)).toBe(false);
     pullKeyRelayInFlight.end(member);
     trustedSaleRelayInFlight.end(member);
+  });
+});
+
+describe("a cap on what landed refused", () => {
+  const DAY = 24 * 60 * 60_000;
+
+  test("paused from the limit's refusal until the window that began with the first one ends; then counted anew", () => {
+    let time = 5_000;
+    const cap = createRefusalCap(3, DAY, () => time);
+    expect(cap.pausedFor("a")).toBe(0);
+    cap.note("a", "one");
+    time += 1_000;
+    cap.note("a", "two");
+    expect(cap.pausedFor("a")).toBe(0);
+    time += 1_000;
+    cap.note("a", "three");
+    // The window is the first refusal's, not the last one's.
+    expect(cap.pausedFor("a")).toBe(DAY - 2_000);
+    time += DAY - 2_001;
+    expect(cap.pausedFor("a")).toBe(1);
+    time += 1;
+    expect(cap.pausedFor("a")).toBe(0);
+    expect(cap.size()).toBe(0);
+    // A new window, with nothing left of the old one.
+    cap.note("a", "four");
+    cap.note("a", "five");
+    expect(cap.pausedFor("a")).toBe(0);
+    cap.note("a", "six");
+    expect(cap.pausedFor("a")).toBe(DAY);
+  });
+
+  test("the same refusal noted again counts once, and each key has its own count", () => {
+    const cap = createRefusalCap(2, DAY, () => 0);
+    cap.note("a", "one");
+    cap.note("a", "one");
+    cap.note("a", "one");
+    expect(cap.pausedFor("a")).toBe(0);
+    // Another member's refusal with the same id is theirs alone.
+    cap.note("b", "one");
+    expect(cap.pausedFor("a")).toBe(0);
+    expect(cap.pausedFor("b")).toBe(0);
+    cap.note("a", "two");
+    expect(cap.pausedFor("a")).toBe(DAY);
+    expect(cap.pausedFor("b")).toBe(0);
+    expect(cap.pausedFor("never noted")).toBe(0);
+  });
+
+  test("a limit of 1 pauses at the first refusal; refusals noted while paused neither lengthen the pause nor are kept", () => {
+    let time = 0;
+    const cap = createRefusalCap(1, 1_000, () => time);
+    cap.note("a", "one");
+    expect(cap.pausedFor("a")).toBe(1_000);
+    time = 600;
+    // One that was on its way when the pause began.
+    cap.note("a", "two");
+    expect(cap.pausedFor("a")).toBe(400);
+    time = 1_000;
+    expect(cap.pausedFor("a")).toBe(0);
+  });
+
+  test("windows that have ended are let go when the next refusal is noted, and it never holds more than maxKeys", () => {
+    let time = 0;
+    const cap = createRefusalCap(1, 1_000, () => time, { maxKeys: 3 });
+    cap.note("a", "x");
+    time = 100;
+    cap.note("b", "x");
+    time = 200;
+    cap.note("c", "x");
+    expect(cap.size()).toBe(3);
+    // A fourth key while three windows run: the oldest gives way.
+    time = 300;
+    cap.note("d", "x");
+    expect(cap.size()).toBe(3);
+    expect(cap.pausedFor("a")).toBe(0);
+    expect(cap.pausedFor("b")).toBe(800);
+    expect(cap.pausedFor("d")).toBe(1_000);
+    // b's and c's windows have ended by now: both go with the next note.
+    time = 1_250;
+    cap.note("e", "x");
+    expect(cap.size()).toBe(2);
+    expect(cap.pausedFor("d")).toBe(50);
+    expect(cap.pausedFor("e")).toBe(1_000);
+  });
+
+  test("its numbers are whole and from 1", () => {
+    for (const limit of [0, -1, 1.5, Number.NaN])
+      expect(() => createRefusalCap(limit, 1_000)).toThrow("limit");
+    for (const maxKeys of [0, -1, 2.5])
+      expect(() => createRefusalCap(1, 1_000, () => 0, { maxKeys })).toThrow(
+        "maxKeys"
+      );
+  });
+
+  test("by default it runs on the process's monotonic clock, as the limiters do", () => {
+    const clock = spyOn(performance, "now");
+    try {
+      const cap = createRefusalCap(1, 1_000);
+      clock.mockReturnValue(10_000);
+      cap.note("a", "one");
+      clock.mockReturnValue(10_400);
+      expect(cap.pausedFor("a")).toBe(600);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

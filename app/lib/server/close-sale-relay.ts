@@ -218,6 +218,18 @@ export type CloseSaleDependencies = {
     begin(memberId: string): boolean;
     end(memberId: string): void;
   };
+  /**
+   * The cap on a member's closes that landed refused, each at Bench's fee
+   * (close-sale-runtime.ts): the relay notes each one by its signature, and
+   * while `pausedFor` isn't 0 Bench prepares no close for the member and
+   * signs and sends none of theirs. What became of a close that is closed,
+   * has run out or has landed already is still answered, since that signs
+   * and sends nothing.
+   */
+  refusals?: {
+    note(memberId: string, signature: string): void;
+    pausedFor(memberId: string): number;
+  };
   /** Fee payer of every close; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
   rpc: CloseSaleRpc;
@@ -254,6 +266,8 @@ export type CloseSaleErrorCode =
   | "rate_limited"
   /** A relayed close of this member's hasn't ended yet: ask again with the same close in a few seconds. */
   | "close_pending"
+  /** Too many of the member's closes landed refused: none is prepared or sent until the cap's day is over. */
+  | "closes_paused"
   | "no_wallet"
   /** The member has no token on-chain: it opens with their first connection. */
   | "no_token"
@@ -280,6 +294,7 @@ export const CLOSE_SALE_STATUS: Record<CloseSaleErrorCode, number> = {
   signed_out: 401,
   rate_limited: 429,
   close_pending: 409,
+  closes_paused: 429,
   no_wallet: 403,
   no_token: 404,
   launches_not_open: 409,
@@ -666,6 +681,21 @@ async function ownWallet(
 }
 
 /**
+ * Refuses while the member's closes are paused (`deps.refusals`): too many
+ * of them landed and were refused, each at Bench's fee.
+ */
+function checkNotPaused(
+  member: CloseSaleMember,
+  deps: Pick<CloseSaleDependencies, "refusals">
+): void {
+  if (deps.refusals && deps.refusals.pausedFor(member.id) > 0)
+    throw new CloseSaleError(
+      "closes_paused",
+      "Too many of your closes landed and were refused, so Bench sends no more of them for now; try again tomorrow"
+    );
+}
+
+/**
  * Builds the unsigned close for the signed-in member's own token: the
  * program's preconditions and bench_payer's balance first, then
  * `[close_sale]` on a recent blockhash, simulated. Returns base64 wire bytes
@@ -687,6 +717,8 @@ export async function prepareCloseSale(
     );
   if (isClosed(token, deps)) throw saleNotOpen(token);
   await checkClosePreconditions(wallet, token, deps, programAddress);
+  // After what the sale itself says: a close nobody may send isn't prepared.
+  if (member) checkNotPaused(member, deps);
 
   let lifetime;
   try {
@@ -801,15 +833,20 @@ export function isSaleNotOpen(err: unknown): boolean {
  * What a landed close came to, by its own status (H-29): the sale closed by
  * it (`closedResult`, with its signature); closed by another close of the
  * owner's, which it found closed (`SaleNotOpen`: "closed", the launch
- * follows); or refused, and the sale is still open (`close_failed`).
+ * follows); or refused, and the sale is still open (`close_failed`). Either
+ * refusal is noted for the member's cap (`deps.refusals`).
  */
 async function landedResult(
+  member: CloseSaleMember,
   token: OwnToken,
   signature: Signature,
   err: unknown,
   deps: CloseSaleDependencies
 ): Promise<CloseSaleResult> {
   if (!err) return await closedResult(token, signature, deps);
+  // Landed and refused: Bench paid its fee whatever the program's reason,
+  // so it counts toward the member's cap (once: the cap goes by signature).
+  deps.refusals?.note(member.id, signature);
   if (isSaleNotOpen(err)) return await closedResult(token, undefined, deps);
   throw closeFailed();
 }
@@ -886,6 +923,10 @@ async function afterRunOut(
  *
  * One relayed close per member at a time (`deps.inFlight`): one asked for
  * meanwhile is refused as "close_pending" before anything is read.
+ *
+ * A member whose closes landed refused too often (`deps.refusals`) is
+ * refused as "closes_paused" where Bench would sign and send, and no
+ * earlier: the answers below about a close already sent are still given.
  *
  * Idempotent: once the sale is closed or live it answers "closed" (and asks
  * for the launch of a closed one) without signing anything, and a close
@@ -984,7 +1025,7 @@ async function relayOwnClose(
         .signatureStatus(signature, { searchHistory: true })
         .catch(() => undefined);
       if (status?.confirmed)
-        return await landedResult(token, signature, status.err, deps);
+        return await landedResult(member, token, signature, status.err, deps);
       // Not known yet where the RPC answered: asked again, it will be.
       return { status: "pending", signature };
     }
@@ -995,6 +1036,9 @@ async function relayOwnClose(
     );
   }
 
+  // Only here, where Bench would sign and send: every answer above about a
+  // close that is closed, has run out or has landed is still given.
+  checkNotPaused(member, deps);
   const { signed, signature } = await signatureOfClose(decoded, deps);
   const outcome = await deps.sender.submit(
     {
@@ -1008,7 +1052,7 @@ async function relayOwnClose(
   if (outcome.status === "landed")
     return await closedResult(token, signature, deps);
   if (outcome.status === "landed-with-error")
-    return await landedResult(token, signature, outcome.err, deps);
+    return await landedResult(member, token, signature, outcome.err, deps);
   // Expired by block height, its status unknown to a node past it: it never
   // landed. Another close of the owner's may have closed the sale: read from
   // a node that has reached the chain's height now (N-23). No answer from
