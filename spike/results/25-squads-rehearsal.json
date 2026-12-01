@@ -1,0 +1,471 @@
+{
+  "script": "25-squads-rehearsal",
+  "rpc": "http://127.0.0.1:8897",
+  "startedAt": "2026-12-01T00:23:09.308Z",
+  "finishedAt": "2026-12-01T00:24:06.620Z",
+  "counts": {
+    "PASS": 29,
+    "INFO": 1,
+    "MEASURED": 2
+  },
+  "entries": [
+    {
+      "item": "copy",
+      "check": "Bench's program address holds nothing yet, as on mainnet",
+      "status": "PASS",
+      "detail": "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t"
+    },
+    {
+      "item": "copy",
+      "check": "Squads v4 is there",
+      "status": "PASS",
+      "detail": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf"
+    },
+    {
+      "item": "copy",
+      "check": "the vault is vault 0 of the multisig",
+      "status": "PASS",
+      "detail": "8dmKfrwCtjBiDE2dfoEUTEhWh6P8kq7FV3PHeB5bMG83"
+    },
+    {
+      "item": "copy",
+      "check": "the multisig as mainnet has it",
+      "status": "INFO",
+      "detail": "2 of 3, time lock 0, 7 transactions so far"
+    },
+    {
+      "item": "copy",
+      "check": "stand-in members in the real multisig, its threshold and permissions kept",
+      "status": "PASS",
+      "detail": "2 of 3"
+    },
+    {
+      "item": "deploy",
+      "check": "the build is the audited one",
+      "status": "PASS",
+      "detail": "1170568 bytes"
+    },
+    {
+      "item": "deploy",
+      "check": "solana program deploy, with the program's key file",
+      "status": "PASS",
+      "detail": "13 s, 5.9540024 SOL from the deployer",
+      "data": {
+        "lamports": 5954002400
+      }
+    },
+    {
+      "item": "deploy",
+      "check": "read back, the program is the build byte for byte",
+      "status": "PASS",
+      "detail": "1170568 bytes, 5.94736428 SOL of rent in the program"
+    },
+    {
+      "item": "deploy",
+      "check": "the upgrade authority handed to the vault",
+      "status": "PASS",
+      "detail": "8dmKfrwCtjBiDE2dfoEUTEhWh6P8kq7FV3PHeB5bMG83"
+    },
+    {
+      "item": "squads",
+      "check": "the settings made by the vault, the site address with them",
+      "status": "PASS",
+      "detail": "initialize_global: Squads transaction 8, 550 bytes to create, 482 bytes and 40379 units to execute",
+      "data": {
+        "action": "initialize_global",
+        "transaction": "8",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 550,
+            "units": 38738
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 482,
+            "units": 40379
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "one approval of three executes nothing",
+      "status": "PASS",
+      "detail": "the proposal stays Active; Squads refused the execution"
+    },
+    {
+      "item": "squads",
+      "check": "the payer named",
+      "status": "PASS",
+      "detail": "set_bench_payer: Squads transaction 10, 491 bytes to create, 416 bytes and 25867 units to execute",
+      "data": {
+        "action": "set_bench_payer",
+        "transaction": "10",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 491,
+            "units": 38602
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25867
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "the payer confirms with its own key (no Squads form)",
+      "status": "PASS",
+      "detail": "bench_payer is the stand-in"
+    },
+    {
+      "item": "squads",
+      "check": "the approval key",
+      "status": "PASS",
+      "detail": "set_approval_signer: Squads transaction 11, 491 bytes to create, 416 bytes and 25877 units to execute",
+      "data": {
+        "action": "set_approval_signer",
+        "transaction": "11",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 491,
+            "units": 38602
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25877
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "the treasury: the vault itself",
+      "status": "PASS",
+      "detail": "set_treasury: Squads transaction 12, 557 bytes to create, 482 bytes and 33919 units to execute",
+      "data": {
+        "action": "set_treasury",
+        "transaction": "12",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 557,
+            "units": 46252
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 482,
+            "units": 33919
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "the treasury's wrapped-SOL account, made by any payer",
+      "status": "PASS",
+      "detail": "in place"
+    },
+    {
+      "item": "squads",
+      "check": "the template and its freeze, one transaction",
+      "status": "PASS",
+      "detail": "set_dlmm_template, freeze_template: Squads transaction 13, 582 bytes to create, 482 bytes and 68676 units to execute",
+      "data": {
+        "action": "set_dlmm_template, freeze_template",
+        "transaction": "13",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 582,
+            "units": 44769
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 482,
+            "units": 68676
+          }
+        ]
+      }
+    },
+    {
+      "item": "read-back",
+      "check": "before launches open",
+      "status": "PASS",
+      "detail": "28 checks pass"
+    },
+    {
+      "item": "squads",
+      "check": "launches opened",
+      "status": "PASS",
+      "detail": "open_launches: Squads transaction 14, 492 bytes to create, 449 bytes and 28871 units to execute",
+      "data": {
+        "action": "open_launches",
+        "transaction": "14",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 492,
+            "units": 45307
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 449,
+            "units": 28871
+          }
+        ]
+      }
+    },
+    {
+      "item": "read-back",
+      "check": "after",
+      "status": "PASS",
+      "detail": "28 checks pass"
+    },
+    {
+      "item": "read-back",
+      "check": "its mainnet form refuses the copy",
+      "status": "PASS",
+      "detail": "An RPC on this machine isn't mainnet, whatever chain it copies: read it with --local."
+    },
+    {
+      "item": "squads",
+      "check": "handover: the vault names another admin",
+      "status": "PASS",
+      "detail": "set_admin: Squads transaction 15, 491 bytes to create, 416 bytes and 25870 units to execute",
+      "data": {
+        "action": "set_admin",
+        "transaction": "15",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 491,
+            "units": 37102
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25870
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "handover: that admin confirms with its key, and names the vault",
+      "status": "PASS",
+      "detail": "the vault is named and waiting"
+    },
+    {
+      "item": "squads",
+      "check": "handover: the vault confirms",
+      "status": "PASS",
+      "detail": "accept_admin: Squads transaction 16, 459 bytes to create, 416 bytes and 25735 units to execute",
+      "data": {
+        "action": "accept_admin",
+        "transaction": "16",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 459,
+            "units": 47482
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25735
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "emergency plan: the site address moved",
+      "status": "PASS",
+      "detail": "set_passkey_origin: Squads transaction 17, 494 bytes to create, 416 bytes and 26443 units to execute",
+      "data": {
+        "action": "set_passkey_origin",
+        "transaction": "17",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 494,
+            "units": 38682
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 26443
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "emergency plan: and back",
+      "status": "PASS",
+      "detail": "set_passkey_origin: Squads transaction 18, 484 bytes to create, 416 bytes and 26257 units to execute",
+      "data": {
+        "action": "set_passkey_origin",
+        "transaction": "18",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 484,
+            "units": 40100
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 26257
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "emergency plan: the approval key replaced",
+      "status": "PASS",
+      "detail": "set_approval_signer: Squads transaction 19, 491 bytes to create, 416 bytes and 25875 units to execute",
+      "data": {
+        "action": "set_approval_signer",
+        "transaction": "19",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 491,
+            "units": 41602
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25875
+          }
+        ]
+      }
+    },
+    {
+      "item": "squads",
+      "check": "emergency plan: and back",
+      "status": "PASS",
+      "detail": "set_approval_signer: Squads transaction 20, 491 bytes to create, 416 bytes and 25875 units to execute",
+      "data": {
+        "action": "set_approval_signer",
+        "transaction": "20",
+        "steps": [
+          {
+            "label": "create and propose",
+            "bytes": 491,
+            "units": 38602
+          },
+          {
+            "label": "approve",
+            "bytes": 356,
+            "units": 18004
+          },
+          {
+            "label": "execute",
+            "bytes": 416,
+            "units": 25875
+          }
+        ]
+      }
+    },
+    {
+      "item": "read-back",
+      "check": "after the handover and the emergency plan",
+      "status": "PASS",
+      "detail": "28 checks pass"
+    },
+    {
+      "item": "upgrade",
+      "check": "the vault upgrades the program through Squads (the same build)",
+      "status": "PASS",
+      "detail": "Squads transaction 21, 38754 units; deployed in a later slot, still the build byte for byte"
+    },
+    {
+      "item": "cost",
+      "check": "the vault, for every setting",
+      "status": "MEASURED",
+      "detail": "0.00451612 SOL of its 0.2385"
+    },
+    {
+      "item": "cost",
+      "check": "the member who creates and executes",
+      "status": "MEASURED",
+      "detail": "0.06325176 SOL for 14 Squads transactions"
+    }
+  ],
+  "vault": "8dmKfrwCtjBiDE2dfoEUTEhWh6P8kq7FV3PHeB5bMG83",
+  "multisig": "89EE357A87e1Z36q5TPuBCDae4HrCkJ6g6kTBivLiHW2",
+  "standIns": {
+    "members": [
+      "6nicR5JWrusA8iRXAYJ7fqSEHqS96mHHhC8LGaqc7ZFD",
+      "DZ4be8hx2v7RRwmHGrDRgurUJSfekj8muUcxAJ76sUxo",
+      "EYAGNBYHS3zbfZJCpFswreGFcBnc7K9uJrXtNWKnGc5U"
+    ],
+    "payer": "3zM3iSk7BguUvQXVmAcHpciRrWnBCwoBbQyyuCRoo9bd",
+    "approval": "DEJ9XWchr5MBSdHVFJj2nJ6ssvKWc13pwhzja9qoy9ij"
+  }
+}

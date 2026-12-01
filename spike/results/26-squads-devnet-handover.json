@@ -1,0 +1,100 @@
+{
+  "script": "26-squads-devnet-handover",
+  "rpc": "a provider's RPC (helius-rpc.com)",
+  "startedAt": "2026-12-01T00:14:46.557Z",
+  "finishedAt": "2026-12-01T00:15:12.333Z",
+  "counts": {
+    "PASS": 8
+  },
+  "entries": [
+    {
+      "item": "multisig",
+      "check": "made on devnet",
+      "status": "PASS",
+      "detail": "zzaFpodtDYm3qKbjJCyonfRiaSpeRzwBE7cYtptwt4ifXHyQNbFgKH2XZWcqBG6iSoTBboX5x3DNx1az8LYUi5S"
+    },
+    {
+      "item": "multisig",
+      "check": "two of three, no time lock, no authority over it but its members",
+      "status": "PASS",
+      "detail": "multisig 3sTzUxXgMvtduqQHs1NayBHG7eWnxKTT2w6f9MRzuyuM, vault EG8z3YcJEGQY9jeSEnsJshLkFT3Pcr9wJtaD5AUApQUh"
+    },
+    {
+      "item": "handover",
+      "check": "before: devnet's admin is its own key, nobody waiting",
+      "status": "PASS",
+      "detail": "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"
+    },
+    {
+      "item": "handover",
+      "check": "the admin names the vault",
+      "status": "PASS",
+      "detail": "the vault is named and waiting"
+    },
+    {
+      "item": "handover",
+      "check": "the vault confirms through Squads",
+      "status": "PASS",
+      "detail": "accept_admin: Squads transaction 1, executed in 2B89N9mRghaaVWwBVfAM5n3NwUPXwaTMU91HJ7Bj1qMSFvHd5dy26KjyiR9y7JzWejmJfxLau9up1imxPmWWVxNw",
+      "data": {
+        "action": "accept_admin",
+        "signatures": [
+          {
+            "label": "create and propose",
+            "signature": "3hwmJdRfSSs7esQP6iPdxkXcGSZNajxtSjTeXVxFvowFQauDzkLGfY7pmyRqtSGjc8gju9RSRX8yAqC4xnnWBk8b"
+          },
+          {
+            "label": "approve",
+            "signature": "36cRHibUiHGdv9e5arYZ7QsWQcB5dm323bNBwm7wVA8CZYjiv5Sa8MoTJ3Qs7r7M52nx29tkYnR2YviKgZLxYijL"
+          },
+          {
+            "label": "execute",
+            "signature": "2B89N9mRghaaVWwBVfAM5n3NwUPXwaTMU91HJ7Bj1qMSFvHd5dy26KjyiR9y7JzWejmJfxLau9up1imxPmWWVxNw"
+          }
+        ]
+      }
+    },
+    {
+      "item": "handover",
+      "check": "the vault is devnet's admin",
+      "status": "PASS",
+      "detail": "EG8z3YcJEGQY9jeSEnsJshLkFT3Pcr9wJtaD5AUApQUh"
+    },
+    {
+      "item": "handover",
+      "check": "the vault names the old admin through Squads",
+      "status": "PASS",
+      "detail": "set_admin: Squads transaction 2, executed in 46Y8bXBzAZF9sjeu8Sdaz2h1dz767ayGqDF1CjCcozidMYJqRAswoHAeUh7yDd2pirXWkyyiyxGMoBeQ4AQPPcms",
+      "data": {
+        "action": "set_admin",
+        "signatures": [
+          {
+            "label": "create and propose",
+            "signature": "5VxnPKr9jskaW3XGFVUkFNrRXvtzM2ivwSJfVhc6YerRafwYkjAacb6uQ1k3CBED7tvE1iHxQMjspdHCAJJQ9kc"
+          },
+          {
+            "label": "approve",
+            "signature": "hihuLEXTystve9MhsReWGyrdExJA2j247gGzftDRcBVm1i2dvgvqzn8rmYA4FjjtkL6NmPa1SPz7Sid29pXT4Wu"
+          },
+          {
+            "label": "execute",
+            "signature": "46Y8bXBzAZF9sjeu8Sdaz2h1dz767ayGqDF1CjCcozidMYJqRAswoHAeUh7yDd2pirXWkyyiyxGMoBeQ4AQPPcms"
+          }
+        ]
+      }
+    },
+    {
+      "item": "handover",
+      "check": "the old admin confirms: devnet's admin is its own key again, nobody waiting",
+      "status": "PASS",
+      "detail": "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"
+    }
+  ],
+  "multisig": "3sTzUxXgMvtduqQHs1NayBHG7eWnxKTT2w6f9MRzuyuM",
+  "vault": "EG8z3YcJEGQY9jeSEnsJshLkFT3Pcr9wJtaD5AUApQUh",
+  "members": [
+    "2a68kyYdxrsNPNcBn7b7o5A6WmjHNjniGeb9Uyh4xPy2",
+    "HAB6t9i8zUxFcRUywF5YUPqwbazo95xUV3hMW3tAPBEV",
+    "2DMrpjfxCuSVnhRwHzTX66uWaw17rZxYVsL8HWoQCdm3"
+  ]
+}
