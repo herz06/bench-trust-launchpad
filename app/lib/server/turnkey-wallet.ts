@@ -22,7 +22,7 @@ import type { XIdentity } from "./x-oauth";
  * wallets'. It is a file secret, never a variable in production, and the
  * scripts and jobs use a key of their own (turnkey-api-key.ts; the
  * verification round's R-H-07). Names in Turnkey are generic, but the X
- * login on each member's user is `x:<X account id>`, which the parent key
+ * login on each member's user carries the X account's id, which the parent key
  * reads with the wallet (checkWalletWithTurnkey): whoever holds that key
  * can pair every wallet with its X account. Bench's own copy is encrypted.
  */
@@ -454,8 +454,20 @@ export type WalletCheckOptions = {
   sessionProfileId?: string;
 };
 
-/** How Turnkey records an X login's subject: `x:<numeric X user id>` (§4.2). */
+/**
+ * How Turnkey records an X login's subject: the X account's numeric id, by
+ * itself (§4.2). Read on 2026-12-01 from a sub-organization that a real X
+ * sign-in had made: 19 digits and no prefix, under the provider name "X".
+ * Until that day this check asked for `x:<id>`, from Turnkey's docs, and so
+ * refused every real member: at go-live the sweep named all 19 of phase 1's.
+ * The prefixed form is still taken, for a record that has it.
+ */
 const X_SUBJECT_PREFIX = "x:";
+
+/** Whether an X login's recorded subject is this X account: its id, or `x:<id>`. */
+function isSubjectOf(subject: string | undefined, xUserId: string) {
+  return subject === xUserId || subject === `${X_SUBJECT_PREFIX}${xUserId}`;
+}
 
 type OauthProviderRecord = { providerName?: string; subject?: string };
 
@@ -479,7 +491,7 @@ function isXLogin(provider: OauthProviderRecord) {
  * 1. Turnkey finds the wallet's address in exactly one sub-organization, the
  *    member's saved one.
  * 2. That sub-organization has exactly one X login, and it's this member's:
- *    subject `x:<x_user_id>`.
+ *    its subject is their X account's id (`isSubjectOf`).
  * 3. It holds exactly one Solana account: the saved address, in the saved
  *    wallet.
  *
@@ -524,10 +536,7 @@ export async function checkWalletWithTurnkey(
   const xLogins = (users ?? [])
     .flatMap((user) => (user.oauthProviders ?? []) as OauthProviderRecord[])
     .filter(isXLogin);
-  if (
-    xLogins.length !== 1 ||
-    xLogins[0].subject !== `${X_SUBJECT_PREFIX}${xUserId}`
-  ) {
+  if (xLogins.length !== 1 || !isSubjectOf(xLogins[0].subject, xUserId)) {
     throw new WalletMismatchError(
       "The sub-organization's X login isn't the member's"
     );
