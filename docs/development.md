@@ -403,7 +403,7 @@ Each member's token is created at their first connection, with no signature from
 
    Output is counts only; a failure names the member's internal id. Both scripts read `.env.local`, but variables already set in the environment win, so `SOLANA_RPC_URL=<url> npm run open-tokens -- --dry-run` points them elsewhere.
 
-5. **The token image:** each cluster's image URI and SHA-256 are pinned in `app/lib/server/token-metadata.ts`. `scripts/upload-token-image.ts` uploads it to Arweave once and prints both; its header has the command. Mainnet refuses to create tokens until the final image is set.
+5. **The token image:** each cluster's image URI and SHA-256 are pinned in `app/lib/server/token-metadata.ts`. `scripts/upload-token-image.ts` uploads it to Arweave once and prints both; its header has the command. It says an upload's URI the moment Turbo has taken the file, then waits up to 15 minutes for arweave.net to serve it, and with `--verify <uri>` it reads an upload back later and uploads nothing. Mainnet's is the final image since 2026-12-01 (`assets/token-image.png`, `https://arweave.net/D9yS4SfXeBqOrHIOYAhveJp3-aE3JC0e8P19AIbDMM8`); devnet and local chains keep the placeholder.
 
 ### End-to-end test
 
@@ -472,7 +472,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    - Launches open only on a frozen template, with the treasury set (the program's rule since 2026-11-27, `TemplateNotFrozen`; `open-launches.ts` says so before it sends anything, since 2026-11-30). Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live. Until 2026-11-30 this list had the last two the other way round, which the program refuses.
    - `set-dlmm-template.ts` sets the whole template, the starting market cap included (Tokens on Meteora DLMM Pro, below), and sends that market cap's exact starting price. Before it sends anything it refuses what the program would refuse: a starting market cap above 97,867.749250274 SOL, or one without a fee step of its own. `set-damm-config.ts`, `set-template.ts` and `set-launch-amm.ts` went with DAMM v2 in step 12's second release.
 
-   **Where the admin is a Squads multisig** (mainnet: `docs/docs-index.md`, step 23), no key file can sign: its vault signs only through the Squads program. Every admin script takes `--squads <vault address>` in the key file's place (`scripts/lib/squads-export.ts`). It then makes the same reads and refusals with the vault as the admin, simulates the instruction, and prints it as a transaction for the Squads app instead of sending anything: Developers, Transaction Builder, Add instruction, "Import base58 encoded tx". The printed JSON also lists each instruction's program, accounts and data, to compare with what Squads shows before signing. What is printed is a legacy transaction with the vault as its fee payer and only signer, a signature and a blockhash of zeros: the form `solana-verify export-pda-tx` prints for Squads, which can't be sent as it stands.
+   **Where the admin is a Squads multisig** (mainnet: `docs/docs-index.md`, step 23), no key file can sign: its vault signs only through the Squads program. Every admin script takes `--squads <vault address>` in the key file's place (`scripts/lib/squads-export.ts`). It then makes the same reads and refusals with the vault as the admin, simulates the instruction, and prints it as a transaction for the Squads app instead of sending anything: Developers, Transaction Builder, Add instruction, "Import base58 encoded tx", where `transaction.base58` is pasted. The printed JSON also lists each instruction's program, accounts and data (in hex and in base64), to compare with what Squads shows before signing. What is printed is a legacy transaction with the vault as its fee payer and only signer, a signature and a blockhash of zeros: the form `solana-verify export-pda-tx` prints for Squads, which can't be sent as it stands. Beside it stands the transaction's message alone (`message.base58`): what Squads' backup app imports, for when the Squads app can't be reached (Going to mainnet, below).
 
    ```bash
    bun scripts/init-global.ts         <rpc-url> --squads <vault> <origin>            # initialize_global (the vault must be the upgrade authority), or set_passkey_origin once the settings exist
@@ -847,7 +847,16 @@ Rehearsed on a local copy of mainnet with the real Squads program, Bench's real 
    - The largest was the template with its freeze: 582 bytes to create and 68,676 compute units to execute.
    - `set-dlmm-template.ts` prints its template's values first and its Squads document second: the transaction to import is in the second.
 
-The Squads app's own import screen and the real signers aren't part of that rehearsal: they are tried on devnet first.
+The Squads app's own import screen isn't part of that rehearsal, and devnet can't show it: the Squads app (app.squads.so) runs on mainnet only. The user tried it there on 2026-12-01 with a transaction that changes nothing, a memo the vault signs, printed as the scripts print (`docs/docs-index.md`, step 27): the app took `transaction.base58`, and its simulation of the memo, with the vault as its signer, passed. It wasn't initiated, so nothing went to the chain and no signer signed.
+
+**If the Squads app can't be reached,** Squads' open-source backup app signs the same transactions (`Squads-Protocol/public-v4-client`, hosted at backup.app.squads.so; its repository says how to build and serve it oneself). Tried on devnet on 2026-12-01 with a memo and the admin's handover both ways (`docs/docs-index.md`, step 27):
+
+- It reads everything from the RPC URL set on its Settings page, and in the try it asked for nothing but its own files, Google's fonts and that RPC.
+- It asks for the multisig account's address, where the Squads app finds a member's squads itself: `89EE357A87e1Z36q5TPuBCDae4HrCkJ6g6kTBivLiHW2` on mainnet. That address is for this screen alone. Funds and authority go to the vault, never to it.
+- Its "Import Transaction" takes a transaction's message, not a transaction: `message.base58` of what a script prints. It refuses `transaction.base58` ("Message header is invalid"). The message is the transaction without its first 65 bytes, the signature count and the empty signature.
+- It shows a Bench instruction as "Unknown program", with its program, its accounts, and its data in base64, base58 or decimal bytes: the listing's `dataBase64` is the first of these.
+- After "Import" the new transaction shows in its list only once the page is loaded again: it isn't imported a second time.
+- Its Execute dialog's defaults (a limit of 200,000 compute units) are above what the largest setting took on the copy.
 
 ## The public Docs page (bench.markets/docs)
 
