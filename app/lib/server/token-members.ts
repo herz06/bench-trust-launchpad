@@ -113,6 +113,29 @@ export async function connectedMemberIds(
 }
 
 /**
+ * Every member with at least one connection, by token number, with that
+ * number: for the scheduled catch-up, which reads the numbers' records to
+ * see who has no token yet (open-tokens-job.ts). Ids and numbers only,
+ * never a wallet; kept in memory by the job, never printed.
+ */
+export async function connectedMembers(
+  database: Database = db
+): Promise<{ id: string; tokenNumber: number }[]> {
+  return database
+    .select({ id: users.id, tokenNumber: users.tokenNumber })
+    .from(users)
+    .where(
+      exists(
+        database
+          .select({ userAId: connections.userAId })
+          .from(connections)
+          .where(connectedTo(users.id))
+      )
+    )
+    .orderBy(asc(users.tokenNumber));
+}
+
+/**
  * Members without a wallet, connected or not (docs §3.3: every phase-1 member
  * has one, and the go-live job stops first if any hasn't).
  */

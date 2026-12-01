@@ -18,6 +18,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { CLOSING_SOON_SECONDS } from "../closing-soon/types";
+import { isTrialTokenNumber } from "../trial-tokens";
 import { endSeconds, signalEnd } from "./closing-soon";
 import type {
   ConnectionsLimits,
@@ -26,6 +27,7 @@ import type {
   InviteSender,
 } from "../connections/types";
 import { db, type Database } from "./db";
+import { serverEnv } from "./env";
 import { MEMBER_ID } from "./member-sql";
 
 /**
@@ -74,6 +76,7 @@ export type InviteRefusal =
   | "already_invited"
   | "they_invited_you"
   | "daily_limit"
+  | "not_invitable"
   | "not_found";
 
 /** Why an invite wasn't sent or accepted: a code for the page, and a sentence for the member. */
@@ -188,15 +191,22 @@ const OPEN = ["pending", "ignored"] as const;
  * Rejects with an `InviteError`: for an invite to oneself, to a connection,
  * to someone already invited, to someone who has invited `me` (their invite
  * is the one to accept: if it was ignored in phase 1 it is brought back),
- * and past the day's limit.
+ * past the day's limit, and between one of Bench's own test accounts and
+ * anyone who isn't one (`not_invitable`).
  */
 export async function sendInvite(
   me: InviteMember,
   invitee: Invitee,
-  deps: { database?: Database; now?: () => Date } = {}
+  deps: {
+    database?: Database;
+    now?: () => Date;
+    /** Bench's own test accounts, by X account id. Default: TRIAL_X_USER_IDS. */
+    trialXUserIds?: readonly string[];
+  } = {}
 ): Promise<{ requestId: string; mailTo: string | null }> {
   const database = deps.database ?? db;
   const now = deps.now ?? (() => new Date());
+  const trialXUserIds = deps.trialXUserIds ?? serverEnv.TRIAL_X_USER_IDS;
   if (invitee.id === me.xUserId)
     throw new InviteError("self", 400, "You can't invite yourself");
 
@@ -208,10 +218,24 @@ export async function sendInvite(
         id: users.id,
         email: users.email,
         emailVerifiedAt: users.emailVerifiedAt,
+        tokenNumber: users.tokenNumber,
       })
       .from(users)
       .where(eq(users.xUserId, invitee.id))
       .limit(1);
+
+    // Bench's own test accounts connect only with each other. Before
+    // anything else: nothing of an invite across that line is written.
+    const [mine] = await tx
+      .select({ tokenNumber: users.tokenNumber })
+      .from(users)
+      .where(eq(users.id, me.id))
+      .limit(1);
+    if (
+      isTrialAccount(mine, me.xUserId, trialXUserIds) !==
+      isTrialAccount(target, invitee.id, trialXUserIds)
+    )
+      return { kind: "not_invitable" as const };
 
     if (target) {
       const [connected] = await tx
@@ -312,7 +336,36 @@ export async function sendInvite(
       );
     case "daily_limit":
       throw dailyLimitReached();
+    case "not_invitable":
+      throw new InviteError(
+        "not_invitable",
+        403,
+        "This account can't be invited"
+      );
   }
+}
+
+/**
+ * Whether an account is one of Bench's own test accounts for the trial
+ * launch (docs/docs-index.md, step 19). Those connect only with each other,
+ * so that no member ever has one among their connections, and a connection
+ * can never be removed: an invite between one of them and anyone else is
+ * never sent and never accepted.
+ *
+ * What says so is the member's token number, which never changes: a trial
+ * number (../trial-tokens.ts). An X account that hasn't signed up has no
+ * number yet, and is one if TRIAL_X_USER_IDS lists it: a trial number is
+ * what it would get (signup.ts). So an account that leaves that list later
+ * stays on its side of the line.
+ */
+function isTrialAccount(
+  member: { tokenNumber: number } | undefined,
+  xUserId: string,
+  trialXUserIds: readonly string[]
+): boolean {
+  return member
+    ? isTrialTokenNumber(member.tokenNumber)
+    : trialXUserIds.includes(xUserId);
 }
 
 /** An invite's id is a uuid, like a member's. */
@@ -328,7 +381,8 @@ const UNAVAILABLE = () =>
  *
  * Only an invite addressed to `me`'s X account that is still pending, from
  * a sender Bench hasn't barred, can be accepted; anything else is "no longer
- * available", without saying which. The sender's bar is read again under a
+ * available", without saying which. So is an invite between one of Bench's
+ * own test accounts and anyone who isn't one. The sender's bar is read again under a
  * lock on their row, which a bar's own transaction takes too: a bar and an
  * accept never cross.
  */
@@ -347,6 +401,7 @@ export async function acceptInvite(
       .select({
         fromUserId: connectionRequests.fromUserId,
         senderXUserId: users.xUserId,
+        senderTokenNumber: users.tokenNumber,
       })
       .from(connectionRequests)
       .innerJoin(users, eq(users.id, connectionRequests.fromUserId))
@@ -359,6 +414,20 @@ export async function acceptInvite(
       )
       .limit(1);
     if (!found) throw UNAVAILABLE();
+    // An invite sent before its receiver signed up, to an account whose
+    // number then came from the other side of the line (`isTrialAccount`).
+    // Both have signed up by now, so their numbers say it.
+    const [mine] = await tx
+      .select({ tokenNumber: users.tokenNumber })
+      .from(users)
+      .where(eq(users.id, me.id))
+      .limit(1);
+    if (
+      !mine ||
+      isTrialTokenNumber(mine.tokenNumber) !==
+        isTrialTokenNumber(found.senderTokenNumber)
+    )
+      throw UNAVAILABLE();
     await lockPair(tx, me.xUserId, found.senderXUserId);
 
     // Read again under the lock: it may have been accepted meanwhile.

@@ -16,9 +16,11 @@
  * its signatures and validators, which are public on the chain; it reads
  * only the database, so it works while the RPC can't be reached. Exit code
  * 0 when nothing failed and nothing waits for a decision, 1 otherwise, 2
- * for a usage error.
+ * for a usage error, 3 when another run holds the job's lock (job-lock.ts:
+ * a run takes it; a dry run and the report don't).
  */
 import { serverEnv } from "../app/lib/server/env";
+import { runLocked } from "../app/lib/server/job-lock";
 import {
   checkClusterAtStart,
   checkDatabaseRoleAtStart,
@@ -64,15 +66,20 @@ try {
   await checkDatabaseRoleAtStart();
   // And that the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30).
   await checkClusterAtStart();
-  const report = await indexTokens(
-    createIndexDependencies({
-      print: (line) => console.log(line),
-      readLimit: parsed.readLimit,
-      checkLimit: parsed.checkLimit,
-    }),
-    parsed.options
-  );
-  code = report.ok ? 0 : 1;
+  const { options, readLimit, checkLimit } = parsed;
+  const run = async () => {
+    const report = await indexTokens(
+      createIndexDependencies({
+        print: (line) => console.log(line),
+        readLimit,
+        checkLimit,
+      }),
+      options
+    );
+    return report.ok ? 0 : 1;
+  };
+  code =
+    options.mode === "run" ? await runLocked("index-tokens", run) : await run();
 } catch (error) {
   console.error(`[index-tokens] stopped: ${redacted(error)}`);
 }

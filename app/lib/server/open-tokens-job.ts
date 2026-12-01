@@ -1,4 +1,6 @@
 import "server-only";
+import type { PayerBudget } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 import { verifyTokenImage } from "./permanent-storage";
 import {
   checkTokenPreflight,
@@ -38,6 +40,21 @@ import {
  *   new file; it also covers members who finished signing up before files
  *   went up at sign-up.
  *
+ * - **Catch-up** (`runOpenTokensCatchUp`; docs/docs-index.md, step 26): the
+ *   run the jobs' runner starts every 15 minutes. It opens the tokens that
+ *   the hook at a connection left unopened (a day's budget reached, a
+ *   failure, a server that stopped), and nothing else:
+ *   - only the members without a token are looked at: one read of the
+ *     connected members' number records, a hundred to a request, says who
+ *     they are, so a run with nothing to do costs a few requests however
+ *     many members there are;
+ *   - every opening is taken from the day's allowance for token openings
+ *     first, as the site's own are (payer-budget.ts), on top of the run's
+ *     own `--max-sol`; either one reached ends the run, without failure;
+ *   - a member whose opening fails is passed over and said, and the others
+ *     are opened: the go-live run's "any failure stops the job" would let
+ *     one member hold up everyone, every 15 minutes.
+ *
  * Output is counts and amounts; a failure names the member's internal id and
  * the failure's kind, never a wallet, mint, URI or signature (§4, Hidden
  * wallets). Preparing files names no member and no number at all.
@@ -53,6 +70,12 @@ export const PREPARE_CONCURRENCY = 4;
 export type OpenTokensJobOptions =
   | { mode: "dry-run" }
   | { mode: "run"; maxLamports: bigint; concurrency?: number };
+
+export type OpenTokensCatchUpOptions = {
+  mode: "catch-up";
+  maxLamports: bigint;
+  concurrency?: number;
+};
 
 /** What the job does through Turnkey, storage and the chain; `jobOperations` binds the real ones, tests replace them. */
 export type JobOperations = {
@@ -341,6 +364,220 @@ export async function runOpenTokensJob(
   return report;
 }
 
+// ---------------------------------------------------------------- the catch-up
+
+export type CatchUpDependencies = JobOperations & {
+  /** Members with at least one connection, by token number: id and number, nothing else (token-members.ts). */
+  connectedMembers(): Promise<{ id: string; tokenNumber: number }[]>;
+  /** Which of these numbers have their token on-chain (token-chain.ts: tokenNumbersTaken). */
+  numbersWithToken(numbers: readonly number[]): Promise<ReadonlySet<number>>;
+  /** Whether the day's allowance for token openings was found used up (`catchUpOperations`). */
+  dayUsedUp(): boolean;
+  /** One line of output. */
+  print(line: string): void;
+};
+
+export type CatchUpReport = {
+  /** No opening failed, and nothing stopped the run. A run that ended at its --max-sol or at the day's allowance is ok. */
+  ok: boolean;
+  /** Why the run stopped before it had looked at everyone. Names no member. */
+  stopped?: string;
+  /** Why the run opened no more: its own --max-sol, or the day's allowance for token openings. */
+  ended?: "max-sol" | "day-used-up";
+  connected: number;
+  /** Connected members whose number has no token. */
+  withoutToken: number;
+  opened: number;
+  /** Found open after all: opened between the listing and the member's turn. */
+  alreadyOpen: number;
+  /** Members whose own amount for the day is used up: tried again tomorrow. */
+  heldBack: number;
+  failures: JobFailure[];
+};
+
+/**
+ * The job's operations with every opening taken from the day's allowance
+ * for token openings first (payer-budget.ts: `token_opening`), as the site's
+ * own openings are (connections-runtime.ts), and whether that allowance was
+ * found used up: the budget says which of its two amounts refused, the
+ * day's total or the member's own.
+ */
+export function catchUpOperations(
+  opening: OpeningDependencies,
+  budget: PayerBudget
+): JobOperations & { dayUsedUp(): boolean } {
+  let dayUsedUp = false;
+  return {
+    ...jobOperations({
+      ...opening,
+      payFor: async (member) => {
+        const verdict = await budget.reserve(
+          "token_opening",
+          member.id,
+          PAYER_COSTS.tokenOpening
+        );
+        if (verdict === "over_day") dayUsedUp = true;
+        return verdict === "ok";
+      },
+    }),
+    dayUsedUp: () => dayUsedUp,
+  };
+}
+
+/** The scheduled catch-up (see the top of this file). Errors it can't attribute to a member stop it, unnamed. */
+export async function runOpenTokensCatchUp(
+  options: OpenTokensCatchUpOptions,
+  deps: CatchUpDependencies
+): Promise<CatchUpReport> {
+  const report: CatchUpReport = {
+    ok: false,
+    connected: 0,
+    withoutToken: 0,
+    opened: 0,
+    alreadyOpen: 0,
+    heldBack: 0,
+    failures: [],
+  };
+  const say = (line: string) => deps.print(`[open-tokens] ${line}`);
+  const stop = (reason: string) => {
+    report.stopped = reason;
+    say(`stopped: ${reason}`);
+    return report;
+  };
+  /** A step that names no member; its error message is never printed (it could name the RPC). */
+  async function step<T>(
+    what: string,
+    run: () => Promise<T>
+  ): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch {
+      stop(`${what} failed`);
+      return undefined;
+    }
+  }
+  const { maxLamports } = options;
+  say(
+    `catch-up: spending at most ${formatSol(maxLamports)} SOL, inside the day's allowance for token openings`
+  );
+
+  const members = await step("listing connected members", () =>
+    deps.connectedMembers()
+  );
+  if (!members) return report;
+  report.connected = members.length;
+  const withToken = await step("reading which tokens are open", () =>
+    deps.numbersWithToken(members.map((member) => member.tokenNumber))
+  );
+  if (!withToken) return report;
+  const waiting = members.filter(
+    (member) => !withToken.has(member.tokenNumber)
+  );
+  report.withoutToken = waiting.length;
+  say(
+    `connected members: ${members.length} (token open ${members.length - waiting.length}, without a token ${waiting.length})`
+  );
+  if (waiting.length === 0) {
+    report.ok = true;
+    return report;
+  }
+
+  // Only now, with something to open: what an opening needs to be in place.
+  const preflight = await step("the preflight", () => deps.preflight());
+  if (!preflight) return report;
+  if (!preflight.ok) return stop(`preflight: ${preflight.problem}`);
+  const unitCost = await step("estimating the cost", () =>
+    deps.costPerTokenLamports()
+  );
+  if (unitCost === undefined) return report;
+  const balanceAtStart = await step("reading bench_payer's balance", () =>
+    deps.balanceLamports()
+  );
+  if (balanceAtStart === undefined) return report;
+  if (balanceAtStart < unitCost)
+    return stop("bench_payer's balance doesn't cover one token");
+
+  const concurrency = Math.min(
+    Math.max(1, options.concurrency ?? 1),
+    MAX_CONCURRENCY
+  );
+  let next = 0;
+  let running = 0;
+  /** Openings begun: each counts its cost against --max-sol, whatever the balance says. */
+  let begun = 0;
+  let halt: string | undefined;
+  async function worker() {
+    while (!halt && !report.ended && next < waiting.length) {
+      // A balance read that lags or lies doesn't let the run go past its
+      // cap: the openings begun are counted too.
+      let balance: bigint;
+      try {
+        balance = await deps.balanceLamports();
+      } catch {
+        halt ??= "reading bench_payer's balance failed";
+        return;
+      }
+      // While the balance was read, another worker may have taken the
+      // last member, or ended the run.
+      if (halt || report.ended || next >= waiting.length) return;
+      // One more opening has to fit by both counts: the openings begun,
+      // each at its cost, and what has left bench_payer with what the
+      // running ones still may take.
+      const byCount = unitCost! * BigInt(begun + 1);
+      const byBalance =
+        balanceAtStart! - balance + unitCost! * BigInt(running + 1);
+      if (byCount > maxLamports || byBalance > maxLamports) {
+        report.ended ??= "max-sol";
+        return;
+      }
+      const member = waiting[next++];
+      running++;
+      begun++;
+      try {
+        let outcome: OpenOutcome;
+        try {
+          outcome = await deps.open(member.id);
+        } catch {
+          // Not this member's failure alone, for all the run can tell.
+          report.failures.push({
+            memberId: member.id,
+            kind: "unexpected-error",
+          });
+          halt ??= "an opening failed unexpectedly";
+          return;
+        }
+        if (outcome.status === "opened") report.opened++;
+        else if (outcome.status === "already-open") report.alreadyOpen++;
+        else if (outcome.kind === "over-budget") {
+          // Nothing was paid: the opening wasn't begun after all.
+          begun--;
+          if (deps.dayUsedUp()) report.ended ??= "day-used-up";
+          else report.heldBack++;
+        } else
+          report.failures.push({ memberId: member.id, kind: outcome.kind });
+      } finally {
+        running--;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  for (const failure of report.failures)
+    say(`opening failed: member ${failure.memberId}: ${failure.kind}`);
+  say(
+    `opened ${report.opened}, already open ${report.alreadyOpen}, held back by their own day's amount ${report.heldBack}, failed ${report.failures.length}`
+  );
+  if (report.ended === "max-sol")
+    say("--max-sol reached: the rest waits for the next run");
+  if (report.ended === "day-used-up")
+    say(
+      "the day's allowance for token openings is used up: the rest waits for tomorrow (UTC)"
+    );
+  if (halt) return stop(halt);
+  report.ok = report.failures.length === 0;
+  return report;
+}
+
 // ---------------------------------------------------------------- files ahead
 
 export type PrepareTokenFilesOptions = {
@@ -423,17 +660,21 @@ the go-live job, and the catch-up run after it.
 
   npm run open-tokens -- --dry-run
   npm run open-tokens -- --run --max-sol <SOL> [--concurrency <n>]
+  npm run open-tokens -- --catch-up --max-sol <SOL> [--concurrency <n>]
   npm run open-tokens -- --prepare-files [--concurrency <n>]
 
   --dry-run          every check and one simulated creation; uploads and sends nothing
   --run              checks everyone first and stops on any failure, then creates the tokens
-  --max-sol <SOL>    the most bench_payer may spend (required with --run)
+  --catch-up         the scheduled run (npm run jobs): looks only at connected members
+                     without a token, takes each opening from the day's allowance for
+                     token openings, and passes over a member whose opening fails
+  --max-sol <SOL>    the most bench_payer may spend (required with --run and --catch-up)
   --prepare-files    uploads the metadata file of every member who finished signing up and
                      has no token, unless it is kept already, and waits until each reads
                      back: before go-live, so that run doesn't wait for arweave.net.
                      Sends nothing on-chain
-  --concurrency <n>  creations or uploads at a time, 1 to ${MAX_CONCURRENCY} (default 1 with --run,
-                     ${PREPARE_CONCURRENCY} with --prepare-files)
+  --concurrency <n>  creations or uploads at a time, 1 to ${MAX_CONCURRENCY} (default 1 with --run
+                     and --catch-up, ${PREPARE_CONCURRENCY} with --prepare-files)
 
 Output is counts only; a failure names the member's internal id.`;
 
@@ -455,14 +696,20 @@ export function parseSol(text: string): bigint {
   return lamports;
 }
 
+const CHOOSE_ONE =
+  "Choose one of --dry-run, --run, --catch-up and --prepare-files";
+
 /** The command line's options; throws UsageError for anything else. */
 export function parseOpenTokensArguments(args: readonly string[]):
   | { help: true }
   | {
       help: false;
-      options: OpenTokensJobOptions | PrepareTokenFilesOptions;
+      options:
+        | OpenTokensJobOptions
+        | OpenTokensCatchUpOptions
+        | PrepareTokenFilesOptions;
     } {
-  let mode: "dry-run" | "run" | "prepare-files" | undefined;
+  let mode: "dry-run" | "run" | "catch-up" | "prepare-files" | undefined;
   let maxSol: string | undefined;
   let concurrency: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -479,12 +726,11 @@ export function parseOpenTokensArguments(args: readonly string[]):
         return { help: true };
       case "--dry-run":
       case "--run":
+      case "--catch-up":
       case "--prepare-files": {
-        const chosen = flag.slice(2) as "dry-run" | "run" | "prepare-files";
-        if (mode && mode !== chosen)
-          throw new UsageError(
-            "Choose one of --dry-run, --run and --prepare-files"
-          );
+        const chosen = flag.slice(2) as
+          "dry-run" | "run" | "catch-up" | "prepare-files";
+        if (mode && mode !== chosen) throw new UsageError(CHOOSE_ONE);
         mode = chosen;
         break;
       }
@@ -498,11 +744,12 @@ export function parseOpenTokensArguments(args: readonly string[]):
         throw new UsageError(`Unknown argument: ${args[i]}`);
     }
   }
-  if (!mode)
-    throw new UsageError("Choose one of --dry-run, --run and --prepare-files");
+  if (!mode) throw new UsageError(CHOOSE_ONE);
   if (mode === "dry-run") {
     if (maxSol !== undefined || concurrency !== undefined)
-      throw new UsageError("--max-sol and --concurrency go with --run");
+      throw new UsageError(
+        "--max-sol and --concurrency go with --run and --catch-up"
+      );
     return { help: false, options: { mode } };
   }
   const parallelism = (fallback: number) => {
@@ -517,14 +764,14 @@ export function parseOpenTokensArguments(args: readonly string[]):
   if (mode === "prepare-files") {
     if (maxSol !== undefined)
       throw new UsageError(
-        "--max-sol goes with --run: preparing files sends nothing"
+        "--max-sol goes with --run and --catch-up: preparing files sends nothing"
       );
     return {
       help: false,
       options: { mode, concurrency: parallelism(PREPARE_CONCURRENCY) },
     };
   }
-  if (maxSol === undefined) throw new UsageError("--run needs --max-sol");
+  if (maxSol === undefined) throw new UsageError(`--${mode} needs --max-sol`);
   const parallel = parallelism(1);
   return {
     help: false,

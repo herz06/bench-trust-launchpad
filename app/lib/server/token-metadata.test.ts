@@ -17,6 +17,7 @@ import {
   PLACEHOLDER_IMAGE_SHA256,
   requireTokenImage,
   tokenDescription,
+  tokenFileName,
   tokenImageFor,
   TokenImageUnsetError,
   tokenName,
@@ -39,6 +40,34 @@ describe("token metadata JSON", () => {
     expect(bytes).toEqual(new TextEncoder().encode(expected));
     // The same token always gets the same bytes, so the read-back compares bytes.
     expect(buildTokenMetadataJson(31, FAKE_STORAGE_IMAGE.uri)).toEqual(bytes);
+  });
+
+  test("one of Bench's trial tokens: its file says so in name and description; its symbol, and its name on-chain, are any token's", () => {
+    const expected = `{"name":"Bench test token (TT 99000001): not a real Bench token","symbol":"TT99000001","description":"Bench test token (TT 99000001): not a real Bench token","image":"${FAKE_STORAGE_IMAGE.uri}"}`;
+    expect(buildTokenMetadataJson(99_000_001, FAKE_STORAGE_IMAGE.uri)).toEqual(
+      new TextEncoder().encode(expected)
+    );
+    // The program writes the on-chain name, and the read-back checks it with these.
+    expect([tokenName(99_000_001), tokenSymbol(99_000_001)]).toEqual([
+      "TT 99000001",
+      "TT99000001",
+    ]);
+    // The last member's number below the range keeps a member's file.
+    expect(
+      new TextDecoder().decode(
+        buildTokenMetadataJson(99_000_000, FAKE_STORAGE_IMAGE.uri)
+      )
+    ).toBe(
+      `{"name":"TT 99000000","symbol":"TT99000000","description":"Bench Trust Token (TT 99000000)","image":"${FAKE_STORAGE_IMAGE.uri}"}`
+    );
+    expect([tokenFileName(31), tokenDescription(31)]).toEqual([
+      "TT 31",
+      "Bench Trust Token (TT 31)",
+    ]);
+    expect([tokenFileName(99_999_999), tokenDescription(99_999_999)]).toEqual([
+      "Bench test token (TT 99999999): not a real Bench token",
+      "Bench test token (TT 99999999): not a real Bench token",
+    ]);
   });
 
   test("names and symbols are the program's (token_rules.rs), within Metaplex's limits", () => {

@@ -7,12 +7,16 @@
  *   for checking the token afterwards.
  * - The JSON names no person, handle or wallet: name, symbol, description and
  *   the one image every token shares.
+ * - The one exception to "the same strings": Bench's own trial tokens
+ *   (../trial-tokens.ts). On-chain they are `TT <n>` like every token; the
+ *   name and the description in their JSON say that they are test tokens.
  * - It lives on Arweave, never on Bench's own server: the program accepts only
  *   `https://arweave.net/` plus a 43-character Arweave id as the metadata URI,
  *   and `isPermanentMetadataUri` is the same rule.
  *
  * No secrets and no server state here: pure helpers and public constants.
  */
+import { isTrialTokenNumber } from "../trial-tokens";
 
 /** Token numbers the program accepts: Metaplex allows 10 characters of symbol, `TT` + 8 digits. */
 export const MIN_TOKEN_NUMBER = 1;
@@ -56,9 +60,27 @@ export function tokenSymbol(number: number): string {
   return `TT${number}`;
 }
 
-/** `Bench Trust Token (TT <n>)`, the JSON's description. */
+/**
+ * `Bench test token (TT <n>): not a real Bench token`: the name and the
+ * description in the file of one of Bench's own trial tokens
+ * (docs/creator-withdrawal-model.md, Token metadata, the one exception).
+ */
+export function trialTokenText(number: number): string {
+  return `Bench test token (${tokenName(number)}): not a real Bench token`;
+}
+
+/** The JSON's name: the on-chain name `TT <n>`, or a trial token's own sentence. */
+export function tokenFileName(number: number): string {
+  return isTrialTokenNumber(number)
+    ? trialTokenText(number)
+    : tokenName(number);
+}
+
+/** `Bench Trust Token (TT <n>)`, the JSON's description; a trial token's own sentence for one of those. */
 export function tokenDescription(number: number): string {
-  return `Bench Trust Token (${tokenName(number)})`;
+  return isTrialTokenNumber(number)
+    ? trialTokenText(number)
+    : `Bench Trust Token (${tokenName(number)})`;
 }
 
 /** Whether `id` has the form of an Arweave id (43 base64url characters). */
@@ -94,7 +116,8 @@ export function arweaveIdOf(uri: string): string {
  * The exact JSON for token `number`, as uploaded and as read back:
  * `{"name":"TT 31","symbol":"TT31","description":"Bench Trust Token (TT 31)","image":"<imageUri>"}`,
  * with no whitespace. Key order and bytes are fixed, so the read-back compares
- * bytes.
+ * bytes. A trial token's name and description are `trialTokenText`; its
+ * symbol is `TT<n>` like any token's.
  */
 export function buildTokenMetadataJson(
   number: number,
@@ -103,7 +126,7 @@ export function buildTokenMetadataJson(
   if (!isPermanentMetadataUri(imageUri))
     throw new Error("The token image must be on Arweave");
   const json = JSON.stringify({
-    name: tokenName(number),
+    name: tokenFileName(number),
     symbol: tokenSymbol(number),
     description: tokenDescription(number),
     image: imageUri,

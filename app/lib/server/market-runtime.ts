@@ -70,6 +70,7 @@ import {
 } from "./token-directory";
 import { syncLiveToken } from "./token-events-runtime";
 import { createTraderNumbers, type TraderNumbers } from "./trader-numbers";
+import { serverTrialFilter } from "./trial-filter";
 import { createTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent } from "./token-events-types";
 import { publicPeople } from "./visibility";
@@ -471,6 +472,23 @@ export const solUsdHoursDependencies: SolUsdHoursDependencies = {
 };
 
 /**
+ * Bench's own trial tokens (trial-filter.ts: `serverTrialFilter`) are left
+ * out at the four places below where this server reads what everyone's
+ * lists are made of: the chain's list of sales, the deposits, the token
+ * numbers of wallets, and the public profiles. The jobs read the chain's
+ * list themselves (launcher-runtime.ts, index-tokens-runtime.ts,
+ * index-holders-runtime.ts) and so serve a hidden token like any other.
+ */
+
+/** A reading of wallets' token numbers in which a hidden trial token's owner has none. */
+function withoutTrialNumbers(numbers: TraderNumbers): TraderNumbers {
+  return {
+    numbers: async (wallets) =>
+      serverTrialFilter().numbers(await numbers.numbers(wallets)),
+  };
+}
+
+/**
  * This server's snapshot, SOL/USD rate and token directory: made on first
  * use, so importing this module never needs the settings.
  */
@@ -483,7 +501,9 @@ function serverMarket() {
     const rpcUrl = serverEnv.SOLANA_RPC_URL;
     const snapshots = createMarketSnapshots({
       reader: createAccountReader(rpcUrl),
-      listSales: () => listSales(rpcUrl),
+      // Bench's own trial tokens aren't on the list while they are hidden:
+      // everything a page shows of a token starts from it.
+      listSales: async () => serverTrialFilter().sales(await listSales(rpcUrl)),
     });
     market = {
       ...snapshots,
@@ -536,7 +556,7 @@ export const PUBLIC_PEOPLE_TIMEOUT_MS = 3_000;
  */
 export function createPublicPeople(deps: {
   /** The profiles as the route lists them (people-handlers.ts: readPublicPeople). */
-  read(): Promise<KnownPerson[]>;
+  read(): Promise<readonly KnownPerson[]>;
   /** Default: the wall clock. */
   now?: () => number;
   /** Default: PUBLIC_PEOPLE_TIMEOUT_MS. */
@@ -575,11 +595,15 @@ let publicProfiles: PublicPeopleDependencies | undefined;
 export const publicPeopleDependencies: PublicPeopleDependencies = {
   people() {
     publicProfiles ??= createPublicPeople({
-      read: () =>
-        readPublicPeople({
-          owners: tokenOwners,
-          publicPeople: (pulled) => publicPeople(pulled),
-        }),
+      // A test account that published its profile isn't among them while
+      // the trial tokens are hidden.
+      read: async () =>
+        serverTrialFilter().people(
+          await readPublicPeople({
+            owners: tokenOwners,
+            publicPeople: (pulled) => publicPeople(pulled),
+          })
+        ),
     });
     return publicProfiles.people();
   },
@@ -961,10 +985,12 @@ function serverSales(): SaleDependencies {
       sale: (number) => serverMarket().sale(number),
       saleFigures: (number) => serverMarket().saleFigures(number),
       book: createSaleBook({ rpc }),
-      parties: createTraderNumbers({
-        accounts: (addresses) => rpc.accounts(addresses),
-        membersForWallets: (wallets) => membersForWallets(wallets),
-      }),
+      parties: withoutTrialNumbers(
+        createTraderNumbers({
+          accounts: (addresses) => rpc.accounts(addresses),
+          membersForWallets: (wallets) => membersForWallets(wallets),
+        })
+      ),
     });
   }
   return sales;
@@ -1192,7 +1218,10 @@ export function marketConnectionsDependencies(): MarketConnectionsDependencies {
  *   (token-holders-store.ts) instead;
  * - every deposit above 0 (launch-chain.ts: listDeposits), each request
  *   given up after the time the ranking waits for them, so that none stays
- *   open after nobody waits for it.
+ *   open after nobody waits for it. Deposits into the sale of one of
+ *   Bench's own trial tokens are left out while those are hidden
+ *   (trial-filter.ts), as the tokens themselves are from the snapshot and
+ *   the list of owners.
  * scripts/leaderboard-devnet.ts asks the same sources, both ways.
  */
 export function serverLeaderboardSources(): LeaderboardDeps {
@@ -1207,12 +1236,20 @@ export function serverLeaderboardSources(): LeaderboardDeps {
         moved: holdersMark(token, Date.now()),
       }),
     storedHolders: (mints) => createTokenHoldersStore().read(mints),
-    deposits: () =>
-      listDeposits(
-        serverEnv.SOLANA_RPC_URL,
-        BENCH_PROGRAM_ADDRESS,
-        givenUpAfter(LEADERBOARD_SOURCE_TIMEOUT_MS)
-      ),
+    async deposits() {
+      const [deposits] = await Promise.all([
+        listDeposits(
+          serverEnv.SOLANA_RPC_URL,
+          BENCH_PROGRAM_ADDRESS,
+          givenUpAfter(LEADERBOARD_SOURCE_TIMEOUT_MS)
+        ),
+        // The filter knows the trial tokens' mints from the list of sales:
+        // no deposit is passed on before one has been read. Without any
+        // list there is no ranking either (leaderboard-runtime.ts).
+        serverMarket().owners(),
+      ]);
+      return serverTrialFilter().deposits(deposits);
+    },
     liveTokensAtMost: serverEnv.LEADERBOARD_LIVE_TOKENS,
   };
 }
@@ -1281,10 +1318,12 @@ export function marketTradesDependencies(): MarketTradesDependencies {
       // The token states are read as final, as the trades are: a trade is
       // listed once it is final, and whatever its trader owned by then is
       // final too.
-      traders: createTraderNumbers({
-        accounts: (addresses) => history.accounts(addresses),
-        membersForWallets: (wallets) => membersForWallets(wallets),
-      }),
+      traders: withoutTrialNumbers(
+        createTraderNumbers({
+          accounts: (addresses) => history.accounts(addresses),
+          membersForWallets: (wallets) => membersForWallets(wallets),
+        })
+      ),
     };
   }
   const { trades, traders } = tradesReading;

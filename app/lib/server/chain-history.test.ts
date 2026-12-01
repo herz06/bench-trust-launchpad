@@ -273,10 +273,6 @@ describe("a block read with accounts only", () => {
     }));
   const found: RpcBlock = {
     blockTime: 1_794_346_830n,
-    rewards: [
-      { pubkey: address(70), rewardType: "Rent" },
-      { pubkey: address(71), rewardType: "Fee" },
-    ],
     transactions: [
       {
         meta: {
@@ -333,16 +329,17 @@ describe("a block read with accounts only", () => {
     });
   });
 
-  test("the validator is the one the block's fees were paid to", () => {
-    expect(toWatchBlock(1n, found).leader).toBe(address(71));
-    expect(toWatchBlock(1n, { ...found, rewards: [] }).leader).toBeNull();
-    expect(toWatchBlock(1n, { ...found, rewards: null }).leader).toBeNull();
-    expect(
-      toWatchBlock(1n, {
-        ...found,
-        rewards: [{ pubkey: address(70), rewardType: "Voting" }],
-      }).leader
-    ).toBeNull();
+  test("a block names no validator: not even where the node hands its fee reward along", () => {
+    expect(toWatchBlock(1n, found).leader).toBeNull();
+    // The account a block's fees were paid to isn't the validator (SIMD-0232).
+    const withRewards = {
+      ...found,
+      rewards: [
+        { pubkey: address(70), rewardType: "Rent" },
+        { pubkey: address(71), rewardType: "Fee" },
+      ],
+    };
+    expect(toWatchBlock(1n, withRewards).leader).toBeNull();
   });
 });
 

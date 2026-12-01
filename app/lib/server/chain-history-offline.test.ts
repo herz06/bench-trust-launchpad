@@ -205,6 +205,11 @@ const blockHead = {
   previousBlockhash: "11111111111111111111111111111111",
 };
 
+/** An answer that is the node's error, not a result. */
+const RPC_ERROR = "rpcError";
+/** Whether the node's leader schedule still names the slots asked for. */
+let scheduleReaches = true;
+
 /** What the node answers, by method and, for a block, by the detail asked for. */
 function answer(method: string, params: unknown[]): unknown {
   switch (method) {
@@ -256,6 +261,15 @@ function answer(method: string, params: unknown[]): unknown {
       };
     }
     case "getSlotLeaders":
+      // As a node answers for a slot its schedule no longer reaches (mainnet, 2026-12-01).
+      if (!scheduleReaches)
+        return {
+          [RPC_ERROR]: {
+            code: -32602,
+            message:
+              "Invalid slot range: leader schedule for epoch 1091 is unavailable",
+          },
+        };
       return [address(151)];
     case "getSignaturesForAddress":
       return [
@@ -282,14 +296,20 @@ function answer(method: string, params: unknown[]): unknown {
 }
 
 /** When each request reached the node, and what it asked. */
-let requests: { at: number; method: string }[] = [];
+let requests: { at: number; method: string; params?: unknown[] }[] = [];
 
 beforeAll(() => {
   globalThis.fetch = (async (_input: unknown, init?: { body?: string }) => {
     const { method, id, params } = JSON.parse(init?.body ?? "{}");
-    requests.push({ at: performance.now(), method });
+    requests.push({ at: performance.now(), method, params });
+    const answered = answer(method, params) as { [RPC_ERROR]?: unknown } | null;
+    const error = answered?.[RPC_ERROR];
     return new Response(
-      JSON.stringify({ jsonrpc: "2.0", id, result: answer(method, params) }),
+      JSON.stringify(
+        error
+          ? { jsonrpc: "2.0", id, error }
+          : { jsonrpc: "2.0", id, result: answered }
+      ),
       { status: 200, headers: { "content-type": "application/json" } }
     );
   }) as typeof fetch;
@@ -299,6 +319,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   requests = [];
+  scheduleReaches = true;
 });
 
 /** A history whose requests aren't spaced: the spacing has its own test. */
@@ -360,6 +381,31 @@ describe("the adapter on a node's own JSON", () => {
       unreadable: false,
       actions: [{ kind: "fees_collected", event: { kept: 13_600_756n } }],
     });
+  });
+
+  test("where the schedule no longer names a slot its validator isn't told: never the account the block's fees went to", async () => {
+    scheduleReaches = false;
+    const history = unspaced();
+    const block = await history.block(420000123n);
+    if (!block) throw new Error("no block");
+    // The node's block names address(150) as its fee reward's account.
+    expect(block.leader).toBeNull();
+    expect(block.transactions[0].accountKeys).toEqual(allKeys);
+    // The block is asked for without its rewards: nothing of them is read.
+    const asked = requests.find(({ method }) => method === "getBlock");
+    expect(asked?.params?.[1]).toMatchObject({
+      transactionDetails: "accounts",
+      rewards: false,
+    });
+    // A slot's leader alone: the schedule is asked, and no block.
+    requests = [];
+    expect(await history.leader(420000100n)).toBeNull();
+    expect(requests.map(({ method }) => method)).toEqual(["getSlotLeaders"]);
+    // And where it reaches, the schedule's answer and nothing else.
+    scheduleReaches = true;
+    requests = [];
+    expect(await history.leader(420000100n)).toBe(address(151));
+    expect(requests.map(({ method }) => method)).toEqual(["getSlotLeaders"]);
   });
 
   test("a block with accounts only, its validator from the schedule, and an address's list", async () => {

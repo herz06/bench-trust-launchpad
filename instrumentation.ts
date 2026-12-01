@@ -26,6 +26,11 @@
  * large trades leave privately. Another chain stops the process; so does,
  * on mainnet and in production, an RPC that doesn't answer in three tries.
  *
+ * Last, once every check has passed, the alerts (app/lib/server/alerts.ts;
+ * docs/docs-index.md, step 26): from then on every line this process logs
+ * with an alert's marker is mailed to ALERT_EMAILS, which production must
+ * name (env.ts). Without the setting nothing is tapped.
+ *
  * Neither server key signs before the program's global settings on the
  * chain name it: that is checked before each role's signature, not here.
  * Until 2026-11-30 a process therefore started while the chain couldn't be
@@ -38,11 +43,13 @@
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const [
+    { installServerAlerts },
     { checkClientAddressAtStart },
     { serverEnv },
     { checkClusterAtStart, checkDatabaseRoleAtStart, checkKeysAtServerStart },
     { checkTurnkeyKeyAtStart },
   ] = await Promise.all([
+    import("./app/lib/server/alerts-runtime"),
     import("./app/lib/server/client-address"),
     import("./app/lib/server/env"),
     import("./app/lib/server/server-keys-start"),
@@ -58,4 +65,6 @@ export async function register(): Promise<void> {
   await checkDatabaseRoleAtStart();
   // The browser's RPC too: members' own trades go through it.
   await checkClusterAtStart({ browser: true });
+  // From here on, what this server logs as an alert is mailed.
+  await installServerAlerts(serverEnv);
 }

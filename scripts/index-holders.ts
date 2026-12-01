@@ -10,9 +10,11 @@
  * .env.local (SOLANA_RPC_URL, and DATABASE_URL, which only a run connects
  * to). It needs no key: it sends nothing. It prints counts only: no wallet,
  * no token and no amount (docs/connections-and-approvals.md, Hidden wallets
- * 1). Exit code 0 when no token failed, 1 otherwise, 2 for a usage error.
+ * 1). Exit code 0 when no token failed, 1 otherwise, 2 for a usage error,
+ * 3 when another run holds the job's lock (job-lock.ts: a run takes it).
  */
 import { serverEnv } from "../app/lib/server/env";
+import { runLocked } from "../app/lib/server/job-lock";
 import {
   checkClusterAtStart,
   checkDatabaseRoleAtStart,
@@ -58,11 +60,18 @@ try {
   await checkDatabaseRoleAtStart();
   // And that the RPC is the chain SOLANA_CLUSTER names (since 2026-11-30).
   await checkClusterAtStart();
-  const report = await indexHolders(
-    createIndexHoldersDependencies({ print: (line) => console.log(line) }),
-    parsed.options
-  );
-  code = report.ok ? 0 : 1;
+  const { options } = parsed;
+  const run = async () => {
+    const report = await indexHolders(
+      createIndexHoldersDependencies({ print: (line) => console.log(line) }),
+      options
+    );
+    return report.ok ? 0 : 1;
+  };
+  code =
+    options.mode === "run"
+      ? await runLocked("index-holders", run)
+      : await run();
 } catch (error) {
   // What fails for one token is counted, and nothing of it printed: what
   // gets here is the settings, or the listing of the live tokens.

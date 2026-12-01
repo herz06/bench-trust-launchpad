@@ -261,7 +261,7 @@ What a member holds is read by their own browser through the browser's RPC, neve
   npm run index-holders -- --run       # stores them, replacing each token's rows in one transaction
   ```
 
-  The job needs the server's RPC and the database, and no key; it prints counts only. It isn't scheduled yet, like the settle job.
+  The job needs the server's RPC and the database, and no key; it prints counts only. The jobs' process runs it every 10 minutes (The jobs on a schedule, below).
 
 - `npm run leaderboard:devnet` (read-only) works the ranking out three ways and compares them to the lamport: on demand, from what the job stored (run `npm run index-holders -- --run` first), and its own sum from the chain's token accounts and tickets.
 
@@ -509,7 +509,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    npm run settle-sales -- --run --max-sol 2    # does it, and stops before it has spent more than 2 SOL, as it counts its own fees and rent
    ```
 
-   - Everything is decided from the chain's state, so it can run next to the app, and again at any time. It isn't scheduled yet.
+   - Everything is decided from the chain's state, so it can run next to the app, and again at any time. The jobs' process runs it every minute, one run at a time (The jobs on a schedule, below).
    - Exit code 0 when nothing failed, 1 otherwise, 2 for a usage error.
 
 4. **A run on a real cluster** (devnet), with the generated members in a local database, through the same backend code as the app. Run it on Windows, where Node is:
@@ -707,7 +707,7 @@ Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9
    - `--read-limit <n>` with `--run` raises how many requests a run makes for one token's transactions and blocks (1,000 by default), for a token that stays behind.
    - `--check-limit <n>` with `--run` raises how many transactions one pull's check reads (1,000 by default) and, 50 for each, how many entries of the pool's list it looks at, for a pull that stays unchecked as `too-many-transactions`.
    - `--noted` with `--report` also lists the pulls before which SOL left their pool without it amounting to a finding. A run only counts them.
-   - It isn't scheduled yet, like the settle job. Until it is, a token's route starts the reading for its own token when the chain counts a pull that isn't stored: one reading at a time, at most every 15 seconds, of 2,000 list entries and 50 requests at most, and of no whole block: a slot with more than 16 of the token's transactions waits for the job.
+   - The jobs' process runs it every 5 minutes (The jobs on a schedule, below). Between runs, a token's route starts the reading for its own token when the chain counts a pull that isn't stored: one reading at a time, at most every 15 seconds, of 2,000 list entries and 50 requests at most, and of no whole block: a slot with more than 16 of the token's transactions waits for the job.
 
 2. **The dev page.** `/dev/market` lists the live tokens with their numbers, a token's pulls, fees and checks, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
 
@@ -738,6 +738,74 @@ On devnet, `npm run trade:devnet` trades as generated members through the same c
 ### End-to-end test
 
 `tests/dlmm-e2e/trade.e2e.test.ts` trades through the trade box's code against the real Meteora DLMM Pro build, and holds each fill to DLMM Pro's own swap event, the fee's parts, the pool and the wallet, to the lamport (Tokens on Meteora DLMM Pro, above, has its cases and how to run it). Until step 12's second release `tests/e2e/trade.e2e.test.ts` did the same on DAMM v2.
+
+## The jobs on a schedule, and alerts by email
+
+Built 2026-12-01 (`docs/docs-index.md`, step 26).
+
+**The jobs' process.** One process stays up beside the web server and starts each job as a child on its interval, never two runs of one job at once (`scripts/run-jobs.ts`, `scripts/lib/job-runner.ts`):
+
+```bash
+npm run jobs                              # all four, until it is stopped
+npm run jobs -- --only settle-sales       # only the jobs named, separated by commas
+```
+
+| Job | Every | Started as | A run is ended after | Keys it gets |
+|---|---|---|---|---|
+| `settle-sales` | 1 minute | `--run --max-sol 2` | 30 minutes | `bench_payer` |
+| `index-tokens` | 5 minutes | `--run` | 30 minutes | none |
+| `index-holders` | 10 minutes | `--run` | 60 minutes | none |
+| `open-tokens` | 15 minutes | `--catch-up --max-sol 0.5` | 60 minutes | `bench_payer`, the uploader's, the scripts' Turnkey key |
+
+- A job's next run starts an interval after its last one started, and never before that one has ended. The first runs start 0, 15, 30 and 45 seconds after the process.
+- **One run at a time, whoever starts it.** In a run mode each job takes a lock in the database before it does anything (`app/lib/server/job-lock.ts`: a session's advisory lock on a connection of its own). A run that finds it taken prints one line, does nothing and ends with **exit code 3**. That holds against a second jobs' process and against a run by hand. Dry runs and reports take no lock. The lock needs a plain connection to Postgres, not a pooler that hands each statement to another server connection.
+- **A run that hangs** is ended after its limit: asked to stop, and made to ten seconds later.
+- **Each job gets only its own keys:** the key settings a job doesn't use are blanked in its environment, so the scripts' Turnkey key never reaches the settle job. A run gets its settings from the jobs' process alone, which has read `.env.local` where there is one.
+- **Stopping it** (SIGTERM or SIGINT): no new run starts, the runs under way get 20 seconds to end, are then asked to stop, and the process ends with exit code 0 once they have, after sending the alerts that still waited.
+- **Exit codes of the jobs:** 0 a run that went through, 1 a run that failed or left something for a person (`index-tokens` while a finding waits, `open-tokens` when an opening failed), 2 a usage error, 3 the lock was taken.
+- **On a host** it starts through the key files' script and then as node itself: `sh scripts/start-with-key-files.sh sh scripts/start-jobs.sh` (the same with `--only <names>`). `scripts/start-jobs.sh` is `npm run jobs` without npm. Through `npm run`, a stop signal ends npm and leaves the jobs' process running (seen 2026-12-01, npm 11 on Linux), so it would never stop in order.
+
+**The token catch-up** is `open-tokens`' third mode, made for the schedule (`app/lib/server/open-tokens-job.ts`):
+
+```bash
+npm run open-tokens -- --catch-up --max-sol 0.5
+```
+
+- It looks only at connected members without a token: one read of the connected members' number records, a hundred to a request, says who they are. A run with nothing to do costs a few requests, however many members there are.
+- Every opening is taken from the day's allowance for token openings first (20 SOL a day by default, `PAYER_BUDGET_SOL`), as the site's own openings are, on top of the run's `--max-sol`. Either one reached ends the run without failure; a member whose own amount for the day is used up is passed over until tomorrow.
+- A member whose opening fails is passed over and named by internal id, and the others are opened. The run then ends with exit code 1.
+- `--run`, the go-live run by hand, is as before: it checks everyone first and stops on any failure.
+
+**Alerts by email** (`app/lib/server/alerts.ts`). What a person has to see is a log line with one of four markers: `[alert]`, `[turnkey-alert]`, `[payer-alert]`, `[mail-alert]`. Every such line is mailed to the addresses in `ALERT_EMAILS`, from the web server (a tap on its console, installed last at its start) and from the jobs' process (which reads what each job prints). A job's run that failed, hung, couldn't be started, or keeps being passed over is the jobs' process's own fixed sentence, marked `[alert]`.
+
+- The lines of ten seconds go out as one mail; the same line is mailed again after six hours at the earliest, with how often it came since; at most twelve mails an hour per process; a mail lists fifty lines and says how many it left out.
+- **Never mailed:** a line without a marker (an error's text can quote data), and anything logged beside a marked line. Members' and Turnkey sub-organizations' ids keep their first eight characters in a mail; the log has them in full.
+- Sent through the security mail's Resend key (`RESEND_SECURITY_API_KEY`, from `SECURITY_MAIL_FROM`) directly, not through the daily caps counted in the database: an alert goes out while the database is down. A mail nobody took is tried again a minute later, three times, and its own failure is never mailed in turn.
+- `ALERT_EMAILS` is required in production, on the web service and on the jobs' service. Without it nothing is tapped and nothing is mailed: leave it unset on a dev machine. A dev build without a Resend key keeps the mails in its outbox and prints each one's subject.
+- **Once a week,** Mondays at 08:00 UTC, the jobs' process mails how each job's runs went. A week without that mail is a reason to look.
+
+## The watcher
+
+Built 2026-12-01 (`docs/docs-index.md`, step 26; `docs/connections-and-approvals.md`, Keeping Bench's site from being taken over). A Cloudflare Worker that looks at Bench from outside and mails the multisig's signers. It runs in a Cloudflare account of its own and holds no key of Bench's.
+
+- **The code:** `app/lib/watch/` (pure modules: `chain.ts`, `domain.ts`, `run.ts`, `turnkey-activity.ts`, `webhook-signature.ts`) and `deploy/watcher/` (`worker.ts`, `wrangler.jsonc`). Nothing it imports may be the server's: `scripts/lib/watcher-worker.test.ts` walks its imports.
+- **Try the bundle without deploying:** `npx --yes wrangler@4.159.0 deploy --config deploy/watcher/wrangler.jsonc --dry-run --outdir <a scratch folder>`.
+- **What it does:** every minute it reads the program, the settings, the multisig, the pull-key accounts, the domain, the certificate log and the site's build, and mails what changed since its last reading; Mondays at 08:00 UTC it mails what it sees. It also takes a second copy of Turnkey's signed deliveries. `app/lib/watch/run.ts` says what is watched and what can't be seen.
+
+**Deploying it** is done by hand, from a trusted machine, by whoever holds the second Cloudflare account. Never from the site's CI, and never with the site's Cloudflare login:
+
+1. Make the second Cloudflare account, with its own email, a hardware security key as its second factor, and the Workers plan that allows a minute's run its computing.
+2. `npx wrangler login`, into that account. Check with `npx wrangler whoami`.
+3. `npx wrangler kv namespace create STATE --config deploy/watcher/wrangler.jsonc`, and put the id it prints into `deploy/watcher/wrangler.jsonc` in place of the zeros (that id is no secret; commit it).
+4. Set each secret with `npx wrangler secret put <name> --config deploy/watcher/wrangler.jsonc`:
+   - `RPC_URL`: a mainnet RPC address with a key made for the watcher alone;
+   - `RESEND_API_KEY`: a key of a mail team the site doesn't use;
+   - `MAIL_FROM`: the sender, on a domain verified with that team that isn't the site's;
+   - `ALERT_EMAILS`: the multisig's signers' addresses, separated by commas;
+   - `TURNKEY_PARENT_ORGANIZATION_ID` and `TURNKEY_SESSION_PROFILE_ID`: Bench's own, as the site has them.
+5. `npm run deploy:watcher`. It prints the Worker's address.
+6. Tell Turnkey the second delivery address: `npm run turnkey:webhook -- --create https://<the Worker's address>/api/turnkey/activity`.
+7. The first run keeps what it reads and mails nothing. To see that it reads the right things, wait for the Monday mail, or read its state: `npx wrangler kv key get state --binding STATE --config deploy/watcher/wrangler.jsonc`.
 
 ## Going to mainnet: the deploy and the settings, in order
 
