@@ -54,6 +54,23 @@ export function DocsView() {
 /** How far below the window's top a heading counts as the part being read: under the sticky header and a little more. */
 const READING_LINE = 120;
 
+/** The sticky header's height as the stylesheet sets it (bench.css: .top .wrap). */
+const HEADER_HEIGHT = 80;
+
+/**
+ * How much taller than that the header stands on a wide window, where it is
+ * drawn larger (bench.css: --page-zoom): the reading line moves down with
+ * it, as the headings' scroll margin does. Nothing where no header stands
+ * above the paper.
+ */
+function headerGrowth(): number {
+  if (!document.querySelector("header.top")) return 0;
+  const zoom = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--page-zoom")
+  );
+  return Number.isFinite(zoom) && zoom > 1 ? HEADER_HEIGHT * (zoom - 1) : 0;
+}
+
 /**
  * The paper itself, with its contents column and nothing around it. The app
  * shows it inside its shell (`DocsView`); the public Docs page at
@@ -108,9 +125,10 @@ function useActiveSection(readingLine: number): string | null {
       frame = 0;
       let current: string | null = null;
       let highest = -Infinity;
+      const line = readingLine + headerGrowth();
       for (const { id } of CONTENTS) {
         const top = document.getElementById(id)?.getBoundingClientRect().top;
-        if (top !== undefined && top <= readingLine && top > highest) {
+        if (top !== undefined && top <= line && top > highest) {
           highest = top;
           current = id;
         }
@@ -147,9 +165,10 @@ const CONTENTS_GROUPS: ReadonlyArray<{
 
 /**
  * The paper's table of contents, as written, each a link to its part. A
- * part's own parts are hidden until it is opened, by its arrow or by its
- * link; while they are hidden, the part stands for whichever of them is
- * being read.
+ * part's own parts are hidden until it is opened, by its name: pressed, the
+ * name opens them and goes to the part; pressed again, it hides them and the
+ * page stays where it is. While they are hidden, the part stands for
+ * whichever of them is being read.
  */
 function Contents({
   active,
@@ -180,33 +199,37 @@ function Contents({
         const listId = `docs-toc-${place}-${part.id}`;
         return (
           <li key={part.id}>
-            <div className="docs-toc-part">
-              <a
-                href={`#${part.id}`}
-                aria-current={reading ? "location" : undefined}
-                onClick={() => {
-                  if (parts.length > 0) setPartOpen(part.id, true);
+            {/* One control (the user, 2026-12-01: "one button, opening AND
+                closing when pressing on the main name"): a part's name opens
+                its own parts and goes to it; pressed again it closes them and
+                the page stays where it is. The arrow only shows which way. */}
+            <a
+              className="docs-toc-part"
+              href={`#${part.id}`}
+              aria-current={reading ? "location" : undefined}
+              aria-expanded={parts.length > 0 ? shown : undefined}
+              aria-controls={parts.length > 0 ? listId : undefined}
+              onClick={(event) => {
+                if (parts.length === 0) {
                   onPick?.();
-                }}
-              >
-                <span className="num">{part.number}</span>
-                <span>{part.label}</span>
-              </a>
+                  return;
+                }
+                if (shown) event.preventDefault();
+                setPartOpen(part.id, !shown);
+              }}
+            >
+              <span className="num">{part.number}</span>
+              <span>{part.label}</span>
               {parts.length > 0 && (
-                <button
-                  type="button"
+                <svg
                   className="docs-toc-arrow"
-                  aria-expanded={shown}
-                  aria-controls={listId}
-                  aria-label={`${shown ? "Hide" : "Show"} the parts of ${part.label}`}
-                  onClick={() => setPartOpen(part.id, !shown)}
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
                 >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M6 3.5 10.5 8 6 12.5" />
-                  </svg>
-                </button>
+                  <path d="M6 3.5 10.5 8 6 12.5" />
+                </svg>
               )}
-            </div>
+            </a>
             {parts.length > 0 && (
               <ol id={listId} className="docs-toc-sub" hidden={!shown}>
                 {parts.map((entry) => (

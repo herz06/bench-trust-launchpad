@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
@@ -139,21 +139,70 @@ describe("the Docs page's own graphics", () => {
       privateAt,
       source.indexOf("];", privateAt)
     );
-    // Public: a huge pump at the start, because everyone buys in, then a huge dump; bought on hype.
+    // Public: a huge pump right at the start, because everyone buys in, then a huge dump; bought on hype
+    // ("Based on hype -> Hype-driven", the user, 2026-12-01).
     expect(publicPart).toContain('title: "Public profile"');
-    expect(publicPart).toContain('behavior: "Based on hype"');
-    expect(publicPart).toContain('text: "Huge pump"');
-    expect(publicPart).toContain('text: "Huge dump"');
+    expect(publicPart).toContain('behavior: "Hype-driven"');
     expect(publicPart).toContain(
-      "a huge pump at the start, when everyone buys in, then a huge dump."
+      "a huge pump right at the start, when everyone buys in, then a huge dump."
     );
     expect(publicPart).not.toMatch(/fundamentals|growth/i);
     // Private: continuous growth; bought on fundamentals.
     expect(privatePart).toContain('title: "Private profile"');
     expect(privatePart).toContain('behavior: "Based on fundamentals"');
-    expect(privatePart).toContain('text: "Continuous growth"');
     expect(privatePart).toContain("The price over time: continuous growth.");
     expect(privatePart).not.toMatch(/hype|pump|dump/i);
+    // No words stand on the drawings any more ("remove the continuous growth, huge pump and huge dump").
+    expect(source.slice(publicAt)).not.toMatch(
+      /Huge pump|Huge dump|Continuous growth|marks/
+    );
+    expect(source).not.toContain("docs-life-mark");
+  });
+
+  test("four small round pictures stand at each drawing's start: the user's four for the public profile, TT for the private one", () => {
+    const source = read("docs/token-lifecycle.tsx");
+    const launches = source.slice(source.indexOf("const LAUNCHES"));
+    const privateAt = launches.indexOf('key: "private"');
+    const publicPart = launches.slice(0, privateAt);
+    const privatePart = launches.slice(
+      privateAt,
+      launches.indexOf("];", privateAt)
+    );
+    // Public: the four pictures the user gave, in their order, each a file of the site's own.
+    const pictures = [
+      ...publicPart.matchAll(/picture: `\$\{PICTURES\}([a-z]+\.webp)`/g),
+    ].map((match) => match[1]);
+    expect(pictures).toEqual([
+      "ansem.webp",
+      "trump.webp",
+      "believe.webp",
+      "friendtech.webp",
+    ]);
+    expect(source).toContain('const PICTURES = "/media/lifecycle/";');
+    for (const picture of pictures) {
+      const file = path.resolve(
+        import.meta.dir,
+        "../../../../public/media/lifecycle",
+        picture
+      );
+      expect(existsSync(file)).toBe(true);
+      // Small: a picture shown at 28 px.
+      expect(statSync(file).size).toBeLessThan(8_000);
+    }
+    expect(publicPart).not.toContain("token:");
+    // Private: four trust tokens, each drawn by the app's own circle, which holds "TT" alone
+    // (the first two letters of its name, on the token's colour).
+    expect(privatePart.match(/\{ token: "TT \d+" \}/g)).toHaveLength(4);
+    expect(privatePart).not.toContain("picture");
+    expect(source).toContain(
+      '<Avatar key={index} handle={token.token} size="sm" />'
+    );
+    // Decoration to a screen reader, and loaded as the build serves public/.
+    expect(source).toContain(
+      '<span className="docs-life-tokens" aria-hidden="true">'
+    );
+    expect(source).toContain("src={publicPath(token.picture)}");
+    expect(source).toContain('alt=""');
   });
 
   test("the public line pumps at the start and dumps, and the private line only rises", () => {
@@ -183,9 +232,10 @@ describe("the Docs page's own graphics", () => {
       }
     }
     const [publicLine, privateLine] = lines;
-    // Public: its highest price comes in the first fifth and towers over the start, and it ends no higher than it began.
+    // Public: its highest price comes right at the beginning ("make the pump for public profiles right at
+    // the beginning, so earlier": inside the first tenth) and towers over the start, and it ends no higher than it began.
     const peak = publicLine.reduce((a, b) => (b.y < a.y ? b : a));
-    expect(peak.x).toBeLessThan(width / 5);
+    expect(peak.x).toBeLessThan(width / 10);
     expect(publicLine[0].y - peak.y).toBeGreaterThan(100);
     expect(publicLine.at(-1)?.y).toBeGreaterThanOrEqual(publicLine[0].y);
     // Private: no point lower than the one before it, and its end far above its start.
@@ -208,13 +258,12 @@ describe("the Docs page's own graphics", () => {
       css.match(new RegExp(`\\s${name}:(#[0-9A-Fa-f]{6});`))?.[1];
     expect(value("--life-public")).toBe(value("--down"));
     expect(value("--life-private")).toBe(value("--up"));
-    const worded = css.match(
-      /\.docs-life-(title|mark|axis|row d[td])\{[^}]*\}/g
-    );
-    // The titles, the words on the drawings, the axes' names, the row's two halves.
-    expect(worded).toHaveLength(5);
+    const worded = css.match(/\.docs-life-(title|axis|row d[td])\{[^}]*\}/g);
+    // The titles, the axes' names, the row's two halves.
+    expect(worded).toHaveLength(4);
     for (const rule of worded ?? [])
       expect(rule).toMatch(/[;{]color:var\(--ink(60)?\)/);
+    expect(css).not.toContain("docs-life-mark");
   });
 
   test("the graphic with the arrows names the Trust Token with a capital T", () => {
