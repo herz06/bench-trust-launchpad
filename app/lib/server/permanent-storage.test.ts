@@ -597,6 +597,76 @@ describe("Turbo storage", () => {
     );
   });
 
+  test("tells a caller that asks the URI the moment Turbo has taken the file: before the read-back, and when the gateway never serves it", async () => {
+    const events: string[] = [];
+    const key = await testKey(30);
+    const storage = await createTurboStorage({
+      secretKey: key.secretKey,
+      worker: {
+        spawn: fakeWorkers().spawn,
+        nodePath: FAKE_NODE,
+        nodeVersion: "24.19.0",
+      },
+      fetch: (async (input: RequestInfo | URL) => {
+        events.push(`read ${String(input)}`);
+        return new Response(JSON_31.slice());
+      }) as typeof fetch,
+      verify: fakeClock(),
+      onUploaded: (uri) => events.push(`told ${uri}`),
+    });
+    expect(await storage.upload(JSON_31, JSON_CONTENT_TYPE)).toEqual({
+      uri: URI,
+    });
+    expect(events).toEqual([`told ${URI}`, `read ${URI}`]);
+
+    // A gateway that never serves it: the upload fails without naming the
+    // URI (expectStorageError), and the caller was told it all the same.
+    const told: string[] = [];
+    const { storage: unserved } = await turboStorage(
+      fakeWorkers(),
+      {},
+      { onUploaded: (uri) => told.push(uri) }
+    );
+    await expectStorageError(
+      unserved.upload(JSON_31, JSON_CONTENT_TYPE),
+      "timeout"
+    );
+    expect(told).toEqual([URI]);
+
+    // Other bytes at the URI: told too, since the file is stored whatever the gateway serves.
+    const other = Uint8Array.from(JSON_31);
+    other[0] ^= 0xff;
+    const toldOther: string[] = [];
+    const { storage: wrong } = await turboStorage(
+      fakeWorkers(),
+      { [ID]: other },
+      { onUploaded: (uri) => toldOther.push(uri) }
+    );
+    await expectStorageError(
+      wrong.upload(JSON_31, JSON_CONTENT_TYPE),
+      "mismatch"
+    );
+    expect(toldOther).toEqual([URI]);
+
+    // Turbo refused, or answered no valid id: nothing is stored, and nothing is told.
+    for (const behavior of [
+      { answer: { error: "Error: 402 Payment Required" } },
+      { answer: { id: "not-an-id" } },
+    ]) {
+      const none: string[] = [];
+      const { storage: refused } = await turboStorage(
+        fakeWorkers(() => behavior),
+        undefined,
+        { onUploaded: (uri) => none.push(uri) }
+      );
+      await expectStorageError(
+        refused.upload(JSON_31, JSON_CONTENT_TYPE),
+        "upload-failed"
+      );
+      expect(none).toEqual([]);
+    }
+  });
+
   test("a refusal, a crash, no answer or an answer without a valid id fails as upload-failed", async () => {
     const behaviors: Behavior[] = [
       { answer: { error: "Error: 402 Payment Required" } },

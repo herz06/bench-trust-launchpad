@@ -579,6 +579,15 @@ export type TurboStorageOptions = {
   gatewayUrl?: string;
   /** How long an upload may take to become readable, and the pause between reads (`readWhenAvailable`). */
   verify?: VerifyOptions;
+  /**
+   * Told an upload's URI the moment Turbo has taken the file, before the
+   * read-back. From then on the file is stored for good, whether or not the
+   * gateway serves it in time, and `upload` itself returns the URI only
+   * after the read-back and fails without naming it. For a caller that must
+   * not lose that address: the token image's upload
+   * (scripts/upload-token-image.ts). What it is told isn't verified yet.
+   */
+  onUploaded?: (uri: string) => void;
   /** The upload worker's node binary, script and time limit; tests stand in for spawn. */
   worker?: UploadWorkerOptions;
   /** Tests stand in for the gateway. */
@@ -692,6 +701,7 @@ export async function createTurboStorage(
         );
       }
       const uri = arweaveUri(id);
+      options.onUploaded?.(uri);
       const stored = await readWhenAvailable(storage, uri, options.verify);
       if (!bytesEqual(stored, bytes)) {
         throw new PermanentStorageError(
