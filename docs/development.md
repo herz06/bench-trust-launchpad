@@ -496,6 +496,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    ```
 
    - The RPC is `SOLANA_RPC_URL` (devnet), or with `--mainnet` `MAINNET_RPC_URL`, from the environment and never an argument; the chain's genesis hash must be the cluster's. `--local` is for a chain on this machine.
+   - Neither devnet's form nor mainnet's takes an RPC on this machine (since 2026-12-01). A local copy of a cluster answers with that cluster's genesis hash, so the hash can't tell the copy from the cluster: in the rehearsal of 2026-11-30 the mainnet form passed on a copy of mainnet. A copy is read with `--local`, which prints the genesis hash it answers with and holds the treasury to no pin.
    - Each flag says what a setting should be; one that isn't given isn't compared, and its line says so. Always checked: nobody waiting to confirm as admin or payer, the approval key not the payer, no published test key in any role, the stored treasury the one the app pins for the cluster (`app/lib/server/treasury-pins.ts`), the fee account at its rent minimum, and the treasury's wrapped-SOL account in place. `--template` takes what `set-dlmm-template.ts` takes, and all eleven stored values are compared with what that script works out.
    - Exit code 0 only when every check made passed.
 
@@ -737,6 +738,48 @@ On devnet, `npm run trade:devnet` trades as generated members through the same c
 ### End-to-end test
 
 `tests/dlmm-e2e/trade.e2e.test.ts` trades through the trade box's code against the real Meteora DLMM Pro build, and holds each fill to DLMM Pro's own swap event, the fee's parts, the pool and the wallet, to the lamport (Tokens on Meteora DLMM Pro, above, has its cases and how to run it). Until step 12's second release `tests/e2e/trade.e2e.test.ts` did the same on DAMM v2.
+
+## Going to mainnet: the deploy and the settings, in order
+
+Rehearsed on a local copy of mainnet with the real Squads program, Bench's real multisig account and its real vault address, with stand-in keys (`spike/scripts/25-squads-rehearsal.ts`; `docs/docs-index.md`, step 25). The order below is the one that passed there. Nothing in this section has run on mainnet.
+
+1. **The deploy,** by a key that holds about 6 SOL, with the program's key file, which names the program address and is needed this once:
+
+   ```bash
+   solana program deploy <bench.so> --program-id <program-keypair.json> --keypair <deployer.json> \
+     --upgrade-authority <deployer.json> --url <rpc-url> --use-rpc
+   solana program dump 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t <file> --url <rpc-url> && sha256sum <file>
+   ```
+
+   - `<bench.so>` is the audited build: 1,170,568 bytes, SHA-256 `945a513291a94b5bdd4bcbd04e73a2ed743daa94cad48390490bdd418dc6034f` (`docs/audit.md`). The dump must be that file byte for byte.
+   - On the copy it took about 14 seconds and 5.9540024 SOL: 5.94736428 SOL stays with the program as rent and 0.00083312 SOL with its address, and about 0.0058 SOL went in fees, for some 1,160 transactions.
+   - **[VERIFY] at go-live:** mainnet's own conditions. A copy shows neither the priority fee the deploy's transactions need there (`--with-compute-unit-price`), nor how long it takes, nor a deploy that stops halfway and is resumed from its buffer.
+
+2. **The upgrade authority to the vault:**
+
+   ```bash
+   solana program set-upgrade-authority 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t --new-upgrade-authority <vault> \
+     --skip-new-upgrade-authority-signer-check --keypair <deployer.json> --url <rpc-url>
+   ```
+
+   The vault can't sign the CLI's transaction, hence the flag, and nothing checks the address for it: compare it first with vault 0 of the multisig (the rehearsal's first checks derive it). From then on only the multisig upgrades the program and makes its settings. On the copy the vault also upgraded the program through Squads, to the same build.
+
+3. **The settings, through Squads,** each printed by its script with `--squads <vault>` and imported in the Squads app (Close and launch, the launch settings):
+   1. `init-global.ts <site address>`: `initialize_global`, which only the program's upgrade authority can sign, so nobody else can make the settings first;
+   2. `set-bench-payer.ts <payer address>`, then the payer's own `--confirm <payer-keypair.json>`;
+   3. `set-approval-signer.ts <address>`;
+   4. `set-treasury.ts <vault>`, and once, by any payer, `create-referral-account.ts`;
+   5. `set-dlmm-template.ts 100 32 --freeze --irreversible`: the template and its freeze as one transaction;
+   6. the read-back with `--launches closed`;
+   7. `open-launches.ts --irreversible`;
+   8. the read-back with `--launches open`.
+
+   - On the copy each executed with two of the three approvals, and one approval alone executed nothing (Squads' `InvalidProposalStatus`).
+   - The vault paid 0.00451612 SOL for all of them: the rent of the settings, the template and the fee account. The member who creates and executes a Squads transaction pays about 0.0045 SOL for it, most of it the rent of the transaction's and the proposal's accounts, so each signer needs a little SOL.
+   - The largest was the template with its freeze: 582 bytes to create and 68,676 compute units to execute.
+   - `set-dlmm-template.ts` prints its template's values first and its Squads document second: the transaction to import is in the second.
+
+The Squads app's own import screen and the real signers aren't part of that rehearsal: they are tried on devnet first.
 
 ## The public Docs page (bench.markets/docs)
 

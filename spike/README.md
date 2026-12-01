@@ -363,6 +363,37 @@ It sends nothing and reads no key: it refuses any address but `http://127.0.0.1:
 RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts   # writes results/24-dlmm-surfnet.json
 ```
 
+## The go-live's deploy and settings through Squads, on a copy of mainnet (script 25)
+
+On mainnet the admin, the upgrade authority and the treasury are the vault of Bench's Squads multisig, which no key file signs for. Script 25 rehearses go-live's order on a local copy of mainnet with the real Squads v4 program, the real multisig account and the real vault address. Only the keys are stand-ins, made by the script and gone when it ends: the multisig's three members (written into the copy's account with `surfnet_setAccount`), a deployer, a payer and an approval key. Any address but this machine's, and any chain that doesn't answer with mainnet's genesis hash, is refused.
+
+- the audited build deployed with the real `solana program deploy`, read back byte for byte, its upgrade authority handed to the vault;
+- every setting from the transaction its admin script prints with `--squads <vault>`, read the way the Squads app's import reads it, and run as a vault transaction with two of three approvals; one approval alone must execute nothing;
+- the settings' read-back before launches open and after, and its mainnet form refusing the copy;
+- the admin's handover and the emergency plan's two transactions, each there and back, and an upgrade of the program signed by the vault.
+
+29 checks on 2026-12-01 (`results/25-squads-rehearsal.json`), none failed. The vault paid 0.00451612 SOL for all settings; a Squads transaction cost the member who creates and executes it about 0.0045 SOL; the largest was 582 bytes to create and 68,676 compute units to execute. The DLMM Pro end-to-end suite then ran on the same copy, 62 of 62: tokens' whole lives on mainnet's own DLMM Pro, with the template frozen and launches opened through Squads (its worlds take the admin over on the copy and set their own payer and approval key).
+
+```bash
+surfpool start --network mainnet --port 8897 --ws-port 8898 --ci --daemon --no-deploy \
+  --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj        # a copy of mainnet, with mainnet's limit on nested calls
+RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/25-squads-rehearsal.ts   # writes results/25-squads-rehearsal.json
+# then, from the repository root, the tokens' lives on the same copy:
+DLMM_E2E_RPC=http://127.0.0.1:8897 bun test --conditions=react-server ./tests/dlmm-e2e
+```
+
+It needs a fresh copy each time (Bench's program address must be empty, as on mainnet), `solana` and `bun` on the PATH, the build at `anchor/target/deploy/bench.so` and the program's key file. Not shown by it: the Squads app's own import screen and the real signers, the real server keys, and mainnet's own conditions for the deploy.
+
+## The same printed transactions on devnet (script 26)
+
+Script 26 makes a Squads multisig on devnet (2 of 3, its members' keys in `.keys/`) and hands the admin role of Bench's devnet settings to its vault and back: the admin names the vault, the vault confirms through Squads, names the old admin again through Squads, and the old admin confirms. When it ends, devnet's admin is the key it was and nobody is waiting; if a run stops while the vault is the admin, the next run hands the role back.
+
+8 checks on 2026-12-01 (`results/26-squads-devnet-handover.json`), none failed: multisig `3sTzUxXgMvtduqQHs1NayBHG7eWnxKTT2w6f9MRzuyuM`, vault `EG8z3YcJEGQY9jeSEnsJshLkFT3Pcr9wJtaD5AUApQUh`.
+
+```bash
+RPC_URL=<devnet's RPC> npx ts-node scripts/26-squads-devnet-handover.ts   # writes results/26-squads-devnet-handover.json
+```
+
 ## Docs marked as verified
 
 Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost, the pull's passkey check and size); `connections-and-approvals.md` (pull-key registration with a proof); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, the referral part of question 4, and the passkey check in build step 1, answered on devnet). Script 16, on mainnet: `creator-withdrawal-model.md` (Pull without warning 5: version 1 transactions through Jito, no trace of a bundle that doesn't land) and `docs-index.md` (build step 6).

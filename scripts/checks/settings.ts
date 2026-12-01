@@ -24,9 +24,11 @@
  *
  * The RPC comes from SOLANA_RPC_URL (devnet's, in .env.local), or with
  * `--mainnet` from MAINNET_RPC_URL. The cluster must be the one named
- * (its genesis hash is compared). `--local` is for a chain on this machine,
- * with SOLANA_RPC_URL pointing at it: its genesis hash is its own, so it is
- * printed and not compared. The URL is never printed: it may carry an API
+ * (its genesis hash is compared), and never an RPC on this machine: a
+ * local copy of a cluster answers with that cluster's genesis hash. `--local`
+ * is for a chain on this machine, a copy of a cluster included, with
+ * SOLANA_RPC_URL pointing at it: its genesis hash is printed and not
+ * compared, and no treasury pin applies. The URL is never printed: it may carry an API
  * key. Exit code 0 when every check made passed, 1 when one failed, 2 when
  * the script couldn't start.
  */
@@ -74,8 +76,18 @@ if (refusal) {
   console.error(refusal);
   process.exit(2);
 }
-if (cluster === "local" && !LOOPBACK_HOSTS.has(new URL(url).hostname)) {
+const onThisMachine = LOOPBACK_HOSTS.has(new URL(url).hostname);
+if (cluster === "local" && !onThisMachine) {
   console.error("--local is for a chain on this machine.");
+  process.exit(2);
+}
+// A copy of a cluster on this machine answers with that cluster's genesis
+// hash (the rehearsal of 2026-11-30 ran on such a copy of mainnet), so the
+// hash can't tell it from the cluster itself: only --local reads one.
+if (cluster !== "local" && onThisMachine) {
+  console.error(
+    `An RPC on this machine isn't ${cluster}, whatever chain it copies: read it with --local.`
+  );
   process.exit(2);
 }
 const rpc = createSolanaRpc(url);

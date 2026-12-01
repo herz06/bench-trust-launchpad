@@ -30,7 +30,8 @@
  *   fee: the first message of Bench's a member signs that does. Turnkey's
  *   docs say it reads version 1's config, the priority fee included
  *   (features/networks/solana-transactions); a refusal here would mean no
- *   owner can close. Runs with K5 and K6.
+ *   owner can close. Runs with K5 and K6, or alone with `--only k11`: one
+ *   signature of the organization's allowance.
  * - K8 (the passkey review's open point 1): two profile logins with
  *   `invalidateExisting` at the same moment (two devices at once): do both
  *   keys stay live? Three rounds.
@@ -507,8 +508,9 @@ async function main() {
     }
   }
 
-  if (want("k5") || want("k6")) {
+  if (want("k5") || want("k6") || want("k11")) {
     // K5 and K7: nonce-first version 1 transactions with odd masks, to a profile session.
+    // `--only k11` signs the close alone: one signature of the organization's allowance.
     const k = await subOrganization("k5");
     const signer = await login(k, { profile: profileId, invalidate: true });
     const variants: Array<[string, Uint8Array]> = [
@@ -562,7 +564,7 @@ async function main() {
       "a message cut short by 10 bytes",
       plain.subarray(0, plain.length - 64 - 10),
     ]);
-    for (const [what, bytes] of variants) {
+    for (const [what, bytes] of want("k5") ? variants : []) {
       const result = await signs(
         signer.session,
         k.id,
@@ -584,10 +586,11 @@ async function main() {
         { version: 2, round: 0n }
       )
     ).toString("hex");
-    line(
-      "K6",
-      `a profile session signing Bench's order-secret transaction: ${await signs(signer.session, k.id, k.wallet, secretHex)}`
-    );
+    if (want("k6"))
+      line(
+        "K6",
+        `a profile session signing Bench's order-secret transaction: ${await signs(signer.session, k.id, k.wallet, secretHex)}`
+      );
     // K11: Bench's close for this wallet, as prepare builds it (the payer
     // here is a stand-in: only the member's signature is asked for).
     const close = await buildCloseSaleTransaction({
@@ -609,26 +612,27 @@ async function main() {
       closeResult === "signs" ? "K11" : "K11!",
       `a profile session signing Bench's close, version 1 with its priority fee of ${CLOSE_SALE_BUDGET.priorityFeeLamports} lamports: ${closeResult}`
     );
-    try {
-      const { activities } = await parent.getActivities({
-        organizationId: k.id,
-      });
-      const signed = activities.filter((x) =>
-        x.type.includes("SIGN_TRANSACTION")
-      );
-      const withResult = signed.filter((x) =>
-        JSON.stringify(x.result ?? {}).includes("signedTransaction")
-      );
-      line(
-        "K6",
-        `the parent key reads ${activities.length} activities of the sub-organization; ${signed.length} sign activities, ${withResult.length} with the signed transaction in them`
-      );
-    } catch (error) {
-      line(
-        "K6",
-        `the parent key can't read the sub-organization's activities: ${why(error)}`
-      );
-    }
+    if (want("k6"))
+      try {
+        const { activities } = await parent.getActivities({
+          organizationId: k.id,
+        });
+        const signed = activities.filter((x) =>
+          x.type.includes("SIGN_TRANSACTION")
+        );
+        const withResult = signed.filter((x) =>
+          JSON.stringify(x.result ?? {}).includes("signedTransaction")
+        );
+        line(
+          "K6",
+          `the parent key reads ${activities.length} activities of the sub-organization; ${signed.length} sign activities, ${withResult.length} with the signed transaction in them`
+        );
+      } catch (error) {
+        line(
+          "K6",
+          `the parent key can't read the sub-organization's activities: ${why(error)}`
+        );
+      }
   }
   if (want("k8")) {
     // K8 (the passkey review's open point 1): two profile logins with

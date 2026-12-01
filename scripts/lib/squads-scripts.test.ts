@@ -1359,6 +1359,51 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
   );
 
   test(
+    "a copy of a cluster on this machine isn't that cluster: refused by default and with --mainnet before anything is asked, read with --local",
+    async () => {
+      // As a local copy of mainnet answers: mainnet's genesis hash, on this machine.
+      const copy = await finished(
+        { treasury: MAINNET_TREASURY },
+        { genesisHash: MAINNET }
+      );
+      for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+        const asMainnet = check(["--mainnet", "--admin", VAULT], copy, {
+          MAINNET_RPC_URL: `http://${host}:8897`,
+        });
+        expect(asMainnet.code).toBe(2);
+        expect(asMainnet.stderr).toBe(
+          "An RPC on this machine isn't mainnet, whatever chain it copies: read it with --local.\n"
+        );
+        expect(asMainnet.stdout).toBe("");
+        expect(asMainnet.asked).toEqual([]);
+      }
+      // The same for a copy of devnet, which the default would take for devnet.
+      const asDevnet = check([], await finished(), {
+        SOLANA_RPC_URL: "http://127.0.0.1:8997",
+      });
+      expect(asDevnet.code).toBe(2);
+      expect(asDevnet.stderr).toBe(
+        "An RPC on this machine isn't devnet, whatever chain it copies: read it with --local.\n"
+      );
+      expect(asDevnet.asked).toEqual([]);
+      // --local reads the copy, says whose genesis hash it answers with, and holds it to no pin.
+      const local = check(
+        ["--local", "--admin", VAULT, "--treasury", MAINNET_TREASURY],
+        copy,
+        {
+          SOLANA_RPC_URL: "http://127.0.0.1:8897",
+        }
+      );
+      expect(local.code).toBe(0);
+      expect(local.stdout).toStartWith(
+        `cluster: local (genesis hash ${MAINNET})\n`
+      );
+      expect(local.stdout).not.toContain("the app pins");
+    },
+    TIMEOUT_MS
+  );
+
+  test(
     "it never starts on a plain-http URL elsewhere, on arguments it doesn't know, or prints more of an error than its kind",
     async () => {
       const chain = await finished();
