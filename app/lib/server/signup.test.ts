@@ -168,21 +168,39 @@ run("sign-up: the token number a new member gets", () => {
     // Someone holds the trial numbers' lock: both sign-ups reach it and wait.
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    let taken!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (taken = resolve));
     const holder = lockerDb.transaction(async (tx) => {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended('trial-token-number', 0))`
       );
+      taken();
       await held;
     });
-    const both = Promise.all([
-      signUp("trial_a", appDb),
-      signUp("trial_b", secondDb),
-    ]);
-    await waitingForLock(2);
-    release();
-    await holder;
-    const numbers = (await both).map((member) => member.tokenNumber).sort();
-    expect(numbers).toEqual([99_000_001, 99_000_002]);
+    try {
+      // Only once the lock is held do the sign-ups start: one that got to
+      // the lock first would wait for nobody (as CI's did, where the
+      // holder's connection took longer to open than theirs).
+      await Promise.race([
+        lockTaken,
+        holder.then(() => {
+          throw new Error("the lock's holder ended before it held the lock");
+        }),
+      ]);
+      const both = Promise.all([
+        signUp("trial_a", appDb),
+        signUp("trial_b", secondDb),
+      ]);
+      await waitingForLock(2);
+      release();
+      const numbers = (await both).map((member) => member.tokenNumber).sort();
+      expect(numbers).toEqual([99_000_001, 99_000_002]);
+    } finally {
+      // Whatever happened above, the lock goes back: a holder left behind
+      // keeps every later sign-up, and the tests' own clean-up, waiting.
+      release();
+      await holder.catch(() => {});
+    }
   });
 
   test("an account that signed up before it was listed keeps the member's number it got", async () => {

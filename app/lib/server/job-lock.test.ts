@@ -43,12 +43,25 @@ run("a job's lock: one run at a time", () => {
     ).length;
 
   /** How many connections this database has now: the tests' own one, and one for every lock held. */
-  const connections = async () =>
+  const connectionsNow = async () =>
     (
       await owner`
         select 1 from pg_stat_activity
         where datname = current_database() and backend_type = 'client backend'`
     ).length;
+  /**
+   * The same, once it is `expected`, or what it still is two seconds on: a
+   * connection that was closed is gone from the server a moment later, not
+   * at once, so a count taken right after a close can still include it.
+   */
+  const connections = async (expected: number) => {
+    let count = await connectionsNow();
+    for (let tries = 0; tries < 200 && count !== expected; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      count = await connectionsNow();
+    }
+    return count;
+  };
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
@@ -101,27 +114,27 @@ run("a job's lock: one run at a time", () => {
     await probe.end();
     expect(who).toEqual({ role: "bench_app", super: false });
 
-    expect(await connections()).toBe(1);
+    expect(await connections(1)).toBe(1);
     const first = await takeJobLock("settle-sales", { databaseUrl });
     expect(first).not.toBeNull();
     expect(await held()).toBe(1);
-    expect(await connections()).toBe(2);
+    expect(await connections(2)).toBe(2);
     expect(await takeJobLock("settle-sales", { databaseUrl })).toBeNull();
     // The refused try left no lock and no connection of its own.
     expect(await held()).toBe(1);
-    expect(await connections()).toBe(2);
+    expect(await connections(2)).toBe(2);
     expect(first!.lost()).toBe(false);
     await first!.release();
     expect(await held()).toBe(0);
     // Given back means its connection is ended too: nothing of a run stays behind.
-    expect(await connections()).toBe(1);
+    expect(await connections(1)).toBe(1);
     const second = await takeJobLock("settle-sales", { databaseUrl });
     expect(second).not.toBeNull();
     // Giving it back twice is giving it back.
     await second!.release();
     await second!.release();
     expect(await held()).toBe(0);
-    expect(await connections()).toBe(1);
+    expect(await connections(1)).toBe(1);
   });
 
   test("each job has a lock of its own", async () => {
@@ -147,19 +160,23 @@ run("a job's lock: one run at a time", () => {
       },
       { databaseUrl }
     );
-    // Until the first holds it.
-    for (let tries = 0; tries < 500 && (await held()) === 0; tries++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(
-      await withJobLock(
-        "open-tokens",
-        async () => {
-          runs.push("second");
-        },
-        { databaseUrl }
-      )
-    ).toEqual({ ran: false });
-    release();
+    try {
+      // Until the first holds it.
+      for (let tries = 0; tries < 500 && (await held()) === 0; tries++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(
+        await withJobLock(
+          "open-tokens",
+          async () => {
+            runs.push("second");
+          },
+          { databaseUrl }
+        )
+      ).toEqual({ ran: false });
+    } finally {
+      // Whatever happened above, the first run ends: left running, it would hold its lock for every test after this one.
+      release();
+    }
     expect(await first).toEqual({ ran: true, result: 7, lockLost: false });
     expect(runs).toEqual(["first"]);
     expect(await held()).toBe(0);
