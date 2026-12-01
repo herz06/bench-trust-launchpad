@@ -223,4 +223,27 @@ describe("the Docs page's own graphics", () => {
     expect(source).toContain('{ key: "token", label: "Trust Token" }');
     expect(source).not.toContain('"Trust token"');
   });
+
+  test("in that graphic, the traders' arrow points at the Trust Token alone", () => {
+    // The user, 2026-12-01: "the arrow from traders to trust token should only
+    // go to the trust token not double sided".
+    const source = read("docs/missing-piece.tsx");
+    const start = source.indexOf("// Traders buy and sell the token");
+    expect(start).toBeGreaterThan(0);
+    const edge = source.slice(start, source.indexOf("\n    },\n", start));
+    // One head, at the token's right edge, pointing left at it.
+    expect(edge.match(/direction:/g)).toHaveLength(1);
+    expect(edge).toContain(
+      '{ x: middleRight + gap, y: y.top, direction: "left" }'
+    );
+    // No head at the traders' end: the line starts at their box, with no room left for one.
+    expect(edge).toContain("path: `M${x.right} ${sideTop}V");
+    // The arrow between the token and its liquidity keeps both of its heads.
+    const flow = source.slice(
+      source.indexOf("// What they pay flows into the liquidity")
+    );
+    expect(
+      flow.slice(0, flow.indexOf("\n    },\n")).match(/direction:/g)
+    ).toHaveLength(2);
+  });
 });
