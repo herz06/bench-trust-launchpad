@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
@@ -558,5 +558,185 @@ describe("the paper's text after the user's third list of 2026-12-01", () => {
     expect(read("../../(site)/bench.css")).not.toContain(
       ".docs-fees-head small"
     );
+  });
+});
+
+describe("the previews after the user's third list of 2026-12-01", () => {
+  const source = read("docs/previews.tsx");
+  /** The previews' code without its comments. */
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+  /** Every number written after `key:` between two places of the code. */
+  const figures = (from: string, to: string, key: string) => {
+    const start = code.indexOf(from);
+    expect(start).toBeGreaterThan(0);
+    const part = code.slice(start, code.indexOf(to, start));
+    return [...part.matchAll(new RegExp(`\\b${key}: ([0-9_.]+)`, "g"))].map(
+      (match) => Number(match[1].replaceAll("_", ""))
+    );
+  };
+
+  test("every live token's market cap is in the hundreds of thousands or the millions", () => {
+    // "make the market cap of all tokens in the examples higher, in the
+    // millions or hundreds of thousands"
+    const caps = figures("const TOKENS: TradeToken[] = [", "\n];", "marketCap");
+    expect(caps).toHaveLength(7);
+    for (const cap of caps) {
+      expect(cap).toBeGreaterThanOrEqual(100_000);
+      expect(cap).toBeLessThan(100_000_000);
+    }
+    // A price and what a token is trusted with follow from its market cap: neither is written by hand.
+    expect(code).not.toMatch(/price: "\$/);
+    expect(code).not.toMatch(/trusted: [0-9]*[1-9]/);
+    expect(code).toContain("<td>{priceAt(token.marketCap)}</td>");
+    expect(code).toContain("<td>{usd(trustedAt(token.marketCap))}</td>");
+    // The token's page takes its figures from the same token.
+    expect(code).toContain("const TT12 = liveToken(12);");
+    expect(code).toContain("{usd(TT12.marketCap)}");
+    expect(code).not.toMatch(/usd\([0-9_]+\)/);
+  });
+
+  test("what a token is trusted with and its price are the model's, at $200 a SOL", () => {
+    // docs/creator-withdrawal-model.md: from a start at 100 SOL, a token at a
+    // market cap of M SOL has √(100 M) − 100 SOL behind it.
+    expect(code).toContain(
+      "return Math.round((Math.sqrt((100 * marketCap) / SOL_USD) - 100) * SOL_USD);"
+    );
+    expect(code).toContain("return `$${(marketCap / SUPPLY).toPrecision(3)}`;");
+    expect(code).toContain("const SOL_USD = 200;");
+    expect(code).toContain("const SUPPLY = 21_000_000;");
+    // The start itself: 100 SOL of market cap, nothing behind it yet.
+    expect(Math.round((Math.sqrt((100 * 20_000) / 200) - 100) * 200)).toBe(0);
+    // TT 12 at $4.12M: 20,600 SOL of market cap, $267,054 behind it, $0.196 a token.
+    expect(Math.round((Math.sqrt((100 * 4_120_000) / 200) - 100) * 200)).toBe(
+      267_054
+    );
+    expect(`$${(4_120_000 / 21_000_000).toPrecision(3)}`).toBe("$0.196");
+  });
+
+  test("the Leaderboard's ten portfolios lie in the hundreds of thousands, the most first", () => {
+    // "the portfolio value on the leaderboard also in hundreds of thousands"
+    const held = Number(
+      code.match(/const MY_TT12 = ([0-9_]+);/)?.[1].replaceAll("_", "")
+    );
+    const deposit = Number(
+      code.match(/const MY_DEPOSIT = ([0-9_]+);/)?.[1].replaceAll("_", "")
+    );
+    expect(code).toContain("const MY_PORTFOLIO = MY_TT12 + MY_DEPOSIT;");
+    const start = code.indexOf("const BOARD: BoardRow[] = [");
+    const board = code.slice(start, code.indexOf("\n];", start));
+    const values = [...board.matchAll(/value: ([A-Z_0-9.]+),/g)].map((match) =>
+      match[1] === "MY_PORTFOLIO"
+        ? held + deposit
+        : Number(match[1].replaceAll("_", ""))
+    );
+    expect(values).toHaveLength(10);
+    for (const value of values) {
+      expect(value).toBeGreaterThanOrEqual(100_000);
+      expect(value).toBeLessThan(1_000_000);
+    }
+    expect(values).toEqual([...values].sort((a, b) => b - a));
+    // The viewer's own row is the seventh.
+    expect(values[6]).toBe(held + deposit);
+    expect(code).toContain("const MY_RANK = 7;");
+  });
+
+  test("everyone the viewer may see has a picture of the site's own, and nobody is shown without one", () => {
+    // "add images to all pfps that would be visible to the owner"
+    const pictured = [
+      ...(
+        code.match(/const PICTURED = new Set\(\[([\s\S]*?)\]\)/)?.[1] ?? ""
+      ).matchAll(/"([a-z]+)"/g),
+    ].map((match) => match[1]);
+    // Every made-up member the previews name, and the one invite already sent.
+    const people = [...code.matchAll(/= person\([0-9]+, "([a-z]+)"/g)].map(
+      (match) => match[1]
+    );
+    expect(people).toHaveLength(8);
+    expect(pictured.sort()).toEqual([...people, "nia"].sort());
+    expect(code).toContain("avatarUrl: pictureOf(handle),");
+    // No avatar is drawn without a picture's address any more.
+    expect(code).not.toContain("url={null}");
+    expect(code).not.toContain("avatarUrl: null");
+    // The files: one each, and the three stand-ins for a handle typed into the invite field.
+    const folder = path.resolve(
+      import.meta.dir,
+      "../../../../public/media/pfp"
+    );
+    const files = readdirSync(folder).sort();
+    expect(files).toEqual(
+      [...pictured, "guest-1", "guest-2", "guest-3"]
+        .map((name) => `${name}.svg`)
+        .sort()
+    );
+    expect(code).toContain("const GUEST_PICTURES = 3;");
+    for (const file of files) {
+      const picture = readFileSync(path.join(folder, file), "utf8");
+      // A drawing and nothing else: no script, no link, nothing fetched from elsewhere.
+      expect(picture).toStartWith(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">'
+      );
+      expect(picture.trimEnd()).toEndWith("</svg>");
+      expect(picture).not.toMatch(
+        /<script|href|url\(|<image|<foreignObject|on[a-z]+=/i
+      );
+      expect(picture.match(/http/g)).toHaveLength(1);
+      expect(picture.length).toBeLessThan(1500);
+    }
+  });
+
+  test("the Profile preview's controls are a name and a button each", () => {
+    // "Launch your token: ... remove this and all the small text from the
+    // buttons in the Profile animation"
+    const start = code.indexOf('<div className="ctl-grid"');
+    expect(start).toBeGreaterThan(0);
+    const controls = code.slice(
+      start,
+      code.indexOf('className="dp-col tight"', start)
+    );
+    expect(controls.match(/<div className="ctl">/g)).toHaveLength(4);
+    expect(controls).not.toContain("dp-p");
+    expect(controls).not.toMatch(/<p\b/);
+    for (const gone of [
+      "Launch your token",
+      "isn&apos;t asked for again",
+      "ready to claim",
+      "Show your name, picture",
+      "Holders keep their tokens",
+      "nothing to pull",
+    ])
+      expect(code).not.toContain(gone);
+    for (const name of [
+      "<b>Claim fees</b>",
+      "<b>Close Trusted Sale</b>",
+      "<b>Publish profile</b>",
+      "<b>Pull liquidity</b>",
+    ])
+      expect(controls).toContain(name);
+    expect(controls.match(/<button\b/g)).toHaveLength(4);
+    // What a press of Pull answers stays: without it the button would do nothing one can see.
+    expect(controls).toContain("This is only a preview: nothing is pulled.");
+    expect(read("../../(site)/bench.css")).not.toContain(".ctl .dp-p");
+  });
+
+  test("the Profile preview stands at the end of Profile, under My Portfolio's text", () => {
+    // "place the animation at the end of Profile, under the My Portfolio text"
+    const at = PAPER.findIndex(
+      (block) => block.kind === "preview" && block.page === "profile"
+    );
+    expect(at).toBeGreaterThan(0);
+    const next = PAPER[at + 1];
+    expect(next.kind === "section" && next.id).toBe("vision-and-product-ideas");
+    const before = PAPER[at - 1];
+    expect(before.kind === "p" && before.text).toStartWith(
+      "The portfolio page shows details on open positions"
+    );
+    const heading = PAPER[at - 2];
+    expect(heading.kind === "item" && heading.text).toBe("My Portfolio");
+    // The other previews stand where they did: one under each of the four parts before it.
+    expect(
+      PAPER.flatMap((block) => (block.kind === "preview" ? [block.page] : []))
+    ).toEqual(["connections", "trade", "tokenPage", "leaderboard", "profile"]);
   });
 });

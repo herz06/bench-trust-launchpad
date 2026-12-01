@@ -18,9 +18,22 @@
  * is a made-up member, @mira (TT 52, still in its trusted sale), and the
  * figures agree from one preview to the next. Every whole address carries a
  * 0, which no Solana address has, so none of them can be sent to.
+ *
+ * Since 2026-12-01 (the user: "make the market cap of all tokens in the
+ * examples higher, in the millions or hundreds of thousands. the portfolio
+ * value on the leaderboard also in hundreds of thousands. add images to all
+ * pfps that would be visible to the owner"): every dollar figure is a
+ * hundred times what it was, so the live tokens stand at $2.08M to $12.84M
+ * and the shares and percentages are as before; what a token is trusted
+ * with and its price follow from its market cap (`trustedAt`, `priceAt`);
+ * the Leaderboard's ten portfolios lie between $100K and $1M; and everyone
+ * the viewer may see has a picture, drawn for the page (public/media/pfp:
+ * nobody's face).
  */
 
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ownPicture } from "@/app/lib/avatar";
+import { feeLabel, feeSteps } from "@/app/lib/docs/fee-model";
 import type { KnownPerson, Relation } from "@/app/lib/identity/types";
 import { AnonAvatar, Avatar, BackIcon, Spark, XLogoIcon } from "../bench-ui";
 import { Mark } from "../shared";
@@ -33,6 +46,20 @@ const SOL_USD = 200;
 /** Every token's supply, in tokens (app/lib/launch-template.ts: TOTAL_SUPPLY). */
 const SUPPLY = 21_000_000;
 
+/**
+ * What a token at this market cap is trusted with, in whole dollars: the SOL
+ * behind it, √(100 M) − 100 at a market cap of M SOL, from a start at 100
+ * SOL (docs/creator-withdrawal-model.md).
+ */
+function trustedAt(marketCap: number): number {
+  return Math.round((Math.sqrt((100 * marketCap) / SOL_USD) - 100) * SOL_USD);
+}
+
+/** A token's price at this market cap, the cap over the supply, to three figures: "$0.196". */
+function priceAt(marketCap: number): string {
+  return `$${(marketCap / SUPPLY).toPrecision(3)}`;
+}
+
 /** Dollars to the cent, as the header, the trade box and the Leaderboard write them: "$1,240.00". */
 function dollars(value: number): string {
   return `$${value.toLocaleString("en-US", {
@@ -41,7 +68,7 @@ function dollars(value: number): string {
   })}`;
 }
 
-/** Dollars as the Trade page's figures write them (app/lib/money.ts: formatUsd): "$41.2K", "$8,706". */
+/** Dollars as the Trade page's figures write them (app/lib/money.ts: formatUsd): "$4.12M", "$267.1K", "$8,706". */
 function usd(value: number): string {
   if (value >= 1e6) return `$${(value / 1e6).toFixed(2)}M`;
   if (value >= 1e4) return `$${(value / 1e3).toFixed(1)}K`;
@@ -80,7 +107,33 @@ function shareLabel(tokens: number): string {
   return `${(hundredths / 100).toFixed(2)}%`;
 }
 
-/** A made-up member as the pages' lists of people hold one: no name and no picture, so the initials stand in. */
+/** The made-up members who have a picture of their own (public/media/pfp), by handle. */
+const PICTURED = new Set([
+  "mira",
+  "lena",
+  "theo",
+  "juno",
+  "omar",
+  "noor",
+  "ines",
+  "kai",
+  "nia",
+]);
+/** How many pictures stand in for an X account the viewer types in: "guest-1" to "guest-3". */
+const GUEST_PICTURES = 3;
+
+/**
+ * The picture of an X account as the viewer sees it: a made-up member's own,
+ * and for a handle typed into the invite field one of the stand-ins, always
+ * the same one for the same handle.
+ */
+function pictureOf(handle: string): string {
+  if (PICTURED.has(handle)) return ownPicture(handle);
+  const sum = [...handle].reduce((total, c) => total + c.charCodeAt(0), 0);
+  return ownPicture(`guest-${(sum % GUEST_PICTURES) + 1}`);
+}
+
+/** A made-up member as the pages' lists of people hold one: no name, and a picture drawn for the page. */
 function person(
   tokenNumber: number,
   handle: string,
@@ -91,7 +144,7 @@ function person(
     xHandle: handle,
     benchHandle: handle,
     name: null,
-    avatarUrl: null,
+    avatarUrl: pictureOf(handle),
     relation,
   };
 }
@@ -111,10 +164,15 @@ const INES = person(9, "ines", "published");
  */
 const KAI = person(41, "kai", "connection");
 
-/** The viewer's token (made up, with 0s in it), balance and portfolio in dollars. */
+/** The viewer's token (made up, with 0s in it), and in dollars their balance, what they hold of TT 12, their deposit in TT 33's sale, and the two as their portfolio. */
 const MY_TOKEN_MINT = "Mt0kP3rV8bQ0xN5wL2cH0jY7sD4fG0aZ9eK1uR6t0Bn";
-const MY_BALANCE = 1240;
-const MY_PORTFOLIO = 3180;
+const MY_BALANCE = 124_000;
+const MY_TT12 = 278_000;
+const MY_DEPOSIT = 40_000;
+const MY_PORTFOLIO = MY_TT12 + MY_DEPOSIT;
+/** What the two cost them, and what TT 12 has gained since: 20.8% on its $230,000, 17.7% on all of it. */
+const MY_INVESTED = 270_000;
+const MY_GAIN = MY_PORTFOLIO - MY_INVESTED;
 
 /** "TT 12 (@lena)" where the viewer may see who is behind it, "TT 23" otherwise (people/join.ts: tokenLabel). */
 function tokenName(number: number, owner?: KnownPerson | null): string {
@@ -196,7 +254,7 @@ const CONNECTIONS: Connection[] = [
     stage: "live",
     pulls: 0,
     at: "3d ago",
-    youHold: 2780,
+    youHold: MY_TT12,
   },
   {
     who: THEO,
@@ -210,7 +268,7 @@ const CONNECTIONS: Connection[] = [
     stage: "sale",
     pulls: 0,
     at: "9d ago",
-    youHold: 400,
+    youHold: MY_DEPOSIT,
   },
 ];
 
@@ -370,7 +428,7 @@ export function ConnectionsPreview() {
                       setSuggesting(false);
                     }}
                   >
-                    <Avatar handle={typed} url={null} size="sm" />
+                    <Avatar handle={typed} url={pictureOf(typed)} size="sm" />
                     <span>
                       <b>@{typed}</b>
                       <small>
@@ -429,7 +487,11 @@ export function ConnectionsPreview() {
             ) : tab === "received" ? (
               received.map((invitation) => (
                 <div className="cl-row" key={invitation.who.tokenNumber}>
-                  <Avatar handle={invitation.who.xHandle} url={null} size="cl" />
+                  <Avatar
+                    handle={invitation.who.xHandle}
+                    url={invitation.who.avatarUrl}
+                    size="cl"
+                  />
                   {/* Who sent it, and nothing of their token (connections-view.tsx). */}
                   <div className="cl-id">
                     <div className="cl-top">
@@ -459,7 +521,11 @@ export function ConnectionsPreview() {
             ) : tab === "sent" ? (
               sent.map((item) => (
                 <div className="cl-row" key={item.handle}>
-                  <Avatar handle={item.handle} url={null} size="cl" />
+                  <Avatar
+                    handle={item.handle}
+                    url={pictureOf(item.handle)}
+                    size="cl"
+                  />
                   <div className="cl-id">
                     <div className="cl-top">
                       <span className="cl-handle">@{item.handle}</span>
@@ -541,12 +607,10 @@ type TradeToken = {
   /** How long it has been live, as the row says it, and in hours, for New. */
   age: string;
   hours: number;
-  price: string;
   /** In percent, over 24 hours. */
   change: number;
   /** In dollars. */
   marketCap: number;
-  trusted: number;
   volume: number;
   /** The last 7 days' prices, oldest first. */
   spark: number[];
@@ -556,13 +620,14 @@ type TradeToken = {
   pulls: number;
 };
 
-/** TT 12's last 7 days: on the Trade page, its own page and My Portfolio. */
-const TT12_SPARK = [31, 33, 32, 36, 35, 38, 40, 41.2];
+/** TT 12's last 7 days, its market cap in thousands of dollars: on the Trade page, its own page and My Portfolio. */
+const TT12_SPARK = [3100, 3300, 3200, 3600, 3500, 3800, 4000, 4120];
 
 /**
- * The live tokens: a market cap of M SOL at $200 a SOL, the price M over the
- * supply, and what it is trusted with the SOL behind it, √(100 M) − 100
- * from a start at 100 SOL (docs/creator-withdrawal-model.md).
+ * The live tokens, each by its market cap: its price and what it is trusted
+ * with follow from it (`priceAt`, `trustedAt`). TT 18's owner pulled its
+ * liquidity four days ago, which took it back to its start, $20K; it has
+ * been bought up again since.
  */
 const TOKENS: TradeToken[] = [
   {
@@ -571,11 +636,9 @@ const TOKENS: TradeToken[] = [
     mint: "9xQe…T4kZ",
     age: "3d",
     hours: 72,
-    price: "$0.00196",
     change: 4.2,
-    marketCap: 41_200,
-    trusted: 8706,
-    volume: 9840,
+    marketCap: 4_120_000,
+    volume: 984_000,
     spark: TT12_SPARK,
     connections: 14,
     mutual: [THEO, JUNO],
@@ -587,12 +650,10 @@ const TOKENS: TradeToken[] = [
     mint: "Fp3L…a8Vd",
     age: "9d",
     hours: 216,
-    price: "$0.00611",
     change: 12.6,
-    marketCap: 128_400,
-    trusted: 30_676,
-    volume: 31_200,
-    spark: [96, 101, 99, 108, 112, 118, 121, 128.4],
+    marketCap: 12_840_000,
+    volume: 3_120_000,
+    spark: [9600, 10_100, 9900, 10_800, 11_200, 11_800, 12_100, 12_840],
     connections: 41,
     mutual: [LENA, THEO, JUNO],
     pulls: 0,
@@ -603,12 +664,10 @@ const TOKENS: TradeToken[] = [
     mint: "Ds4W…n2Hc",
     age: "1d",
     hours: 24,
-    price: "$0.00143",
     change: -3.1,
-    marketCap: 30_000,
-    trusted: 4494,
-    volume: 2940,
-    spark: [34, 33, 35, 32, 31, 31.5, 30.8, 30],
+    marketCap: 3_000_000,
+    volume: 294_000,
+    spark: [3400, 3300, 3500, 3200, 3100, 3150, 3080, 3000],
     connections: 6,
     mutual: [],
     pulls: 0,
@@ -619,12 +678,10 @@ const TOKENS: TradeToken[] = [
     mint: "Kc7R…y5Bm",
     age: "5d",
     hours: 120,
-    price: "$0.00314",
     change: 1.8,
-    marketCap: 66_000,
-    trusted: 16_332,
-    volume: 12_100,
-    spark: [52, 55, 58, 57, 61, 63, 64.8, 66],
+    marketCap: 6_600_000,
+    volume: 1_210_000,
+    spark: [5200, 5500, 5800, 5700, 6100, 6300, 6480, 6600],
     connections: 22,
     mutual: [LENA],
     pulls: 0,
@@ -635,12 +692,10 @@ const TOKENS: TradeToken[] = [
     mint: "Ht2M…s6Jf",
     age: "12d",
     hours: 288,
-    price: "$0.000990",
     change: -8.4,
-    marketCap: 20_800,
-    trusted: 396,
-    volume: 640,
-    spark: [44, 46, 45, 47, 21, 21.5, 21.2, 20.8],
+    marketCap: 2_080_000,
+    volume: 640_000,
+    spark: [4400, 4600, 4700, 20.4, 610, 1480, 2271, 2080],
     connections: 3,
     mutual: [JUNO],
     pulls: 1,
@@ -651,12 +706,10 @@ const TOKENS: TradeToken[] = [
     mint: "Ve8T…c1Qp",
     age: "2h",
     hours: 2,
-    price: "$0.00119",
     change: 22.5,
-    marketCap: 25_000,
-    trusted: 2361,
-    volume: 4310,
-    spark: [20.4, 21.1, 23.2, 25],
+    marketCap: 2_500_000,
+    volume: 431_000,
+    spark: [2040, 2110, 2320, 2500],
     connections: 2,
     mutual: [],
     pulls: 0,
@@ -667,17 +720,27 @@ const TOKENS: TradeToken[] = [
     mint: "Lw5G…k7Ry",
     age: "7d",
     hours: 168,
-    price: "$0.00248",
     change: 0,
-    marketCap: 52_000,
-    trusted: 12_250,
-    volume: 7050,
-    spark: [48, 50, 49, 51, 52, 51, 52.4, 52],
+    marketCap: 5_200_000,
+    volume: 705_000,
+    spark: [4800, 5000, 4900, 5100, 5200, 5100, 5240, 5200],
     connections: 9,
     mutual: [LENA],
     pulls: 0,
   },
 ];
+
+/** A live token by its TT number. */
+function liveToken(number: number): TradeToken {
+  const token = TOKENS.find((candidate) => candidate.number === number);
+  if (!token) throw new Error(`the previews have no live TT ${number}`);
+  return token;
+}
+
+/** What a live token is trusted with, in dollars, by its TT number. */
+function trustedOf(number: number): number {
+  return trustedAt(liveToken(number).marketCap);
+}
 
 /** The rows a filter and a search leave, in the filter's order (app/lib/market/trade-rows.ts). */
 function tradeRows(filter: TradeFilter, search: string): TradeToken[] {
@@ -721,7 +784,7 @@ function Backers({ token }: { token: TradeToken }) {
             className="bstack-i"
             title={tokenName(who.tokenNumber, who)}
           >
-            <Avatar handle={`@${who.xHandle}`} url={null} size="xs" />
+            <Avatar handle={`@${who.xHandle}`} url={who.avatarUrl} size="xs" />
           </span>
         ))}
         {Array.from({ length: dots }, (_, index) => (
@@ -790,12 +853,12 @@ function TradeTable({ rows }: { rows: readonly TradeToken[] }) {
               <td>
                 <Spark series={token.spark} />
               </td>
-              <td>{token.price}</td>
+              <td>{priceAt(token.marketCap)}</td>
               <td className={token.change >= 0 ? "up" : "down"}>
                 {pct(token.change)}
               </td>
               <td>{usd(token.marketCap)}</td>
-              <td>{usd(token.trusted)}</td>
+              <td>{usd(trustedAt(token.marketCap))}</td>
               <td>{usd(token.volume)}</td>
             </tr>
           ))}
@@ -857,7 +920,7 @@ export function TradePreview() {
           />
           <Stat
             label="Trusted in total"
-            value={total((token) => token.trusted)}
+            value={total((token) => trustedAt(token.marketCap))}
           />
           <Stat label="24h volume" value={total((token) => token.volume)} />
         </div>
@@ -900,15 +963,24 @@ export function TradePreview() {
 
 /* ---------- 8.4 Token pages ---------- */
 
-/** TT 12's price per token in dollars: its $41.2K market cap over the supply. */
-const PRICE = 41_200 / SUPPLY;
-/** The fee at TT 12's size (docs/fee-schedule.md: 1.5% under 674 SOL). */
-const FEE = 0.015;
+/** TT 12, whose page the preview shows, and its price per token in dollars: its $4.12M market cap over the supply. */
+const TT12 = liveToken(12);
+const PRICE = TT12.marketCap / SUPPLY;
+/**
+ * The fee at TT 12's size, in basis points: the step its market cap in SOL
+ * has reached (docs/fee-schedule.md; app/lib/docs/fee-model.ts), 1.02% at
+ * 20,600 SOL.
+ */
+const FEE_BPS =
+  feeSteps()
+    .filter((step) => step.fromMarketCapSol <= TT12.marketCap / SOL_USD)
+    .at(-1)?.feeBps ?? 0;
+const FEE = FEE_BPS / 10_000;
 /** What @mira can pay for a buy (her balance, less what the wallet keeps), and what selling all her TT 12 brings. */
-const MOST_TO_BUY = 1238;
-const MOST_TO_SELL = 2738.3;
-/** The TT 12 @mira holds: $2,780.00 at its price. */
-const HELD_TOKENS = 1_416_990;
+const MOST_TO_BUY = MY_BALANCE - 2;
+const MOST_TO_SELL = Math.round(MY_TT12 * (1 - FEE) * 100) / 100;
+/** The TT 12 @mira holds: $278,000.00 at its price. */
+const HELD_TOKENS = Math.floor(MY_TT12 / PRICE);
 const AMOUNT_CHIPS = [50, 100, 500, 1000];
 const SLIPPAGES = [0.5, 1, 2.5, 5, 10];
 
@@ -1032,7 +1104,7 @@ function TradeBoxPreview() {
             </div>
             <div>
               <dt>Fee</dt>
-              <dd className="num">1.5%</dd>
+              <dd className="num">{feeLabel(FEE_BPS)}</dd>
             </div>
             <div>
               <dt>Slippage</dt>
@@ -1098,13 +1170,13 @@ function TradeBoxPreview() {
 
 /** TT 12's owner's connections by TT number: the viewer's own first, then by what each is trusted with (token-view.tsx). */
 const CIRCLES = [
-  { number: 18, who: THEO, trusted: 396, mutual: true },
+  { number: 18, who: THEO, trusted: trustedOf(18), mutual: true },
   { number: 33, who: JUNO, trusted: 0, mutual: true },
-  { number: 7, who: OMAR, trusted: 30_676, mutual: false },
-  { number: 31, who: NOOR, trusted: 16_332, mutual: false },
-  { number: 9, who: INES, trusted: 12_250, mutual: false },
-  { number: 23, who: null, trusted: 4494, mutual: false },
-  { number: 44, who: null, trusted: 2361, mutual: false },
+  { number: 7, who: OMAR, trusted: trustedOf(7), mutual: false },
+  { number: 31, who: NOOR, trusted: trustedOf(31), mutual: false },
+  { number: 9, who: INES, trusted: trustedOf(9), mutual: false },
+  { number: 23, who: null, trusted: trustedOf(23), mutual: false },
+  { number: 44, who: null, trusted: trustedOf(44), mutual: false },
   { number: 52, who: MIRA, trusted: 0, mutual: false },
   { number: 41, who: null, trusted: 0, mutual: false },
   { number: 27, who: null, trusted: 0, mutual: false },
@@ -1161,11 +1233,11 @@ function TokenConnections() {
 
 /** TT 12's newest trades, in dollars with the SOL beside them, and its largest holders. */
 const TRADES = [
-  { at: "4m ago", buy: true, amount: 50, trader: tokenName(31, NOOR) },
-  { at: "18m ago", buy: false, amount: 212.4, wallet: "8Fk2…Qw7D" },
-  { at: "1h ago", buy: true, amount: 120, trader: tokenName(52, MIRA) },
-  { at: "3h ago", buy: true, amount: 34, trader: tokenName(23) },
-  { at: "1d ago", buy: false, amount: 76.8, trader: tokenName(7, OMAR) },
+  { at: "4m ago", buy: true, amount: 5000, trader: tokenName(31, NOOR) },
+  { at: "18m ago", buy: false, amount: 21_240, wallet: "8Fk2…Qw7D" },
+  { at: "1h ago", buy: true, amount: 12_000, trader: tokenName(52, MIRA) },
+  { at: "3h ago", buy: true, amount: 3400, trader: tokenName(23) },
+  { at: "1d ago", buy: false, amount: 7680, trader: tokenName(7, OMAR) },
 ];
 const SIGNATURES = ["5hGq…x9Pa", "3JmT…b2Nc", "7Vn4…Kd8S", "9Rb1…Tz5K", "2Wc8…Lm4Q"];
 const HOLDERS = [
@@ -1288,20 +1360,22 @@ function TokenActivity() {
 /**
  * TT 12's price, hour by hour, since it went live 3 days ago: made up, and
  * the same on every render (no randomness, so the server's page and the
- * browser's agree). It opens at $0.00143, runs up, gives some back, and
- * ends at the page's $0.00196, 4.2% above where it was 24 hours earlier.
+ * browser's agree). It opens at $0.143, runs up, gives some back, and
+ * ends at the page's $0.196, 4.2% above where it was 24 hours earlier.
  */
 const CHART_HOURS = 72;
-const CHART_OPEN = 0.00143;
+const CHART_OPEN = 0.143;
+/** The price axis' step, in dollars: a line every cent. */
+const CHART_TICK = 0.01;
 const CHART_KEYS: ReadonlyArray<readonly [number, number]> = [
   [0, CHART_OPEN],
-  [9, 0.00171],
-  [20, 0.00201],
-  [31, 0.00179],
-  [40, 0.00186],
+  [9, 0.171],
+  [20, 0.201],
+  [31, 0.179],
+  [40, 0.186],
   [47, PRICE / 1.042],
-  [58, 0.00184],
-  [66, 0.00199],
+  [58, 0.184],
+  [66, 0.199],
   [71, PRICE],
 ];
 type Candle = {
@@ -1339,16 +1413,17 @@ const CANDLES: readonly Candle[] = (() => {
     const low =
       Math.min(open, close) -
       (body + close * 0.004) * (0.3 + Math.abs(wobble(i, 3)));
-    const volume = (i < 12 ? 1400 : 420) * (0.55 + Math.abs(wobble(i, 4)));
+    const volume =
+      (i < 12 ? 140_000 : 42_000) * (0.55 + Math.abs(wobble(i, 4)));
     candles.push({ open, high, low, close, volume });
     open = close;
   }
   return candles;
 })();
 
-/** Dollars per token as the chart's axis writes them: "$0.00196". */
+/** Dollars per token as the chart's axis writes them: "$0.196". */
 function chartPrice(value: number): string {
-  return `$${value.toFixed(5)}`;
+  return `$${value.toFixed(3)}`;
 }
 
 /**
@@ -1369,15 +1444,15 @@ function PriceChart() {
   const priceBottom = height - bottom - 64;
   const lowest = Math.min(...CANDLES.map((c) => c.low));
   const highest = Math.max(...CANDLES.map((c) => c.high));
-  const floor = Math.floor(lowest * 10_000) / 10_000;
-  const ceiling = Math.ceil(highest * 10_000) / 10_000;
+  const floor = Math.floor(lowest / CHART_TICK) * CHART_TICK;
+  const ceiling = Math.ceil(highest / CHART_TICK) * CHART_TICK;
   const y = (price: number) =>
     priceBottom - ((price - floor) / (ceiling - floor)) * (priceBottom - top);
   const step = plotWidth / CHART_HOURS;
   const x = (i: number) => i * step + step / 2;
   const mostVolume = Math.max(...CANDLES.map((c) => c.volume));
   const ticks: number[] = [];
-  for (let p = floor; p <= ceiling + 1e-9; p += 0.0001) ticks.push(p);
+  for (let p = floor; p <= ceiling + 1e-9; p += CHART_TICK) ticks.push(p);
   const shown = CANDLES[hovered ?? CANDLES.length - 1];
   const last = CANDLES[CANDLES.length - 1];
   return (
@@ -1412,7 +1487,7 @@ function PriceChart() {
             <tspan
               className={shown.close >= shown.open ? "dp-pc-up" : "dp-pc-down"}
             >
-              {value.toFixed(6)}
+              {value.toFixed(4)}
             </tspan>
           </tspan>
         ))}
@@ -1538,23 +1613,23 @@ export function TokenPagePreview() {
               <div className="note">
                 <span className="mono">9xQe…T4kZ</span> · live 3d{" "}
                 <span className="pill live plain" style={{ fontSize: 11 }}>
-                  You hold {dollars(2780)}
+                  You hold {dollars(MY_TT12)}
                 </span>
               </div>
             </div>
             <div className="tp-price">
-              <span className="price num">$0.00196</span>
-              <span className="tp-chg num up">{pct(4.2)} 24h</span>
+              <span className="price num">{priceAt(TT12.marketCap)}</span>
+              <span className="tp-chg num up">{pct(TT12.change)} 24h</span>
             </div>
           </div>
           <div className="tp-strip ts-strip">
             <div>
               <small>Market cap</small>
-              <b className="num">{usd(41_200)}</b>
+              <b className="num">{usd(TT12.marketCap)}</b>
             </div>
             <div>
               <small>Trusted with</small>
-              <b className="num">{usd(8706)}</b>
+              <b className="num">{usd(trustedAt(TT12.marketCap))}</b>
             </div>
             <div>
               <small>Holders</small>
@@ -1562,7 +1637,7 @@ export function TokenPagePreview() {
             </div>
             <div>
               <small>Volume (24h)</small>
-              <b className="num">{usd(9840)}</b>
+              <b className="num">{usd(TT12.volume)}</b>
             </div>
           </div>
           <div className="tp-grid tp-live">
@@ -1594,18 +1669,18 @@ type BoardRow = {
   trusted: number | null;
 };
 
-/** Every wallet by what it holds, the most first; @mira's place is 7th. */
+/** Every wallet by what it holds, the most first, each between $100K and $1M; @mira's place is 7th. */
 const BOARD: BoardRow[] = [
-  { rank: 1, who: OMAR, value: 18_420.5, tt: 7, trusted: 30_676 },
-  { rank: 2, who: null, wallet: "7Gh2…Lp4E", value: 12_960, tt: null, trusted: null },
-  { rank: 3, who: NOOR, value: 9310.75, tt: 31, trusted: 16_332 },
-  { rank: 4, who: LENA, value: 6128.4, tt: 12, trusted: 8706 },
-  { rank: 5, who: null, wallet: "Bq9X…m3Td", value: 4870.1, tt: 23, trusted: 4494 },
-  { rank: 6, who: null, wallet: "Hk3P…v8Ra", value: 3602, tt: 44, trusted: 2361 },
+  { rank: 1, who: OMAR, value: 912_460.5, tt: 7, trusted: trustedOf(7) },
+  { rank: 2, who: null, wallet: "7Gh2…Lp4E", value: 748_300, tt: null, trusted: null },
+  { rank: 3, who: NOOR, value: 631_075.25, tt: 31, trusted: trustedOf(31) },
+  { rank: 4, who: LENA, value: 506_128.4, tt: 12, trusted: trustedOf(12) },
+  { rank: 5, who: null, wallet: "Bq9X…m3Td", value: 412_870.1, tt: 23, trusted: trustedOf(23) },
+  { rank: 6, who: null, wallet: "Hk3P…v8Ra", value: 367_602, tt: 44, trusted: trustedOf(44) },
   { rank: 7, who: MIRA, value: MY_PORTFOLIO, tt: 52, trusted: null },
-  { rank: 8, who: INES, value: 2940, tt: 9, trusted: 12_250 },
-  { rank: 9, who: null, wallet: "Cz5N…e1Wb", value: 2215.3, tt: null, trusted: null },
-  { rank: 10, who: THEO, value: 1980, tt: 18, trusted: 396 },
+  { rank: 8, who: INES, value: 264_940, tt: 9, trusted: trustedOf(9) },
+  { rank: 9, who: null, wallet: "Cz5N…e1Wb", value: 192_215.3, tt: null, trusted: null },
+  { rank: 10, who: THEO, value: 138_980, tt: 18, trusted: trustedOf(18) },
 ];
 const MY_RANK = 7;
 
@@ -1614,7 +1689,7 @@ function Who({ who, wallet }: { who: KnownPerson | null; wallet?: string }) {
   return (
     <div className="tok">
       {who ? (
-        <Avatar handle={`@${who.xHandle}`} url={null} size="sm" />
+        <Avatar handle={`@${who.xHandle}`} url={who.avatarUrl} size="sm" />
       ) : (
         <AnonAvatar size="sm" />
       )}
@@ -1712,16 +1787,27 @@ function ProfileFigure({ label, value }: { label: string; value: number }) {
   );
 }
 
-/** @mira's trusted sale: $2,450 from 9 depositors, which opens TT 52 at about $25.2K. */
-const COMMITTED = 2450;
-const OPENING_CAP = 25_200;
-const CLAIMABLE = 12.4;
+/**
+ * @mira's trusted sale: $60,000 from 9 depositors, 300 SOL, which opens TT 52
+ * at (100 + 300)² / 100 = 1,600 SOL of market cap, $320.0K, with three
+ * quarters of the supply sold (1 − 100 / 400).
+ */
+const COMMITTED = 60_000;
+const OPENING_CAP = ((100 + COMMITTED / SOL_USD) ** 2 / 100) * SOL_USD;
+const SOLD_IN_SALE = `${((1 - 100 / (100 + COMMITTED / SOL_USD)) * 100).toFixed(2)}% of supply`;
+const CLAIMABLE = 1240;
 
 /**
  * 8.6 Profile (profile-view.tsx, portfolio-section.tsx): the head, then My
  * Token and My Portfolio. My Token starts in the trusted sale: closing it
  * makes the token live, with fees to claim and liquidity that could be
  * pulled; Publish turns the profile public; Pull only says it is a preview.
+ *
+ * Each control is its name and its button: the lines that say what the
+ * button does, which the page has, were taken out of the preview (the user,
+ * 2026-12-01, of the one under Close Trusted Sale: "remove this and all the
+ * small text from the buttons in the Profile animation"). The preview
+ * stands at the end of Profile since then, under My Portfolio's text.
  */
 export function ProfilePreview() {
   const [tab, setTab] = useState<"token" | "portfolio">("token");
@@ -1737,7 +1823,7 @@ export function ProfilePreview() {
     >
       <div className="dp-page">
         <div className="ph">
-          <Avatar handle="@mira" url={null} size="lg" />
+          <Avatar handle="@mira" url={MIRA.avatarUrl} size="lg" />
           <div className="meta">
             <div className="ph-name">
               Mira
@@ -1814,7 +1900,7 @@ export function ProfilePreview() {
                     />
                     <Stat
                       label="Max sold in Trusted Sale"
-                      value="10.91% of supply"
+                      value={SOLD_IN_SALE}
                     />
                   </>
                 )}
@@ -1824,11 +1910,6 @@ export function ProfilePreview() {
               {live ? (
                 <div className="ctl">
                   <b>Claim fees</b>
-                  <div className="dp-p">
-                    {claimed
-                      ? "No fees to claim right now."
-                      : `${dollars(CLAIMABLE)} ready to claim. All of it goes to your wallet in one go.`}
-                  </div>
                   <button
                     type="button"
                     className="btn primary"
@@ -1841,14 +1922,6 @@ export function ProfilePreview() {
               ) : (
                 <div className="ctl">
                   <b>Close Trusted Sale</b>
-                  <div className="dp-p">
-                    Launch your token: the orders in your sale,{" "}
-                    {dollars(COMMITTED)} now, buy tokens at the opening, each
-                    until it is full or the sale reaches its trust level; what
-                    an order doesn&apos;t buy goes back to its depositor.
-                    Nothing can be deposited or taken back after this. One
-                    signature; your passkey isn&apos;t asked for again.
-                  </div>
                   <button
                     type="button"
                     className="btn primary"
@@ -1860,11 +1933,6 @@ export function ProfilePreview() {
               )}
               <div className="ctl">
                 <b>Publish profile</b>
-                <div className="dp-p">
-                  {published
-                    ? "Everyone sees who is behind your token: your name, your picture and your X account."
-                    : "Show your name, picture and X account with your token, to everyone, instead of only your TT number. This can't be undone."}
-                </div>
                 <button
                   type="button"
                   className={`btn ${published ? "done" : "primary"}`}
@@ -1876,11 +1944,6 @@ export function ProfilePreview() {
               </div>
               <div className="ctl">
                 <b>Pull liquidity</b>
-                <div className="dp-p">
-                  {live
-                    ? `Take all ${usd(COMMITTED)}. Holders keep their tokens, and your profile becomes public. Your passkey approves it again.`
-                    : "There is no SOL behind your token right now, so there is nothing to pull."}
-                </div>
                 <button
                   type="button"
                   className="btn danger"
@@ -1905,11 +1968,11 @@ export function ProfilePreview() {
           >
             <div className="stats">
               <Stat label="Positions" value={2} />
-              <Stat label="Invested" value={dollars(2700)} />
+              <Stat label="Invested" value={dollars(MY_INVESTED)} />
               <Stat label="Current value" value={dollars(MY_PORTFOLIO)} />
               <div className="stat">
                 <small>Profit / loss</small>
-                <b className="num up">+{dollars(480)}</b>
+                <b className="num up">+{dollars(MY_GAIN)}</b>
                 <em className="up">+17.7%</em>
               </div>
             </div>
@@ -1935,8 +1998,8 @@ export function ProfilePreview() {
                   <Spark series={TT12_SPARK} width={90} height={26} />
                 </span>
                 <div className="amt num">
-                  <b>{dollars(2780)}</b>
-                  <small className="up">+{dollars(480)} +20.8%</small>
+                  <b>{dollars(MY_TT12)}</b>
+                  <small className="up">+{dollars(MY_GAIN)} +20.8%</small>
                 </div>
                 <span className="pf-act">
                   <button type="button" className="btn sm">
@@ -1959,7 +2022,7 @@ export function ProfilePreview() {
                   <span className="note">—</span>
                 </span>
                 <div className="amt num">
-                  <b>{dollars(400)}</b>
+                  <b>{dollars(MY_DEPOSIT)}</b>
                 </div>
                 <span className="pf-act">
                   <button type="button" className="btn sm">
