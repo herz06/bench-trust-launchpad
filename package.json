@@ -54,6 +54,17 @@
   "engines": {
     "node": "24.x"
   },
+  "overrides": {
+    "ethers": {
+      "ws": "8.23.1"
+    },
+    "viem": {
+      "ws": "8.23.1"
+    },
+    "@ethersproject/providers": {
+      "ws": "7.5.14"
+    }
+  },
   "workspaces": [
     "packages/*"
   ],

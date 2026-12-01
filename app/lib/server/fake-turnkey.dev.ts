@@ -616,8 +616,9 @@ const fakeApi = {
               providerName: "X",
               issuer: FAKE_ISSUER,
               audience: FAKE_X_CLIENT_ID,
-              // How the real organization records an X login (§4.2).
-              subject: `x:${xUserId}`,
+              // How the real organization records an X login: the X account's
+              // id by itself (read 2026-12-01; §4.2).
+              subject: xUserId,
               createdAt: timestamp(),
               updatedAt: timestamp(),
             },

@@ -660,7 +660,7 @@ describe("the check before opening a token, without a sign-in", () => {
     expect(users[0].oauthProviders).toHaveLength(1);
     expect(users[0].oauthProviders[0]).toMatchObject({
       providerName: "X",
-      subject: `x:${lena}`,
+      subject: lena,
     });
 
     const { accounts } = await turnkey.api.getWalletAccounts({

@@ -296,7 +296,8 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
     turnkeyWalletId: "wallet-lena",
     walletAddress: "LenaWa11etAddress111111111111111111111111111",
   };
-  const xLogin = (subject = `x:${xUserId}`, providerName = "X") => ({
+  // As Turnkey records it: the X account's id by itself (read 2026-12-01).
+  const xLogin = (subject = xUserId, providerName = "X") => ({
     providerId: "provider-1",
     providerName,
     issuer: "https://turnkey.example",
@@ -484,6 +485,20 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
     await check(twoPagesOfAccounts);
   });
 
+  test("takes the X login's subject as Turnkey records it, the id by itself, and as its docs write it, x:<id>", async () => {
+    // Read on 2026-12-01 from a sub-organization that a real X sign-in had
+    // made: 19 digits and no prefix. Until then only `x:<id>` passed here,
+    // and so no real member did.
+    const { client: asRecorded } = checkClient({
+      users: [{ oauthProviders: [xLogin(xUserId)] }],
+    });
+    await check(asRecorded);
+    const { client: asDocumented } = checkClient({
+      users: [{ oauthProviders: [xLogin(`x:${xUserId}`)] }],
+    });
+    await check(asDocumented);
+  });
+
   const mismatches: [string, ReturnType<typeof checkClient>][] = [
     [
       "no sub-organization holds the address",
@@ -501,11 +516,23 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
     ],
     [
       "the X login is another X account's",
+      checkClient({ users: [{ oauthProviders: [xLogin("999")] }] }),
+    ],
+    [
+      "the X login is another X account's, in the x: form",
       checkClient({ users: [{ oauthProviders: [xLogin("x:999")] }] }),
     ],
     [
-      "the X login's subject isn't in X's x: form",
-      checkClient({ users: [{ oauthProviders: [xLogin(xUserId)] }] }),
+      "the X login's subject only starts with the member's id",
+      checkClient({ users: [{ oauthProviders: [xLogin(`${xUserId}0`)] }] }),
+    ],
+    [
+      "the X login's subject is the member's id in another namespace",
+      checkClient({ users: [{ oauthProviders: [xLogin(`y:${xUserId}`)] }] }),
+    ],
+    [
+      "the X login has no subject",
+      checkClient({ users: [{ oauthProviders: [xLogin("")] }] }),
     ],
     [
       "no X login",
