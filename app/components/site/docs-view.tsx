@@ -6,6 +6,7 @@ import { AppShell } from "./app-shell";
 import {
   CONTENTS,
   PAPER,
+  README_LINK,
   type PaperBlock,
   type PreviewPage,
 } from "./docs/concept-paper";
@@ -260,16 +261,28 @@ function Block({ block }: { block: PaperBlock }) {
   }
 }
 
-/** The link the paper's opening asks to share with an agent: its place until the user's link comes (a file until round 9). */
+/**
+ * The link the paper's opening asks to share with an agent: Bench's public
+ * README (`README_LINK`; the user's link since 2026-12-01, "The link comes
+ * here soon." from round 9 until then, a file before). The card shows the
+ * address itself, since it is there to be copied and passed on, and opens it
+ * in a new tab.
+ */
 function LinkCard() {
   return (
-    <div className="docs-file">
+    <a
+      className="docs-file"
+      href={README_LINK}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`${README_LINK}: Bench's README on GitHub, opens in a new tab`}
+    >
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.5 1.5" />
         <path d="M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.5-1.5" />
       </svg>
-      <span>The link comes here soon.</span>
-    </div>
+      <span>{README_LINK}</span>
+    </a>
   );
 }
 
