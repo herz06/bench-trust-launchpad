@@ -1,15 +1,17 @@
 "use client";
 
 import { useId, type ReactNode } from "react";
-import { HomeView } from "./home-view";
+import { AppShell } from "./app-shell";
 import { ConnectionLoader, Mark } from "./shared";
 
 /**
  * The card the sign-in's steps and the stop page stand in: the card in the
- * middle, as the callback page has always looked, with the signed-out home
- * blurred behind it (`backdrop`). The stop page has the page's plain
- * background instead: no header behind it with "Sign in with X", on a page
- * that says Bench never asks for the X login there. The card scrolls when
+ * middle, as the callback page has always looked, with the site's empty
+ * page, its header and its footer, blurred behind it (`backdrop`; the
+ * signed-out home stood there until 2026-12-01, when that page went). The
+ * stop page has the page's plain background instead: no header behind it
+ * with "Sign in with X", on a page that says Bench never asks for the X
+ * login there. The card scrolls when
  * it is taller than the window (a phone with its keyboard open). Nothing
  * here loads Turnkey's client, so the stop page stays light.
  */
@@ -19,7 +21,7 @@ export function StepCard({
   children,
 }: {
   title: string;
-  /** The signed-out home, blurred behind the card. */
+  /** The site's empty page, blurred behind the card. */
   backdrop?: boolean;
   children: ReactNode;
 }) {
@@ -32,7 +34,7 @@ export function StepCard({
           aria-hidden="true"
           className="pointer-events-none fixed inset-0 scale-[1.015] select-none blur-[5px]"
         >
-          <HomeView forceSignedOut />
+          <AppShell view="trade">{null}</AppShell>
         </div>
       )}
       <div
@@ -41,7 +43,7 @@ export function StepCard({
         <div className="grid min-h-full place-items-center p-6">
           <section
             aria-labelledby={titleId}
-            className="w-[min(calc(100%-32px),430px)] rounded-[28px] border border-rim/70 bg-raised/95 p-6 text-center [box-shadow:var(--sh-glass)] sm:p-8"
+            className="step-card w-[min(calc(100%-32px),430px)] rounded-[28px] border border-rim/70 bg-raised/95 p-6 text-center [box-shadow:var(--sh-glass)] sm:p-8"
           >
             <Mark className="mx-auto mb-4 h-7 w-7 text-brand" />
             <h1
