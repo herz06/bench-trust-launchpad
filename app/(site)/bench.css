@@ -1046,16 +1046,16 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* The Docs page (UI round 6, 2026-11-23; docs-view.tsx): the user's concept paper. Its contents in a column on the left that stays in view under the header and marks the part being read; on a phone (up to 900 px) the contents fold into a "Contents" list under the title. Headings stop clear of the sticky header when a link jumps to them. */
 /* Since UI round 9 (2026-11-30; the user: "make the full text bigger, adjusted to the width of the page") the text grows with the window, from 17 px to 20.5 px (--docs-fs, at 1,280 and 1,980 px wide), and its column with it, 46 times the text's size (about 90 characters a line): 782 px at 17 px, 943 px at 20.5. The page's column is wider than the other pages' 1,180 px to make room. */
 main.wrap:has(>.docs){max-width:1480px}
-.docs{--docs-fs:clamp(17px,calc(.5vw + 10.6px),20.5px);display:grid;grid-template-columns:clamp(220px,16vw,264px) minmax(0,calc(var(--docs-fs) * 46));gap:clamp(40px,4vw,72px);justify-content:center;align-items:start;padding-bottom:40px}
-.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 24px);max-height:calc(100dvh - 80px * var(--page-zoom) - 48px);overflow-y:auto;font-size:14px}
+.docs{--docs-fs:clamp(17px,calc(.5vw + 10.6px),20.5px);display:grid;grid-template-columns:clamp(232px,17.5vw,320px) minmax(0,calc(var(--docs-fs) * 46));gap:clamp(40px,4vw,72px);justify-content:center;align-items:start;padding-bottom:40px}
+.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 24px);max-height:calc(100dvh - 80px * var(--page-zoom) - 48px);overflow-y:auto;font-size:calc(var(--docs-fs) * .88)}
 .docs-toc-list,.docs-toc-sub{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
 .docs-toc-list a{display:flex;gap:8px;padding:6px 10px;border-radius:8px;color:var(--ink60);text-decoration:none;line-height:1.35}
 .docs-toc-list a:hover{background:var(--soft);color:var(--ink)}
 .docs-toc-list a[aria-current]{background:var(--mint);color:var(--ink);font-weight:500}
-.docs-toc-list .num{flex:none;min-width:26px;color:var(--ink45);font-variant-numeric:tabular-nums}
+.docs-toc-list .num{flex:none;min-width:1.9em;color:var(--ink45);font-variant-numeric:tabular-nums}
 /* A part with parts of its own: its link, and an arrow that shows or hides them (hidden at first; the user, round 9: "topics in a point can be extended and arent visible by default"). */
 /* A part with parts of its own is one control (the user, 2026-12-01): its name opens and closes them, and the arrow at its end only shows which way. */
-.docs-toc-arrow{flex:none;align-self:center;margin-left:auto;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:var(--ink45);transition:transform .15s ease}
+.docs-toc-arrow{flex:none;align-self:center;margin-left:auto;width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:var(--ink45);transition:transform .15s ease}
 .docs-toc-part[aria-expanded="true"] .docs-toc-arrow{transform:rotate(90deg)}
 .docs-toc-sub{margin:1px 0 4px}
 .docs-toc-sub[hidden]{display:none}
@@ -1132,15 +1132,13 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-life-panel.is-private .line{stroke:var(--life-private)}
 .docs-life-panel.is-private .area{fill:var(--life-private)}
 .docs-life-panel.is-private .docs-life-title i{background:var(--life-private)}
-.docs-life-tokens{position:absolute;left:15%;top:3%;display:flex;gap:5px}
-.docs-life-tokens>*{flex:none;width:28px;height:28px;border-radius:50%;box-shadow:0 0 0 1px var(--ink10)}
-.docs-life-tokens img{display:block;object-fit:cover}
+.docs-life-tokens>span{position:absolute;transform:translate(-50%,-50%);width:28px;height:28px;border-radius:50%;box-shadow:0 0 0 2px var(--bg)}
+.docs-life-tokens img,.docs-life-tokens .av{display:block;width:28px;height:28px;border-radius:50%;object-fit:cover}
+.docs-life-tokens .av{display:grid}
 .docs-life-axis{position:absolute;font-size:11px;line-height:1;color:var(--ink60)}
 .docs-life-axis.is-y{left:0;top:-15px}
 .docs-life-axis.is-x{right:0;bottom:-16px}
-.docs-life-row{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin:0;padding-top:12px;border-top:1px solid var(--ink10);font-size:13.5px;line-height:1.4}
-.docs-life-row dt{color:var(--ink60)}
-.docs-life-row dd{margin:0;color:var(--ink);font-weight:600}
+.docs-body .docs-life-row{margin:0;padding-top:12px;border-top:1px solid var(--ink10);font-size:13.5px;font-weight:600;line-height:1.4;color:var(--ink)}
 @media (max-width:600px){.docs-life-grid{grid-template-columns:minmax(0,1fr)}}
 .docs-fees{position:relative;margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:12px}
 .docs-fees-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}

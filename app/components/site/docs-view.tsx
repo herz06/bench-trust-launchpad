@@ -114,8 +114,8 @@ export function DocsPaper({
 
 /**
  * The part being read: of the headings the contents name, the last one
- * above the reading line (the contents list two parts out of the page's
- * order, as the paper does, so it goes by the page, not the list).
+ * above the reading line. It goes by where the headings stand on the page,
+ * not by the list's order.
  */
 function useActiveSection(readingLine: number): string | null {
   const [active, setActive] = useState<string | null>(null);

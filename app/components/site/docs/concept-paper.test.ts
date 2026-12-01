@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
-import { PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
+import { pointAt } from "@/app/lib/docs/line-point";
+import { CONTENTS, PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
 
 /**
  * The link the Docs page's opening asks to share with an agent
@@ -100,6 +101,23 @@ describe("the Docs page's opening link", () => {
 });
 
 describe("the Docs page's own graphics", () => {
+  test("the contents name a part's own parts in the order they stand on the page", () => {
+    // The user, 2026-12-01: "All or Nothing and Connections are in the wrong place in the table of
+    // content and need to be exchnaged": the PDF's contents had them the other way round than its text.
+    const onPage = PAPER.flatMap((block) =>
+      block.kind === "section" || block.kind === "subsection" ? [block.id] : []
+    );
+    const listed = CONTENTS.map((entry) => entry.id);
+    expect(listed).toEqual(onPage.filter((id) => listed.includes(id)));
+    const design = CONTENTS.filter((entry) => entry.number.startsWith("7."));
+    expect(design.map((entry) => `${entry.number} ${entry.label}`)).toEqual([
+      "7.1 Establishing the trust level",
+      "7.2 Connections",
+      "7.3 All or Nothing",
+      "7.4 Trading & Price Discovery",
+    ]);
+  });
+
   test("the token lifecycle stands once, under Preserving Privacy, between the two paragraphs the user named", () => {
     // The user, 2026-12-01: "a new graphic in preserving privacy, between
     // following and On Bench".
@@ -126,7 +144,10 @@ describe("the Docs page's own graphics", () => {
     // Its headline, and under it what the user called the main difference.
     expect(source).toContain('<b id="docs-life-title">Token Lifecycle</b>');
     expect(source).toContain("<small>Main difference: buying behavior</small>");
-    expect(source).toContain("<dt>Buying behavior</dt>");
+    // Under each drawing stands what the buying is based on, by itself, at the left
+    // ("remove Buying behavior on both sides and place hype etc and fundamentals etc. where they were").
+    expect(source).toContain('<p className="docs-life-row">{launch.behavior}</p>');
+    expect(source).not.toMatch(/<d[ltd]\b|>Buying behavior</);
     // Each drawing is named for a screen reader by what it shows.
     expect(source).toContain("aria-label={launch.shows}");
     // The two launches, in the order they stand side by side: the public one first.
@@ -159,7 +180,7 @@ describe("the Docs page's own graphics", () => {
     expect(source).not.toContain("docs-life-mark");
   });
 
-  test("four small round pictures stand at each drawing's start: the user's four for the public profile, TT for the private one", () => {
+  test("four small round pictures sit on each line: the user's four down the public profile's dump, TT four times up the private one's rise", () => {
     const source = read("docs/token-lifecycle.tsx");
     const launches = source.slice(source.indexOf("const LAUNCHES"));
     const privateAt = launches.indexOf('key: "private"');
@@ -170,7 +191,9 @@ describe("the Docs page's own graphics", () => {
     );
     // Public: the four pictures the user gave, in their order, each a file of the site's own.
     const pictures = [
-      ...publicPart.matchAll(/picture: `\$\{PICTURES\}([a-z]+\.webp)`/g),
+      ...publicPart.matchAll(
+        /\{ at: \d+, picture: `\$\{PICTURES\}([a-z]+\.webp)` \}/g
+      ),
     ].map((match) => match[1]);
     expect(pictures).toEqual([
       "ansem.webp",
@@ -192,11 +215,62 @@ describe("the Docs page's own graphics", () => {
     expect(publicPart).not.toContain("token:");
     // Private: four trust tokens, each drawn by the app's own circle, which holds "TT" alone
     // (the first two letters of its name, on the token's colour).
-    expect(privatePart.match(/\{ token: "TT \d+" \}/g)).toHaveLength(4);
-    expect(privatePart).not.toContain("picture");
-    expect(source).toContain(
-      '<Avatar key={index} handle={token.token} size="sm" />'
+    expect(privatePart.match(/\{ at: \d+, token: "TT \d+" \}/g)).toHaveLength(
+      4
     );
+    expect(privatePart).not.toContain("picture");
+    expect(source).toContain('<Avatar handle={token.token} size="sm" />');
+
+    // "place the four images in the privacy design on the token graph": each is centred on its line,
+    // at the line's own point for its moment.
+    expect(source).toContain(
+      "const point = pointAt(launch.line, token.at);"
+    );
+    expect(source).toContain("left: share(point.x, WIDTH),");
+    expect(source).toContain("top: share(point.y, HEIGHT),");
+    const width = Number(source.match(/const WIDTH = (\d+);/)?.[1]);
+    const height = Number(source.match(/const HEIGHT = (\d+);/)?.[1]);
+    const placed = [publicPart, privatePart].map((part) => {
+      const line = part.match(/line:\s*"([^"]+)"/)?.[1] ?? "";
+      return [...part.matchAll(/\{ at: (\d+), /g)].map((match) =>
+        pointAt(line, Number(match[1]))
+      );
+    });
+    const [onPublic, onPrivate] = placed;
+    expect(onPublic).toHaveLength(4);
+    expect(onPrivate).toHaveLength(4);
+    for (const points of placed) {
+      for (const point of points) {
+        expect(point.x).toBeGreaterThan(0);
+        expect(point.x).toBeLessThan(width);
+        expect(point.y).toBeGreaterThan(0);
+        expect(point.y).toBeLessThan(height);
+      }
+      // Left to right, and no picture on another: on a phone the drawing is about 300 px wide and
+      // 150 px high, and a picture 28 px across.
+      for (let i = 1; i < points.length; i++) {
+        expect(points[i].x).toBeGreaterThan(points[i - 1].x);
+        const apart = Math.hypot(
+          points[i].x - points[i - 1].x,
+          ((points[i].y - points[i - 1].y) * 150) / height
+        );
+        expect(apart).toBeGreaterThan(34);
+      }
+    }
+    // Public: from just past the peak, down the dump. Private: up the rise.
+    const publicLine = (publicPart.match(/line:\s*"([^"]+)"/)?.[1] ?? "")
+      .match(/-?\d+(?:\.\d+)?/g)
+      ?.map(Number) as number[];
+    let peakX = 0;
+    let peakY = Infinity;
+    for (let i = 0; i < publicLine.length; i += 2)
+      if (publicLine[i + 1] < peakY) [peakX, peakY] = [publicLine[i], publicLine[i + 1]];
+    expect(onPublic[0].x).toBeGreaterThan(peakX);
+    expect(onPublic[0].y).toBeLessThan(height / 4);
+    for (let i = 1; i < 4; i++) {
+      expect(onPublic[i].y).toBeGreaterThan(onPublic[i - 1].y);
+      expect(onPrivate[i].y).toBeLessThan(onPrivate[i - 1].y);
+    }
     // Decoration to a screen reader, and loaded as the build serves public/.
     expect(source).toContain(
       '<span className="docs-life-tokens" aria-hidden="true">'
@@ -258,9 +332,9 @@ describe("the Docs page's own graphics", () => {
       css.match(new RegExp(`\\s${name}:(#[0-9A-Fa-f]{6});`))?.[1];
     expect(value("--life-public")).toBe(value("--down"));
     expect(value("--life-private")).toBe(value("--up"));
-    const worded = css.match(/\.docs-life-(title|axis|row d[td])\{[^}]*\}/g);
-    // The titles, the axes' names, the row's two halves.
-    expect(worded).toHaveLength(4);
+    const worded = css.match(/\.docs-life-(title|axis|row)\{[^}]*\}/g);
+    // The titles, the axes' names, the word under each drawing.
+    expect(worded).toHaveLength(3);
     for (const rule of worded ?? [])
       expect(rule).toMatch(/[;{]color:var\(--ink(60)?\)/);
     expect(css).not.toContain("docs-life-mark");
