@@ -12,7 +12,17 @@
  * signature slot of 64 zero bytes and a recent blockhash of 32 zero bytes.
  * The app reads the instructions out of it; as it stands it can't be sent,
  * unsigned and with no block's hash. No compute-budget instruction is
- * added.
+ * added. The Squads app took this form on mainnet on 2026-12-01: a memo
+ * for Bench's vault, imported and simulated there, and not initiated.
+ *
+ * Squads' backup app (backup.app.squads.so, the open-source client to use
+ * when the Squads app can't be reached) imports another text: the
+ * transaction's message alone, and it refuses the transaction ("Message
+ * header is invalid"). So the message is printed beside the transaction.
+ * It is the same bytes without their first 65, the signature count and the
+ * one empty signature. That app shows an instruction's data in base64,
+ * where the listing here had hex alone, so the listing carries both. Tried
+ * on devnet on 2026-12-01 (docs/docs-index.md, step 27).
  *
  * Nothing here reads a key file, and nothing is sent: the node is asked
  * for balances, one account and one simulation. Where the node can't be
@@ -27,6 +37,7 @@ import {
   getAddressEncoder,
   getBase16Decoder,
   getBase58Decoder,
+  getBase64Decoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
@@ -115,6 +126,8 @@ export type SquadsInstruction = {
   accounts: { address: Address; signer: boolean; writable: boolean }[];
   /** The instruction's data, in hex. */
   data: string;
+  /** The same data in base64, as Squads' backup app shows it. */
+  dataBase64: string;
 };
 
 export type SquadsExport = {
@@ -122,6 +135,12 @@ export type SquadsExport = {
   base58: string;
   /** The same bytes in base64: what a node simulates. */
   base64: Base64EncodedWireTransaction;
+  /**
+   * The transaction's message alone, in base58: what Squads' backup app
+   * imports. The transaction without its first 65 bytes, the signature
+   * count and the one empty signature.
+   */
+  messageBase58: string;
   instructions: SquadsInstruction[];
 };
 
@@ -182,16 +201,22 @@ export function exportForSquads(
     };
   };
   const hex = getBase16Decoder();
+  const base64 = getBase64Decoder();
   return {
     base58: getBase58Decoder().decode(
       getTransactionEncoder().encode(transaction)
     ),
     base64: getBase64EncodedWireTransaction(transaction),
-    instructions: message.instructions.map((instruction) => ({
-      programAddress: staticAccounts[instruction.programAddressIndex],
-      accounts: (instruction.accountIndices ?? []).map(account),
-      data: hex.decode(instruction.data ?? new Uint8Array(0)),
-    })),
+    messageBase58: getBase58Decoder().decode(transaction.messageBytes),
+    instructions: message.instructions.map((instruction) => {
+      const data = instruction.data ?? new Uint8Array(0);
+      return {
+        programAddress: staticAccounts[instruction.programAddressIndex],
+        accounts: (instruction.accountIndices ?? []).map(account),
+        data: hex.decode(data),
+        dataBase64: base64.decode(data),
+      };
+    }),
   };
 }
 
@@ -397,9 +422,16 @@ export async function requireUpgradeAuthority(
 // ---------------------------------------------------------------- what a script prints
 
 export const SQUADS_NEXT =
-  "Squads app: Developers, Transaction Builder, Add instruction, Import base58 encoded tx. Compare the instructions with what Squads shows, simulate there, then Initiate Transaction.";
+  "Squads app: Developers, Transaction Builder, Add instruction, Import base58 encoded tx: paste transaction.base58. Compare the instructions with what Squads shows, simulate there, then Initiate Transaction.";
 
-/** What a script prints in Squads mode: the transaction, what is in it, and what to do with it. */
+/** The same through Squads' backup app, for when the Squads app can't be reached. */
+export const SQUADS_BACKUP =
+  "If the Squads app can't be reached, Squads' backup app (backup.app.squads.so): give it an RPC URL on its Settings page and the multisig account's address, not the vault's. Transactions, Import Transaction: paste message.base58. Compare the instructions with what it shows (each instruction's dataBase64), Simulate, Import, then load the page again to see the new transaction.";
+
+/**
+ * What a script prints in Squads mode: the transaction, its message alone,
+ * what is in them, and what to do with each.
+ */
 export function squadsOutput(
   action: string,
   vault: Address,
@@ -410,8 +442,10 @@ export function squadsOutput(
     mode: "squads" as const,
     vault,
     transaction: { base58: exported.base58, base64: exported.base64 },
+    message: { base58: exported.messageBase58 },
     instructions: exported.instructions,
     next: SQUADS_NEXT,
+    backup: SQUADS_BACKUP,
   };
 }
 

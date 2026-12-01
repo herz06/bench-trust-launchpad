@@ -52,6 +52,7 @@ import { findReferralAccount } from "../../app/lib/trade/referral";
 import {
   exportForSquads,
   findProgramDataAddress,
+  SQUADS_BACKUP,
   SQUADS_NEXT,
 } from "./squads-export";
 
@@ -389,8 +390,10 @@ function expectPrinted(
     mode: "squads",
     vault: VAULT,
     transaction: { base58: expected.base58, base64: expected.base64 },
+    message: { base58: expected.messageBase58 },
     instructions: expected.instructions,
     next: SQUADS_NEXT,
+    backup: SQUADS_BACKUP,
   });
   const simulations = ran.asked.filter(
     ({ method }) => method === "simulateTransaction"
