@@ -74,10 +74,9 @@ export type RpcFullBlock = {
   }[];
 };
 
-/** `getBlock` with `transactionDetails: "accounts"` and rewards. */
+/** `getBlock` with `transactionDetails: "accounts"`. */
 export type RpcBlock = {
   blockTime: bigint | null;
-  rewards?: readonly { pubkey: Address; rewardType: string | null }[] | null;
   transactions: readonly {
     meta: RpcMeta | null;
     transaction: {
@@ -111,17 +110,21 @@ export function toWatchTransactions(
 
 /**
  * A block as `getBlock` returned it with accounts only, in the watch's form.
- * `leader` is the account its fees were paid to: the validator that produced
- * it (`createChainHistory` asks the leader schedule first).
+ * Its `leader` isn't in the block: `createChainHistory` asks the leader
+ * schedule, and nothing else.
+ *
+ * Until 2026-12-01 the account the block's fees were paid to stood in for
+ * the validator where the schedule didn't answer. It isn't the validator:
+ * since the custom commission collector (SIMD-0232, on mainnet since epoch
+ * 1031) a validator chooses the account its block revenue is paid to, and 7
+ * of 62 leaders looked at that day had chosen another than their identity
+ * (docs/creator-withdrawal-model.md, Pull without warning 7).
  */
 export function toWatchBlock(slot: bigint, found: RpcBlock): WatchBlock {
-  const fee = (found.rewards ?? []).find(
-    (reward) => reward.rewardType === "Fee"
-  );
   return {
     slot,
     blockTime: found.blockTime,
-    leader: fee?.pubkey ?? null,
+    leader: null,
     transactions: found.transactions.map(({ transaction, meta }) => ({
       ...watchTransaction(
         transaction.signatures[0],
@@ -360,7 +363,12 @@ export function createChainHistory(
     }));
   }
 
-  /** A slot's leader from the leader schedule, which answers for the current epoch and the next; null otherwise. */
+  /**
+   * A slot's leader from the leader schedule; null where the node's
+   * schedule no longer names the slot. How far back it answers is the
+   * node's own: Bench's provider answered three epochs back and not ten
+   * (mainnet, 2026-12-01).
+   */
   async function leaderFromSchedule(slot: bigint): Promise<Address | null> {
     try {
       const [leader] = await send((abortSignal) =>
@@ -373,31 +381,6 @@ export function createChainHistory(
       if (isTooManyRequests(error) || error instanceof RequestTimeoutError)
         throw error;
       return null;
-    }
-  }
-
-  /** The block's producer from its rewards alone; null if the node has no block there. */
-  async function leaderFromBlock(slot: bigint): Promise<Address | null> {
-    try {
-      const block = await send((abortSignal) =>
-        rpc
-          .getBlock(slot, {
-            ...FINALIZED,
-            ...VERSIONS,
-            transactionDetails: "none",
-            rewards: true,
-          })
-          .send({ abortSignal })
-      );
-      if (!block) return null;
-      return toWatchBlock(slot, {
-        blockTime: block.blockTime,
-        rewards: block.rewards,
-        transactions: [],
-      }).leader;
-    } catch (error) {
-      if (isNoBlock(error)) return null;
-      throw error;
     }
   }
 
@@ -463,19 +446,16 @@ export function createChainHistory(
               ...FINALIZED,
               ...VERSIONS,
               transactionDetails: "accounts",
-              rewards: true,
+              rewards: false,
             })
             .send({ abortSignal })
         );
         if (!found) return null;
         const block = toWatchBlock(slot, found as unknown as RpcBlock);
         // Asked as `leader` asks for any other slot, so the validator of the
-        // pull's block and of a slot before it are named the same way: the
-        // schedule first, the block's fee reward once it no longer answers.
-        return {
-          ...block,
-          leader: (await leaderFromSchedule(slot)) ?? block.leader,
-        };
+        // pull's block and of a slot before it are named the same way: by
+        // the schedule, or not at all.
+        return { ...block, leader: await leaderFromSchedule(slot) };
       } catch (error) {
         if (isNoBlock(error)) return null;
         throw error;
@@ -511,9 +491,9 @@ export function createChainHistory(
     },
 
     async leader(slot) {
-      // An older slot's producer, which the schedule no longer names, is
-      // read from its block's fee reward.
-      return (await leaderFromSchedule(slot)) ?? (await leaderFromBlock(slot));
+      // An older slot's producer, which the schedule no longer names, isn't
+      // told: the account a block's fees went to isn't the validator.
+      return leaderFromSchedule(slot);
     },
   };
 }
