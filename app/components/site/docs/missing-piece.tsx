@@ -31,7 +31,7 @@ interface Label {
 
 /** The four parts of the user's sketch, where it has them: the token on top, the owner left, the traders right, the liquidity below. */
 const PARTS: { key: Part; label: string }[] = [
-  { key: "token", label: "Trust token" },
+  { key: "token", label: "Trust Token" },
   { key: "owner", label: "Owner" },
   { key: "liquidity", label: "Liquidity" },
   { key: "traders", label: "Traders" },
@@ -39,7 +39,7 @@ const PARTS: { key: Part; label: string }[] = [
 
 /** The labels' widths at 15 px (Inter, semibold), measured in the browser: what the icons are placed by until the page has measured its own. */
 const LABEL_WIDTHS: Record<Part, number> = {
-  token: 75.1,
+  token: 77.6,
   owner: 44.7,
   liquidity: 57.4,
   traders: 51.2,

@@ -98,3 +98,12 @@ describe("the Docs page's opening link", () => {
     expect(link).not.toContain("<button");
   });
 });
+
+describe("the Docs page's own graphics", () => {
+  test("the graphic with the arrows names the Trust Token with a capital T", () => {
+    // The user, 2026-12-01: "the T for Token should be capital in the graphic with the arrows".
+    const source = read("docs/missing-piece.tsx");
+    expect(source).toContain('{ key: "token", label: "Trust Token" }');
+    expect(source).not.toContain('"Trust token"');
+  });
+});
