@@ -424,3 +424,51 @@ describe("the paper's text after the user's edits of 2026-12-01", () => {
     );
   });
 });
+
+describe("the worked example under Trusted Sale, after the user's edits of 2026-12-01", () => {
+  const example = read("docs/fill-example.tsx");
+  /** What the component shows: its code without its comments. */
+  const shown = example.replace(/\/\*\*[\s\S]*?\*\//g, "");
+
+  test("the line under its headline, its opening paragraph, its table and the table's note are gone", () => {
+    // "In SOL, for a token that starts at 100 SOL -> delete this"
+    expect(shown).not.toContain("for a token that starts at");
+    expect(shown).not.toContain("<small>In SOL");
+    // "Ben, Ana and Cleo are connections of the token owner. ... remove this"
+    expect(shown).not.toContain("are connections of the token");
+    expect(shown).not.toContain("which nobody else sees");
+    // "Order Bought Back Tokens Average price ... remove this"
+    expect(shown).not.toMatch(/<table|<thead|<tbody|<th\b|<td\b/);
+    expect(shown).not.toContain("Average price");
+    expect(shown).not.toContain("pays less on");
+    // No paragraph is left in it, and none of the styles of what went.
+    expect(shown).not.toMatch(/<p\b/);
+    const css = read("../../(site)/bench.css");
+    expect(css).not.toContain("docs-fill-table");
+    expect(css).not.toContain("docs-fill-note");
+    expect(css).not.toContain(".docs-fill-head small");
+  });
+
+  test("its headline, its lanes and its steps in words stand as they did", () => {
+    expect(shown).toContain("<b>Example: three orders in one Trusted Sale</b>");
+    expect(shown.match(/className="docs-fill-lanes"/g)).toHaveLength(1);
+    // The lanes are one picture for a screen reader, named by what the sale does.
+    expect(shown).toContain('role="img"');
+    expect(shown).toContain(
+      "aria-label={`The sale fills from 0 to ${EXAMPLE_TOTAL} SOL."
+    );
+    // Four steps: the three stretches of the fill, then the launch.
+    expect(shown.match(/className="docs-fill-steps"/g)).toHaveLength(1);
+    expect(shown.match(/<li>/g)).toHaveLength(4);
+    expect(shown).toContain("<b>The launch</b> buys with {EXAMPLE_TOTAL} SOL:");
+    // Under Trusted Sale, once.
+    const at = PAPER.flatMap((block, index) =>
+      block.kind === "fillExample" ? [index] : []
+    );
+    expect(at).toHaveLength(1);
+    const heading = PAPER.slice(0, at[0])
+      .reverse()
+      .find((block) => block.kind === "subsection");
+    expect(heading?.kind === "subsection" && heading.id).toBe("trusted-sale");
+  });
+});

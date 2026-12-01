@@ -1167,9 +1167,6 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-fill{margin:6px 0;padding:20px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .docs-fill-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .docs-fill-head b{font-size:16px;font-weight:600;color:var(--ink)}
-.docs-fill-head small{font-size:12.5px;color:var(--ink60)}
-.docs-body .docs-fill p{font-size:14px;line-height:1.6}
-.docs-body .docs-fill .docs-fill-note{font-size:12.5px;color:var(--ink60)}
 .docs-fill-lanes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 14px;align-items:center}
 .docs-fill-who{display:flex;flex-direction:column;line-height:1.25}
 .docs-fill-who b{font-size:14px;font-weight:600;color:var(--ink)}
@@ -1186,18 +1183,7 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-fill-ticks span:last-child{translate:-100% 0}
 .docs-fill-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.55;color:var(--ink70)}
 .docs-fill-steps b{color:var(--ink);font-weight:600}
-.docs-fill-table{overflow-x:auto}
-/* Clear of the site's own table rules (every table at least 900 px wide, capital headings on a band, rows that light up). */
-.docs-fill-table table{width:100%;min-width:0;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
-.docs-fill-table th,.docs-fill-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;background:none;text-transform:none;letter-spacing:0}
-.docs-fill-table tbody tr{cursor:default}
-.docs-fill-table tbody tr:hover>*{background:none}
-.docs-fill-table thead th{font-size:12px;font-weight:500;color:var(--ink60)}
-.docs-fill-table th:first-child{text-align:left}
-.docs-fill-table tbody th{font-weight:600;color:var(--ink)}
-.docs-fill-table td{color:var(--ink70)}
-.docs-fill-table tbody tr:last-child>*{border-bottom:0}
-@container (max-width:520px){.docs-fill-corner,.docs-fill-stretches,.docs-fill-why{display:none}.docs-fill-lanes{gap:8px 10px}.docs-fill-table th,.docs-fill-table td{padding:7px 6px}}
+@container (max-width:520px){.docs-fill-corner,.docs-fill-stretches,.docs-fill-why{display:none}.docs-fill-lanes{gap:8px 10px}}
 @media (max-width:560px){.docs-fill{padding:16px 12px}}
 /* UI round 6 (2026-11-23). The Trade page's connection pictures (trade-view.tsx) without a broad white circle (the user: "There shouldnt be that big of a white circle around connections"). Each was a 16 px picture inside 2 px of white border and 2 px of white ring, so a stack showed thin strips between white bands, and a hovered row a white circle around every picture. Now the picture fills its 20 px, and a thin ring in the row's own color parts it from the next one: on a hovered row the mint (--gap-mint), as in dark. */
 .av.xs{border:0}
