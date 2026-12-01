@@ -139,22 +139,6 @@
       "title": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided",
       "paths": ["node_modules/jayson/node_modules/uuid"],
       "reason": "jayson calls only uuid v4, without a buffer; the missing bounds check is in v3, v5 and v6 with a caller's buffer."
-    },
-    {
-      "id": "GHSA-3h5v-q93c-6h6q",
-      "package": "ws",
-      "severity": "high",
-      "title": "ws affected by a DoS when handling a request with many HTTP headers",
-      "paths": ["node_modules/@ethersproject/providers/node_modules/ws"],
-      "reason": "Hits a ws server; this ws is for ethers' WebSocketProvider (Ethereum RPC), and the worker runs no server and opens no WebSocket: uploads go over HTTPS."
-    },
-    {
-      "id": "GHSA-96hv-2xvq-fx4p",
-      "package": "ws",
-      "severity": "high",
-      "title": "ws: Memory exhaustion DoS from tiny fragments and data chunks",
-      "paths": ["node_modules/@ethersproject/providers/node_modules/ws"],
-      "reason": "Needs data received over a WebSocket; this ws is for ethers' WebSocketProvider (Ethereum RPC), and the worker opens no WebSocket: uploads go over HTTPS."
     }
   ]
 }
