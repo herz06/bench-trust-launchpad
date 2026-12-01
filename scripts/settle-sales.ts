@@ -33,9 +33,12 @@
  * and a finished payout deletes: everything else is read from the chain).
  * Prints counts only:
  * no wallet, mint, member or signature. Exit code 0 when everything checked
- * out (dry run) or nothing failed (run), 1 otherwise, 2 for a usage error.
+ * out (dry run) or nothing failed (run), 1 otherwise, 2 for a usage error,
+ * 3 when another run holds the job's lock (job-lock.ts): a run takes it, so
+ * that two never settle at once, whoever started them.
  */
 import { serverEnv } from "../app/lib/server/env";
+import { runLocked } from "../app/lib/server/job-lock";
 import {
   parseSettleSalesArguments,
   SETTLE_SALES_USAGE,
@@ -77,11 +80,16 @@ try {
   // anything is read or sent; the database's role is checked just after
   // (createSettleDependencies).
   await checkClusterAtStart();
-  const report = await settleSales(
-    await createSettleDependencies({ print: (line) => console.log(line) }),
-    parsed.options
-  );
-  code = report.ok ? 0 : 1;
+  const { options } = parsed;
+  const run = async () => {
+    const report = await settleSales(
+      await createSettleDependencies({ print: (line) => console.log(line) }),
+      options
+    );
+    return report.ok ? 0 : 1;
+  };
+  code =
+    options.mode === "run" ? await runLocked("settle-sales", run) : await run();
 } catch (error) {
   console.error(`[settle-sales] stopped: ${redacted(error)}`);
 }
