@@ -414,10 +414,12 @@ const runtimeEnvSchema = z
     /**
      * Resend's API key for security mail alone (mail-kinds.ts: codes, a lost
      * passkey's code and notices, a pull key's replacement, a change of
-     * address), the verification round's N-06: another Resend team's than
-     * RESEND_API_KEY, so that a flood of other mail can't use up its quota.
-     * Required in production, and never RESEND_API_KEY's value. Outside
-     * production, without it, security mail takes RESEND_API_KEY.
+     * address), the verification round's N-06: meant to be another Resend
+     * team's than RESEND_API_KEY, so that a flood of other mail can't use up
+     * its quota (Bench starts with one team and two keys of it, decided
+     * 2026-12-01: mail-kinds.ts). Required in production, and never
+     * RESEND_API_KEY's value. Outside production, without it, security mail
+     * takes RESEND_API_KEY.
      */
     RESEND_SECURITY_API_KEY: optionalString,
     /** Who security mail comes from, where its team sends from another domain; MAIL_FROM by default. */
