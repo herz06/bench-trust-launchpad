@@ -7,7 +7,13 @@ import { balanceLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { useLogin } from "@/app/lib/session/use-login";
-import { LoadingSign, LockedTab, XLogoIcon } from "./bench-ui";
+import {
+  INVITE_TIP,
+  LoadingSign,
+  LockedTab,
+  SIGN_IN_TIP,
+  XLogoIcon,
+} from "./bench-ui";
 import { DepositDialog } from "./deposit-dialog";
 import { ProfileMenu } from "./profile-menu";
 import { Logo } from "./shared";
@@ -183,9 +189,15 @@ export function AppShell({
 }) {
   const selected = tab ?? view;
   const { me } = useSession();
-  // Connections opens with the first invite: until then its tab is locked.
-  const locked = (key: string) =>
-    key === "connect" && me !== null && !me.network;
+  // Connections is a member's page, and opens with their first invite:
+  // until then its tab is locked, for a visitor who isn't signed in too
+  // (the user, 2026-12-01: "the Connections are locked when signed out- same
+  // as signed in but no invitations"), and says why. null: not locked.
+  const lockedTip = (key: string) => {
+    if (key !== "connect") return null;
+    if (me === null) return SIGN_IN_TIP;
+    return me.network ? null : INVITE_TIP;
+  };
   return (
     // At least as tall as the window, so the footer stands at the end of
     // the page, after everything else, and doesn't stay in place while
@@ -195,9 +207,15 @@ export function AppShell({
         <div className="wrap">
           <Logo />
           <nav className="tabs" aria-label="Main navigation">
-            {TABS.map((item) =>
-              locked(item.key) ? (
-                <LockedTab key={item.key} label={item.label} className="tab" />
+            {TABS.map((item) => {
+              const tip = lockedTip(item.key);
+              return tip !== null ? (
+                <LockedTab
+                  key={item.key}
+                  label={item.label}
+                  className="tab"
+                  tip={tip}
+                />
               ) : (
                 <Link
                   prefetch={false}
@@ -209,8 +227,8 @@ export function AppShell({
                 >
                   {item.label}
                 </Link>
-              )
-            )}
+              );
+            })}
           </nav>
           {/* Profile lives in the account menu, which lights up on the profile and its token pages. */}
           <TopRight profileActive={selected === "profile"} />

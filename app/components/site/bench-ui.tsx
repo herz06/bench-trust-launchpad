@@ -68,6 +68,9 @@ export function Avatar({
 /** Why a locked part of the site is locked (decided 2026-11-14). */
 export const INVITE_TIP = "You need an invite to unlock this";
 
+/** Why Connections is locked for a visitor who isn't signed in (the user, 2026-12-01: "when hovering it should say 'sign in to view'"). */
+export const SIGN_IN_TIP = "Sign in to view";
+
 /** A small padlock. */
 export function LockIcon() {
   return (
@@ -119,29 +122,33 @@ export function TapTooltip({
 }
 
 /**
- * A tab that opens once someone invites the member (decided 2026-11-14):
- * its name with a small lock, going nowhere; why it is locked shows below
- * it on hover, on focus and on a tap (TapTooltip).
+ * A tab that opens once someone invites the member (decided 2026-11-14), or,
+ * for a visitor, once they sign in (`tip`: SIGN_IN_TIP): its name with a
+ * small lock, going nowhere; why it is locked shows below it on hover, on
+ * focus and on a tap (TapTooltip).
  */
 export function LockedTab({
   label,
   className = "",
   role,
+  tip = INVITE_TIP,
 }: {
   label: string;
   className?: string;
   /** "tab" inside a tablist. */
   role?: "tab";
+  /** Why it is locked. Default: an invite is needed. */
+  tip?: string;
 }) {
   return (
-    <TapTooltip tip={INVITE_TIP}>
+    <TapTooltip tip={tip}>
       <button
         type="button"
         className={`locked ${className}`}
         role={role}
         aria-selected={role === "tab" ? false : undefined}
         aria-disabled="true"
-        aria-label={`${label}: ${INVITE_TIP}`}
+        aria-label={`${label}: ${tip}`}
       >
         {label}
         <LockIcon />

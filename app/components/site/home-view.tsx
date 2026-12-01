@@ -3,18 +3,17 @@
 import { useSession } from "@/app/lib/session/session";
 import { AppShell } from "./app-shell";
 import { ConnectionsView } from "./connections-view";
-import { SignedOutHero } from "./signed-out-hero";
 
 /**
- * The home page: the Connections page for a signed-in member, the invitation
- * to sign in for everyone else.
+ * The home page: the Connections page of a member in the network. The page
+ * sends everyone else on to Trade before this is shown
+ * (app/(site)/page.tsx), so without a member there is nothing to show: that
+ * is the moment between signing out and the browser leaving the page
+ * (session.tsx).
  */
 export function HomeView({
-  forceSignedOut = false,
   invite = "",
 }: {
-  /** The signed-out page whoever is looking: the sign-in's backdrop. */
-  forceSignedOut?: boolean;
   /** An X handle the invite field starts with; "" for none. */
   invite?: string;
 }) {
@@ -22,11 +21,7 @@ export function HomeView({
   return (
     <AppShell view="connect">
       <section role="tabpanel" aria-label="Connections">
-        {me && !forceSignedOut ? (
-          <ConnectionsView me={me} invite={invite} />
-        ) : (
-          <SignedOutHero />
-        )}
+        {me && <ConnectionsView me={me} invite={invite} />}
       </section>
     </AppShell>
   );

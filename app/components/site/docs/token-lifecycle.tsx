@@ -1,3 +1,4 @@
+import { pointAt } from "@/app/lib/docs/line-point";
 import { publicPath } from "@/app/lib/public-path";
 import { Avatar } from "../bench-ui";
 
@@ -17,15 +18,23 @@ import { Avatar } from "../bench-ui";
  * drawings, "Huge pump", "Huge dump" and "Continuous growth", went on
  * 2026-12-01 at the user's word, and the pump moved to the very start).
  *
- * At each drawing's start stand four small round pictures, the tokens it is
- * about (the user, the same day: "add small circles with images in the
- * beginning of the price chart. add 4 for each graph private profile should
- * have just TT in them, the 4 for public profile are attached"): four
- * launches around a public profile, in the pictures the user gave
- * (public/media/lifecycle/), and four trust tokens as the app itself draws
- * one whose owner is hidden: its own circle, "TT" on the token's colour.
- * They say nothing a reader needs read out, so they are decoration to a
- * screen reader.
+ * On each line sit four small round pictures, the tokens it is about (the
+ * user, the same day: "add small circles with images in the beginning of
+ * the price chart. add 4 for each graph private profile should have just TT
+ * in them, the 4 for public profile are attached", and when they stood
+ * beside it: "place the four images in the privacy design on the token
+ * graph"): four launches around a public profile, in the pictures the
+ * user gave (public/media/lifecycle/), down the dump from just past its
+ * peak; and four trust tokens as the app itself draws one whose owner is
+ * hidden, its own circle with "TT" on the token's colour, up the rise. Each
+ * is placed by where the line is at its moment (`pointAt`), so a picture
+ * can't come off a line that is redrawn. They say nothing a reader needs
+ * read out, so they are decoration to a screen reader.
+ *
+ * Under each drawing stands what the buying is based on, by itself (the
+ * user: "remove Buying behavior on both sides and place hype etc and
+ * fundamentals etc. where they were, so on the left side below the
+ * graphics"): the headline's second half says that this is the difference.
  *
  * The lines wear a pair of colours
  * of their own (bench.css: --life-public, --life-private; the site's fall
@@ -53,8 +62,15 @@ type Launch = {
   shows: string;
   /** The price over time, left to right. */
   line: string;
-  /** The four tokens at the drawing's start: a picture each, or the trust token whose circle the app draws. */
-  tokens: readonly ({ picture: `/${string}` } | { token: `TT ${number}` })[];
+  /**
+   * The four tokens on the line, each at its moment (`at`, in the drawing's
+   * own measure, left to right): a picture, or the trust token whose circle
+   * the app draws.
+   */
+  tokens: readonly (
+    | { at: number; picture: `/${string}` }
+    | { at: number; token: `TT ${number}` }
+  )[];
 };
 
 /** Where the tokens' pictures are (the user's four, cut round and small). */
@@ -70,11 +86,12 @@ const LAUNCHES: readonly Launch[] = [
     // Everyone buys in at once: straight up from the first moment, then
     // straight down, then nothing.
     line: "M0,124 C3,122 6,58 11,24 C13,10 18,7 22,17 C31,42 40,97 66,109 C110,124 215,128 300,129",
+    // Just past the peak, so its tip stays in sight, and down the dump.
     tokens: [
-      { picture: `${PICTURES}ansem.webp` },
-      { picture: `${PICTURES}trump.webp` },
-      { picture: `${PICTURES}believe.webp` },
-      { picture: `${PICTURES}friendtech.webp` },
+      { at: 24, picture: `${PICTURES}ansem.webp` },
+      { at: 40, picture: `${PICTURES}trump.webp` },
+      { at: 66, picture: `${PICTURES}believe.webp` },
+      { at: 113, picture: `${PICTURES}friendtech.webp` },
     ],
   },
   {
@@ -84,15 +101,20 @@ const LAUNCHES: readonly Launch[] = [
     shows: "The price over time: continuous growth.",
     // One steady rise.
     line: "M0,120 C60,114 105,98 150,84 C200,68 250,46 300,26",
-    // Four tokens whose circles the app colours differently (bench-ui.tsx).
+    // Four tokens whose circles the app colours differently (bench-ui.tsx),
+    // evenly up the rise.
     tokens: [
-      { token: "TT 2" },
-      { token: "TT 4" },
-      { token: "TT 5" },
-      { token: "TT 7" },
+      { at: 40, token: "TT 2" },
+      { at: 105, token: "TT 4" },
+      { at: 170, token: "TT 5" },
+      { at: 235, token: "TT 7" },
     ],
   },
 ];
+
+/** A length of the drawing as a share of it, for a picture's place. */
+const share = (length: number, of: number) =>
+  `${((length / of) * 100).toFixed(2)}%`;
 
 export function TokenLifecycle() {
   return (
@@ -129,30 +151,37 @@ export function TokenLifecycle() {
                 <path className="line" d={launch.line} />
               </svg>
               <span className="docs-life-tokens" aria-hidden="true">
-                {launch.tokens.map((token, index) =>
-                  "picture" in token ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- a file of the site's own of 2 to 5 KB, shown at 28 px: nothing for next/image to make smaller, and the Docs page's own build has no image server
-                    <img
-                      key={index}
-                      src={publicPath(token.picture)}
-                      alt=""
-                      width={28}
-                      height={28}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  ) : (
-                    <Avatar key={index} handle={token.token} size="sm" />
-                  )
-                )}
+                {launch.tokens.map((token) => {
+                  const point = pointAt(launch.line, token.at);
+                  return (
+                    <span
+                      key={token.at}
+                      style={{
+                        left: share(point.x, WIDTH),
+                        top: share(point.y, HEIGHT),
+                      }}
+                    >
+                      {"picture" in token ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- a file of the site's own of 2 to 5 KB, shown at 28 px: nothing for next/image to make smaller, and the Docs page's own build has no image server
+                        <img
+                          src={publicPath(token.picture)}
+                          alt=""
+                          width={28}
+                          height={28}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      ) : (
+                        <Avatar handle={token.token} size="sm" />
+                      )}
+                    </span>
+                  );
+                })}
               </span>
               <span className="docs-life-axis is-y">Price</span>
               <span className="docs-life-axis is-x">Time</span>
             </div>
-            <dl className="docs-life-row">
-              <dt>Buying behavior</dt>
-              <dd>{launch.behavior}</dd>
-            </dl>
+            <p className="docs-life-row">{launch.behavior}</p>
           </div>
         ))}
       </div>

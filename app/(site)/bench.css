@@ -224,13 +224,13 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size
 .num{font-variant-numeric:tabular-nums}
 .mono{font-family:var(--font-mono);font-size:12.5px}
 .wrap{max-width:1180px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-/* On a wide window the page is drawn larger, all of a piece (the user, 2026-12-01: "the content is to small on the page. make it adjusted so that its bigger"): the 1,180 px column keeps its layout and is shown at 1.1 to 1.45 times its size, always inside the window. One number, --page-zoom, says how much; the header, the page, the footer and everything that opens over the page (dialogs, menus, tips, the toast: they are drawn outside the page, so each is named) take it. Not the Docs' text, which grows with the window by itself (.docs): there only the header and footer take it, and what stands under the sticky header counts with its height (.docs-toc, the headings' scroll margin; docs-view.tsx for the reading line). A length in window units inside a larger-drawn box is divided by the number where it has to fit the window (.tvchart, .cn-all, .how). */
+/* On a wide window the page is drawn larger, all of a piece (the user, 2026-12-01: "the content is to small on the page. make it adjusted so that its bigger"): the 1,180 px column keeps its layout and is shown at 1.1 to 1.45 times its size, always inside the window. One number, --page-zoom, says how much; the header, the page, the footer and everything that opens over the page (dialogs, menus, tips, the toast: they are drawn outside the page, so each is named; the sign-in's card too, .step-card) take it. Not the Docs' text, which grows with the window by itself (.docs): there only the header and footer take it, and what stands under the sticky header counts with its height (.docs-toc, the headings' scroll margin; docs-view.tsx for the reading line). A length in window units inside a larger-drawn box is divided by the number where it has to fit the window (.tvchart, .cn-all, .how). */
 :root{--page-zoom:1}
 @media (min-width:1440px){:root{--page-zoom:1.1}}
 @media (min-width:1680px){:root{--page-zoom:1.2}}
 @media (min-width:1920px){:root{--page-zoom:1.3}}
 @media (min-width:2300px){:root{--page-zoom:1.45}}
-.top>.wrap,.site-footer>div,.modal,.how,.pmenu,.bstack-tip,.toast{zoom:var(--page-zoom)}
+.top>.wrap,.site-footer>div,.modal,.how,.pmenu,.bstack-tip,.toast,.step-card{zoom:var(--page-zoom)}
 main.wrap:not(:has(.docs)){zoom:var(--page-zoom)}
 /* Scrollbars (UI round 7, 2026-11-24; the user: "the scroll bar should be more modern"). The page's own and every scrolling part's (the Docs page's contents, a table that scrolls sideways, a long dialog) are a slim rounded thumb in the theme's ink, with no arrows and no track: 6 px wide at rest, 8 px under the pointer or while dragged, in a 10 px gutter. Chromium and Safari draw them from the ::-webkit-scrollbar parts, and ignore those parts on an element that sets scrollbar-width or scrollbar-color, so the standard properties go only to a browser without the parts (Firefox: its thin scrollbar, in the same ink). Touch screens keep their own, which show only while scrolling. The tab rows and How it works still hide theirs (scrollbar-width:none). */
 @media (pointer:fine){
@@ -446,7 +446,6 @@ tbody tr:last-child td{border-bottom:0}
 .trades tbody tr{cursor:default}
 
 /* Connections: matches the live Colosseum row */
-.btn.xl{height:52px;padding:0 26px;font-size:16px}
 .btn.rd{height:44px;padding:0 22px;font-size:15px;font-weight:500}
 .cx{display:flex;flex-direction:column}
 .cx-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;padding-bottom:40px;border-bottom:1px solid var(--line)}
@@ -483,7 +482,6 @@ h1 .xlink{width:30px;height:30px}h1 .xlink svg{width:18px;height:18px}
 .si-user span{color:var(--muted)}.si-user input{flex:1;border:0;outline:0;background:none;font:inherit;color:var(--fg);height:100%;padding:0 2px}
 .colo-sugg .av{flex:none;width:32px}
 .who-btn{font:inherit;color:inherit;cursor:pointer}.who-btn:hover,.who-btn:focus-visible{border-color:var(--teal);background:var(--surface-2)}.who-btn.on{border-color:var(--teal)}
-.si-hero{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 .via{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px;font-weight:400}.via svg{width:12px;height:12px}
 .modal .err,.err{color:var(--down);font-size:13px;margin:-4px 0 0}
 .si-f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500;color:var(--fg)}
@@ -575,7 +573,6 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .colo-how:hover{background:var(--soft2);color:var(--ink)}
 .colo-howtext{margin:14px auto 0;font-size:13px;color:var(--ink60)}
 .colo-gate{margin:14px auto 0;justify-content:center;font-size:12px;color:var(--ink45)}
-.colo-hero .btn.xl{margin-top:28px;height:44px;padding:0 20px;font-size:14px}
 /* list section */
 .cx{width:min(100% - 32px,1100px);margin:0 auto;padding:28px 0 56px}
 @media (min-width:640px){.cx{width:min(100% - 64px,1100px);padding:40px 0 80px}}
@@ -1046,16 +1043,16 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* The Docs page (UI round 6, 2026-11-23; docs-view.tsx): the user's concept paper. Its contents in a column on the left that stays in view under the header and marks the part being read; on a phone (up to 900 px) the contents fold into a "Contents" list under the title. Headings stop clear of the sticky header when a link jumps to them. */
 /* Since UI round 9 (2026-11-30; the user: "make the full text bigger, adjusted to the width of the page") the text grows with the window, from 17 px to 20.5 px (--docs-fs, at 1,280 and 1,980 px wide), and its column with it, 46 times the text's size (about 90 characters a line): 782 px at 17 px, 943 px at 20.5. The page's column is wider than the other pages' 1,180 px to make room. */
 main.wrap:has(>.docs){max-width:1480px}
-.docs{--docs-fs:clamp(17px,calc(.5vw + 10.6px),20.5px);display:grid;grid-template-columns:clamp(220px,16vw,264px) minmax(0,calc(var(--docs-fs) * 46));gap:clamp(40px,4vw,72px);justify-content:center;align-items:start;padding-bottom:40px}
-.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 24px);max-height:calc(100dvh - 80px * var(--page-zoom) - 48px);overflow-y:auto;font-size:14px}
+.docs{--docs-fs:clamp(17px,calc(.5vw + 10.6px),20.5px);display:grid;grid-template-columns:clamp(232px,17.5vw,320px) minmax(0,calc(var(--docs-fs) * 46));gap:clamp(40px,4vw,72px);justify-content:center;align-items:start;padding-bottom:40px}
+.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 24px);max-height:calc(100dvh - 80px * var(--page-zoom) - 48px);overflow-y:auto;font-size:calc(var(--docs-fs) * .88)}
 .docs-toc-list,.docs-toc-sub{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
 .docs-toc-list a{display:flex;gap:8px;padding:6px 10px;border-radius:8px;color:var(--ink60);text-decoration:none;line-height:1.35}
 .docs-toc-list a:hover{background:var(--soft);color:var(--ink)}
 .docs-toc-list a[aria-current]{background:var(--mint);color:var(--ink);font-weight:500}
-.docs-toc-list .num{flex:none;min-width:26px;color:var(--ink45);font-variant-numeric:tabular-nums}
+.docs-toc-list .num{flex:none;min-width:1.9em;color:var(--ink45);font-variant-numeric:tabular-nums}
 /* A part with parts of its own: its link, and an arrow that shows or hides them (hidden at first; the user, round 9: "topics in a point can be extended and arent visible by default"). */
 /* A part with parts of its own is one control (the user, 2026-12-01): its name opens and closes them, and the arrow at its end only shows which way. */
-.docs-toc-arrow{flex:none;align-self:center;margin-left:auto;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:var(--ink45);transition:transform .15s ease}
+.docs-toc-arrow{flex:none;align-self:center;margin-left:auto;width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;color:var(--ink45);transition:transform .15s ease}
 .docs-toc-part[aria-expanded="true"] .docs-toc-arrow{transform:rotate(90deg)}
 .docs-toc-sub{margin:1px 0 4px}
 .docs-toc-sub[hidden]{display:none}
@@ -1132,15 +1129,13 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-life-panel.is-private .line{stroke:var(--life-private)}
 .docs-life-panel.is-private .area{fill:var(--life-private)}
 .docs-life-panel.is-private .docs-life-title i{background:var(--life-private)}
-.docs-life-tokens{position:absolute;left:15%;top:3%;display:flex;gap:5px}
-.docs-life-tokens>*{flex:none;width:28px;height:28px;border-radius:50%;box-shadow:0 0 0 1px var(--ink10)}
-.docs-life-tokens img{display:block;object-fit:cover}
+.docs-life-tokens>span{position:absolute;transform:translate(-50%,-50%);width:28px;height:28px;border-radius:50%;box-shadow:0 0 0 2px var(--bg)}
+.docs-life-tokens img,.docs-life-tokens .av{display:block;width:28px;height:28px;border-radius:50%;object-fit:cover}
+.docs-life-tokens .av{display:grid}
 .docs-life-axis{position:absolute;font-size:11px;line-height:1;color:var(--ink60)}
 .docs-life-axis.is-y{left:0;top:-15px}
 .docs-life-axis.is-x{right:0;bottom:-16px}
-.docs-life-row{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin:0;padding-top:12px;border-top:1px solid var(--ink10);font-size:13.5px;line-height:1.4}
-.docs-life-row dt{color:var(--ink60)}
-.docs-life-row dd{margin:0;color:var(--ink);font-weight:600}
+.docs-body .docs-life-row{margin:0;padding-top:12px;border-top:1px solid var(--ink10);font-size:13.5px;font-weight:600;line-height:1.4;color:var(--ink)}
 @media (max-width:600px){.docs-life-grid{grid-template-columns:minmax(0,1fr)}}
 .docs-fees{position:relative;margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:12px}
 .docs-fees-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}

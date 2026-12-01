@@ -23,7 +23,12 @@
  * Where the paper has a placeholder ("ANSEM VIDEO", "GRAPHIC", "FEE MODEL")
  * the page shows the clip, the graphic and the fee model; its table of
  * contents is the page's left column (CONTENTS), as written, and isn't
- * repeated in the text. The page adds a Trade row under Trust Tokens, a
+ * repeated in the text. One thing in it isn't as written: the PDF's contents
+ * name All or Nothing before Connections, the other way round than its
+ * text, and the list follows the text (the user, 2026-12-01: "All or
+ * Nothing and Connections are in the wrong place in the table of content
+ * and need to be exchnaged"): 7.2 Connections, 7.3 All or Nothing. The page
+ * adds a Trade row under Trust Tokens, a
  * worked example under Trusted Sale, a small preview of the page under
  * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx),
  * and, since 2026-12-01, the token lifecycle under Preserving Privacy
@@ -106,8 +111,8 @@ export const CONTENTS: ReadonlyArray<{
   { number: "6.8", label: "Why invest in trust tokens?", id: "why-invest-in-trust-tokens" },
   { number: "7)", label: "Design Choices", id: "design-choices" },
   { number: "7.1", label: "Establishing the trust level", id: "establishing-the-trust-level" },
-  { number: "7.2", label: "All or Nothing", id: "all-or-nothing" },
-  { number: "7.3", label: "Connections", id: "connections" },
+  { number: "7.2", label: "Connections", id: "connections" },
+  { number: "7.3", label: "All or Nothing", id: "all-or-nothing" },
   { number: "7.4", label: "Trading & Price Discovery", id: "trading-and-price-discovery" },
   { number: "8)", label: "How it works", id: "how-it-works" },
   { number: "8.1", label: "Sign Up & Deposits", id: "sign-up-and-deposits" },
