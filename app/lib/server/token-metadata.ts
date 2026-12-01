@@ -156,11 +156,19 @@ export type TokenStorageKind = "arweave" | "fake";
 
 /**
  * The placeholder (assets/token-image-placeholder.png, a plain grey square
- * from scripts/make-placeholder-image.mjs): until go-live, every token on
- * localnet and devnet links it. Mainnet never does.
+ * from scripts/make-placeholder-image.mjs): every token on localnet and
+ * devnet links it. Mainnet never does.
  */
 export const PLACEHOLDER_IMAGE_SHA256 =
   "2b0ec2f56a0a9b4c53e39b051c21ec80e209684d83ec240d6c1f62bcd0a6899e";
+
+/**
+ * The final Bench image (assets/token-image.png: Bench's mark on a light
+ * square, 1000 by 1000 pixels, the user's file of 2026-12-01). Every mainnet
+ * token links it; like the placeholder it carries no number.
+ */
+export const TOKEN_IMAGE_SHA256 =
+  "dce171efff3a259f2318c55bd5e1bb6823197a1121436323a505288d9cf0bc4c";
 
 /**
  * The placeholder in the fake permanent storage, whose ids are the base64url
@@ -183,15 +191,27 @@ const PLACEHOLDER_ON_ARWEAVE: TokenImage | null = {
 };
 
 /**
+ * The final image on the real Arweave, as scripts/upload-token-image.ts
+ * uploaded it on 2026-12-01 (signed by the devnet uploader key, which has no
+ * say over it since: the file is bound to its address) and read it back from
+ * arweave.net about four minutes later: the URI and SHA-256 it printed.
+ */
+const TOKEN_IMAGE_ON_ARWEAVE: TokenImage = {
+  uri: "https://arweave.net/D9yS4SfXeBqOrHIOYAhveJp3-aE3JC0e8P19AIbDMM8",
+  sha256: TOKEN_IMAGE_SHA256,
+};
+
+/**
  * The image each cluster's tokens link on the real Arweave, or null where
- * none is set yet, in which case no token may be created there:
- * - localnet and devnet: the placeholder, until go-live.
- * - mainnet: the final Bench image, uploaded before mainnet's first token.
+ * none is set, in which case no token may be created there:
+ * - localnet and devnet: the placeholder. Their tokens' files are compared
+ *   byte for byte with what links it, so it stays theirs.
+ * - mainnet: the final Bench image, since 2026-12-01.
  */
 const ARWEAVE_IMAGES: Record<TokenCluster, TokenImage | null> = {
   localnet: PLACEHOLDER_ON_ARWEAVE,
   devnet: PLACEHOLDER_ON_ARWEAVE,
-  mainnet: null,
+  mainnet: TOKEN_IMAGE_ON_ARWEAVE,
 };
 
 /**
@@ -199,7 +219,7 @@ const ARWEAVE_IMAGES: Record<TokenCluster, TokenImage | null> = {
  * is set, in which case no token may be created there. The fake storage
  * serves the placeholder under its own id (`FAKE_STORAGE_IMAGE`), on localnet
  * and on a devnet fork alike. Mainnet takes only the real Arweave and never
- * the placeholder.
+ * the placeholder: with the fake storage it has no image at all.
  */
 export function tokenImageFor(
   cluster: TokenCluster,
@@ -222,7 +242,7 @@ export class TokenImageUnsetError extends Error {
   }
 }
 
-/** `tokenImageFor`, throwing `TokenImageUnsetError` where none is set (mainnet, until the final image). */
+/** `tokenImageFor`, throwing `TokenImageUnsetError` where none is set (mainnet with the fake storage). */
 export function requireTokenImage(
   cluster: TokenCluster,
   kind: TokenStorageKind

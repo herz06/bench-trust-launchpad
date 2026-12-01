@@ -22,6 +22,7 @@ import {
   TokenImageUnsetError,
   tokenName,
   tokenSymbol,
+  TOKEN_IMAGE_SHA256,
   type TokenCluster,
   type TokenStorageKind,
 } from "./token-metadata";
@@ -29,6 +30,12 @@ import {
 const PLACEHOLDER = readFileSync(
   new URL("../../../assets/token-image-placeholder.png", import.meta.url)
 );
+const TOKEN_IMAGE = readFileSync(
+  new URL("../../../assets/token-image.png", import.meta.url)
+);
+/** Where the final image is on Arweave since 2026-12-01, written out a second time on purpose. */
+const TOKEN_IMAGE_URI =
+  "https://arweave.net/D9yS4SfXeBqOrHIOYAhveJp3-aE3JC0e8P19AIbDMM8";
 const ID = "A".repeat(43);
 
 describe("token metadata JSON", () => {
@@ -221,10 +228,47 @@ describe("the token image", () => {
     }
   });
 
-  test("mainnet refuses token creation until the final image is set, and never takes the fake", () => {
-    expect(tokenImageFor("mainnet", "arweave")).toBeNull();
+  test("the final image's file matches the pinned SHA-256: a 1000 by 1000 PNG, small enough for a free upload", () => {
+    expect(createHash("sha256").update(TOKEN_IMAGE).digest("hex")).toBe(
+      TOKEN_IMAGE_SHA256
+    );
+    expect(TOKEN_IMAGE_SHA256).not.toBe(PLACEHOLDER_IMAGE_SHA256);
+    expect(
+      TOKEN_IMAGE.subarray(0, 8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      )
+    ).toBe(true);
+    // IHDR: width, height, bit depth 8, colour type 2 (RGB), no interlace.
+    expect(TOKEN_IMAGE.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    expect(TOKEN_IMAGE.readUInt32BE(16)).toBe(1000);
+    expect(TOKEN_IMAGE.readUInt32BE(20)).toBe(1000);
+    expect([...TOKEN_IMAGE.subarray(24, 29)]).toEqual([8, 2, 0, 0, 0]);
+    // scripts/upload-token-image.ts refuses 100 KiB and more: Turbo takes less free.
+    expect(TOKEN_IMAGE.length).toBe(26_554);
+    expect(TOKEN_IMAGE.length).toBeLessThan(100 * 1024);
+  });
+
+  test("mainnet links the final image, on the real Arweave only: never the placeholder, and with the fake storage nothing", () => {
+    const mainnet = requireTokenImage("mainnet", "arweave");
+    expect(mainnet).toEqual({
+      uri: TOKEN_IMAGE_URI,
+      sha256: TOKEN_IMAGE_SHA256,
+    });
+    expect(tokenImageFor("mainnet", "arweave")).toEqual(mainnet);
+    // Neither placeholder: not devnet's on Arweave, not the fake's.
+    const devnet = tokenImageFor("devnet", "arweave");
+    expect(devnet?.sha256).toBe(PLACEHOLDER_IMAGE_SHA256);
+    expect(devnet?.uri).not.toBe(TOKEN_IMAGE_URI);
+    expect(FAKE_STORAGE_IMAGE.uri).not.toBe(TOKEN_IMAGE_URI);
+    // A mainnet token's file, to the byte.
+    expect(buildTokenMetadataJson(31, TOKEN_IMAGE_URI)).toEqual(
+      new TextEncoder().encode(
+        '{"name":"TT 31","symbol":"TT31","description":"Bench Trust Token (TT 31)","image":"https://arweave.net/D9yS4SfXeBqOrHIOYAhveJp3-aE3JC0e8P19AIbDMM8"}'
+      )
+    );
+    // The fake storage makes no mainnet token.
     expect(tokenImageFor("mainnet", "fake")).toBeNull();
-    expect(() => requireTokenImage("mainnet", "arweave")).toThrow(
+    expect(() => requireTokenImage("mainnet", "fake")).toThrow(
       TokenImageUnsetError
     );
     expect(() => requireTokenImage("mainnet", "fake")).toThrow(
