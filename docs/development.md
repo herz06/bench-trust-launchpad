@@ -786,7 +786,7 @@ npm run open-tokens -- --catch-up --max-sol 0.5
 
 ## The watcher
 
-Built 2026-12-01 (`docs/docs-index.md`, step 26; `docs/connections-and-approvals.md`, Keeping Bench's site from being taken over). A Cloudflare Worker that looks at Bench from outside and mails the multisig's signers. It runs in a Cloudflare account of its own and holds no key of Bench's.
+Built 2026-12-01 (`docs/docs-index.md`, step 26; `docs/connections-and-approvals.md`, Keeping Bench's site from being taken over). A Cloudflare Worker that looks at Bench from outside and mails the multisig's signers. It runs in a Cloudflare account of its own and holds no key of Bench's. **Not deployed, and no part of go-live** (decided 2026-12-01; `docs/docs-index.md`, step 28): it comes once Bench has meaningful traction, and the steps below are for that day.
 
 - **The code:** `app/lib/watch/` (pure modules: `chain.ts`, `domain.ts`, `run.ts`, `turnkey-activity.ts`, `webhook-signature.ts`) and `deploy/watcher/` (`worker.ts`, `wrangler.jsonc`). Nothing it imports may be the server's: `scripts/lib/watcher-worker.test.ts` walks its imports.
 - **Try the bundle without deploying:** `npx --yes wrangler@4.159.0 deploy --config deploy/watcher/wrangler.jsonc --dry-run --outdir <a scratch folder>`.

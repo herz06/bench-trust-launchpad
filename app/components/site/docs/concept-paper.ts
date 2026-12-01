@@ -19,6 +19,15 @@
  * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx).
  */
 
+/**
+ * The link the opening asks to share with an agent ("share the link below
+ * with your clanker"): Bench's public README, in a repository of its own
+ * (the user, 2026-12-01: "this is the link for the beginning of the doc").
+ * It holds this repository's README.md; read that day, the two were the same
+ * byte for byte, and the page answered without a sign-in.
+ */
+export const README_LINK = "https://github.com/herz06/Bench_README";
+
 /** The pages How it works shows a preview of. */
 export type PreviewPage =
   | "connections"
@@ -38,7 +47,7 @@ export type PaperBlock =
   | { kind: "p"; text: string }
   /** Lines that follow each other without a gap, as the paper sets the two questions under "Why invest in trust tokens?". */
   | { kind: "list"; items: readonly string[] }
-  /** The link the opening asks to share with an agent. */
+  /** The link the opening asks to share with an agent (`README_LINK`; a file until round 9, which the kind's name is from). */
   | { kind: "file" }
   /** A trust token as the Trade page lists it (the user, round 9: "add a line of a trust token like they are in the trade page"). */
   | { kind: "tradeRow" }

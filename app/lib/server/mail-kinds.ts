@@ -10,7 +10,10 @@
  *   replacement, a change of address. Everything else (`NOTICE_MAIL_KINDS`:
  *   invitations, closing soon, the level notice) through RESEND_API_KEY. So
  *   a flood of notices can't use up the quota or the rate the codes need,
- *   as long as the two keys are two Resend teams (the go-live list).
+ *   as long as the two keys are two Resend teams. Bench starts with one
+ *   team and two keys of it (decided 2026-12-01; docs/docs-index.md, step
+ *   28): there the quota and the rate are shared, and the daily caps below
+ *   are what keeps the kinds apart.
  * - **A mail without a kind is a security notice** (`notice`): a mail added
  *   later goes the safer lane until it says what it is.
  * - **Each kind has a daily cap, counted in the database for every server
@@ -116,8 +119,10 @@ export const MAIL_ADDRESS_SHARES: Readonly<Record<SecurityMailKind, number>> = {
  * - `level_public` 5,000: one lapsed close tells its depositors, thousands
  *   for a large sale.
  * Their sums, 4,400 a day of security mail and 20,000 of the rest, must
- * fit each Resend team's daily quota: the go-live list sets them to the
- * plans.
+ * fit what the Resend plan carries: the go-live list sets them to it. For
+ * the one team Bench starts with, which has no daily quota and 50,000
+ * mails a month, that is invitations 1,000, closing soon 1,500 and level
+ * notices 500 (docs/docs-index.md, step 28).
  */
 export const DEFAULT_MAIL_DAILY_CAPS: Readonly<Record<MailKind, number>> = {
   code: 2_000,

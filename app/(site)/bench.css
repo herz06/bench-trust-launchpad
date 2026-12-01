@@ -1066,8 +1066,10 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-bare .docs-body h2,.docs-bare .docs-body h3{scroll-margin-top:32px}
 @media (max-width:900px){.docs{grid-template-columns:minmax(0,1fr);gap:0}.docs-toc{display:none}.docs-toc-phone{display:block;border:1px solid var(--ink10);border-radius:12px;padding:2px 6px}.docs-toc-phone summary{cursor:pointer;padding:9px 8px;font-weight:500;color:var(--ink)}.docs-toc-phone .docs-toc-list{padding-bottom:8px}.docs-body h1{font-size:calc(var(--docs-fs) * 1.9)}}
 @media (prefers-reduced-motion:no-preference){:root:has(.docs){scroll-behavior:smooth}}
-/* Its link, clip and the place still waiting for the user's link (a file until round 9). */
-.docs-file{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px dashed var(--ink25);border-radius:14px;color:var(--ink60);font-size:14px}
+/* Its link and its clip. The link is the address of Bench's public README in a card that opens it (the user's link, 2026-12-01); the card's line was dashed and its text grey while it waited for the link (a file until round 9). */
+.docs-file{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--ink25);border-radius:14px;color:var(--ink);font-size:14px;text-decoration:none}
+.docs-file:hover{border-color:var(--teal);background:var(--surface-2)}
+.docs-file span{min-width:0;overflow-wrap:anywhere}
 .docs-file svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .docs-video{margin:6px 0;border:1px solid var(--ink10);border-radius:14px;overflow:hidden;background:var(--surface-2)}
 .docs-video video{display:block;width:100%;height:auto;aspect-ratio:1288/720}
