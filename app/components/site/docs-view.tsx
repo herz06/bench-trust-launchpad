@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { publicPath } from "@/app/lib/public-path";
 import { AppShell } from "./app-shell";
 import {
@@ -261,28 +261,68 @@ function Block({ block }: { block: PaperBlock }) {
   }
 }
 
+/** How long the card says "Copied" after a copy. */
+const COPIED_MS = 1800;
+
 /**
  * The link the paper's opening asks to share with an agent: Bench's public
  * README (`README_LINK`; the user's link since 2026-12-01, "The link comes
  * here soon." from round 9 until then, a file before). The card shows the
- * address itself, since it is there to be copied and passed on, and opens it
- * in a new tab.
+ * address itself and opens it in a new tab, and beside it stands a button
+ * that copies it (the user, 2026-12-01: "there should be a sign to copy
+ * link"), since passing the link on is what the card is for. A browser that
+ * won't copy changes nothing: the address is on the card to copy by hand.
  */
 function LinkCard() {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(README_LINK);
+    } catch {
+      return;
+    }
+    setCopied(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+  }
+
   return (
-    <a
-      className="docs-file"
-      href={README_LINK}
-      target="_blank"
-      rel="noopener noreferrer"
-      aria-label={`${README_LINK}: Bench's README on GitHub, opens in a new tab`}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.5 1.5" />
-        <path d="M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.5-1.5" />
-      </svg>
-      <span>{README_LINK}</span>
-    </a>
+    <div className="docs-file">
+      <a
+        className="docs-file-link"
+        href={README_LINK}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`${README_LINK}: Bench's README on GitHub, opens in a new tab`}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.5 1.5" />
+          <path d="M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.5-1.5" />
+        </svg>
+        <span>{README_LINK}</span>
+      </a>
+      <button
+        type="button"
+        className={copied ? "docs-file-copy is-copied" : "docs-file-copy"}
+        onClick={copy}
+        aria-label={copied ? "Link copied" : "Copy the link"}
+      >
+        {copied ? (
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="m4.5 10.25 3.25 3.25 7.75-7.75" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <rect x="6.5" y="6.5" width="9" height="9" rx="1.5" />
+            <path d="M4 12.5V5.75C4 4.78 4.78 4 5.75 4h6.75" />
+          </svg>
+        )}
+        <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+      </button>
+    </div>
   );
 }
 
