@@ -784,6 +784,29 @@ npm run open-tokens -- --catch-up --max-sol 0.5
 - `ALERT_EMAILS` is required in production, on the web service and on the jobs' service. Without it nothing is tapped and nothing is mailed: leave it unset on a dev machine. A dev build without a Resend key keeps the mails in its outbox and prints each one's subject.
 - **Once a week,** Mondays at 08:00 UTC, the jobs' process mails how each job's runs went. A week without that mail is a reason to look.
 
+## The watcher
+
+Built 2026-12-01 (`docs/docs-index.md`, step 26; `docs/connections-and-approvals.md`, Keeping Bench's site from being taken over). A Cloudflare Worker that looks at Bench from outside and mails the multisig's signers. It runs in a Cloudflare account of its own and holds no key of Bench's.
+
+- **The code:** `app/lib/watch/` (pure modules: `chain.ts`, `domain.ts`, `run.ts`, `turnkey-activity.ts`, `webhook-signature.ts`) and `deploy/watcher/` (`worker.ts`, `wrangler.jsonc`). Nothing it imports may be the server's: `scripts/lib/watcher-worker.test.ts` walks its imports.
+- **Try the bundle without deploying:** `npx --yes wrangler@4.159.0 deploy --config deploy/watcher/wrangler.jsonc --dry-run --outdir <a scratch folder>`.
+- **What it does:** every minute it reads the program, the settings, the multisig, the pull-key accounts, the domain, the certificate log and the site's build, and mails what changed since its last reading; Mondays at 08:00 UTC it mails what it sees. It also takes a second copy of Turnkey's signed deliveries. `app/lib/watch/run.ts` says what is watched and what can't be seen.
+
+**Deploying it** is done by hand, from a trusted machine, by whoever holds the second Cloudflare account. Never from the site's CI, and never with the site's Cloudflare login:
+
+1. Make the second Cloudflare account, with its own email, a hardware security key as its second factor, and the Workers plan that allows a minute's run its computing.
+2. `npx wrangler login`, into that account. Check with `npx wrangler whoami`.
+3. `npx wrangler kv namespace create STATE --config deploy/watcher/wrangler.jsonc`, and put the id it prints into `deploy/watcher/wrangler.jsonc` in place of the zeros (that id is no secret; commit it).
+4. Set each secret with `npx wrangler secret put <name> --config deploy/watcher/wrangler.jsonc`:
+   - `RPC_URL`: a mainnet RPC address with a key made for the watcher alone;
+   - `RESEND_API_KEY`: a key of a mail team the site doesn't use;
+   - `MAIL_FROM`: the sender, on a domain verified with that team that isn't the site's;
+   - `ALERT_EMAILS`: the multisig's signers' addresses, separated by commas;
+   - `TURNKEY_PARENT_ORGANIZATION_ID` and `TURNKEY_SESSION_PROFILE_ID`: Bench's own, as the site has them.
+5. `npm run deploy:watcher`. It prints the Worker's address.
+6. Tell Turnkey the second delivery address: `npm run turnkey:webhook -- --create https://<the Worker's address>/api/turnkey/activity`.
+7. The first run keeps what it reads and mails nothing. To see that it reads the right things, wait for the Monday mail, or read its state: `npx wrangler kv key get state --binding STATE --config deploy/watcher/wrangler.jsonc`.
+
 ## Going to mainnet: the deploy and the settings, in order
 
 Rehearsed on a local copy of mainnet with the real Squads program, Bench's real multisig account and its real vault address, with stand-in keys (`spike/scripts/25-squads-rehearsal.ts`; `docs/docs-index.md`, step 25). The order below is the one that passed there. Nothing in this section has run on mainnet.
