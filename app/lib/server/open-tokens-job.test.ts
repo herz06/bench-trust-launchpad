@@ -9,6 +9,8 @@ import {
   registerFakeTurnkeyAccounts,
 } from "./fake-turnkey.dev";
 import {
+  type CatchUpDependencies,
+  catchUpOperations,
   formatSol,
   jobOperations,
   LAMPORTS_PER_SOL,
@@ -18,9 +20,12 @@ import {
   parseOpenTokensArguments,
   parseSol,
   PREPARE_CONCURRENCY,
+  runOpenTokensCatchUp,
   runOpenTokensJob,
   runPrepareTokenFiles,
 } from "./open-tokens-job";
+import type { PayerVerdict } from "./payer-budget";
+import { PAYER_COSTS } from "./payer-kinds";
 import { createFakePermanentStorage } from "./permanent-storage-fake.dev";
 import {
   createFakeChain,
@@ -29,6 +34,7 @@ import {
   SYSTEM_PROGRAM,
   testPayer,
 } from "./test-token-chain";
+import { tokenNumbersTaken } from "./token-chain";
 import { FAKE_STORAGE_IMAGE } from "./token-metadata";
 import type {
   CheckOutcome,
@@ -408,7 +414,7 @@ describe("the job through the real opener (jobOperations), on an in-memory chain
       countMembersWithoutWallet: async () => 0,
       print: (line) => lines.push(line),
     };
-    return { rpc, storage, members, deps, lines };
+    return { rpc, storage, members, deps, lines, opening, chain };
   }
 
   test("dry run: the checks, the real estimate and one simulation; nothing uploaded or sent", async () => {
@@ -470,6 +476,73 @@ describe("the job through the real opener (jobOperations), on an in-memory chain
     expect(t.rpc.sends).toEqual([]);
   });
 
+  test("catch-up: every opening is taken from the day's allowance first; the member's own amount passes one over, the day's total ends the run", async () => {
+    const t = await onChain(4);
+    const ids = [...t.members.keys()];
+    const asked: [string, string, bigint][] = [];
+    // The first is paid for, the second has used up their own amount, the third meets the day's total.
+    const verdicts: PayerVerdict[] = ["ok", "over_member", "over_day"];
+    const operations = catchUpOperations(t.opening, {
+      reserve: async (kind, memberId, lamports) => {
+        asked.push([kind, memberId, lamports]);
+        return verdicts[asked.length - 1] ?? "ok";
+      },
+    });
+    const run = () =>
+      runOpenTokensCatchUp(
+        { mode: "catch-up", maxLamports: LAMPORTS_PER_SOL },
+        {
+          ...operations,
+          connectedMembers: async () =>
+            [...t.members.values()].map(({ id, tokenNumber }) => ({
+              id,
+              tokenNumber,
+            })),
+          numbersWithToken: (numbers) =>
+            tokenNumbersTaken(t.chain.reader, numbers),
+          print: (line) => t.lines.push(line),
+        }
+      );
+    expect(operations.dayUsedUp()).toBe(false);
+    const first = await run();
+    expect(first).toMatchObject({
+      ok: true,
+      withoutToken: 4,
+      opened: 1,
+      heldBack: 1,
+      ended: "day-used-up",
+      failures: [],
+    });
+    expect(operations.dayUsedUp()).toBe(true);
+    // Asked for each opening's measured cost, by member, until the day said no.
+    expect(asked).toEqual([
+      ["token_opening", ids[0], PAYER_COSTS.tokenOpening],
+      ["token_opening", ids[1], PAYER_COSTS.tokenOpening],
+      ["token_opening", ids[2], PAYER_COSTS.tokenOpening],
+    ]);
+    // One token on the chain, one file uploaded: nothing for the refused ones.
+    expect(t.storage.uploads).toHaveLength(1);
+    expect(t.rpc.landed.map((token) => token.number)).toEqual([100]);
+
+    // The next run, with room in the budget: the open token isn't looked at
+    // again, and the three that waited are opened.
+    const second = await run();
+    expect(second).toMatchObject({
+      ok: true,
+      connected: 4,
+      withoutToken: 3,
+      opened: 3,
+      heldBack: 0,
+    });
+    expect(asked.slice(3).map(([, memberId]) => memberId)).toEqual(
+      ids.slice(1)
+    );
+    expect(t.rpc.landed.map((token) => token.number)).toEqual([
+      100, 101, 102, 103,
+    ]);
+    expectCountsOnly(t.lines);
+  });
+
   test("preflight: Global naming another bench_payer stops the job before any check", async () => {
     const other = await testPayer();
     const t = await onChain(2, other.address);
@@ -478,6 +551,342 @@ describe("the job through the real opener (jobOperations), on an in-memory chain
     expect(report.stopped).toStartWith("preflight: ");
     expect(report.connected).toBe(0);
     expect(t.rpc.simulations).toEqual([]);
+  });
+});
+
+describe("the scheduled catch-up (--catch-up)", () => {
+  type Waiting = {
+    id: string;
+    tokenNumber: number;
+    open?: OpenOutcome | Error;
+  };
+  const member = (tokenNumber: number, open?: Waiting["open"]): Waiting => ({
+    id: randomUUID(),
+    tokenNumber,
+    ...(open ? { open } : {}),
+  });
+
+  /** The catch-up's dependencies, all fake; `calls` records every operation in order. */
+  function fakeCatchUp(
+    members: Waiting[],
+    options: {
+      /** Numbers whose token is open already. */
+      open?: number[];
+      overrides?: Partial<CatchUpDependencies>;
+    } = {}
+  ) {
+    const calls: string[] = [];
+    const lines: string[] = [];
+    const state = {
+      balance: 10n * LAMPORTS_PER_SOL,
+      spendPerToken: COST,
+      dayUsedUp: false,
+    };
+    const deps: CatchUpDependencies = {
+      connectedMembers: async () => {
+        calls.push("list");
+        return members.map(({ id, tokenNumber }) => ({ id, tokenNumber }));
+      },
+      numbersWithToken: async (numbers) => {
+        calls.push(`numbers ${numbers.join(",")}`);
+        return new Set(options.open ?? []);
+      },
+      preflight: async () => {
+        calls.push("preflight");
+        return { ok: true };
+      },
+      check: async () => {
+        throw new Error("the catch-up runs no check of its own");
+      },
+      open: async (id) => {
+        calls.push(`open ${id}`);
+        const outcome = members.find((m) => m.id === id)!.open ?? {
+          status: "opened" as const,
+        };
+        if (outcome instanceof Error) throw outcome;
+        if (outcome.status === "opened") state.balance -= state.spendPerToken;
+        return outcome;
+      },
+      costPerTokenLamports: async () => COST,
+      balanceLamports: async () => state.balance,
+      simulateOne: async () => {
+        throw new Error("the catch-up simulates nothing");
+      },
+      dayUsedUp: () => state.dayUsedUp,
+      print: (line) => lines.push(line),
+      ...options.overrides,
+    };
+    const run = (maxLamports = LAMPORTS_PER_SOL / 2n, concurrency?: number) =>
+      runOpenTokensCatchUp(
+        { mode: "catch-up", maxLamports, concurrency },
+        deps
+      );
+    return { deps, calls, lines, state, run };
+  }
+
+  test("everyone has their token: two reads, and nothing else is asked, not even the preflight", async () => {
+    const members = [member(7), member(12), member(31)];
+    const t = fakeCatchUp(members, { open: [7, 12, 31] });
+    expect(await t.run()).toEqual({
+      ok: true,
+      connected: 3,
+      withoutToken: 0,
+      opened: 0,
+      alreadyOpen: 0,
+      heldBack: 0,
+      failures: [],
+    });
+    expect(t.calls).toEqual(["list", "numbers 7,12,31"]);
+    expect(t.lines).toEqual([
+      "[open-tokens] catch-up: spending at most 0.5 SOL, inside the day's allowance for token openings",
+      "[open-tokens] connected members: 3 (token open 3, without a token 0)",
+    ]);
+  });
+
+  test("opens the tokens of the members without one, in token-number order, and looks at nobody else", async () => {
+    const members = [member(7), member(12), member(31), member(40)];
+    const t = fakeCatchUp(members, { open: [7, 31] });
+    const report = await t.run();
+    expect(report).toMatchObject({
+      ok: true,
+      connected: 4,
+      withoutToken: 2,
+      opened: 2,
+      failures: [],
+    });
+    expect(report.ended).toBeUndefined();
+    expect(t.calls).toEqual([
+      "list",
+      "numbers 7,12,31,40",
+      "preflight",
+      `open ${members[1].id}`,
+      `open ${members[3].id}`,
+    ]);
+    expect(t.lines.at(-1)).toBe(
+      "[open-tokens] opened 2, already open 0, held back by their own day's amount 0, failed 0"
+    );
+    // No member's id in a run without a failure.
+    for (const { id } of members) expect(t.lines.join("\n")).not.toContain(id);
+  });
+
+  test("a member whose opening fails is passed over and named, and the others are opened: the run isn't ok", async () => {
+    const members = [
+      member(7, { status: "failed", kind: "turnkey-mismatch" }),
+      member(12),
+      member(31, { status: "failed", kind: "upload-failed" }),
+      member(40),
+      member(41, { status: "already-open" }),
+    ];
+    const t = fakeCatchUp(members);
+    const report = await t.run();
+    expect(report).toMatchObject({
+      ok: false,
+      opened: 2,
+      alreadyOpen: 1,
+      failures: [
+        { memberId: members[0].id, kind: "turnkey-mismatch" },
+        { memberId: members[2].id, kind: "upload-failed" },
+      ],
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(t.calls.filter((call) => call.startsWith("open"))).toHaveLength(5);
+    expect(t.lines).toContain(
+      `[open-tokens] opening failed: member ${members[0].id}: turnkey-mismatch`
+    );
+    expect(t.lines.at(-1)).toBe(
+      "[open-tokens] opened 2, already open 1, held back by their own day's amount 0, failed 2"
+    );
+  });
+
+  test("an opening that throws stops the run: nothing new is begun, and its message is never printed", async () => {
+    const members = [
+      member(7),
+      member(
+        12,
+        new Error("fetch failed: https://rpc.example/?api-key=secret")
+      ),
+      member(31),
+    ];
+    const t = fakeCatchUp(members);
+    const report = await t.run();
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "an opening failed unexpectedly",
+      opened: 1,
+      failures: [{ memberId: members[1].id, kind: "unexpected-error" }],
+    });
+    expect(t.calls).not.toContain(`open ${members[2].id}`);
+    expect(t.lines.join("\n")).not.toContain("secret");
+  });
+
+  test("--max-sol: the run opens what fits and ends there, without failure; the rest waits for the next run", async () => {
+    const members = [member(1), member(2), member(3), member(4)];
+    // 0.05 SOL carries two openings of 0.0192 SOL, not three.
+    const t = fakeCatchUp(members);
+    const report = await t.run(50_000_000n);
+    expect(report).toMatchObject({ ok: true, opened: 2, ended: "max-sol" });
+    expect(t.calls.filter((call) => call.startsWith("open"))).toEqual([
+      `open ${members[0].id}`,
+      `open ${members[1].id}`,
+    ]);
+    expect(t.lines.at(-1)).toBe(
+      "[open-tokens] --max-sol reached: the rest waits for the next run"
+    );
+    // Less than one opening: none is begun.
+    const none = fakeCatchUp(members);
+    expect(await none.run(COST - 1n)).toMatchObject({
+      ok: true,
+      opened: 0,
+      ended: "max-sol",
+    });
+    expect(none.calls.filter((call) => call.startsWith("open"))).toEqual([]);
+  });
+
+  test("--max-sol holds by count where the balance read doesn't move, and by the balance where openings cost more than estimated", async () => {
+    const members = Array.from({ length: 6 }, (_, i) => member(i + 1));
+    // A node that keeps reporting the old balance.
+    const lagging = fakeCatchUp(members, {
+      overrides: { balanceLamports: async () => 10n * LAMPORTS_PER_SOL },
+    });
+    expect(await lagging.run(50_000_000n)).toMatchObject({
+      opened: 2,
+      ended: "max-sol",
+    });
+    // Each opening takes 0.03 SOL: after one, 0.03 + 0.0192 still fits 0.05; after two, nothing does.
+    const dearer = fakeCatchUp(members);
+    dearer.state.spendPerToken = 30_000_000n;
+    expect(await dearer.run(50_000_000n)).toMatchObject({
+      opened: 2,
+      ended: "max-sol",
+    });
+    // And 0.1 SOL: five by count, but three by the balance (0.09 + 0.0192 > 0.1).
+    const three = fakeCatchUp(members);
+    three.state.spendPerToken = 30_000_000n;
+    expect(await three.run(100_000_000n)).toMatchObject({
+      opened: 3,
+      ended: "max-sol",
+    });
+  });
+
+  test("the day's allowance used up ends the run without failure; a member's own amount used up only passes that member over", async () => {
+    const overBudget: OpenOutcome = { status: "failed", kind: "over-budget" };
+    const members = [
+      member(1),
+      member(2, overBudget),
+      member(3),
+      member(4, overBudget),
+      member(5),
+    ];
+    const t = fakeCatchUp(members, {
+      overrides: {
+        // The budget's own answer: the day's total was reached at member 4.
+        dayUsedUp: () => t.calls.includes(`open ${members[3].id}`),
+      },
+    });
+    const report = await t.run();
+    expect(report).toMatchObject({
+      ok: true,
+      opened: 2,
+      heldBack: 1,
+      ended: "day-used-up",
+      failures: [],
+    });
+    expect(t.calls).not.toContain(`open ${members[4].id}`);
+    expect(t.lines.slice(-2)).toEqual([
+      "[open-tokens] opened 2, already open 0, held back by their own day's amount 1, failed 0",
+      "[open-tokens] the day's allowance for token openings is used up: the rest waits for tomorrow (UTC)",
+    ]);
+  });
+
+  test("an opening the budget refused doesn't count against --max-sol", async () => {
+    const overBudget: OpenOutcome = { status: "failed", kind: "over-budget" };
+    const members = [
+      member(1, overBudget),
+      member(2, overBudget),
+      member(3),
+      member(4),
+      member(5),
+    ];
+    const t = fakeCatchUp(members);
+    // Two openings fit: the two that were paid for, after the two that weren't.
+    expect(await t.run(50_000_000n)).toMatchObject({
+      opened: 2,
+      heldBack: 2,
+      ended: "max-sol",
+    });
+  });
+
+  test("what stops it before anything is opened: a preflight that fails, a payer without one token's cost, a read that fails", async () => {
+    const members = [member(1), member(2)];
+    const preflight = fakeCatchUp(members, {
+      overrides: {
+        preflight: async () => ({
+          ok: false,
+          problem: "Global names another bench_payer",
+        }),
+      },
+    });
+    expect(await preflight.run()).toMatchObject({
+      ok: false,
+      stopped: "preflight: Global names another bench_payer",
+      opened: 0,
+    });
+    const poor = fakeCatchUp(members);
+    poor.state.balance = COST - 1n;
+    expect(await poor.run()).toMatchObject({
+      ok: false,
+      stopped: "bench_payer's balance doesn't cover one token",
+    });
+    for (const [failing, stopped] of [
+      ["connectedMembers", "listing connected members failed"],
+      ["numbersWithToken", "reading which tokens are open failed"],
+      ["preflight", "the preflight failed"],
+      ["costPerTokenLamports", "estimating the cost failed"],
+      ["balanceLamports", "reading bench_payer's balance failed"],
+    ] as const) {
+      const t = fakeCatchUp(members, {
+        overrides: {
+          [failing]: async () => {
+            throw new Error("https://rpc.example/?api-key=secret");
+          },
+        },
+      });
+      const report = await t.run();
+      expect([failing, report.ok, report.stopped]).toEqual([
+        failing,
+        false,
+        stopped,
+      ]);
+      expect(t.calls.filter((call) => call.startsWith("open"))).toEqual([]);
+      expect(t.lines.join("\n")).not.toContain("secret");
+    }
+  });
+
+  test("--concurrency: openings start in token-number order, at most n at a time", async () => {
+    const members = Array.from({ length: 7 }, (_, i) => member(i + 1));
+    let running = 0;
+    let most = 0;
+    const started: string[] = [];
+    const t = fakeCatchUp(members, {
+      overrides: {
+        open: async (id) => {
+          started.push(id);
+          running++;
+          most = Math.max(most, running);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          running--;
+          return { status: "opened" };
+        },
+      },
+    });
+    expect(await t.run(LAMPORTS_PER_SOL, 3)).toMatchObject({ opened: 7 });
+    expect(most).toBe(3);
+    expect(started).toEqual(members.map((m) => m.id));
+    // More than the job's limit is the limit.
+    most = 0;
+    started.length = 0;
+    await t.run(LAMPORTS_PER_SOL, 50);
+    expect(most).toBeLessThanOrEqual(MAX_CONCURRENCY);
   });
 });
 
@@ -504,6 +913,40 @@ describe("the command line", () => {
     });
     expect(parseOpenTokensArguments(["--help"])).toEqual({ help: true });
     expect(parseOpenTokensArguments(["--run", "-h"])).toEqual({ help: true });
+  });
+
+  test("--catch-up with --max-sol and an optional --concurrency, the scheduled run", () => {
+    expect(
+      parseOpenTokensArguments(["--catch-up", "--max-sol", "0.5"])
+    ).toEqual({
+      help: false,
+      options: {
+        mode: "catch-up",
+        maxLamports: LAMPORTS_PER_SOL / 2n,
+        concurrency: 1,
+      },
+    });
+    expect(
+      parseOpenTokensArguments(["--max-sol=2", "--concurrency=4", "--catch-up"])
+    ).toEqual({
+      help: false,
+      options: {
+        mode: "catch-up",
+        maxLamports: 2n * LAMPORTS_PER_SOL,
+        concurrency: 4,
+      },
+    });
+    for (const args of [
+      ["--catch-up"],
+      ["--catch-up", "--run", "--max-sol", "1"],
+      ["--catch-up", "--dry-run"],
+      ["--catch-up", "--prepare-files"],
+      ["--catch-up", "--max-sol", "0"],
+    ])
+      expect(() => parseOpenTokensArguments(args)).toThrow();
+    expect(() => parseOpenTokensArguments(["--catch-up"])).toThrow(
+      "--catch-up needs --max-sol"
+    );
   });
 
   test("--prepare-files, with an optional --concurrency (default 4)", () => {

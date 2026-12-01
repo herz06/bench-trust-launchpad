@@ -22,6 +22,7 @@ import {
 } from "./fake-turnkey.dev";
 import {
   connectedMemberIds,
+  connectedMembers,
   countMembersWithoutWallet,
   databaseTokenFiles,
   finishedMemberNumbers,
@@ -192,6 +193,10 @@ run("opening tokens: the database side", () => {
     );
     expect(await connectedMemberIds(database)).toEqual(
       inOrder.map((h) => ids[h])
+    );
+    // The catch-up's listing: the same members in the same order, each with its number and nothing else.
+    expect(await connectedMembers(database)).toEqual(
+      inOrder.map((h) => ({ id: ids[h], tokenNumber: numbers[h] }))
     );
   });
 
