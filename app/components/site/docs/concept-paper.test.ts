@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
-import { PAPER, README_LINK } from "./concept-paper";
+import { PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
 
 /**
  * The link the Docs page's opening asks to share with an agent
@@ -245,5 +245,182 @@ describe("the Docs page's own graphics", () => {
     expect(
       flow.slice(0, flow.indexOf("\n    },\n")).match(/direction:/g)
     ).toHaveLength(2);
+  });
+});
+
+/** All the text the page shows of the paper, in its order. */
+const TEXT = PAPER.flatMap((block) =>
+  "text" in block ? [block.text] : "items" in block ? block.items : []
+).join("\n");
+
+describe("the paper's text after the user's edits of 2026-12-01", () => {
+  // "here are a few more changes to the docs, just text": their list, line by
+  // line, as what stood there and what stands there now.
+  const REWORDED: [was: string, is: string][] = [
+    ["Assets on Bench are tied", "Tokens launched on Bench are tied"],
+    [
+      "While we had an opportunity-first approach",
+      "became obvious: Where we had an opportunity-first approach",
+    ],
+    [
+      "on its head made sense and is how we progressed",
+      "Flipping this script on its head is how we progressed",
+    ],
+    [
+      "and make them quantifiable",
+      "to create stronger signals. The most obvious implementation",
+    ],
+    [
+      "trust another person with money",
+      "would be willing to trust another person that way.",
+    ],
+    [
+      "would be trusted with a person that way",
+      "adding up all capital that is trusted with a person, the total",
+    ],
+    [
+      "saying that the person is traded",
+      "saying that the person itself is traded is an accurate description.",
+    ],
+    [
+      "pump.fun is perfectly designed for trading assets backed by attention",
+      "have a small lifecycle. Attention starts at zero",
+    ],
+    [
+      "and the price of the asset.",
+      "is trusted with and the price of the token. This is solved",
+    ],
+    ["The more money going into", "The more money goes into buying the token"],
+    [
+      "which has a mutual interest",
+      "person grows, which aligns the interests of both parties.",
+    ],
+    [
+      "It is open from the owner’s first connection",
+      "It remains open until the token owner decides to close it.",
+    ],
+    [
+      "only restricted to a person’s connections",
+      "a presale that is only open to a person’s connections",
+    ],
+    [
+      "this setup for trust tokens to exist",
+      "the first one that allows this setup to exist.",
+    ],
+    [
+      "stays hidden to others. The orders",
+      "This limit stays hidden to others during the sale. The orders",
+    ],
+    [
+      "Pulling the liquidity can have terrible social and economical consequences",
+      "understood by everyone before launching a token.",
+    ],
+    [
+      "For extended security",
+      "Bench asks everybody who launches a trust token to enable 2FA on their X account.",
+    ],
+  ];
+
+  test("each reworded passage reads as the user wrote it, once, and its old wording is gone", () => {
+    expect(REWORDED).toHaveLength(17);
+    for (const [was, is] of REWORDED) {
+      expect(TEXT).not.toContain(was);
+      expect([is, TEXT.split(is).length - 1]).toEqual([is, 1]);
+    }
+    expect(TEXT).not.toContain("urges");
+    expect(TEXT).not.toContain("pump.fun is");
+    // "price of the asset -> replace asset with token" meant the one under The
+    // Missing Piece: the asset class, further down, stands.
+    expect(
+      TEXT.split("nobody knows what the correct price of the asset class is")
+    ).toHaveLength(2);
+  });
+
+  test("the passages that were cut end where a sentence ends", () => {
+    // A cut leaves no doubled space and no space before a full stop.
+    expect(TEXT).not.toMatch(/ {2}| \./);
+    for (const block of PAPER)
+      if (block.kind === "p") {
+        expect(block.text).toBe(block.text.trim());
+        // A paragraph ends as a sentence does (three end with a colon, before what they announce).
+        expect(block.text).toMatch(/[.?!:”"]$/);
+        expect(block.text[0]).toBe(block.text[0].toUpperCase());
+      }
+  });
+
+  test("Preserving Privacy starts with today's only way to launch: its first paragraph is gone", () => {
+    const at = PAPER.findIndex(
+      (block) => block.kind === "section" && block.id === "preserving-privacy"
+    );
+    const first = PAPER[at + 1];
+    expect(first.kind === "p" && first.text).toStartWith(
+      "Today, the only way to personally launch a token is by doing it publicly"
+    );
+    expect(TEXT).not.toContain("In crypto, there is hardly a bigger mistake");
+    expect(TEXT).not.toContain("images of their cat");
+    expect(TEXT).not.toContain("the reputation it has today");
+  });
+
+  test("Trust Tokens starts with the Trade row, and the supply's two sentences open the paragraph under it", () => {
+    const at = PAPER.findIndex(
+      (block) => block.kind === "section" && block.id === "trust-tokens"
+    );
+    expect(PAPER[at + 1].kind).toBe("tradeRow");
+    const first = PAPER[at + 2];
+    expect(first.kind === "p" && first.text).toStartWith(
+      "Every trust token has a supply of 21 million. The token is not mintable, the liquidity is unlocked. A trust token is minted with a user’s first connection, which automatically opens the trusted sale."
+    );
+    // The two sentences in front of them are gone, and the two that stayed stand once.
+    expect(TEXT).not.toContain("Every person signing up on Bench");
+    expect(TEXT).not.toContain("numbered in the order that people sign up");
+    expect(
+      TEXT.split("Every trust token has a supply of 21 million.")
+    ).toHaveLength(2);
+    expect(
+      TEXT.split("The token is not mintable, the liquidity is unlocked.")
+    ).toHaveLength(2);
+  });
+
+  test("cosign.co is a link in the text, the paper's only one, and opens in a new tab", () => {
+    expect(PAPER_LINKS).toEqual([
+      { words: "cosign.co", href: "https://cosign.co" },
+    ]);
+    for (const { words, href } of PAPER_LINKS) {
+      // Its words stand once in the text, in a paragraph, so they are a link exactly once.
+      expect(TEXT.split(words)).toHaveLength(2);
+      expect(
+        PAPER.filter(
+          (block) => block.kind === "p" && block.text.includes(words)
+        )
+      ).toHaveLength(1);
+      const url = new URL(href);
+      expect(url.protocol).toBe("https:");
+      expect([url.username, url.password, url.search, url.hash]).toEqual([
+        "",
+        "",
+        "",
+        "",
+      ]);
+      // The link goes where its words say.
+      expect(url.hostname).toBe(words);
+    }
+    expect(TEXT).toContain("at the launch of Cosign (cosign.co), one flaw");
+    const source = read("docs-view.tsx");
+    // Every paragraph's text goes through the linking, and nothing else makes a paragraph.
+    expect(source).toContain("return <p>{linked(block.text)}</p>;");
+    expect(source).not.toContain("<p>{block.text}</p>");
+    const start = source.indexOf("function linked(");
+    const linking = source.slice(start, source.indexOf("\n}\n", start));
+    expect(linking).toContain("for (const { words, href } of PAPER_LINKS)");
+    expect(linking).toContain("href={href}");
+    expect(linking).toContain('target="_blank"');
+    expect(linking).toContain('rel="noopener noreferrer"');
+    // What stands before and after the words is linked on in turn, so nothing of the text is lost.
+    expect(linking).toContain("{linked(text.slice(0, at))}");
+    expect(linking).toContain("{linked(text.slice(at + words.length))}");
+    expect(linking).toContain("{words}");
+    expect(read("../../(site)/bench.css")).toMatch(
+      /\.docs-link\{color:var\(--teal-text\);text-decoration:underline/
+    );
   });
 });

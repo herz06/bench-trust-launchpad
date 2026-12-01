@@ -1062,6 +1062,8 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-body h3{font-size:calc(var(--docs-fs) * 1.18);font-weight:500;letter-spacing:-.02em;margin:calc(var(--docs-fs) * .85) 0 0;scroll-margin-top:104px}
 .docs-body h4{font-size:var(--docs-fs);font-weight:600;margin:6px 0 -6px}
 .docs-body p{margin:0;color:var(--ink70);font-size:var(--docs-fs);line-height:1.7}
+/* A link inside the paper's text (the user, 2026-12-01: "cosign.co make this a link"), as the site's other text links look. */
+.docs-link{color:var(--teal-text);text-decoration:underline;text-underline-offset:3px}
 /* Lines the paper sets one under the other, its own numbers in the text ("1) …", "2) …"; round 8, 2026-11-24). */
 .docs-body .docs-list{list-style:none;margin:0;padding:0;color:var(--ink70);font-size:var(--docs-fs);line-height:1.7}
 .docs-toc-phone{display:none}

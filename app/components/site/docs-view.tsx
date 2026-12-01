@@ -1,11 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { publicPath } from "@/app/lib/public-path";
 import { AppShell } from "./app-shell";
 import {
   CONTENTS,
   PAPER,
+  PAPER_LINKS,
   README_LINK,
   type PaperBlock,
   type PreviewPage,
@@ -236,7 +243,7 @@ function Block({ block }: { block: PaperBlock }) {
     case "item":
       return <h4>{block.text}</h4>;
     case "p":
-      return <p>{block.text}</p>;
+      return <p>{linked(block.text)}</p>;
     case "list":
       return (
         <ol className="docs-list">
@@ -262,6 +269,34 @@ function Block({ block }: { block: PaperBlock }) {
     case "preview":
       return <Preview page={block.page} />;
   }
+}
+
+/**
+ * A paragraph's text, with the paper's linked words as links (`PAPER_LINKS`;
+ * the user, 2026-12-01: "cosign.co make this a link"): each opens in a new
+ * tab that can't reach back into the page. Text without such words comes
+ * back as it is.
+ */
+function linked(text: string): ReactNode {
+  for (const { words, href } of PAPER_LINKS) {
+    const at = text.indexOf(words);
+    if (at < 0) continue;
+    return (
+      <>
+        {linked(text.slice(0, at))}
+        <a
+          className="docs-link"
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {words}
+        </a>
+        {linked(text.slice(at + words.length))}
+      </>
+    );
+  }
+  return text;
 }
 
 /** How long the card says "Copied" after a copy. */
