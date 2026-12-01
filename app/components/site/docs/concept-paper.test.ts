@@ -100,6 +100,123 @@ describe("the Docs page's opening link", () => {
 });
 
 describe("the Docs page's own graphics", () => {
+  test("the token lifecycle stands once, under Preserving Privacy, between the two paragraphs the user named", () => {
+    // The user, 2026-12-01: "a new graphic in preserving privacy, between
+    // following and On Bench".
+    const at = PAPER.flatMap((block, index) =>
+      block.kind === "lifecycle" ? [index] : []
+    );
+    expect(at).toHaveLength(1);
+    const before = PAPER[at[0] - 1];
+    const after = PAPER[at[0] + 1];
+    expect(before.kind === "p" && before.text).toEndWith(
+      "doesn’t have a big following."
+    );
+    expect(after.kind === "p" && after.text).toStartWith("On Bench, ");
+    // And inside that part of the paper, not the next.
+    const sections = PAPER.flatMap((block, index) =>
+      block.kind === "section" ? [{ id: block.id, index }] : []
+    );
+    const part = sections.filter(({ index }) => index < at[0]).at(-1);
+    expect(part?.id).toBe("preserving-privacy");
+  });
+
+  test("the token lifecycle says what the user asked it to say, of each launch its own", () => {
+    const source = read("docs/token-lifecycle.tsx");
+    // Its headline, and under it what the user called the main difference.
+    expect(source).toContain('<b id="docs-life-title">Token Lifecycle</b>');
+    expect(source).toContain("<small>Main difference: buying behavior</small>");
+    expect(source).toContain("<dt>Buying behavior</dt>");
+    // Each drawing is named for a screen reader by what it shows.
+    expect(source).toContain("aria-label={launch.shows}");
+    // The two launches, in the order they stand side by side: the public one first.
+    const publicAt = source.indexOf('key: "public"');
+    const privateAt = source.indexOf('key: "private"');
+    expect(publicAt).toBeGreaterThan(0);
+    expect(privateAt).toBeGreaterThan(publicAt);
+    const publicPart = source.slice(publicAt, privateAt);
+    const privatePart = source.slice(
+      privateAt,
+      source.indexOf("];", privateAt)
+    );
+    // Public: a huge pump at the start, because everyone buys in, then a huge dump; bought on hype.
+    expect(publicPart).toContain('title: "Public profile"');
+    expect(publicPart).toContain('behavior: "Based on hype"');
+    expect(publicPart).toContain('text: "Huge pump"');
+    expect(publicPart).toContain('text: "Huge dump"');
+    expect(publicPart).toContain(
+      "a huge pump at the start, when everyone buys in, then a huge dump."
+    );
+    expect(publicPart).not.toMatch(/fundamentals|growth/i);
+    // Private: continuous growth; bought on fundamentals.
+    expect(privatePart).toContain('title: "Private profile"');
+    expect(privatePart).toContain('behavior: "Based on fundamentals"');
+    expect(privatePart).toContain('text: "Continuous growth"');
+    expect(privatePart).toContain("The price over time: continuous growth.");
+    expect(privatePart).not.toMatch(/hype|pump|dump/i);
+  });
+
+  test("the public line pumps at the start and dumps, and the private line only rises", () => {
+    const source = read("docs/token-lifecycle.tsx");
+    // Each line's points as its path names them. In a drawing y grows downward: a lower y is a higher price.
+    const lines = [...source.matchAll(/line:\s*"([^"]+)"/g)].map((match) => {
+      const numbers = (match[1].match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      expect(numbers.length % 2).toBe(0);
+      const points: { x: number; y: number }[] = [];
+      for (let i = 0; i < numbers.length; i += 2)
+        points.push({ x: numbers[i], y: numbers[i + 1] });
+      return points;
+    });
+    expect(lines).toHaveLength(2);
+    const width = Number(source.match(/const WIDTH = (\d+);/)?.[1]);
+    const height = Number(source.match(/const HEIGHT = (\d+);/)?.[1]);
+    expect(width).toBeGreaterThan(0);
+    for (const line of lines) {
+      // From the drawing's left edge to its right, never back in time, and inside the drawing.
+      expect(line[0].x).toBe(0);
+      expect(line.at(-1)?.x).toBe(width);
+      for (let i = 1; i < line.length; i++)
+        expect(line[i].x).toBeGreaterThanOrEqual(line[i - 1].x);
+      for (const point of line) {
+        expect(point.y).toBeGreaterThanOrEqual(0);
+        expect(point.y).toBeLessThanOrEqual(height);
+      }
+    }
+    const [publicLine, privateLine] = lines;
+    // Public: its highest price comes in the first fifth and towers over the start, and it ends no higher than it began.
+    const peak = publicLine.reduce((a, b) => (b.y < a.y ? b : a));
+    expect(peak.x).toBeLessThan(width / 5);
+    expect(publicLine[0].y - peak.y).toBeGreaterThan(100);
+    expect(publicLine.at(-1)?.y).toBeGreaterThanOrEqual(publicLine[0].y);
+    // Private: no point lower than the one before it, and its end far above its start.
+    for (let i = 1; i < privateLine.length; i++)
+      expect(privateLine[i].y).toBeLessThanOrEqual(privateLine[i - 1].y);
+    expect(privateLine[0].y - (privateLine.at(-1)?.y ?? 0)).toBeGreaterThan(60);
+  });
+
+  test("the lifecycle's lines wear their own pair of colours, the site's fall and rise in the light theme, and its words a text colour", () => {
+    const css = read("../../(site)/bench.css");
+    expect(css).toContain(
+      ".docs-life-panel.is-public .line{stroke:var(--life-public)}"
+    );
+    expect(css).toContain(
+      ".docs-life-panel.is-private .line{stroke:var(--life-private)}"
+    );
+    // The light theme's pair is the site's fall and rise; the dark theme's is its own
+    // (theme-tokens.test.ts holds it to its contrast).
+    const value = (name: string) =>
+      css.match(new RegExp(`\\s${name}:(#[0-9A-Fa-f]{6});`))?.[1];
+    expect(value("--life-public")).toBe(value("--down"));
+    expect(value("--life-private")).toBe(value("--up"));
+    const worded = css.match(
+      /\.docs-life-(title|mark|axis|row d[td])\{[^}]*\}/g
+    );
+    // The titles, the words on the drawings, the axes' names, the row's two halves.
+    expect(worded).toHaveLength(5);
+    for (const rule of worded ?? [])
+      expect(rule).toMatch(/[;{]color:var\(--ink(60)?\)/);
+  });
+
   test("the graphic with the arrows names the Trust Token with a capital T", () => {
     // The user, 2026-12-01: "the T for Token should be capital in the graphic with the arrows".
     const source = read("docs/missing-piece.tsx");

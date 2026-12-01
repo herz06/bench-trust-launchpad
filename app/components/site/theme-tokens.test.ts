@@ -45,6 +45,7 @@ const DARK_PAIRS = `
   on an ink fill       | 7        | --on-ink                                  | --ink
   on a colored fill    | 4.5      | --on-color                                | --brand, --teal, --red, --sell, --sell-hover, --fail-fill
   the docs' fee marks  | 3        | --fee-meteora, --fee-owner, --fee-bench   | --bg
+  the docs' lifecycle  | 3        | --life-public, --life-private             | --bg
   the toast            | 7        | --bg                                      | --fg
   over a picture       | 4.5      | --over-pic-fg                             | --over-pic over --raised
   rings and focus      | 3        | --brand, --teal, --teal-text              | --bg

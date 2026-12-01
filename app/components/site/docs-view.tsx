@@ -13,6 +13,7 @@ import {
 import { FeeModel } from "./docs/fee-model";
 import { FillExample } from "./docs/fill-example";
 import { MissingPiece } from "./docs/missing-piece";
+import { TokenLifecycle } from "./docs/token-lifecycle";
 import {
   ConnectionsPreview,
   LeaderboardPreview,
@@ -254,6 +255,8 @@ function Block({ block }: { block: PaperBlock }) {
       return <Clip />;
     case "graphic":
       return <MissingPiece />;
+    case "lifecycle":
+      return <TokenLifecycle />;
     case "fees":
       return <FeeModel />;
     case "preview":

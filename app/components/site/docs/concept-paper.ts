@@ -15,8 +15,10 @@
  * the page shows the clip, the graphic and the fee model; its table of
  * contents is the page's left column (CONTENTS), as written, and isn't
  * repeated in the text. The page adds a Trade row under Trust Tokens, a
- * worked example under Trusted Sale, and a small preview of the page under
- * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx).
+ * worked example under Trusted Sale, a small preview of the page under
+ * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx),
+ * and, since 2026-12-01, the token lifecycle under Preserving Privacy
+ * (docs/token-lifecycle.tsx).
  */
 
 /**
@@ -55,6 +57,8 @@ export type PaperBlock =
   | { kind: "fillExample" }
   /** The paper's "ANSEM VIDEO": the clip's first 20 seconds. */
   | { kind: "video" }
+  /** A launch with a public profile and one with a private profile, side by side (the user, 2026-12-01: under Preserving Privacy, "between following and On Bench"). */
+  | { kind: "lifecycle" }
   /** The paper's "GRAPHIC". */
   | { kind: "graphic" }
   /** The paper's "FEE MODEL". */
@@ -136,6 +140,7 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "section", id: "preserving-privacy", text: "Preserving Privacy" },
   { kind: "p", text: "In crypto, there is hardly a bigger mistake than sharing personal information on X. Somebody with a decent following can share images of their cat and is subsequently spammed with questions about the cat’s name. If nice enough to respond, the consequence is 100s of tokens in their cat's name and spam requests to promote it in exchange for a portion of the revenue. Thriving off the unwilling creation of assets for someone else, followed by harassment-like requests to promote it, is a terrible look for crypto and the main reason why this industry has the reputation it has today." },
   { kind: "p", text: "Today, the only way to personally launch a token is by doing it publicly and tying it to the attention that person can generate. What follows are the usual requests to try and urge a person to drive attention to the token- which makes sense, since this is ultimately what is traded. Publicly launching a token effectively comes with the obligation to promote it. It’s a terrible experience and excludes anybody who doesn’t have a big following." },
+  { kind: "lifecycle" },
   { kind: "p", text: "On Bench, the identity of a person remains hidden by default. Trading decisions happen based on contextual knowledge: who is that person connected to? Are they trustworthy people? How much do they trust that person? This way, buying behavior further shifts from focusing on the attention of a person to their reputation, which aligns the interests of traders and the person whose token is traded. It takes away the need to continuously produce short term attention. Token holders win when the reputation of the person grows, which has a mutual interest." },
   { kind: "p", text: "This model doesn't break either when a person's identity is visible. It simply provides additional, more detailed information to traders which can increase the interest in that person’s token, but what’s traded remains the same. For that reason, we let every person control whether they want their profile to be public or private. Either way, we expect harassment and spam requests to vanish, since it wouldn’t drive the value of the token up. It is more likely to have an opposite effect: somebody who wants to drive short-term attention to their token and pump the price is more likely to be trusted less, since that usually harms their reputation." },
   { kind: "p", text: "The best way to think about launching a token on Bench is to do it once, connect with people you trust, passively earn trading fees and never touch the token again. That’s it. Not a single person outside of your network needs to know that you issued a token or which one represents you. And people inside your network are guaranteed to get the entry price they want." },
