@@ -1,0 +1,40 @@
+{
+  // Bench's watcher (docs/docs-index.md, step 26): a Worker in a Cloudflare
+  // account of its OWN, never the account that serves bench.markets. Whoever
+  // takes over the site's account must not hold the watcher too. Deployed by
+  // hand from a trusted machine with `npm run deploy:watcher`, logged in to
+  // that second account; never from the site's CI.
+  "name": "bench-watcher",
+  "main": "./worker.ts",
+  "compatibility_date": "2026-11-01",
+  // Turnkey's second delivery address is this Worker's own workers.dev
+  // address, with the path /api/turnkey/activity.
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": {
+    // Every minute: one run. Mondays at 08:00 UTC: the "still watching" mail.
+    "crons": ["* * * * *", "0 8 * * 1"],
+  },
+  // What the watcher read last. Make the namespace in the watcher's account
+  // (`wrangler kv namespace create STATE`) and put its id here before the
+  // first deploy: the zeros stand for it.
+  "kv_namespaces": [
+    { "binding": "STATE", "id": "00000000000000000000000000000000" },
+  ],
+  // Public facts: what is watched.
+  "vars": {
+    "DOMAIN": "bench.markets",
+    "SITE_URL": "https://bench.markets/",
+    "PROGRAM_ID": "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t",
+    "SQUADS_MULTISIG": "89EE357A87e1Z36q5TPuBCDae4HrCkJ6g6kTBivLiHW2",
+    "TURNKEY_API_URL": "https://api.turnkey.com",
+  },
+  // Secrets, set in the watcher's account with `wrangler secret put <name>
+  // --config deploy/watcher/wrangler.jsonc`, never written here:
+  //   RPC_URL                         a mainnet RPC address with a key of the watcher's own
+  //   RESEND_API_KEY                  a mail key the site doesn't hold
+  //   MAIL_FROM                       the sender, on a domain that isn't the site's
+  //   ALERT_EMAILS                    the multisig's signers' addresses, separated by commas
+  //   TURNKEY_PARENT_ORGANIZATION_ID  Bench's parent organization at Turnkey
+  //   TURNKEY_SESSION_PROFILE_ID      Bench's session profile there
+}

@@ -6,6 +6,7 @@
     "build": "next build",
     "build:docs-site": "node scripts/build-docs-site.mjs",
     "deploy:docs-site": "npm run build:docs-site && npx --yes wrangler@4.159.0 deploy --config deploy/docs-site/wrangler.jsonc",
+    "deploy:watcher": "npx --yes wrangler@4.159.0 deploy --config deploy/watcher/wrangler.jsonc",
     "check:audit": "node scripts/check-audit.mjs",
     "check:production-build": "node scripts/check-production-build.mjs",
     "ci": "npm test && npm run build && npm run check:production-build && npm run check:audit && npm run lint && npm run format:check",
