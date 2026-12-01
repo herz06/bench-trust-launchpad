@@ -9,6 +9,7 @@
 **Who can connect.** Anyone can sign up with X, but only **network members** can use the Connections page: see their invitations, accept them and invite others. A person joins the network with their first invitation, which can only come from someone already in it. That first invitation unlocks the page for good, even before it's accepted. Founders start the network.
 - The server MUST check membership on every connections action (listing, accepting, inviting), not only hide the page.
 - Founders are listed by X account id, not by handle, because a handle can change owners.
+- **Bench's own test accounts for the trial launch** (`docs-index.md`, steps 19 and 26; built 2026-12-01) are in the network without an invitation, so no member has to invite one, and they connect only with each other: an invite between a test account and anyone else is never sent and never accepted, so no member ever has one among their connections. A test account is a member whose token number lies in the trial range (99,000,001 and above), which it got at its first sign-in because `TRIAL_X_USER_IDS` named its X account id; an X account that hasn't signed in yet counts by that list.
 - An invite is addressed to the X account id that a lookup of the handle gives, never to an id the browser sends. The lookup goes to twitterapi.io (decided 2026-11-11).
 - People outside the network can still sign up, hold a balance and trade live tokens like anyone else. Without connections they have no trusted-sale access and no on-chain token.
 - **As built (2026-11-12):**
@@ -207,7 +208,7 @@ On-chain, no: a deposit needs a fresh approval, signed with Bench's key, for exa
 | Use someone else's approval | No | It names the buyer's wallet, and that wallet must sign the deposit |
 | Get an approval for an outside wallet | No | The backend only approves the member's own Bench wallet |
 | Connect without the owner's consent | No | A connection needs the owner to invite you or to accept your invite |
-| Get into the network without an invitation | No | The server checks for a received invitation (or a founder's X account id) on every connections action |
+| Get into the network without an invitation | No | The server checks for a received invitation (or a founder's X account id, or the trial number of one of Bench's own test accounts) on every connections action |
 | Take over an old X handle to inherit its invites | No | Invites point to X account ids, not handles |
 | Make the signature check read other bytes in the transaction | No | Parser rules in `creator-withdrawal-model.md`: one signature, all data inside the Ed25519 instruction, deposit only at top level |
 | Reuse a devnet or staging approval on mainnet | No | Each environment has its own approval key |
