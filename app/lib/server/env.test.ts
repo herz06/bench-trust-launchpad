@@ -31,6 +31,7 @@ const production = {
   TURNSTILE_SITE_KEY: "turnstile-site-key",
   TURNSTILE_SECRET_KEY: "turnstile-secret-key",
   MAIL_FROM: "Bench <hello@bench.markets>",
+  ALERT_EMAILS: "first@example.com,second@example.com",
   TWITTERAPI_IO_KEY: "twitterapi-secret-key",
   PUBLIC_SOLANA_RPC_URL: "https://browser-rpc.example.org",
 };
@@ -301,6 +302,7 @@ describe("server settings", () => {
       "RESEND_API_KEY",
       "RESEND_SECURITY_API_KEY",
       "MAIL_FROM",
+      "ALERT_EMAILS",
       "TWITTERAPI_IO_KEY",
       "PUBLIC_SOLANA_RPC_URL",
     ] as const) {
@@ -907,5 +909,74 @@ describe("the trial's two settings (docs/docs-index.md, steps 19 and 26)", () =>
       parseServerEnv({ ...production, TRIAL_TOKENS_SHOWN: "1" })
         .TRIAL_TOKENS_SHOWN
     ).toBe(true);
+  });
+});
+
+describe("who gets the alerts (ALERT_EMAILS; docs/docs-index.md, step 26)", () => {
+  test("a list of addresses, each once; none without the setting, outside production", () => {
+    expect(parseServerEnv(base).ALERT_EMAILS).toEqual([]);
+    expect(parseServerEnv({ ...base, ALERT_EMAILS: "" }).ALERT_EMAILS).toEqual(
+      []
+    );
+    expect(parseServerEnv(production).ALERT_EMAILS).toEqual([
+      "first@example.com",
+      "second@example.com",
+    ]);
+    expect(
+      parseServerEnv({
+        ...base,
+        ALERT_EMAILS: " a@example.com , b@example.org,,a@example.com ,",
+      }).ALERT_EMAILS
+    ).toEqual(["a@example.com", "b@example.org"]);
+  });
+
+  test("production doesn't start without one: an alert reaches nobody any other way", () => {
+    const unsaid: Record<string, string> = { ...production };
+    delete unsaid.ALERT_EMAILS;
+    for (const source of [
+      unsaid,
+      { ...production, ALERT_EMAILS: "" },
+      { ...production, ALERT_EMAILS: " , " },
+    ])
+      expect(() => parseServerEnv(source)).toThrow(/ALERT_EMAILS/);
+  });
+
+  test("anything that isn't a list of addresses is refused, and the refusal quotes none of it", () => {
+    const eleven = Array.from(
+      { length: 11 },
+      (_, index) => `n${index}@example.org`
+    ).join(",");
+    for (const value of [
+      "not-an-address",
+      "a@example.org b@example.org",
+      "a@example.org;b@example.org",
+      "Someone <a@example.org>",
+      "a@localhost",
+      "a@@example.org",
+      "@example.org",
+      "a@example.org.",
+      `${"x".repeat(250)}@example.org`,
+      eleven,
+    ]) {
+      let message = "";
+      try {
+        parseServerEnv({ ...base, ALERT_EMAILS: value });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect([
+        value,
+        message.includes("ALERT_EMAILS: email addresses"),
+      ]).toEqual([value, true]);
+      // The rule's own example is all it names.
+      expect(message).not.toContain(value);
+    }
+    // Ten are taken.
+    expect(
+      parseServerEnv({
+        ...base,
+        ALERT_EMAILS: eleven.split(",").slice(0, 10).join(","),
+      }).ALERT_EMAILS
+    ).toHaveLength(10);
   });
 });

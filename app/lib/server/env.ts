@@ -206,6 +206,34 @@ function solAmount(value: string): bigint | null {
 const MAIL_DAILY_CAPS_RULE =
   "kind=count pairs separated by commas (code=2000,closing_soon=10000): kinds from code, recovery_code, replacement, notice, invitation, closing_soon, level_public; counts whole, 0 to 1000000";
 
+/** How ALERT_EMAILS is written, said when it isn't. */
+const ALERT_EMAILS_RULE =
+  "email addresses separated by commas (first@example.com,second@example.com), ten at the most";
+
+/** The most addresses alerts go to: each alert is a mail to every one of them. */
+const ALERT_EMAILS_AT_MOST = 10;
+
+/** The addresses ALERT_EMAILS names, each once; none without it. Null for a value that isn't a list of addresses. */
+function alertEmails(value: string | undefined): string[] | null {
+  if (value === undefined) return [];
+  const addresses = [
+    ...new Set(
+      value
+        .split(",")
+        .map((address) => address.trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (addresses.length > ALERT_EMAILS_AT_MOST) return null;
+  for (const address of addresses)
+    if (
+      address.length > 254 ||
+      !/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>".]+$/.test(address)
+    )
+      return null;
+  return addresses;
+}
+
 /** How PAYER_BUDGET_SOL is written, said when it isn't. */
 const PAYER_BUDGET_RULE =
   "kind=day/member pairs in SOL separated by commas (deposit=25/0.05): kinds from token_opening, deposit, first_pull_key, pull_key_change, fee_claim; a member's amount at most the day's";
@@ -397,6 +425,16 @@ const runtimeEnvSchema = z
     /** Mails a day of each kind, for every server together (mail-kinds.ts): `code=2000,closing_soon=10000`; the defaults otherwise. */
     MAIL_DAILY_CAPS: optionalString,
     /**
+     * Who gets Bench's alerts by email (alerts.ts; decided 2026-12-01:
+     * alerts reach people by email only): comma-separated addresses, ten
+     * at the most. Every log line marked `[alert]`, `[turnkey-alert]`,
+     * `[payer-alert]` or `[mail-alert]`, from the web server and from the
+     * jobs, and every failed run of a job is mailed to each of them,
+     * through the security mail's key. Required in production; without it
+     * nothing is mailed.
+     */
+    ALERT_EMAILS: optionalString,
+    /**
      * Cloudflare Turnstile, the bot check on X's sign-in (the verification
      * round's R-H-01; bot-check.ts): the site key the page shows the widget
      * with, and the secret the server checks its token with. Required in
@@ -570,6 +608,13 @@ const runtimeEnvSchema = z
         path: ["MAIL_DAILY_CAPS"],
         message: MAIL_DAILY_CAPS_RULE,
       });
+    const alertAddresses = alertEmails(env.ALERT_EMAILS);
+    if (!alertAddresses)
+      context.addIssue({
+        code: "custom",
+        path: ["ALERT_EMAILS"],
+        message: ALERT_EMAILS_RULE,
+      });
     const budget = payerBudget(env.PAYER_BUDGET_SOL);
     if (!budget)
       context.addIssue({
@@ -690,6 +735,12 @@ const runtimeEnvSchema = z
         RESEND_API_KEY: env.RESEND_API_KEY,
         RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
+        // Whom an alert reaches: there is no other way it reaches anyone.
+        // At least one address (a value that isn't a list is said above).
+        ALERT_EMAILS:
+          alertAddresses === null || alertAddresses.length > 0
+            ? env.ALERT_EMAILS
+            : "",
         TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
         TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
         TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
@@ -820,6 +871,8 @@ const runtimeEnvSchema = z
       RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY ?? "",
       SECURITY_MAIL_FROM: env.SECURITY_MAIL_FROM ?? env.MAIL_FROM ?? "",
       MAIL_DAILY_CAPS: mailCaps ?? { ...DEFAULT_MAIL_DAILY_CAPS },
+      /** Empty without the setting: nothing is mailed then (alerts.ts). */
+      ALERT_EMAILS: alertAddresses ?? [],
       /** Empty without them: no bot check (development only; production requires both). */
       TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY ?? "",
       TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY ?? "",
