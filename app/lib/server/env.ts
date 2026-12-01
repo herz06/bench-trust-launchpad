@@ -441,6 +441,26 @@ const runtimeEnvSchema = z
         .map((id) => id.trim())
         .filter(Boolean)
     ),
+    /**
+     * Bench's own test accounts for the trial launch, by X account id
+     * (comma-separated; docs/docs-index.md, step 19). A listed account gets
+     * its token number from the trial range at its first sign-in
+     * (signup.ts), is a network member without an invitation (network.ts),
+     * and connects only with other listed accounts (invites.ts). An account
+     * must be listed before it first signs in: a number never changes.
+     */
+    TRIAL_X_USER_IDS: optionalString.transform((value) =>
+      (value ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+    ),
+    /**
+     * `1` while the trial runs: Bench's lists show the trial tokens like any
+     * token. Anything else, or unset, hides them (trial-filter.ts), so a
+     * setting that gets lost never shows them. Read once, at start.
+     */
+    TRIAL_TOKENS_SHOWN: optionalString.transform((value) => value === "1"),
   })
   .transform((env, context) => {
     const built = builtNodeEnvFor.current;
@@ -776,6 +796,8 @@ const runtimeEnvSchema = z
         ? `${appUrl}/dev/fake-x`
         : "https://x.com/i/oauth2/authorize",
       FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
+      TRIAL_X_USER_IDS: env.TRIAL_X_USER_IDS,
+      TRIAL_TOKENS_SHOWN: env.TRIAL_TOKENS_SHOWN,
       /** Null where it isn't set: production then doesn't start (client-address.ts). */
       CLIENT_ADDRESS: clientAddress === "invalid" ? null : clientAddress,
       NODE_ENV: env.NODE_ENV,

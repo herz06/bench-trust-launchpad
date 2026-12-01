@@ -7,6 +7,8 @@
  * place of Arweave, and no Birdeye key, so that no test asks Birdeye.
  */
 export const TEST_FOUNDER_X_USER_ID = "fake_founder";
+/** Bench's own test accounts for the trial launch, in the tests' settings (TRIAL_X_USER_IDS). */
+export const TEST_TRIAL_X_USER_IDS = ["fake_trial_one", "fake_trial_two"];
 export const TEST_APP_ORIGIN = "http://localhost:3002";
 export const TEST_WALLET_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString(
   "base64"
@@ -35,4 +37,5 @@ Object.assign(process.env, {
   MAIL_FROM: "",
   TWITTERAPI_IO_KEY: "",
   FOUNDER_X_USER_IDS: TEST_FOUNDER_X_USER_ID,
+  TRIAL_X_USER_IDS: TEST_TRIAL_X_USER_IDS.join(","),
 });

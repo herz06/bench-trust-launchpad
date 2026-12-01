@@ -15,11 +15,12 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { CLOSING_SOON_SECONDS } from "../closing-soon/types";
+import { isTrialTokenNumber } from "../trial-tokens";
 import {
   CONNECTIONS_MOST_ROWS,
   CONNECTIONS_PAGE_SIZE,
 } from "../connections/screen";
-import "./test-env";
+import { TEST_TRIAL_X_USER_IDS } from "./test-env";
 import { pressClosingSoon } from "./closing-soon";
 import type { Database } from "./db";
 import {
@@ -704,6 +705,146 @@ run("invites: sending, accepting, and what the page lists", () => {
         code: "they_invited_you",
         status: 409,
       });
+    });
+  });
+
+  describe("Bench's own test accounts for the trial launch", () => {
+    /** A member with a token number of the trial range, as a listed account gets at sign-up. */
+    async function addTrialMember(
+      handle: string,
+      tokenNumber: number,
+      xUserId = `x_${handle}`
+    ) {
+      const [row] = await owner`
+        insert into users (x_user_id, x_handle, token_number)
+        overriding system value values (${xUserId}, ${handle}, ${tokenNumber})
+        returning id`;
+      members[handle] = { id: row.id as string, xUserId, tokenNumber };
+      return members[handle];
+    }
+    const sent = (from: string, to: Invitee, trialXUserIds?: string[]) =>
+      sendInvite(members[from], to, { database: appDb, trialXUserIds });
+
+    // Connections can never be removed, so the rule is held where they are made.
+    test("they connect only with each other: an invite to or from anyone else is never sent", async () => {
+      await addTrialMember("trialone", 99_000_001);
+      await addTrialMember("trialtwo", 99_000_002);
+      await addMember("nelly");
+
+      // A test account invites a member; a member invites a test account.
+      expect(await refusal(sent("trialone", account("nelly")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      expect(await refusal(sent("nelly", account("trialone")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      expect(await invitesBetween("trialone", "x_nelly")).toEqual([]);
+      expect(await invitesBetween("nelly", "x_trialone")).toEqual([]);
+
+      // Two test accounts: sent, accepted, connected, like any two members.
+      const invite = await sent("trialone", account("trialtwo"));
+      await acceptInvite(members.trialtwo, invite.requestId, {
+        database: appDb,
+      });
+      expect(await pairsOf("trialone", "trialtwo")).toHaveLength(1);
+    });
+
+    test("an X account that hasn't signed up is on the side the settings' list puts it: there its number will come from", async () => {
+      const [listed] = TEST_TRIAL_X_USER_IDS;
+      await addMember("norah");
+      // A member invites a listed account; a test account invites one that isn't listed.
+      expect(
+        await refusal(sent("norah", account("benchtest", listed)))
+      ).toEqual(["not_invitable", 403]);
+      expect(await refusal(sent("trialone", account("stranger")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      // The other way round both go out: a test account to a listed one, a member to anyone else.
+      expect(
+        (await sent("trialone", account("benchtest", listed))).requestId
+      ).toBeString();
+      expect((await sent("norah", account("stranger"))).requestId).toBeString();
+      // The list is the setting's: with nobody on it, the same account is invited like anyone.
+      expect(
+        (await sent("nelly", account("benchtest", listed), [])).requestId
+      ).toBeString();
+    });
+
+    test("what says who is a test account is the token number: an account that left the list stays one, and a member who was put on it stays a member", async () => {
+      const [listed, alsoListed] = TEST_TRIAL_X_USER_IDS;
+      // A trial number, and not on the list (any more).
+      await addTrialMember("offlist", 99_000_003);
+      expect(await refusal(sent("nelly", account("offlist")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      expect(await refusal(sent("offlist", account("nelly")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      expect(
+        (await sent("offlist", account("trialtwo"))).requestId
+      ).toBeString();
+      // A member's number, and on the list: signed up before it was listed.
+      await addMember("early", { xUserId: alsoListed });
+      expect(isTrialTokenNumber(members.early.tokenNumber)).toBe(false);
+      expect((await sent("early", account("nelly"))).requestId).toBeString();
+      expect(await refusal(sent("early", account("trialtwo")))).toEqual([
+        "not_invitable",
+        403,
+      ]);
+      expect(
+        await refusal(sent("trialtwo", account("early", alsoListed)))
+      ).toEqual(["not_invitable", 403]);
+      expect(listed).not.toBe(alsoListed);
+    });
+
+    test("an invite that crosses the line once its receiver has signed up can't be accepted, either way", async () => {
+      // Sent while its receiver had no number: a member's to an account
+      // that then got a trial number, and a test account's to one that
+      // then got a member's.
+      await addMember("mona");
+      await addTrialMember("late", 99_000_004);
+      await addMember("plain");
+      const [fromMember] = await ownerDb
+        .insert(connectionRequests)
+        .values({
+          fromUserId: members.mona.id,
+          toXUserId: "x_late",
+          toXHandle: "late",
+        })
+        .returning({ id: connectionRequests.id });
+      const [fromTrial] = await ownerDb
+        .insert(connectionRequests)
+        .values({
+          fromUserId: members.trialone.id,
+          toXUserId: "x_plain",
+          toXHandle: "plain",
+        })
+        .returning({ id: connectionRequests.id });
+      expect(
+        await refusal(
+          acceptInvite(members.late, fromMember.id, { database: appDb })
+        )
+      ).toEqual(["not_found", 404]);
+      expect(
+        await refusal(
+          acceptInvite(members.plain, fromTrial.id, { database: appDb })
+        )
+      ).toEqual(["not_found", 404]);
+      expect(await pairsOf("mona", "late")).toEqual([]);
+      expect(await pairsOf("trialone", "plain")).toEqual([]);
+      // Both invites stand as they were: nothing was written.
+      for (const { id } of [fromMember, fromTrial]) {
+        const [row] = await ownerDb
+          .select({ status: connectionRequests.status })
+          .from(connectionRequests)
+          .where(eq(connectionRequests.id, id));
+        expect(row.status).toBe("pending");
+      }
     });
   });
 

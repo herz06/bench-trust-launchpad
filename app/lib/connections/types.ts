@@ -114,8 +114,9 @@ export type InviteAcceptedPayload = { ok: true };
  * - `no_such_account` (404), `x_busy` (429), `x_unavailable` (503): the
  *   lookup of an X handle found nobody, was told to wait, or failed;
  * - `self` (400), `already_connected`, `already_invited`,
- *   `they_invited_you` (409), `daily_limit` (429): why an invite wasn't
- *   sent;
+ *   `they_invited_you` (409), `daily_limit` (429), `not_invitable` (403:
+ *   one of the two is one of Bench's own test accounts, which connect only
+ *   with each other): why an invite wasn't sent;
  * - `not_found` (404): the invite to accept is no longer available;
  * - `unavailable` (503): Bench couldn't do it right now.
  */
@@ -134,6 +135,7 @@ export type ConnectionsErrorCode =
   | "already_invited"
   | "they_invited_you"
   | "daily_limit"
+  | "not_invitable"
   | "not_found"
   | "unavailable";
 

@@ -874,3 +874,38 @@ describe("what Bench's payer may pay in a day (the verification round's N-07)", 
       );
   });
 });
+
+describe("the trial's two settings (docs/docs-index.md, steps 19 and 26)", () => {
+  test("TRIAL_X_USER_IDS is a list of X account ids, as FOUNDER_X_USER_IDS is: empty without it", () => {
+    expect(parseServerEnv(base).TRIAL_X_USER_IDS).toEqual([]);
+    expect(
+      parseServerEnv({ ...base, TRIAL_X_USER_IDS: " 111 ,222,, 333 ," })
+        .TRIAL_X_USER_IDS
+    ).toEqual(["111", "222", "333"]);
+    // The two lists are told apart.
+    const both = parseServerEnv({
+      ...base,
+      FOUNDER_X_USER_IDS: "1",
+      TRIAL_X_USER_IDS: "2",
+    });
+    expect([both.FOUNDER_X_USER_IDS, both.TRIAL_X_USER_IDS]).toEqual([
+      ["1"],
+      ["2"],
+    ]);
+  });
+
+  test("TRIAL_TOKENS_SHOWN shows the trial tokens with `1` alone: hidden without it, in production too", () => {
+    expect(parseServerEnv(base).TRIAL_TOKENS_SHOWN).toBe(false);
+    expect(parseServerEnv(production).TRIAL_TOKENS_SHOWN).toBe(false);
+    for (const other of ["", "0", "true", "yes", "on", "11"])
+      expect([
+        other,
+        parseServerEnv({ ...base, TRIAL_TOKENS_SHOWN: other })
+          .TRIAL_TOKENS_SHOWN,
+      ]).toEqual([other, false]);
+    expect(
+      parseServerEnv({ ...production, TRIAL_TOKENS_SHOWN: "1" })
+        .TRIAL_TOKENS_SHOWN
+    ).toBe(true);
+  });
+});
