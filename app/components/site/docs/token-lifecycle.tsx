@@ -1,3 +1,6 @@
+import { publicPath } from "@/app/lib/public-path";
+import { Avatar } from "../bench-ui";
+
 /**
  * The token lifecycle, under Preserving Privacy (the user, 2026-12-01: "a
  * side to side comparison for launches with public and with private
@@ -9,8 +12,22 @@
  *
  * A sketch, not data: two price lines side by side, with no scale and no
  * figures, so nothing can be read off it as a number, and it has no hover
- * layer for the same reason. What each line shows is said in words, on it
- * and under it, never by its colour alone. The lines wear a pair of colours
+ * layer for the same reason. What each line shows is said in words, over it
+ * and under it, never by its colour alone (the words that stood on the
+ * drawings, "Huge pump", "Huge dump" and "Continuous growth", went on
+ * 2026-12-01 at the user's word, and the pump moved to the very start).
+ *
+ * At each drawing's start stand four small round pictures, the tokens it is
+ * about (the user, the same day: "add small circles with images in the
+ * beginning of the price chart. add 4 for each graph private profile should
+ * have just TT in them, the 4 for public profile are attached"): four
+ * launches around a public profile, in the pictures the user gave
+ * (public/media/lifecycle/), and four trust tokens as the app itself draws
+ * one whose owner is hidden: its own circle, "TT" on the token's colour.
+ * They say nothing a reader needs read out, so they are decoration to a
+ * screen reader.
+ *
+ * The lines wear a pair of colours
  * of their own (bench.css: --life-public, --life-private; the site's fall
  * and rise in the light theme, a step darker in the dark one, both pairs
  * checked for colour blindness and against their page), and every word a
@@ -36,22 +53,28 @@ type Launch = {
   shows: string;
   /** The price over time, left to right. */
   line: string;
-  /** The words on the drawing, each where its part of the line is. */
-  marks: readonly { text: string; left: string; top: string }[];
+  /** The four tokens at the drawing's start: a picture each, or the trust token whose circle the app draws. */
+  tokens: readonly ({ picture: `/${string}` } | { token: `TT ${number}` })[];
 };
+
+/** Where the tokens' pictures are (the user's four, cut round and small). */
+const PICTURES = "/media/lifecycle/";
 
 const LAUNCHES: readonly Launch[] = [
   {
     key: "public",
     title: "Public profile",
-    behavior: "Based on hype",
+    behavior: "Hype-driven",
     shows:
-      "The price over time: a huge pump at the start, when everyone buys in, then a huge dump.",
-    // Everyone buys in at once: straight up, then straight down, then nothing.
-    line: "M0,120 C16,118 28,70 38,28 C43,8 51,6 57,20 C68,46 78,96 106,108 C150,122 230,127 300,128",
-    marks: [
-      { text: "Huge pump", left: "22%", top: "1%" },
-      { text: "Huge dump", left: "38%", top: "42%" },
+      "The price over time: a huge pump right at the start, when everyone buys in, then a huge dump.",
+    // Everyone buys in at once: straight up from the first moment, then
+    // straight down, then nothing.
+    line: "M0,124 C3,122 6,58 11,24 C13,10 18,7 22,17 C31,42 40,97 66,109 C110,124 215,128 300,129",
+    tokens: [
+      { picture: `${PICTURES}ansem.webp` },
+      { picture: `${PICTURES}trump.webp` },
+      { picture: `${PICTURES}believe.webp` },
+      { picture: `${PICTURES}friendtech.webp` },
     ],
   },
   {
@@ -61,7 +84,13 @@ const LAUNCHES: readonly Launch[] = [
     shows: "The price over time: continuous growth.",
     // One steady rise.
     line: "M0,120 C60,114 105,98 150,84 C200,68 250,46 300,26",
-    marks: [{ text: "Continuous growth", left: "20%", top: "24%" }],
+    // Four tokens whose circles the app colours differently (bench-ui.tsx).
+    tokens: [
+      { token: "TT 2" },
+      { token: "TT 4" },
+      { token: "TT 5" },
+      { token: "TT 7" },
+    ],
   },
 ];
 
@@ -99,15 +128,24 @@ export function TokenLifecycle() {
                 />
                 <path className="line" d={launch.line} />
               </svg>
-              {launch.marks.map((mark) => (
-                <span
-                  key={mark.text}
-                  className="docs-life-mark"
-                  style={{ left: mark.left, top: mark.top }}
-                >
-                  {mark.text}
-                </span>
-              ))}
+              <span className="docs-life-tokens" aria-hidden="true">
+                {launch.tokens.map((token, index) =>
+                  "picture" in token ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- a file of the site's own of 2 to 5 KB, shown at 28 px: nothing for next/image to make smaller, and the Docs page's own build has no image server
+                    <img
+                      key={index}
+                      src={publicPath(token.picture)}
+                      alt=""
+                      width={28}
+                      height={28}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  ) : (
+                    <Avatar key={index} handle={token.token} size="sm" />
+                  )
+                )}
+              </span>
               <span className="docs-life-axis is-y">Price</span>
               <span className="docs-life-axis is-x">Time</span>
             </div>

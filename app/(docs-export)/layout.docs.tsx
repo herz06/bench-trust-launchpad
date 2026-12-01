@@ -14,7 +14,7 @@ import { inter, jetBrainsMono } from "@/app/fonts";
  * stylesheets give a page that sets nothing.
  */
 export const metadata: Metadata = {
-  title: "Docs · Bench",
+  title: "Bench",
   description:
     "Every token is tied to a real person and backed by the money other people trust them with.",
 };
