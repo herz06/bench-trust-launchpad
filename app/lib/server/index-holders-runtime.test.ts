@@ -485,18 +485,42 @@ run("index-holders under node", () => {
     const node = await fakeNode(await chainWithTokens());
     node.state.refuses = true;
     try {
-      const { code, stdout, stderr } = await runScript(["--run"], {
+      // A dry run: it needs no database, and so takes no lock (job-lock.ts).
+      const { code, stdout, stderr } = await runScript(["--dry-run"], {
         SOLANA_RPC_URL: node.url,
         DATABASE_URL: "postgres://nobody@127.0.0.1:9/nothing",
       });
       expect(code).toBe(1);
-      expect(stdout.trimEnd()).toBe("[index-holders] run");
+      expect(stdout.trimEnd()).toBe(
+        "[index-holders] dry run: nothing is stored"
+      );
       expect(stderr).toStartWith("[index-holders] stopped: ");
       // The node's answer named its URL: the job's output names it as a
       // placeholder.
       expect(stderr).toContain("[SOLANA_RPC_URL]");
       expect(stderr).not.toContain("secret-node-key");
       expect(stderr).not.toContain(new URL(node.url).host);
+    } finally {
+      await node.close();
+    }
+  }, 60_000);
+
+  test("a run takes the job's lock before anything else: with a database that can't be reached it stops, exit code 1, and the node is never asked", async () => {
+    const node = await fakeNode(await chainWithTokens());
+    try {
+      const { code, stdout, stderr } = await runScript(["--run"], {
+        SOLANA_RPC_URL: node.url,
+        // Nothing listens there: the lock can't be asked for.
+        DATABASE_URL:
+          "postgres://nobody:secret-db-password@127.0.0.1:9/nothing",
+      });
+      expect(code).toBe(1);
+      // Not even the job's first line: nothing of a run began.
+      expect(stdout).toBe("");
+      expect(stderr).toStartWith("[index-holders] stopped: ");
+      expect(stderr).not.toContain("secret-db-password");
+      expect(stderr).not.toContain("secret-node-key");
+      expect(node.calls).toEqual([]);
     } finally {
       await node.close();
     }
