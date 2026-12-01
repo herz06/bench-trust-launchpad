@@ -14,9 +14,19 @@ import { loadMe } from "@/app/lib/server/me";
  * page load.
  */
 export const metadata: Metadata = {
+  // The tab says "Bench" on every page (the user, 2026-12-01: "the tab should
+  // just show the name Bench"): the template has no place for a page's own
+  // title, which pages still give for their own records.
   title: {
-    default: "Bench · the capital market for trust",
-    template: "%s · Bench",
+    default: "Bench",
+    template: "Bench",
+  },
+  // The logo's mark in its own colour, whole and solid (the icon until then
+  // was the mark at 40% opacity, which read as grey): dark on a light tab and
+  // white on a dark one, which one SVG can be and an .ico can't.
+  // app/favicon.ico, the dark mark, stays for whatever doesn't take an SVG.
+  icons: {
+    icon: [{ url: "/media/icon.svg", type: "image/svg+xml", sizes: "any" }],
   },
   description:
     "Every token is tied to a real person and backed by the money other people trust them with.",
