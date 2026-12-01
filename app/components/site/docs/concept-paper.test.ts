@@ -329,11 +329,6 @@ describe("the paper's text after the user's edits of 2026-12-01", () => {
     }
     expect(TEXT).not.toContain("urges");
     expect(TEXT).not.toContain("pump.fun is");
-    // "price of the asset -> replace asset with token" meant the one under The
-    // Missing Piece: the asset class, further down, stands.
-    expect(
-      TEXT.split("nobody knows what the correct price of the asset class is")
-    ).toHaveLength(2);
   });
 
   test("the passages that were cut end where a sentence ends", () => {
@@ -470,5 +465,98 @@ describe("the worked example under Trusted Sale, after the user's edits of 2026-
       .reverse()
       .find((block) => block.kind === "subsection");
     expect(heading?.kind === "subsection" && heading.id).toBe("trusted-sale");
+  });
+});
+
+describe("the paper's text after the user's third list of 2026-12-01", () => {
+  // "more changes": its lines on the text, as what stood there and what
+  // stands there now.
+  const REWORDED_AGAIN: [was: string, is: string][] = [
+    [
+      "through trading fees every 30-60 days",
+      "from pulling the liquidity every 30-60 days through trading fees.",
+    ],
+    [
+      "a variety of things to do exactly that",
+      "To make money. And there are a variety of ways to do that: every trust token",
+    ],
+    [
+      "price of the asset class",
+      "nobody knows what the correct price of an asset is, and price finding",
+    ],
+    [
+      "unpeg the connection between asset price and trust level",
+      "which would unpeg the asset price from the trust level and would kill",
+    ],
+    [
+      "gets their own Meteora DLMM Pro pool and",
+      "Every trust token is tradable on all major trading terminals.",
+    ],
+    [
+      "One trading risk is",
+      "Risks increase when the token price changes very fast",
+    ],
+    [
+      "Bench makes investing in people possible in the first place",
+      "This doesn’t just apply to start-ups. Right now, someone who spots",
+    ],
+    [
+      "Bench allows every person",
+      "Bench enables every person with an internet connection to profit",
+    ],
+    [
+      "add value to this world",
+      "find a new way to create and add value. I am very optimistic",
+    ],
+    [
+      "reward moral behavior",
+      "Trust tokens introduce a way to financially reward behavior.",
+    ],
+  ];
+
+  test("each of its ten passages reads as the user wrote it, once, and its old wording is gone", () => {
+    expect(REWORDED_AGAIN).toHaveLength(10);
+    for (const [was, is] of REWORDED_AGAIN) {
+      expect(TEXT).not.toContain(was);
+      expect([is, TEXT.split(is).length - 1]).toEqual([is, 1]);
+    }
+    // "price of the asset class is -> price of an asset is": the passage the
+    // second list left standing.
+    expect(TEXT).not.toContain("price of the asset");
+    // The paragraph it opens with a new sentence is a paragraph of its own, as it was.
+    expect(
+      PAPER.filter(
+        (block) =>
+          block.kind === "p" &&
+          block.text.startsWith("This doesn’t just apply to start-ups. ")
+      )
+    ).toHaveLength(1);
+    expect(
+      PAPER.filter(
+        (block) =>
+          block.kind === "p" &&
+          block.text ===
+            "Every trust token is tradable on all major trading terminals."
+      )
+    ).toHaveLength(1);
+  });
+
+  test("the fee model's heading no longer says where the fee goes after a pull", () => {
+    // "Back to 1.50% after a pull -> delete this"
+    const model = read("docs/fee-model.tsx").replace(/\/\*\*[\s\S]*?\*\//g, "");
+    expect(model).not.toContain("after a pull");
+    expect(model).not.toContain("START_FEE_BPS");
+    // Its headline stands, alone in its head.
+    const head = model.slice(
+      model.indexOf('<div className="docs-fees-head">'),
+      model.indexOf('<p className="docs-fees-now"')
+    );
+    expect(head).toContain(
+      '<b id="docs-fees-title">The fee falls as a token grows</b>'
+    );
+    expect(head).not.toContain("<small");
+    expect(read("../../(site)/bench.css")).not.toContain(
+      ".docs-fees-head small"
+    );
   });
 });

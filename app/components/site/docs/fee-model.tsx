@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   FEE_SPLIT,
-  START_FEE_BPS,
   feeLabel,
   feeSteps,
   shareOfTradeLabel,
@@ -92,7 +91,6 @@ export function FeeModel() {
     <figure className="docs-fees" aria-labelledby="docs-fees-title">
       <div className="docs-fees-head">
         <b id="docs-fees-title">The fee falls as a token grows</b>
-        <small>Back to {feeLabel(START_FEE_BPS)} after a pull</small>
       </div>
       <p className="docs-fees-now" aria-live="polite">
         At <b>{capText(cap)}</b> of market cap the fee is{" "}

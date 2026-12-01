@@ -1138,7 +1138,6 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-fees{position:relative;margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:12px}
 .docs-fees-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .docs-fees-head b{font-size:16px;font-weight:600;color:var(--ink)}
-.docs-fees-head small{font-size:12.5px;color:var(--ink60)}
 .docs-fees-now{margin:0;font-size:13.5px;line-height:1.55;color:var(--ink70)}
 .docs-fees-now b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 .docs-fee-chart{width:100%}
