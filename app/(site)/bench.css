@@ -101,6 +101,8 @@
   --fee-meteora:#EB6834; /* the Docs page's fee model (docs/fee-model.tsx): Meteora, the owner, Bench, checked as a set for colour blindness */
   --fee-owner:#2A78D6;
   --fee-bench:#008B7F;
+  --life-public:#D24545; /* the Docs page's token lifecycle (docs/token-lifecycle.tsx): the line of a launch with a public profile and of one with a private profile, the site's fall and rise here, checked as a pair for colour blindness */
+  --life-private:#00897D;
   --scrim:rgba(0,0,0,.55);
   --scrim-soft:rgba(0,43,47,.35);
   --scrim-ink:#002B2F;
@@ -196,6 +198,8 @@
   --fee-meteora:#D95926;
   --fee-owner:#3987E5;
   --fee-bench:#1A9E8F;
+  --life-public:#E5605F;
+  --life-private:#1A9E8F;
   --scrim:rgba(0,0,0,.65);
   --scrim-soft:rgba(0,0,0,.55);
   --scrim-ink:#000;
@@ -1058,6 +1062,8 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-body h3{font-size:calc(var(--docs-fs) * 1.18);font-weight:500;letter-spacing:-.02em;margin:calc(var(--docs-fs) * .85) 0 0;scroll-margin-top:104px}
 .docs-body h4{font-size:var(--docs-fs);font-weight:600;margin:6px 0 -6px}
 .docs-body p{margin:0;color:var(--ink70);font-size:var(--docs-fs);line-height:1.7}
+/* A link inside the paper's text (the user, 2026-12-01: "cosign.co make this a link"), as the site's other text links look. */
+.docs-link{color:var(--teal-text);text-decoration:underline;text-underline-offset:3px}
 /* Lines the paper sets one under the other, its own numbers in the text ("1) …", "2) …"; round 8, 2026-11-24). */
 .docs-body .docs-list{list-style:none;margin:0;padding:0;color:var(--ink70);font-size:var(--docs-fs);line-height:1.7}
 .docs-toc-phone{display:none}
@@ -1067,10 +1073,18 @@ main.wrap:has(>.docs){max-width:1480px}
 @media (max-width:900px){.docs{grid-template-columns:minmax(0,1fr);gap:0}.docs-toc{display:none}.docs-toc-phone{display:block;border:1px solid var(--ink10);border-radius:12px;padding:2px 6px}.docs-toc-phone summary{cursor:pointer;padding:9px 8px;font-weight:500;color:var(--ink)}.docs-toc-phone .docs-toc-list{padding-bottom:8px}.docs-body h1{font-size:calc(var(--docs-fs) * 1.9)}}
 @media (prefers-reduced-motion:no-preference){:root:has(.docs){scroll-behavior:smooth}}
 /* Its link and its clip. The link is the address of Bench's public README in a card that opens it (the user's link, 2026-12-01); the card's line was dashed and its text grey while it waited for the link (a file until round 9). */
-.docs-file{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--ink25);border-radius:14px;color:var(--ink);font-size:14px;text-decoration:none}
-.docs-file:hover{border-color:var(--teal);background:var(--surface-2)}
-.docs-file span{min-width:0;overflow-wrap:anywhere}
-.docs-file svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.docs-file{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 16px;border:1px solid var(--ink25);border-radius:14px;color:var(--ink);font-size:14px}
+.docs-file:hover{border-color:var(--teal)}
+.docs-file-link{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:6px 0;color:inherit;text-decoration:none}
+.docs-file-link:hover span{text-decoration:underline;text-underline-offset:3px}
+.docs-file-link span{min-width:0;overflow-wrap:anywhere}
+.docs-file-link svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+/* The sign that copies the link (the user, 2026-12-01): a soft button at the card's end, which says so once it has. On a phone it is the sign alone, and the link's own sign makes room for the address. */
+.docs-file-copy{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border:0;border-radius:10px;background:var(--soft);color:var(--ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+.docs-file-copy:hover{background:var(--soft2)}
+.docs-file-copy.is-copied{background:var(--ok-soft);color:var(--teal-text)}
+.docs-file-copy svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+@media (max-width:520px){.docs-file{padding-left:12px}.docs-file-link svg{display:none}.docs-file-copy{width:34px;padding:0;justify-content:center}.docs-file-copy span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 .docs-video{margin:6px 0;border:1px solid var(--ink10);border-radius:14px;overflow:hidden;background:var(--surface-2)}
 .docs-video video{display:block;width:100%;height:auto;aspect-ratio:1288/720}
 /* The Missing Piece's graphic (UI round 7, 2026-11-24; docs/missing-piece.tsx): the user's sketch of the model, drawn with its arrows. The token in the brand's teal; the arrows where money moves in teal, those that tie the owner to it in grey; each label in its arrow's color. Lines and arrowheads are opaque colors, so where they meet nothing shows darker. In the fee model's frame. */
@@ -1093,10 +1107,37 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-piece svg.narrow .piece-label{font-size:12px}
 @media (max-width:560px){.docs-piece{padding:16px 12px}}
 /* The paper's fee model (docs/fee-model.tsx), drawn as the user's picture has it: the fee's steps over the market cap on a log scale, each step split into who gets what (Bench at the base, Meteora, the token owner on top), a line and a dot where the slider is, the fee and its parts there in a sentence above. Marks after the dataviz rules: a hairline of the surface between steps, recessive grid and ticks, a 2 px surface ring on the dot. */
+/* The token lifecycle under Preserving Privacy (the user, 2026-12-01; docs/token-lifecycle.tsx): a launch with a public profile and one with a private profile, side by side, one under the other on a phone. A sketch, not data: no scale and no figures. The lines wear a pair of colours of their own (--life-public, --life-private: the site's fall and rise in the light theme, a step darker in the dark one), every word a text colour, and each line is named in words. */
+.docs-life{margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:16px}
+.docs-life-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
+.docs-life-head b{font-size:16px;font-weight:600;color:var(--ink)}
+.docs-life-head small{font-size:12.5px;color:var(--ink60)}
+.docs-life-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 28px}
+.docs-life-panel{min-width:0;display:flex;flex-direction:column;gap:12px}
+.docs-body .docs-life-title{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600;line-height:1.4;color:var(--ink)}
+.docs-life-title i{flex:none;width:8px;height:8px;border-radius:50%}
+.docs-life-chart{position:relative;height:150px;margin:14px 0 18px}
+.docs-life-chart svg{display:block;width:100%;height:100%;overflow:visible}
+.docs-life-chart .axis{fill:none;stroke:var(--ink25);stroke-width:1;vector-effect:non-scaling-stroke}
+.docs-life-chart .line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.docs-life-chart .area{stroke:none;fill-opacity:.1}
+.docs-life-panel.is-public .line{stroke:var(--life-public)}
+.docs-life-panel.is-public .area{fill:var(--life-public)}
+.docs-life-panel.is-public .docs-life-title i{background:var(--life-public)}
+.docs-life-panel.is-private .line{stroke:var(--life-private)}
+.docs-life-panel.is-private .area{fill:var(--life-private)}
+.docs-life-panel.is-private .docs-life-title i{background:var(--life-private)}
+.docs-life-mark{position:absolute;font-size:12.5px;font-weight:500;line-height:1.3;color:var(--ink);white-space:nowrap}
+.docs-life-axis{position:absolute;font-size:11px;line-height:1;color:var(--ink60)}
+.docs-life-axis.is-y{left:0;top:-15px}
+.docs-life-axis.is-x{right:0;bottom:-16px}
+.docs-life-row{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin:0;padding-top:12px;border-top:1px solid var(--ink10);font-size:13.5px;line-height:1.4}
+.docs-life-row dt{color:var(--ink60)}
+.docs-life-row dd{margin:0;color:var(--ink);font-weight:600}
+@media (max-width:600px){.docs-life-grid{grid-template-columns:minmax(0,1fr)}}
 .docs-fees{position:relative;margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:12px}
 .docs-fees-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .docs-fees-head b{font-size:16px;font-weight:600;color:var(--ink)}
-.docs-fees-head small{font-size:12.5px;color:var(--ink60)}
 .docs-fees-now{margin:0;font-size:13.5px;line-height:1.55;color:var(--ink70)}
 .docs-fees-now b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 .docs-fee-chart{width:100%}
@@ -1125,9 +1166,6 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-fill{margin:6px 0;padding:20px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:16px;container-type:inline-size}
 .docs-fill-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .docs-fill-head b{font-size:16px;font-weight:600;color:var(--ink)}
-.docs-fill-head small{font-size:12.5px;color:var(--ink60)}
-.docs-body .docs-fill p{font-size:14px;line-height:1.6}
-.docs-body .docs-fill .docs-fill-note{font-size:12.5px;color:var(--ink60)}
 .docs-fill-lanes{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 14px;align-items:center}
 .docs-fill-who{display:flex;flex-direction:column;line-height:1.25}
 .docs-fill-who b{font-size:14px;font-weight:600;color:var(--ink)}
@@ -1144,18 +1182,7 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-fill-ticks span:last-child{translate:-100% 0}
 .docs-fill-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.55;color:var(--ink70)}
 .docs-fill-steps b{color:var(--ink);font-weight:600}
-.docs-fill-table{overflow-x:auto}
-/* Clear of the site's own table rules (every table at least 900 px wide, capital headings on a band, rows that light up). */
-.docs-fill-table table{width:100%;min-width:0;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
-.docs-fill-table th,.docs-fill-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;background:none;text-transform:none;letter-spacing:0}
-.docs-fill-table tbody tr{cursor:default}
-.docs-fill-table tbody tr:hover>*{background:none}
-.docs-fill-table thead th{font-size:12px;font-weight:500;color:var(--ink60)}
-.docs-fill-table th:first-child{text-align:left}
-.docs-fill-table tbody th{font-weight:600;color:var(--ink)}
-.docs-fill-table td{color:var(--ink70)}
-.docs-fill-table tbody tr:last-child>*{border-bottom:0}
-@container (max-width:520px){.docs-fill-corner,.docs-fill-stretches,.docs-fill-why{display:none}.docs-fill-lanes{gap:8px 10px}.docs-fill-table th,.docs-fill-table td{padding:7px 6px}}
+@container (max-width:520px){.docs-fill-corner,.docs-fill-stretches,.docs-fill-why{display:none}.docs-fill-lanes{gap:8px 10px}}
 @media (max-width:560px){.docs-fill{padding:16px 12px}}
 /* UI round 6 (2026-11-23). The Trade page's connection pictures (trade-view.tsx) without a broad white circle (the user: "There shouldnt be that big of a white circle around connections"). Each was a 16 px picture inside 2 px of white border and 2 px of white ring, so a stack showed thin strips between white bands, and a hovered row a white circle around every picture. Now the picture fills its 20 px, and a thin ring in the row's own color parts it from the next one: on a hovered row the mint (--gap-mint), as in dark. */
 .av.xs{border:0}
@@ -1195,7 +1222,6 @@ main.wrap:has(>.docs){max-width:1480px}
 .dp-stage .ph-name{font-family:var(--font-display);font-size:42px;line-height:1.2;text-wrap:balance}
 .dp-h1 .xlink,.dp-stage .ph-name .xlink{width:30px;height:30px}
 .dp-h1 .xlink svg,.dp-stage .ph-name .xlink svg{width:18px;height:18px}
-.dp-stage .ctl .dp-p{flex:1;margin:0 0 6px;color:var(--ink60);font-size:13px;line-height:1.45}
 /* Connections (connections-view.tsx): the band and the rows as on a wide window; the band's top line isn't drawn against the frame's. */
 .dp-stage .colo-hero{padding:56px 32px}
 .dp-stage>.colo>.colo-hero{border-top-color:transparent}

@@ -2,7 +2,6 @@ import { Fragment } from "react";
 import {
   EXAMPLE_OPENING,
   EXAMPLE_ORDERS,
-  EXAMPLE_START,
   EXAMPLE_STRETCHES,
   EXAMPLE_SUPPLY_PERCENT,
   EXAMPLE_TOKENS,
@@ -29,7 +28,15 @@ function whole(value: number): string {
  * Each buyer has a lane; along it, the sale grows from 0 to what the launch
  * buys with, in the stretches where the orders still buying share each new
  * SOL equally, and the lane shows what its order bought in each. Then the
- * same in words, and what each order came to.
+ * same in words.
+ *
+ * Until 2026-12-01 it also had a line under its headline ("In SOL, for a
+ * token that starts at 100 SOL"), a paragraph that introduced the three
+ * orders, and at its end a table of what each order came to (bought, back,
+ * tokens, average price) with a note on the average price. The user took
+ * the four out that day ("delete this", "remove this", of each). The
+ * figures the table showed stay in app/lib/docs/fill-example.ts, where a
+ * test holds them to the app's own fill.
  */
 export function FillExample() {
   const [ben, ana, cleo] = EXAMPLE_ORDERS;
@@ -38,15 +45,7 @@ export function FillExample() {
     <figure className="docs-fill">
       <div className="docs-fill-head">
         <b>Example: three orders in one Trusted Sale</b>
-        <small>In SOL, for a token that starts at {EXAMPLE_START} SOL</small>
       </div>
-      <p>
-        {ben.name}, {ana.name} and {cleo.name} are connections of the token
-        owner. Each places an order: an amount, and a trust level, the most they
-        would trust the owner with in total, which nobody else sees. When the
-        owner closes the sale, it fills from 0 upward, each new SOL shared
-        equally between the orders still buying.
-      </p>
       <div
         className="docs-fill-lanes"
         role="img"
@@ -142,36 +141,6 @@ export function FillExample() {
           SOL, and {ana.name} gets her {ana.back} SOL back.
         </li>
       </ol>
-      <div className="docs-fill-table">
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Order</th>
-              <th scope="col">Bought</th>
-              <th scope="col">Back</th>
-              <th scope="col">Tokens</th>
-              <th scope="col">Average price</th>
-            </tr>
-          </thead>
-          <tbody>
-            {EXAMPLE_ORDERS.map((order) => (
-              <tr key={order.name}>
-                <th scope="row">{order.name}</th>
-                <td>{order.bought} SOL</td>
-                <td>{order.back > 0 ? `${order.back} SOL` : "—"}</td>
-                <td>{whole(order.tokens)}</td>
-                <td>{order.averagePrice.toFixed(2)}×</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="docs-fill-note">
-        Average price as a multiple of the starting price. The tokens of each
-        stretch are shared equally between the orders buying in it, and the
-        price rises as the sale grows, so an order that stops early pays less on
-        average.
-      </p>
     </figure>
   );
 }

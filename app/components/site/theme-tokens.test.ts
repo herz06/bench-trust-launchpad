@@ -40,10 +40,12 @@ const DARK_PAIRS = `
   colored text         | 4.5      | --teal-text, --brand-text, --brand-strong | --bg, --raised, --mint, --field
   colored text         | 4.5      | --up, --down, --warn, --fail, --error     | --bg, --raised, --mint, --field
   a live pill          | 4.5      | --teal-text                               | --live-soft over --bg
+  the copied sign      | 4.5      | --teal-text                               | --ok-soft over --bg
   a warning            | 4.5      | --warn                                    | --warn-soft over --bg, --note-bg over --bg
   on an ink fill       | 7        | --on-ink                                  | --ink
   on a colored fill    | 4.5      | --on-color                                | --brand, --teal, --red, --sell, --sell-hover, --fail-fill
   the docs' fee marks  | 3        | --fee-meteora, --fee-owner, --fee-bench   | --bg
+  the docs' lifecycle  | 3        | --life-public, --life-private             | --bg
   the toast            | 7        | --bg                                      | --fg
   over a picture       | 4.5      | --over-pic-fg                             | --over-pic over --raised
   rings and focus      | 3        | --brand, --teal, --teal-text              | --bg

@@ -31,7 +31,7 @@ interface Label {
 
 /** The four parts of the user's sketch, where it has them: the token on top, the owner left, the traders right, the liquidity below. */
 const PARTS: { key: Part; label: string }[] = [
-  { key: "token", label: "Trust token" },
+  { key: "token", label: "Trust Token" },
   { key: "owner", label: "Owner" },
   { key: "liquidity", label: "Liquidity" },
   { key: "traders", label: "Traders" },
@@ -39,7 +39,7 @@ const PARTS: { key: Part; label: string }[] = [
 
 /** The labels' widths at 15 px (Inter, semibold), measured in the browser: what the icons are placed by until the page has measured its own. */
 const LABEL_WIDTHS: Record<Part, number> = {
-  token: 75.1,
+  token: 77.6,
   owner: 44.7,
   liquidity: 57.4,
   traders: 51.2,
@@ -62,7 +62,10 @@ const DESCRIPTION =
  * owner; traders buy and sell it; their money flows into its liquidity, and
  * out of it when they sell; the owner has access to that liquidity. Teal is
  * where money moves, grey what ties the owner to it; colors are bench.css's
- * variables, in both themes.
+ * variables, in both themes. The traders' arrow points at the token alone
+ * (the user, 2026-12-01: "the arrow from traders to trust token should only
+ * go to the trust token not double sided"; it had a head at each end), and
+ * the token's box reads "Trust Token" since that day.
  *
  * Drawn at the width it has, as the fee model is, so its text keeps its
  * size on a phone.
@@ -244,13 +247,10 @@ function layout(width: number) {
       heads: [{ x: middleLeft - gap, y: y.bottom, direction: "right" }],
     },
     {
-      // Traders buy and sell the token.
+      // Traders buy and sell the token: one arrow, from the traders to the token.
       kind: "money",
-      path: `M${x.right} ${sideTop - tip}V${y.top + bend}Q${x.right} ${y.top} ${x.right - bend} ${y.top}H${middleRight + tip}`,
-      heads: [
-        { x: x.right, y: sideTop - gap, direction: "down" },
-        { x: middleRight + gap, y: y.top, direction: "left" },
-      ],
+      path: `M${x.right} ${sideTop}V${y.top + bend}Q${x.right} ${y.top} ${x.right - bend} ${y.top}H${middleRight + tip}`,
+      heads: [{ x: middleRight + gap, y: y.top, direction: "left" }],
     },
     {
       // What they pay flows into the liquidity, and out of it when they sell.
