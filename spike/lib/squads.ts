@@ -4,16 +4,24 @@
  * way the Squads app's "Import base58 encoded tx" takes it, and run through
  * the Squads v4 program with keys the script holds: a vault transaction, its
  * proposal, the approvals, the execution.
+ *
+ * The printed document also carries the transaction's message alone, which
+ * Squads' backup app imports. It is read here the way that app reads it
+ * (`decodeAndDeserialize` in Squads-Protocol/public-v4-client), and must
+ * hold the same instructions.
  */
 import { utils } from "@coral-xyz/anchor";
 import {
   ComputeBudgetProgram,
   Connection,
   Keypair,
+  Message,
+  MessageV0,
   PublicKey,
   Transaction,
   TransactionInstruction,
   TransactionMessage,
+  VersionedMessage,
 } from "@solana/web3.js";
 import * as multisig from "@sqds/multisig";
 
@@ -25,10 +33,13 @@ export type Printed = {
   mode?: string;
   vault: string;
   transaction: { base58: string; base64: string };
+  /** The transaction's message alone: what Squads' backup app imports. */
+  message: { base58: string };
   instructions: Array<{
     programAddress: string;
     accounts: Array<{ address: string; signer: boolean; writable: boolean }>;
     data: string;
+    dataBase64: string;
   }>;
 };
 
@@ -54,7 +65,30 @@ export const listed = (instructions: TransactionInstruction[]) =>
       writable: meta.isWritable,
     })),
     data: Buffer.from(instruction.data).toString("hex"),
+    dataBase64: Buffer.from(instruction.data).toString("base64"),
   }));
+
+/**
+ * A printed message as Squads' backup app reads it: its instructions, or
+ * null where that app would refuse the text (as it refuses a whole
+ * transaction: "Message header is invalid").
+ */
+export function backupAppInstructions(
+  text: string
+): TransactionInstruction[] | null {
+  try {
+    const bytes = utils.bytes.bs58.decode(text);
+    if (VersionedMessage.deserializeMessageVersion(bytes) !== "legacy")
+      return null;
+    const legacy = Message.from(bytes);
+    return TransactionMessage.decompile(
+      VersionedMessage.deserialize(new MessageV0(legacy).serialize()),
+      { addressLookupTableAccounts: [] }
+    ).instructions;
+  } catch {
+    return null;
+  }
+}
 
 /** The Squads document among what an admin script printed (the template's prints its values first). */
 export function squadsDocument(stdout: string): Printed {
@@ -72,7 +106,9 @@ export function squadsDocument(stdout: string): Printed {
  * The printed transaction as an import reads it: its instructions, with the
  * vault their payer and only signer. Refuses one that isn't in the printed
  * form (a legacy transaction for this vault, a signature and a blockhash of
- * zeros) or whose instructions aren't the ones listed beside it.
+ * zeros), whose instructions aren't the ones listed beside it, or whose
+ * message, printed beside it for Squads' backup app, isn't the transaction's
+ * own or doesn't read there as the same instructions.
  */
 export function importedInstructions(
   printed: Printed,
@@ -80,6 +116,7 @@ export function importedInstructions(
 ): TransactionInstruction[] {
   const bytes = utils.bytes.bs58.decode(printed.transaction.base58);
   const transaction = Transaction.from(bytes);
+  const viaBackupApp = backupAppInstructions(printed.message?.base58 ?? "");
   const problems = [
     printed.vault !== vault.toBase58() && "printed for another vault",
     !Buffer.from(bytes).equals(
@@ -94,6 +131,15 @@ export function importedInstructions(
     JSON.stringify(listed(transaction.instructions)) !==
       JSON.stringify(printed.instructions) &&
       "its instructions aren't the ones listed beside it",
+    !Buffer.from(utils.bytes.bs58.decode(printed.message?.base58 ?? "")).equals(
+      transaction.serializeMessage()
+    ) && "its message form isn't the transaction's own message",
+    (viaBackupApp === null ||
+      JSON.stringify(listed(viaBackupApp)) !==
+        JSON.stringify(printed.instructions)) &&
+      "its message form doesn't read as the listed instructions in Squads' backup app",
+    backupAppInstructions(printed.transaction.base58) !== null &&
+      "the transaction itself reads as a message",
     transaction.instructions.some((instruction) =>
       instruction.keys.some(
         (meta) => meta.isSigner && !meta.pubkey.equals(vault)

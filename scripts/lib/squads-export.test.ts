@@ -1,8 +1,10 @@
 /**
  * The admin scripts' Squads mode (squads-export.ts): the transaction the
  * Squads app imports, read back byte by byte; the documented sample it must
- * have the shape of; the scripts' `--squads` argument; the simulation that
- * comes before anything is printed; and what the vault must hold and be.
+ * have the shape of; its message alone, which Squads' backup app imports,
+ * against the texts that app took on devnet; the scripts' `--squads`
+ * argument; the simulation that comes before anything is printed; and what
+ * the vault must hold and be.
  * No network: where a node is asked, `fetch` is replaced, so @solana/kit's
  * own RPC code runs against answers made here.
  *   bun test --conditions=react-server scripts/lib/squads-export.test.ts
@@ -25,6 +27,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findDlmmSettingsPda,
   findGlobalPda,
+  getAcceptAdminInstructionAsync,
   getAcceptBenchPayerInstructionAsync,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
@@ -38,6 +41,7 @@ import {
   parseAdminArgument,
   printForSquads,
   rentShortfall,
+  SQUADS_BACKUP,
   requireAdminArgument,
   requireUpgradeAuthority,
   simulateForSquads,
@@ -123,6 +127,7 @@ function readWire(bytes: Uint8Array) {
 }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const fromBase58 = (text: string) =>
   new Uint8Array(getBase58Encoder().encode(text));
 
@@ -146,12 +151,21 @@ function expectCarries(exported: SquadsExport, instructions: Instruction[]) {
   const wire = readWire(fromBase58(exported.base58));
   expectImportShape(wire);
   expect(exported.instructions).toEqual(
-    wire.instructions.map((read) => ({ ...read, data: hex(read.data) }))
+    wire.instructions.map((read) => ({
+      ...read,
+      data: hex(read.data),
+      dataBase64: base64(read.data),
+    }))
   );
   // The same bytes in both encodings.
   expect(hex(new Uint8Array(getBase64Encoder().encode(exported.base64)))).toBe(
     hex(fromBase58(exported.base58))
   );
+  // The message alone: the transaction without its count byte and its one
+  // empty signature, and nothing else.
+  const whole = fromBase58(exported.base58);
+  expect(whole[0]).toBe(1);
+  expect(hex(fromBase58(exported.messageBase58))).toBe(hex(whole.subarray(65)));
   expect(wire.header.slice(0, 2)).toEqual([1, 0]);
   expect(wire.addresses[0]).toBe(VAULT);
   // Every address once, and nothing the instructions don't name: no
@@ -251,6 +265,7 @@ describe("the transaction the Squads app imports", () => {
           { address: global, signer: false, writable: true },
         ],
         data: hex(new Uint8Array(instruction.data)),
+        dataBase64: base64(new Uint8Array(instruction.data)),
       },
     ]);
     // The data as the owner compares it: the instruction's own number, then the new admin.
@@ -282,6 +297,7 @@ describe("the transaction the Squads app imports", () => {
           { address: dlmmSettings, signer: false, writable: false },
         ],
         data: "1a3b7c7bdb5f5619",
+        dataBase64: "Gjt8e9tfVhk=",
       },
     ]);
   });
@@ -311,6 +327,7 @@ describe("the transaction the Squads app imports", () => {
           { address: SYSTEM_PROGRAM, signer: false, writable: false },
         ],
         data: hex(new Uint8Array(set.data)),
+        dataBase64: base64(new Uint8Array(set.data)),
       },
       {
         programAddress: BENCH_PROGRAM_ADDRESS,
@@ -320,12 +337,77 @@ describe("the transaction the Squads app imports", () => {
           { address: dlmmSettings, signer: false, writable: true },
         ],
         data: "1a3b7c7bdb5f5619",
+        dataBase64: "Gjt8e9tfVhk=",
       },
     ]);
     // The other order is another transaction.
     expect(exportForSquads(VAULT, [freeze, set]).base58).not.toBe(
       exported.base58
     );
+  });
+
+  test("the message alone, for Squads' backup app: a legacy message that starts at its header, pinned", async () => {
+    const exported = exportForSquads(VAULT, [
+      await getSetAdminInstructionAsync({ admin: vault, newAdmin: NEW_ADMIN }),
+    ]);
+    const message = fromBase58(exported.messageBase58);
+    // No version byte: one signer, none of them read-only, one account only read.
+    expect([...message.subarray(0, 3)]).toEqual([1, 0, 1]);
+    // Three accounts, the vault first.
+    expect(message[3]).toBe(3);
+    expect(getAddressDecoder().decode(message.subarray(4, 36))).toBe(VAULT);
+    // 65 bytes shorter than the transaction, and otherwise the same.
+    expect(message.length).toBe(fromBase58(exported.base58).length - 65);
+    expect(exported.messageBase58).toBe(
+      "KiqBWkzRddwEMvRSZwSi9mrNwJQha6WTrcWzADqwytMxA61bm3SjNNzQmu8zRkbAFj3BNnyuYmdina2UqR8cJMMriXQru8ZHZfaMbiCtkrc4E127e5VccbRHBoQEzmF7AxYwy9Gdd5aDGYqmKEn4NDmaMeKE5qmeXoWvJYdB2hvYqE3f1bVJVKgyhsE3iWefxZu7jVo9uNsJGtbYqMAZdPHYHcyEg8XdqiZFGrRnj1kRLhZL7Y"
+    );
+    expect(exported.messageBase58).not.toBe(exported.base58);
+  });
+
+  test("the message and the base64 data are what Squads' backup app took and showed on devnet on 2026-12-01", async () => {
+    // The vault of the devnet multisig 3sTzUxXgMvtduqQHs1NayBHG7eWnxKTT2w6f9MRzuyuM
+    // and devnet's admin: the handover of docs/docs-index.md, step 27.
+    const devnetVault =
+      "EG8z3YcJEGQY9jeSEnsJshLkFT3Pcr9wJtaD5AUApQUh" as Address;
+    const devnetAdmin =
+      "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
+    const signer = createNoopSigner(devnetVault);
+    // Squads transaction 4 there: imported from exactly this text.
+    const accept = exportForSquads(devnetVault, [
+      await getAcceptAdminInstructionAsync({ newAdmin: signer }),
+    ]);
+    expect(accept.messageBase58).toBe(
+      "262EThv3z67fZoztpdTLumWMyptvrZQym92Gi3P64FAh4mYwETJzatcx1ViLs7id4fbvgXDpyBoCjP8L6Je5k3KQvooFfVhnXomWFpB94GcMKaNzY3Vax6P2CpBDN1WhDpwUgcuDcrgiwXx4c6HRVRyrS2QZzyBWNPL7XGUUTk1vQqXEJwbE5RoQ7kVUSzj6G54KsSy"
+    );
+    // What its preview showed under "Data", base64.
+    expect(accept.instructions.map((i) => i.dataBase64)).toEqual([
+      "cCotWnS1Dao=",
+    ]);
+    expect(accept.instructions[0].data).toBe("702a2d5a74b50daa");
+    // Squads transaction 5: the vault names the old admin again.
+    const back = exportForSquads(devnetVault, [
+      await getSetAdminInstructionAsync({
+        admin: signer,
+        newAdmin: devnetAdmin,
+      }),
+    ]);
+    expect(back.messageBase58).toBe(
+      "KiqBatBxjdtqLaqrVsUi1eiiJdR4MsrAkHbr3ESYN6uuoRqhYwTK5PDiD7Hg1NbYGgKRG23u3tDf4QggzxsM7xCzwyDsNdT74pxJfi5EsqaWVLWnbyDkPSjB2dKyUmY9wzpKUUvY1iJeBewmHPNfSsSqPRsShzBv52qzEAzCsJzNCv4hQm7kAuhPcdPSmY3EKDxMufd19S1xAdjek32SerKKMyQSZvLTsDUQ5qw8eKfYrEr6S9"
+    );
+    expect(back.instructions.map((i) => i.dataBase64)).toEqual([
+      "+6MANFvCu1z6je80pFfGYKhNd7VTGnogHojK4FoMGlG6QxeyXPXHPg==",
+    ]);
+  });
+
+  test("an instruction without data lists it as empty in both forms", () => {
+    const exported = exportForSquads(VAULT, [
+      {
+        programAddress: OTHER,
+        accounts: [{ address: VAULT, role: AccountRole.READONLY_SIGNER }],
+      },
+    ]);
+    expect(exported.instructions[0].data).toBe("");
+    expect(exported.instructions[0].dataBase64).toBe("");
   });
 
   test("the documented sample (`solana-verify export-pda-tx --encoding base58`) has the same shape", () => {
@@ -877,7 +959,7 @@ describe("the program's upgrade authority, which alone can create the settings",
 });
 
 describe("what a script prints in Squads mode", () => {
-  test("the action, the mode, the vault, the transaction in both encodings, what is in it, and what to do next", async () => {
+  test("the action, the mode, the vault, the transaction in both encodings, its message alone, what is in them, and what to do with each", async () => {
     const exported = exportForSquads(VAULT, [
       await getFreezeTemplateInstructionAsync({ admin: vault }),
     ]);
@@ -886,8 +968,11 @@ describe("what a script prints in Squads mode", () => {
       mode: "squads",
       vault: VAULT,
       transaction: { base58: exported.base58, base64: exported.base64 },
+      message: { base58: exported.messageBase58 },
       instructions: exported.instructions,
-      next: "Squads app: Developers, Transaction Builder, Add instruction, Import base58 encoded tx. Compare the instructions with what Squads shows, simulate there, then Initiate Transaction.",
+      next: "Squads app: Developers, Transaction Builder, Add instruction, Import base58 encoded tx: paste transaction.base58. Compare the instructions with what Squads shows, simulate there, then Initiate Transaction.",
+      backup:
+        "If the Squads app can't be reached, Squads' backup app (backup.app.squads.so): give it an RPC URL on its Settings page and the multisig account's address, not the vault's. Transactions, Import Transaction: paste message.base58. Compare the instructions with what it shows (each instruction's dataBase64), Simulate, Import, then load the page again to see the new transaction.",
     });
     expect(
       Object.keys(squadsOutput("freeze_template", VAULT, exported))
@@ -896,10 +981,18 @@ describe("what a script prints in Squads mode", () => {
       "mode",
       "vault",
       "transaction",
+      "message",
       "instructions",
       "next",
+      "backup",
     ]);
+    // Each text names the screen's own words and the field to paste there.
     expect(SQUADS_NEXT).toContain("Import base58 encoded tx");
+    expect(SQUADS_NEXT).toContain("transaction.base58");
+    expect(SQUADS_NEXT).not.toContain("message.base58");
+    expect(SQUADS_BACKUP).toContain("Import Transaction");
+    expect(SQUADS_BACKUP).toContain("message.base58");
+    expect(SQUADS_BACKUP).not.toContain("transaction.base58");
   });
 
   /** `printForSquads` against `answer`, with what it printed and what it asked. */

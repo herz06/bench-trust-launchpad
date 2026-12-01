@@ -48,8 +48,9 @@ import type { WalletDetails } from "./wallet-crypto";
  *   with PERMANENT_STORAGE_FAKE=1 to the fake storage. Production builds
  *   replace NODE_ENV with "production" and drop the fakes' imports, as
  *   turnkey-server.ts does (scripts/check-production-build.mjs checks).
- * - The image is the cluster's (requireTokenImage): none is set for mainnet
- *   until the final image, so nothing can be created there before it.
+ * - The image is the cluster's (requireTokenImage): mainnet's is the final
+ *   Bench image, on the real Arweave only, so the fake storage makes no
+ *   token there.
  * - Token files uploaded ahead (token-files.ts) are kept in the database
  *   (`token_files`); the opener uses one only once it reads back exactly.
  */
