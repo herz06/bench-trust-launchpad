@@ -14,9 +14,12 @@ import { AGENT_DOCS_ADDRESS, SITE_ADDRESS } from "./agent-request";
  * GitHub for a reader's agent. Now the page asks to share this site's own
  * link, and the site serves the text itself:
  *
- * - `/docs.md` (`agentDocs`): the README, which says what Bench is and how
- *   it works as built, then the concept paper as the Docs page shows it,
- *   with a note where the page has a graphic or a preview;
+ * - `/docs.md` (`agentDocs`): one document in two sections (the user,
+ *   2026-12-02: "when asking my agent to share details, it says that there
+ *   are two docs. just merge them into one with two sections"): the README,
+ *   which says what Bench is and how it works as built, then the concept
+ *   paper as the Docs page shows it, with a note where the page has a
+ *   graphic or a preview;
  * - `/llms.txt` (`llmsIndex`): a short index that names it, at the address
  *   agents try first;
  * - `/docs` itself answers a request that asks for Markdown, or comes from
@@ -123,29 +126,43 @@ export function paperMarkdown(paper: readonly PaperBlock[] = PAPER): string {
 }
 
 /**
- * `/docs.md`: what the text is, then the README as it is written
- * (`readme`: the repository's README.md), then the paper.
+ * A document as a section of `/docs.md`: without its own title, which the
+ * section's heading stands in for, and with every other heading one level
+ * down, so the file has one title and the two documents are its sections.
+ * Every line that starts with "#" is a heading: neither document has a code
+ * block (the test holds them to that).
+ */
+function asSection(markdown: string): string {
+  return markdown
+    .trim()
+    .replace(/^# [^\n]*\n+/, "")
+    .replace(/^(#{1,5}) /gm, "#$1 ");
+}
+
+/**
+ * `/docs.md`: one document. What it is, then its two sections: the README
+ * as it is written (`readme`: the repository's README.md), then the paper.
  */
 export function agentDocs(readme: string): string {
   return [
     "# Bench's docs as plain text",
     "",
-    `This file is for AI agents and other programs. It is the plain-text form of Bench's docs (${SITE_ADDRESS}/docs), in two parts:`,
+    `This file is for AI agents and other programs. It is the plain-text form of Bench's docs (${SITE_ADDRESS}/docs): one document in two sections.`,
     "",
     "1. **Bench as it is built:** what Bench is and how it works in the product.",
     "2. **The Bench Concept Paper:** the paper the Docs page shows, word for word. Where the page has a graphic or a preview, a note in square brackets says so.",
     "",
-    "For how the product works today, go by part 1.",
+    "For how the product works today, go by the first section.",
     "",
     `Bench itself is at ${SITE_ADDRESS}. Its other pages are an app that needs a browser, and some of them a sign-in.`,
     "",
-    "---",
+    "## Bench as it is built",
     "",
-    readme.trim(),
+    asSection(readme),
     "",
-    "---",
+    "## The Bench Concept Paper",
     "",
-    paperMarkdown(),
+    asSection(paperMarkdown()),
     "",
   ].join("\n");
 }
@@ -165,8 +182,7 @@ export function llmsIndex(): string {
     "",
     "## Docs",
     "",
-    `- [Bench's docs as plain text](${AGENT_DOCS_ADDRESS}): what Bench is and how it works as built, then the Bench Concept Paper`,
-    `- [The Docs page](${SITE_ADDRESS}/docs): the concept paper for people, with graphics and previews whose figures are made up`,
+    `- [Bench's docs as plain text](${AGENT_DOCS_ADDRESS}): one document in two sections, Bench as it is built and the Bench Concept Paper. [The Docs page](${SITE_ADDRESS}/docs) shows the paper to people, with graphics and previews whose figures are made up`,
     "",
     "## Legal",
     "",

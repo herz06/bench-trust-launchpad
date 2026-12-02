@@ -326,7 +326,7 @@ describe("the docs as plain text", () => {
     );
   });
 
-  test("/docs.md is the README as it is written, then the paper, and says so first", async () => {
+  test("/docs.md is one document: one title, then the README and the paper as its two sections, and says so first", async () => {
     const response = await fromRepo(() => docsText());
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe(
@@ -340,15 +340,43 @@ describe("the docs as plain text", () => {
     );
     const text = await response.text();
     expect(text).toBe(agentDocs(README));
+    // One title, and the two sections under it (the user, 2026-12-02: an
+    // agent read three titles and rules between them as two docs).
     expect(text.startsWith("# Bench's docs as plain text\n")).toBe(true);
-    const readme = text.indexOf(README.trim());
-    const paper = text.indexOf(paperMarkdown());
-    expect(readme).toBeGreaterThan(0);
-    expect(paper).toBeGreaterThan(readme + README.trim().length);
-    expect(text.endsWith(`${paperMarkdown()}\n`)).toBe(true);
-    // What stands before the README names both parts and the page they are the text of.
-    const opening = text.slice(0, readme);
+    expect(text.match(/^# /gm)).toHaveLength(1);
+    expect([...text.matchAll(/^## (.*)$/gm)].map((match) => match[1])).toEqual(
+      ["Bench as it is built", "The Bench Concept Paper"]
+    );
+    expect(text).not.toMatch(/^-{3,}$/m);
+    expect(text).not.toMatch(/^#{7,}/m);
+    // Each section is its document's text: the title gone, every other
+    // heading one level down, every other line as written. A line that
+    // starts with "#" is a heading in both, as neither has a code block.
+    const asSection = (markdown: string) => {
+      expect(markdown).not.toMatch(/^\s*(```|~~~)/m);
+      const [title, ...lines] = markdown.trim().split("\n");
+      expect(title).toMatch(/^# \S/);
+      while (lines[0] === "") lines.shift();
+      return lines
+        .map((line) => (/^#{1,5} /.test(line) ? `#${line}` : line))
+        .join("\n");
+    };
+    const sections =
+      "\n## Bench as it is built\n\n" +
+      `${asSection(README)}\n\n` +
+      "## The Bench Concept Paper\n\n" +
+      `${asSection(paperMarkdown())}\n`;
+    expect(text.endsWith(sections)).toBe(true);
+    expect(text).toContain("\n### Why Bench\n");
+    expect(text).toContain("\n#### Orders and trust levels\n");
+    expect(text).toContain("\n### 6) Trust Tokens (TT)\n");
+    expect(text).toContain("\n#### 6.2 Trusted Sale\n");
+    expect(text).toContain("\n##### My Token\n");
+    // What stands before the sections names both, says they are one
+    // document, and names the page they are the text of.
+    const opening = text.slice(0, text.length - sections.length);
     expect(opening).toContain(`${SITE_ADDRESS}/docs`);
+    expect(opening).toContain("one document in two sections");
     expect(opening).toContain("Bench as it is built");
     expect(opening).toContain("The Bench Concept Paper");
     // The README on GitHub is linked nowhere any more.
@@ -364,6 +392,10 @@ describe("the docs as plain text", () => {
     expect(text).toBe(llmsIndex());
     // The form agents expect: a title, then a summary as a quote.
     expect(text.startsWith("# Bench\n\n> ")).toBe(true);
+    // Its docs are one document: one line, which names the page too.
+    const docs = text.slice(text.indexOf("## Docs"), text.indexOf("## Legal"));
+    expect(docs.match(/^- /gm)).toHaveLength(1);
+    expect(docs).toContain("one document in two sections");
     const links = [...text.matchAll(/\]\((\S+?)\)/g)].map((match) => match[1]);
     expect(links[0]).toBe(AGENT_DOCS_ADDRESS);
     const files: Record<string, string> = {
