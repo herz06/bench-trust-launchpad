@@ -794,7 +794,7 @@ function SignUpFormLines({
       </span>
       <small>
         We send a code to confirm it. Used for notices and to replace a lost
-        passkey, never shown to others.
+        passkey.
       </small>
     </label>
   );

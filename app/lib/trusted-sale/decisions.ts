@@ -143,7 +143,8 @@ export function tokenAccountNote(
   const sol = formatSolPrecise(rentDue);
   const amount =
     solUsd === null ? sol : `${lamportsLabel(rentDue, solUsd)} (${sol})`;
-  return `This deposit also opens your token account for this token, which will hold your tokens. That takes ${amount} from your wallet, and you get it back if you close the account.`;
+  // Short, as the user asked (2026-12-02: "this is too long").
+  return `Also opens your token account: ${amount}, which you get back if you close it.`;
 }
 
 /**

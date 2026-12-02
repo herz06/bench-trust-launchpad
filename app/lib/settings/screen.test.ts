@@ -34,7 +34,7 @@ describe("what the email panel says of the address (the verification round's R-H
 
   test("a proven address: shown, nothing to do", () => {
     expect(addressNote(settings(), day)).toEqual({
-      text: "Your address: lena@example.com. It is never shown to others.",
+      text: "Your address: lena@example.com.",
       confirmAgain: false,
     });
   });
@@ -71,7 +71,7 @@ describe("what the email panel says of the address (the verification round's R-H
     expect(
       addressNote(settings({ emailNewUntil: 1_765_000_000 }), day)
     ).toEqual({
-      text: `Your address: lena@example.com. It is never shown to others. It was confirmed less than 7 days ago, so it gets a code to replace your passkey from day(${new Date(
+      text: `Your address: lena@example.com. It was confirmed less than 7 days ago, so it gets a code to replace your passkey from day(${new Date(
         1_765_000_000_000
       ).toISOString()}).`,
       confirmAgain: false,

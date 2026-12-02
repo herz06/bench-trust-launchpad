@@ -18,8 +18,9 @@ export const CLOSING_SOON_BUTTON = "Announce Close";
 export const CLOSING_SOON_DONE = "Announced";
 
 export const CLOSING_SOON_CONFIRM_TITLE = "Announce that you're closing soon?";
+/** The user's words, 2026-12-02. */
 export const CLOSING_SOON_CONFIRM_TEXT =
-  "Each of your connections gets an email saying that a connection is closing their Trusted Sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain.";
+  "Share that you intend to close the sale soon. Your connections will see a green circle around your profile.";
 
 /** What a connection's green circle says on hover, and to whoever can't see it. */
 export const CLOSING_SOON_LABEL = "Closing their Trusted Sale soon";
@@ -73,7 +74,9 @@ export function closingSoonBoxText(
     case "loading":
       return OFFER_TEXT;
     case "active":
-      return `Your connections know you're closing soon. Your green circle shows until ${when(box.until)}, and after that you can announce it again.`;
+      // In the confirmation's words (2026-12-02): the button stays greyed
+      // out until then, which says when it can be announced again.
+      return `Your connections see a green circle around your profile until ${when(box.until)}.`;
     case "launches_closed":
       return "Bench hasn't opened launches yet.";
   }
