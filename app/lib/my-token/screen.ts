@@ -324,7 +324,8 @@ export function pullBoxText(
     case "paused":
       return PULL_PAUSED_TEXT;
     case "no_passkey":
-      return "A pull is approved with your passkey: set it up for pulls first.";
+      // In the words of the close card's (the user, 2026-12-02).
+      return "Pulling liquidity requires you to fully set up your passkey first.";
     case "nothing":
       return "There is no SOL behind your token right now, so there is nothing to pull.";
     case "wallet_not_plain":

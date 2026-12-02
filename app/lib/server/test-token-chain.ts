@@ -490,6 +490,8 @@ export type FakeSenderRpcOptions = {
   landWithError?: boolean;
   /** Simulations answer this error. */
   simulationError?: unknown;
+  /** The first this many simulations answer BlockhashNotFound: a node behind the one that gave the blockhash. */
+  unknownBlockhashSimulations?: number;
   /** Blocks a blockhash stays valid for: blockHeight() advances one per call. Default 150. */
   blockhashLifetime?: number;
   /** The landing transaction's status never shows (an RPC that lost it). */
@@ -536,6 +538,8 @@ export function createFakeSenderRpc(
     },
     async simulate(transaction) {
       rpc.simulations.push(transaction);
+      if (rpc.simulations.length <= (options.unknownBlockhashSimulations ?? 0))
+        return { err: "BlockhashNotFound", logs: [], unitsConsumed: 0n };
       if (options.simulationError) {
         return {
           err: options.simulationError,

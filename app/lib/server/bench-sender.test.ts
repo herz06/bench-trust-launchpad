@@ -11,7 +11,10 @@ import {
   signBenchTransaction,
   signingFeeLamports,
   simulateBenchTransaction,
+  simulationErrorName,
   SpendCapError,
+  UNKNOWN_BLOCKHASH_RETRIES,
+  UNKNOWN_BLOCKHASH_RETRY_MS,
   type BenchTransaction,
   type PriorityFee,
   type SenderRpc,
@@ -203,7 +206,7 @@ describe("sending a Bench-only transaction", () => {
     expect(s.landedAsked()).toBeLessThanOrEqual(s.rpc.blockhashes);
   });
 
-  test("a failed simulation sends nothing and returns the logs", async () => {
+  test("a failed simulation sends nothing and returns the logs, and the error by name", async () => {
     const s = await setup({
       simulationError: { InstructionError: [0, { Custom: 6031 }] },
     });
@@ -215,9 +218,13 @@ describe("sending a Bench-only transaction", () => {
     expect(outcome).toEqual({
       status: "failed",
       kind: "simulation-failed",
+      error: "InstructionError 0 Custom 6031",
       logs: ["Program log: refused"],
     });
     expect(s.rpc.sends.length).toBe(0);
+    // A refusal isn't asked again.
+    expect(s.rpc.simulations.length).toBe(1);
+    expect(s.clock.sleeps).toEqual([]);
   });
 
   test("a transaction that lands with an error", async () => {
@@ -600,5 +607,163 @@ describe("the verification round's N-15 and N-17: what a lying or lagging RPC ca
     expect(spend.take(3n)).toBe(true);
     expect(spend.spent()).toBe(10n);
     expect(spend.maxLamports).toBe(10n);
+  });
+});
+
+describe("a node behind the one that gave the blockhash (2026-12-02)", () => {
+  test("BlockhashNotFound: simulated again as signed, a second apart, then sent; nothing signed again", async () => {
+    const s = await setup({ unknownBlockhashSimulations: 2 });
+    const outcome = await sendBenchTransaction(
+      s.transaction,
+      s.deps,
+      s.options
+    );
+    expect(outcome.status).toBe("confirmed");
+    expect(UNKNOWN_BLOCKHASH_RETRY_MS).toBe(1_000);
+    expect(s.rpc.simulations.length).toBe(3);
+    expect(new Set(s.rpc.simulations).size).toBe(1);
+    expect(s.rpc.sends[0]).toBe(s.rpc.simulations[0]);
+    expect(s.rpc.blockhashes).toBe(1);
+    expect(s.benchPayer.signed.length).toBe(1);
+    // Two seconds' wait for the node, then the first resend's interval.
+    expect(s.clock.sleeps).toEqual([1_000, 1_000, 2_000]);
+  });
+
+  test("still unknown after three more: signed anew under a fresh blockhash, at the next round's fee, and counted", async () => {
+    const s = await setup({
+      unknownBlockhashSimulations: 1 + UNKNOWN_BLOCKHASH_RETRIES,
+    });
+    const fee: PriorityFee = { startLamports: 10_000n, maxLamports: 40_000n };
+    const transaction = { ...s.transaction, priorityFee: fee };
+    const spend = createSpendCap(1_000_000n);
+    const outcome = await sendBenchTransaction(
+      transaction,
+      { ...s.deps, spend },
+      s.options
+    );
+    expect(outcome.status).toBe("confirmed");
+    expect(UNKNOWN_BLOCKHASH_RETRIES).toBe(3);
+    expect(s.rpc.simulations.length).toBe(5);
+    expect(new Set(s.rpc.simulations.slice(0, 4)).size).toBe(1);
+    expect(s.rpc.blockhashes).toBe(2);
+    expect(s.benchPayer.signed.length).toBe(2);
+    const first = await decodeCreateToken(s.rpc.simulations[0]);
+    const second = await decodeCreateToken(s.rpc.simulations[4]);
+    expect(second.blockhash).not.toBe(first.blockhash);
+    expect(second.config?.priorityFeeLamports).toBe(20_000n);
+    // Only the second signing was sent.
+    expect(new Set(s.rpc.sends)).toEqual(new Set([s.rpc.simulations[4]]));
+    expect(spend.spent()).toBe(
+      signingFeeLamports(transaction, 0) + signingFeeLamports(transaction, 1)
+    );
+  });
+
+  test("unknown under every blockhash: simulation-failed, by name, nothing sent, at most maxBlockhashes signings", async () => {
+    const s = await setup({ unknownBlockhashSimulations: 1_000 });
+    const outcome = await sendBenchTransaction(s.transaction, s.deps, {
+      ...s.options,
+      maxBlockhashes: 2,
+    });
+    expect(outcome).toEqual({
+      status: "failed",
+      kind: "simulation-failed",
+      error: "BlockhashNotFound",
+      logs: [],
+    });
+    expect(s.rpc.sends.length).toBe(0);
+    expect(s.rpc.blockhashes).toBe(2);
+    expect(s.benchPayer.signed.length).toBe(2);
+    expect(s.rpc.simulations.length).toBe(2 * (1 + UNKNOWN_BLOCKHASH_RETRIES));
+  });
+
+  test("never past the send's own time: the last wait is what is left of it", async () => {
+    const s = await setup({ unknownBlockhashSimulations: 1_000 });
+    const outcome = await sendBenchTransaction(s.transaction, s.deps, {
+      ...s.options,
+      timeoutMs: 2_500,
+    });
+    expect(outcome).toMatchObject({
+      status: "failed",
+      kind: "simulation-failed",
+      error: "BlockhashNotFound",
+    });
+    expect(s.clock.sleeps).toEqual([1_000, 1_000, 500]);
+    expect(s.clock.now()).toBe(2_500);
+    expect(s.benchPayer.signed.length).toBe(1);
+    expect(s.rpc.sends.length).toBe(0);
+  });
+
+  test("simulateBenchTransaction asks again as signed too: one signing, whatever the node answers", async () => {
+    const s = await setup({ unknownBlockhashSimulations: 2 });
+    const result = await simulateBenchTransaction(s.transaction, s.deps, {
+      sleep: s.clock.sleep,
+    });
+    expect(result.ok).toBe(true);
+    expect(s.rpc.simulations.length).toBe(3);
+    expect(new Set(s.rpc.simulations).size).toBe(1);
+    expect(s.benchPayer.signed.length).toBe(1);
+    expect(s.clock.sleeps).toEqual([1_000, 1_000]);
+
+    const t = await setup({ unknownBlockhashSimulations: 1_000 });
+    const unknown = await simulateBenchTransaction(t.transaction, t.deps, {
+      sleep: t.clock.sleep,
+    });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.err).toBe("BlockhashNotFound");
+    expect(t.rpc.simulations.length).toBe(1 + UNKNOWN_BLOCKHASH_RETRIES);
+    expect(t.benchPayer.signed.length).toBe(1);
+    expect(t.rpc.sends.length).toBe(0);
+  });
+});
+
+describe("a simulation's error by name, for a log line", () => {
+  test("the variant, and for an instruction its index and its own error", () => {
+    expect(simulationErrorName("BlockhashNotFound")).toBe("BlockhashNotFound");
+    expect(
+      simulationErrorName({ InstructionError: [2, { Custom: 6012 }] })
+    ).toBe("InstructionError 2 Custom 6012");
+    expect(
+      simulationErrorName({ InstructionError: [3n, { Custom: 6012n }] })
+    ).toBe("InstructionError 3 Custom 6012");
+    expect(
+      simulationErrorName({ InstructionError: [0, "InvalidAccountData"] })
+    ).toBe("InstructionError 0 InvalidAccountData");
+    expect(
+      simulationErrorName({
+        InstructionError: [1, { BorshIoError: "unexpected length of input" }],
+      })
+    ).toBe("InstructionError 1 BorshIoError");
+    expect(
+      simulationErrorName({ InsufficientFundsForRent: { account_index: 3 } })
+    ).toBe("InsufficientFundsForRent");
+  });
+
+  test("never an address, a message or anything not in that form", () => {
+    const address = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+    expect(simulationErrorName(address)).toBe("unknown");
+    expect(simulationErrorName({ [address]: 1 })).toBe("unknown");
+    expect(simulationErrorName({ InstructionError: [0, address] })).toBe(
+      "InstructionError 0"
+    );
+    expect(
+      simulationErrorName({ InstructionError: [0, { [address]: 1 }] })
+    ).toBe("InstructionError 0");
+    expect(simulationErrorName({ InstructionError: [-1, { Custom: 1 }] })).toBe(
+      "InstructionError"
+    );
+    expect(simulationErrorName({ InstructionError: [0, { Custom: -1 }] })).toBe(
+      "InstructionError 0 Custom"
+    );
+    for (const odd of [
+      null,
+      undefined,
+      5,
+      "refused",
+      "Program log: refused",
+      [],
+      { A: 1, B: 2 },
+      {},
+    ])
+      expect(simulationErrorName(odd)).toBe("unknown");
   });
 });

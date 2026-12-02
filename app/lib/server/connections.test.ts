@@ -18,10 +18,12 @@ import {
   CONNECTION_NUMBERS_LISTED,
   connectionCounts,
   connectionNumbers,
+  publicConnections,
   SHARED_CONNECTIONS_LIMIT,
   sharedConnections,
 } from "./connections";
 import type { Database } from "./db";
+import { CONNECTIONS_SHOWN } from "../people/shown-connections";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_NAME = "bench_test_connections";
@@ -443,6 +445,67 @@ run("connections: who is connected to whom", () => {
 
     test("an answer has a ceiling", () => {
       expect(SHARED_CONNECTIONS_LIMIT).toBe(20_000);
+    });
+
+    test("which public profiles an owner is connected with: their numbers, lowest first, either side of the pair", async () => {
+      // anton and berta have public profiles. otto is connected to both,
+      // olga to anton, vera to both, anton to berta; fremd only to oskar.
+      const publics = [ids.anton, ids.berta];
+      const owners = [ids.otto, ids.olga, ids.vera, ids.anton, ids.fremd];
+      expect(await publicConnections(publics, owners, database, LATER)).toEqual(
+        // By the owners' ids, as the statement orders them.
+        new Map([
+          [ids.anton, numbersOf("berta")],
+          [ids.olga, numbersOf("anton")],
+          [ids.vera, numbersOf("anton", "berta")],
+          [ids.otto, numbersOf("anton", "berta")],
+        ])
+      );
+    });
+
+    test("the lowest few public profiles of each owner, as many as a row draws", async () => {
+      const publics = [ids.anton, ids.berta];
+      const owners = [ids.otto, ids.olga, ids.vera, ids.anton];
+      // One a row: each owner keeps the lowest of theirs.
+      expect(
+        await publicConnections(publics, owners, database, LATER, 1)
+      ).toEqual(
+        new Map([
+          [ids.anton, numbersOf("berta")],
+          [ids.olga, numbersOf("anton")],
+          [ids.vera, numbersOf("anton", "berta").slice(0, 1)],
+          [ids.otto, numbersOf("anton", "berta").slice(0, 1)],
+        ])
+      );
+      // As many as a row draws unless asked otherwise.
+      expect(CONNECTIONS_SHOWN).toBe(5);
+      expect(await publicConnections(publics, owners, database, LATER)).toEqual(
+        await publicConnections(publics, owners, database, LATER, 5)
+      );
+    });
+
+    test("public profiles by the public mark: none before the connections were made, and none to ask for", async () => {
+      const publics = [ids.anton, ids.berta];
+      const owners = [ids.otto, ids.vera];
+      expect(
+        await publicConnections(publics, owners, database, new Date(0))
+      ).toEqual(new Map());
+      expect(await publicConnections([], owners, database, LATER)).toEqual(
+        new Map()
+      );
+      expect(await publicConnections(publics, [], database, LATER)).toEqual(
+        new Map()
+      );
+      // An id that isn't one, or names nobody, is nobody.
+      expect(
+        await publicConnections(
+          ["not-a-member", UNKNOWN],
+          [ids.otto, "'; drop table users; --"],
+          database,
+          LATER
+        )
+      ).toEqual(new Map());
+      expect(await areConnected(ids.otto, ids.anton, database)).toBe(true);
     });
 
     describe("who an owner is connected with, by token number", () => {

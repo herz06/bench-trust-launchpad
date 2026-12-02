@@ -2671,6 +2671,39 @@ const patchState = (
       })
     )
   );
+/**
+ * `w.deps` through a node that is behind for a sale's close: the readings
+ * of its token state that `stale` picks (counted from 1) show the sale as
+ * it was before the close, open; every other reading is the chain's.
+ */
+function behindForClose(
+  w: AnyWorld,
+  sale: BenchSale,
+  stale: (reading: number) => boolean
+): LauncherDependencies {
+  const now = w.chain.accounts.get(sale.state)!;
+  const before = {
+    ...now,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({
+        ...readState(w.chain.accounts, sale.state)!,
+        phase: SalePhase.Open,
+        closedAt: 0n,
+      })
+    ),
+  };
+  let readings = 0;
+  return {
+    ...w.deps,
+    accounts: {
+      ...w.chain.reader,
+      getAccount: async (at) =>
+        at === sale.state && stale(++readings)
+          ? before
+          : w.chain.reader.getAccount(at),
+    },
+  };
+}
 /** Rewrites the first 72 bytes of a token account: its mint, owner and amount. */
 function patchTokenAccount(
   w: AnyWorld,
@@ -2714,6 +2747,26 @@ describe("launchToken", () => {
     ).toEqual({ status: "failed", kind: "no-token" });
     expect(w.rpc.simulations).toHaveLength(0);
     expect(w.rpc.sends).toHaveLength(0);
+    expect(w.clock.sleeps).toHaveLength(0);
+  });
+
+  test("a node that is behind at the second reading of the sale: not-closed, and nothing sent", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    // The first reading (is a launch due?) shows the close; the second (the
+    // close's time and depositors) doesn't yet, and its close time would
+    // name another book.
+    const deps = behindForClose(w, sale, (reading) => reading === 2);
+    expect(await launchToken(sale, deps)).toEqual({
+      status: "failed",
+      kind: "not-closed",
+    });
+    expect(w.rpc.simulations).toHaveLength(0);
+    expect(w.rpc.sends).toHaveLength(0);
+    // Read again, the sale launches.
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
   });
 
   test("a close that lapsed isn't launched: the owner has to close again", async () => {
@@ -3962,13 +4015,82 @@ describe("launchAndPayOut: the close's follow-up for one token", () => {
     });
   });
 
-  test("no payout for a token that isn't live", async () => {
+  test("no payout for a token that isn't live: the follow-up reads it ten times, a second apart, and sends nothing", async () => {
     const w = await launchWorld();
     const open = await w.addSale(DEPOSITS, SalePhase.Open);
     expect(await launchAndPayOut(open, w.deps)).toEqual({
       launch: { status: "failed", kind: "not-closed" },
     });
+    expect(w.clock.sleeps).toEqual(Array(9).fill(1_000));
     expect(w.rpc.simulations).toHaveLength(0);
+  });
+
+  test("a node that is behind for the close: the follow-up reads the sale again a second later, and launches it (2026-12-02)", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    // Its first two readings of the sale (its cap's and its launch's) come
+    // from a node that doesn't show the close yet.
+    const deps = behindForClose(w, sale, (reading) => reading <= 2);
+    const sleeps = w.clock.sleeps.length;
+    expect(await launchAndPayOut(sale, deps)).toEqual({
+      launch: { status: "launched" },
+      payout: { status: "complete", paid: 3 },
+    });
+    expect(
+      w.clock.sleeps.slice(sleeps).filter((ms) => ms === 1_000)
+    ).toHaveLength(1);
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+      ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+      ["payout"],
+    ]);
+  });
+
+  test("a node behind for the book's blockhash: its opening is simulated again, as signed, a second later, and the launch goes on in the same run (2026-12-02)", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    // The book's opening: its first two simulations come from a node that
+    // doesn't know its blockhash yet. Until now the first ended the launch,
+    // and the sale waited for the settle job's next run.
+    let unknown = 2;
+    w.rpc.options.simulationError = (sent) => {
+      if (sent.instructions[0].kind !== "open-fill-book" || unknown === 0)
+        return null;
+      unknown -= 1;
+      return "BlockhashNotFound";
+    };
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(unknown).toBe(0);
+    expect(w.clock.sleeps.slice(0, 2)).toEqual([1_000, 1_000]);
+    const openings = w.rpc.simulations.filter(
+      (sent) => sent.instructions[0].kind === "open-fill-book"
+    );
+    // The same signing, three times.
+    expect(openings).toHaveLength(3);
+    expect(new Set(openings.map((sent) => sent.signature)).size).toBe(1);
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+      ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+    ]);
+  });
+
+  test("the settle job doesn't read again: an open sale is not-closed at once", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const deps = behindForClose(w, sale, (reading) => reading === 1);
+    expect(await launchToken(sale, deps)).toEqual({
+      status: "failed",
+      kind: "not-closed",
+    });
+    expect(w.clock.sleeps).toHaveLength(0);
   });
 
   test("a launch that reads back wrong is live all the same: its depositors are paid", async () => {
@@ -4469,7 +4591,13 @@ function expectCountsOnly(lines: string[]) {
   for (const line of lines) {
     expect(line).toStartWith("[settle-sales] ");
     expect(line).not.toMatch(NAMES_AN_ADDRESS);
-    expect(line).not.toMatch(/https?:|api-key|Error/i);
+    // A refused simulation's error by name (bench-sender.ts:
+    // simulationErrorName) is a variant's name, "InstructionError", and
+    // never a message: on that line alone.
+    const text = line.startsWith("[settle-sales] launch simulations refused: ")
+      ? line.replace(/\b(?:[A-Z][a-z]+)+Error\b/g, "")
+      : line;
+    expect(text).not.toMatch(/https?:|api-key|Error/i);
   }
 }
 
@@ -5049,6 +5177,13 @@ describe("settleSales: run", () => {
     expect(j.lines).toContain(
       "[settle-sales] launch failed: simulation-failed 1"
     );
+    // The node's error by name, with how often (2026-12-02).
+    expect(report.launchErrors).toEqual({
+      "InstructionError 0 Custom 6053": 1,
+    });
+    expect(j.lines).toContain(
+      "[settle-sales] launch simulations refused: InstructionError 0 Custom 6053 (1)"
+    );
     expectCountsOnly(j.lines);
   });
 
@@ -5072,6 +5207,7 @@ describe("settleSales: run", () => {
       launchFailures: { "simulation-failed": 1 },
       revealsHeld: 1,
       heldOrders: { unlanded: 2, missing: 0, spoiled: 0, unlisted: 0 },
+      launchErrors: { "InstructionError 0 Custom 1": 1 },
     });
     expect(report.stopped).toBeUndefined();
     expect(b.w.phaseOf(b.earlier)).toBe(SalePhase.Closed);

@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 /**
  * Bench's docs: the user's concept paper (docs-view.tsx). The account menu
- * and the footer open it in a new tab; it can be read signed out and before
+ * and the footer open it in the same tab (a new one until 2026-12-02); it can be read signed out and before
  * the terms are accepted (sign-up-gates.tsx).
  */
 export default function DocsPage() {

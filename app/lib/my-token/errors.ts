@@ -304,7 +304,7 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "empty_sale":
       return "Nothing is committed in your Trusted Sale yet.";
     case "no_pull_key":
-      return "Set up your passkey for pulls in Settings first: a sale can't be closed without it.";
+      return "Activate your passkey in Settings first: a sale can't be closed without it.";
     case "payer_low":
       return action === "close"
         ? "Bench can't pay for launches right now. Try again later."

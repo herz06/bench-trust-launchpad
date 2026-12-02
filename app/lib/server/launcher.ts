@@ -30,6 +30,7 @@ import {
   type SpendCap,
   sendBenchTransaction,
   simulateBenchTransaction,
+  simulationErrorName,
   SpendCapError,
   type BenchTransaction,
   type PriorityFee,
@@ -728,6 +729,11 @@ export type LaunchFailure = {
    * `payer-short` is the launch's own floor, which every sale needs.
    */
   short?: bigint;
+  /**
+   * With `simulation-failed`: the node's error by name (bench-sender.ts:
+   * simulationErrorName), for the log line: never an address.
+   */
+  error?: string;
   /** Tests and local dev tooling only: never logged, stored or sent. */
   cause?: unknown;
 };
@@ -972,7 +978,17 @@ const thrownFailure = (cause: unknown): LaunchFailure =>
 const sentFailure = (sent: SendResult): LaunchFailure =>
   sent.status === "error"
     ? thrownFailure(sent.cause)
-    : launchFailed(sent.status === "failed" ? sent.kind : "send-error", sent);
+    : sent.status === "failed"
+      ? failedSend(sent)
+      : launchFailed("send-error", sent);
+
+/** How the sender's attempt ended, as the launch's failure: with the simulation's error by name where it has one. */
+function failedSend(
+  sent: Extract<SendOutcome, { status: "failed" }>
+): LaunchFailure {
+  const failure = launchFailed(sent.kind, sent);
+  return sent.error === undefined ? failure : { ...failure, error: sent.error };
+}
 
 /** The reads a sender's `landed()` gets: held to the verdict's slot where there is one (readerAt). */
 type LandedReads = AccountReader;
@@ -1654,7 +1670,8 @@ async function sendDlmmLaunch(
     try {
       simulation = await simulateBenchTransaction(
         transactions.both,
-        deps.sender
+        deps.sender,
+        sendOptions(deps)
       );
     } catch (cause) {
       return {
@@ -1718,7 +1735,8 @@ async function sendDlmmLaunch(
   try {
     simulation = await simulateBenchTransaction(
       transactions.first,
-      deps.sender
+      deps.sender,
+      sendOptions(deps)
     );
   } catch (cause) {
     return {
@@ -1767,6 +1785,12 @@ export async function launchToken(
       programAddress
     );
     if (!state) return launchFailed("no-token");
+    // Read a second time, maybe from another node: one that is behind can
+    // still show the sale open here where the first reading had it closed,
+    // and its close time would name another book (2026-12-02). As the first
+    // reading would say it, then: the close's follow-up reads again.
+    if (state.phase === SalePhase.Live) return { status: "already-live" };
+    if (state.phase !== SalePhase.Closed) return launchFailed("not-closed");
     close = { closedAt: state.closedAt, capacity: state.depositors };
     const book = await readFillBook(
       deps.accounts,
@@ -1902,9 +1926,7 @@ export async function launchToken(
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
-  return sent.status === "error"
-    ? thrownFailure(sent.cause)
-    : launchFailed(sent.kind, sent);
+  return sent.status === "error" ? thrownFailure(sent.cause) : failedSend(sent);
 }
 
 /**
@@ -1934,7 +1956,8 @@ async function poolCreationRefused(
     );
     simulation = await simulateBenchTransaction(
       dlmmTransaction([create], DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT),
-      deps.sender
+      deps.sender,
+      sendOptions(deps)
     );
   } catch (cause) {
     return cause instanceof SpendCapError
@@ -1944,7 +1967,11 @@ async function poolCreationRefused(
   if (simulation.ok) return null;
   return isTraceLimitAt(simulation.err, 0)
     ? launchFailed("too-many-calls")
-    : { ...launchFailed("simulation-failed", simulation), fill: true };
+    : {
+        ...launchFailed("simulation-failed", simulation),
+        error: simulationErrorName(simulation.err),
+        fill: true,
+      };
 }
 
 /** Whether the token's sale is live now; false where the chain can't be read (the failure in hand then stands). */
@@ -2030,7 +2057,8 @@ export async function simulateLaunch(
           deps,
           programAddress
         ),
-        deps.sender
+        deps.sender,
+        sendOptions(deps)
       );
       return { ok, unitsConsumed };
     }
@@ -2042,17 +2070,29 @@ export async function simulateLaunch(
       programAddress
     );
     if (!ready || fill.apart) {
-      const alone = await simulateBenchTransaction(first, deps.sender);
+      const alone = await simulateBenchTransaction(
+        first,
+        deps.sender,
+        sendOptions(deps)
+      );
       return {
         ok: alone.ok,
         unitsConsumed: alone.unitsConsumed,
         beforeTheFill: true,
       };
     }
-    const together = await simulateBenchTransaction(both, deps.sender);
+    const together = await simulateBenchTransaction(
+      both,
+      deps.sender,
+      sendOptions(deps)
+    );
     if (together.ok || !isTraceLimitAt(together.err, launchIndex))
       return { ok: together.ok, unitsConsumed: together.unitsConsumed };
-    const alone = await simulateBenchTransaction(first, deps.sender);
+    const alone = await simulateBenchTransaction(
+      first,
+      deps.sender,
+      sendOptions(deps)
+    );
     return alone.ok
       ? { ok: true, unitsConsumed: alone.unitsConsumed, transactions: 2 }
       : { ok: false, unitsConsumed: alone.unitsConsumed };
@@ -2529,11 +2569,42 @@ export async function cappedForFollowUp(
 }
 
 /**
- * The close's follow-up for one token, started at once: the launch, then,
- * once the token is live, the payouts. A launch whose read-back failed is
- * live all the same, and the tokens are the depositors': they're paid out
- * either way. Both spend under one cap (`followUpCapLamports`, N-15): a sale
- * over it is passed over (`over-cap`), and the settle job launches it.
+ * The launch of a sale whose close has just landed. A node that is behind
+ * can still show the sale open for a moment after the close's confirmation,
+ * so while the launch finds it open (`not-closed`, nothing sent), it reads
+ * again, a second apart, for as long as a read-back waits for a
+ * confirmation (READ_BACK_ATTEMPTS); after that the settle job launches it.
+ * On mainnet's first launch (2026-12-02) the follow-up read the sale open a
+ * second after its close and gave up, and the token went live with the
+ * settle job's run two minutes later.
+ */
+async function launchAfterClose(
+  token: TokenRef,
+  deps: LauncherDependencies
+): Promise<LaunchOutcome> {
+  const sleep = sleeper(deps);
+  let outcome = await launchToken(token, deps);
+  for (
+    let attempt = 1;
+    attempt < READ_BACK_ATTEMPTS &&
+    outcome.status === "failed" &&
+    outcome.kind === "not-closed";
+    attempt++
+  ) {
+    await sleep(READ_BACK_INTERVAL_MS);
+    outcome = await launchToken(token, deps);
+  }
+  return outcome;
+}
+
+/**
+ * The close's follow-up for one token, started at once: the launch, read
+ * again while a node that is behind still shows the sale open
+ * (`launchAfterClose`), then, once the token is live, the payouts. A launch
+ * whose read-back failed is live all the same, and the tokens are the
+ * depositors': they're paid out either way. Both spend under one cap
+ * (`followUpCapLamports`, N-15): a sale over it is passed over (`over-cap`),
+ * and the settle job launches it.
  *
  * `launch` settles when the launch has ended, so whoever tells the owner
  * doesn't wait for the payouts; `settled` when the payouts have ended too.
@@ -2548,7 +2619,7 @@ export function followClose(
   settled: Promise<{ launch: LaunchOutcome; payout?: PayoutOutcome }>;
 } {
   const capped = cappedForFollowUp(token, deps);
-  const launch = capped.then((under) => launchToken(token, under));
+  const launch = capped.then((under) => launchAfterClose(token, under));
   const settled = launch.then(async (outcome) =>
     isLive(outcome)
       ? { launch: outcome, payout: await payOutToken(token, await capped) }
@@ -2635,6 +2706,11 @@ export type SettleReport = {
   launched: number;
   alreadyLive: number;
   launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
+  /**
+   * Of `launchFailures`' `simulation-failed`: the node's errors by name
+   * (LaunchFailure.error). Only where there was one.
+   */
+  launchErrors?: Counts<string>;
   /**
    * Closed sales whose fill waits on orders not in their book
    * (LaunchFailure.revealHeld): each is in `launchFailures` too, by its
@@ -3224,6 +3300,8 @@ async function settleRun(
       else {
         problems++;
         count(report.launchFailures, outcome.kind);
+        if (outcome.kind === "simulation-failed" && outcome.error)
+          count((report.launchErrors ??= {}), outcome.error);
         if (outcome.kind === "over-cap") report.salesOverCap++;
         if (outcome.short !== undefined) {
           report.salesPayerShort++;
@@ -3292,6 +3370,13 @@ async function settleRun(
     );
     if (total(report.launchFailures) > 0)
       say(`launch failed: ${listed(report.launchFailures)}`);
+    // Names that hold numbers of their own: each count in parentheses.
+    if (report.launchErrors)
+      say(
+        `launch simulations refused: ${Object.entries(report.launchErrors)
+          .map(([name, n]) => `${name} (${n})`)
+          .join(", ")}`
+      );
     if (total(report.failedChecks) > 0)
       say(`read-back failed: ${listed(report.failedChecks)}`);
     // Every order Bench holds is filled, so an order out of its book holds

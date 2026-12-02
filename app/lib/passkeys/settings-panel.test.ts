@@ -69,7 +69,7 @@ const waitingList = list({
 });
 
 describe("the member's passkey as the page shows it", () => {
-  test("one, named, with whether this browser knows it and whether it approves pulls", () => {
+  test("one, named, with whether this browser knows it and whether it is fully set up (approves pulls)", () => {
     expect(signInPart(list(), ["cred-a"], [KEY_A.toUpperCase()])).toEqual({
       rows: [
         {
@@ -130,7 +130,7 @@ describe("what the page says", () => {
     );
     const [b] = signInPart(list({ passkeys: [B] }), [], [KEY_A]).rows;
     expect(rowDates(b, f)).toBe("Made day(2026-11-20)");
-    expect(rowMarks(a)).toBe("On this device · Approves pulls");
+    expect(rowMarks(a)).toBe("On this device · Fully set up");
     expect(rowMarks(b)).toBeNull();
   });
 

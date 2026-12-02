@@ -209,7 +209,7 @@ export function createCloseFollowUp(
   };
 }
 
-/** The follow-up's line for a launch that failed: kinds and counts, never a wallet, a mint or a signature. */
+/** The follow-up's line for a launch that failed: kinds and counts, and a refused simulation's error by name, never a wallet, a mint or a signature. */
 export function launchLine(launch: LaunchFailure): string {
   if (launch.kind === "read-back-failed")
     return `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`;
@@ -219,7 +219,8 @@ export function launchLine(launch: LaunchFailure): string {
     return "[close-sale] launch passed to the settle job: it needs more than a follow-up may spend";
   if (launch.kind === "cap-reached")
     return "[close-sale] the follow-up's spending cap is reached: the settle job goes on";
-  if (!launch.revealHeld) return `[close-sale] launch failed: ${launch.kind}`;
+  if (!launch.revealHeld)
+    return `[close-sale] launch failed: ${launch.kind}${launch.error ? ` (${launch.error})` : ""}`;
   // Orders out of the book (the verification round's N-13 and N-14).
   switch (launch.kind) {
     case "levels-missing":

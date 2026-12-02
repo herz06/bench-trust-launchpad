@@ -298,7 +298,8 @@ const SIGN_IN_PASSKEYS_ONLY =
 function ownText(code: string): string {
   switch (code) {
     case "already_set_up":
-      return "A passkey is set up for pulls already.";
+      // A first key's own messages in the user's words (2026-12-02); the ones a replacement shares keep the words of pulls.
+      return "Your passkey is fully set up already.";
     case "already_registered":
       return "That passkey approves pulls already.";
     case "not_set_up":
@@ -346,7 +347,7 @@ function refusalText(code: string): string {
     // replacement only where Bench can mail it to a confirmed address (N-22,
     // kept by the re-check round's 01-5).
     case "no_token":
-      return "A passkey approves pulls once you have a token on Bench.";
+      return "Your passkey can be fully set up once you have a token on Bench.";
     case "no_address":
       return "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first.";
     // A replacement for a wallet with no pull key (the follow-up round's

@@ -184,6 +184,40 @@ describe("the Trade page's list", () => {
     );
   });
 
+  test("the public profiles among an owner's connections: after the viewer's own, each once, only people in the answers (2026-12-02)", () => {
+    const rows = tradeRows({
+      ...base,
+      mutual: { "10": [12] },
+      // herz0g (TT 9) pulled and dn6 (TT 15) published. 12 is the viewer's
+      // connection, already drawn for TT 10; 77 is in no answer.
+      publicConnected: { "10": [9, 12, 15, 77], "12": [9] },
+    });
+    const row = (number: number) =>
+      rows.find((one) => one.token.number === number)!;
+    expect(row(10).mutual.map((one) => one.tokenNumber)).toEqual([12]);
+    expect(
+      row(10).publicConnections.map((one) => [one.tokenNumber, one.relation])
+    ).toEqual([
+      [9, "pulled"],
+      [15, "published"],
+    ]);
+    expect(row(12).publicConnections.map((one) => one.tokenNumber)).toEqual([
+      9,
+    ]);
+    expect(row(9).publicConnections).toEqual([]);
+    // Nobody for a token whose owner isn't confirmed, and nobody without
+    // the answer's list.
+    const unconfirmed = tradeRows({
+      ...base,
+      tokens: [token(10, 80, { ownerConfirmed: false })],
+      publicConnected: { "10": [9] },
+    });
+    expect(unconfirmed[0].publicConnections).toEqual([]);
+    expect(
+      tradeRows(base).every((one) => one.publicConnections.length === 0)
+    ).toBe(true);
+  });
+
   test("a search by number finds that token, however it is written", () => {
     for (const search of ["12", "TT 12", "tt12", " Tt 12 "])
       expect(numbers(tradeRows({ ...base, search }))).toEqual([12]);

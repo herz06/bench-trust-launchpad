@@ -11,6 +11,7 @@ import {
   handleMyPeople,
   handlePublicPeople,
   PUBLIC_PEOPLE_MAX_AGE_SECONDS,
+  readPublicConnections,
   readPublicPeople,
   type MyPeopleDependencies,
 } from "./people-handlers";
@@ -167,6 +168,57 @@ describe("the profiles everyone may see", () => {
     expect(asked).toBe(0);
   });
 
+  test("which public profiles a live token's owner is connected with: by its number, lowest first, from the listed profiles alone", async () => {
+    const asked: {
+      publicIds: readonly string[];
+      ownerIds: readonly string[];
+    }[] = [];
+    const connected = await readPublicConnections(
+      // lena (TT 7) and mira (TT 12) are public; nora (TT 44) has no live token.
+      [
+        person("lena", 7, "pulled"),
+        person("mira", 12, "published"),
+        person("nora", 44, "published"),
+      ],
+      {
+        owners: async () => OWNERS,
+        publicConnections: async (publicIds, ownerIds) => {
+          asked.push({ publicIds, ownerIds });
+          return new Map([
+            [id("otto"), [12, 7, 7]],
+            [id("mira"), [7]],
+            // Someone not listed: kiko's TT 9 isn't confirmed as theirs.
+            [id("lena"), [9]],
+            // No live token of theirs.
+            [id("nora"), [7]],
+          ]);
+        },
+      }
+    );
+    expect(connected).toEqual({ "31": [7, 12], "12": [7] });
+    // Asked for the listed profiles with a live token, and for every owner.
+    expect(asked).toEqual([
+      {
+        publicIds: [id("lena"), id("mira")],
+        ownerIds: [id("lena"), id("mira"), id("otto")],
+      },
+    ]);
+  });
+
+  test("which public profiles: none to ask for without the tokens' owners", async () => {
+    let asked = 0;
+    await expect(
+      readPublicConnections([person("lena", 7, "pulled")], {
+        owners: async () => null,
+        publicConnections: async () => {
+          asked += 1;
+          return new Map();
+        },
+      })
+    ).rejects.toThrow("The tokens' owners can't be told");
+    expect(asked).toBe(0);
+  });
+
   test("each person is written out field by field", async () => {
     const people = await readPublicPeople({
       owners: async () => OWNERS,
@@ -190,6 +242,7 @@ describe("GET /api/market/people", () => {
     expect(response.headers.get("content-type")).toContain("application/json");
     expect(await response.json()).toEqual({
       people: [person("lena", 7, "pulled"), person("mira", 12, "published")],
+      connected: {},
     });
     expect(errors).toEqual([]);
   });
@@ -200,7 +253,7 @@ describe("GET /api/market/people", () => {
     expect(response.headers.get("cache-control")).toBe(
       "public, max-age=15, s-maxage=15"
     );
-    expect(await response.json()).toEqual({ people: [] });
+    expect(await response.json()).toEqual({ people: [], connected: {} });
   });
 
   test("an answer holds a person's six fields and nothing else of a member", async () => {
@@ -209,7 +262,7 @@ describe("GET /api/market/people", () => {
     });
     const text = await response.text();
     const body = JSON.parse(text) as PublicPeoplePayload;
-    expect(Object.keys(body)).toEqual(["people"]);
+    expect(Object.keys(body)).toEqual(["people", "connected"]);
     expect(Object.keys(body.people[0]).sort()).toEqual([
       "avatarUrl",
       "benchHandle",
@@ -231,7 +284,57 @@ describe("GET /api/market/people", () => {
     });
     expect(await response.json()).toEqual({
       people: [person("lena", 7, "pulled")],
+      connected: {},
     });
+  });
+
+  test("which public profiles each live token's owner is connected with: only people in the same answer, by token number", async () => {
+    const response = await handlePublicPeople({
+      people: async () => [
+        person("lena", 7, "pulled"),
+        person("mira", 12, "published"),
+        person("nora", 44, "self"),
+      ],
+      connected: async () => ({
+        "31": [7, 12],
+        // nora isn't in the answer: not named here either.
+        "12": [7, 44],
+        "7": [44],
+        // Not a token number.
+        "-1": [7],
+        "1e3": [7],
+      }),
+    });
+    expect(await response.json()).toEqual({
+      people: [person("lena", 7, "pulled"), person("mira", 12, "published")],
+      connected: { "31": [7, 12], "12": [7] },
+    });
+  });
+
+  test("without the connections, the profiles still go: they only add pictures", async () => {
+    const failing: Array<
+      () => Promise<Readonly<Record<string, readonly number[]>> | null>
+    > = [
+      async () => null,
+      () => Promise.reject(new Error("connect ECONNREFUSED database-secret")),
+      () => {
+        throw new Error("DATABASE_URL");
+      },
+    ];
+    for (const connected of failing) {
+      const response = await handlePublicPeople({
+        people: async () => [person("lena", 7, "pulled")],
+        connected,
+      });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        people: [person("lena", 7, "pulled")],
+        connected: {},
+      });
+      expect(text).not.toContain("database-secret");
+    }
+    expect(errors).toEqual([]);
   });
 
   test("without a list: 503 unavailable, and nothing is kept", async () => {
@@ -560,10 +663,14 @@ describe("GET /api/me/people", () => {
           expect(path).toBe("/api/market/people");
           return handlePublicPeople({
             people: async () => [person("lena", 7, "pulled")],
+            connected: async () => ({ "12": [7] }),
           });
         },
       });
-      expect(everyone).toEqual({ people: [person("lena", 7, "pulled")] });
+      expect(everyone).toEqual({
+        people: [person("lena", 7, "pulled")],
+        connected: { "12": [7] },
+      });
 
       const mine = await fetchMyPeople({
         fetch: async (path, init) => {

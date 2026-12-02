@@ -61,16 +61,10 @@ export function SiteFooter() {
           aria-label="Docs and legal"
           className="flex flex-wrap items-center gap-4 sm:gap-6"
         >
-          {/* In a new tab, as from the account menu (UI round 6, 2026-11-23). */}
-          <a
-            href="/docs"
-            target="_blank"
-            rel="noopener"
-            aria-label="Docs, opens in a new tab"
-            className={link}
-          >
+          {/* In the same tab, as from the account menu (the user, 2026-12-02; a new tab since UI round 6, 2026-11-23). */}
+          <Link prefetch={false} href="/docs" className={link}>
             Docs
-          </a>
+          </Link>
           <Link prefetch={false} href="/terms" className={link}>
             Terms
           </Link>

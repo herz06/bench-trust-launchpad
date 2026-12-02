@@ -25,6 +25,8 @@ export function usePeople(): {
   publicNumbers: ReadonlySet<number>;
   /** By token number: the numbers of the viewer's connections connected to its owner. */
   mutual: Readonly<Record<string, number[]>>;
+  /** By token number: the numbers of the public profiles connected to its owner (2026-12-02). */
+  publicConnected: Readonly<Record<string, number[]>>;
   /**
    * Whether the signed-in viewer's own list has come (true for nobody
    * signed in): until it has, a page can't tell the viewer's connections
@@ -57,8 +59,9 @@ export function usePeople(): {
         (publicPeople ?? []).map((person) => person.tokenNumber)
       ),
       mutual: own?.mutual ?? NOBODY,
+      publicConnected: everyone.data?.connected ?? NOBODY,
       mineLoaded,
     }),
-    [publicPeople, own, mineLoaded]
+    [publicPeople, everyone.data?.connected, own, mineLoaded]
   );
 }

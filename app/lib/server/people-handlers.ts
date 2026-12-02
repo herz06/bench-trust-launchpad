@@ -15,8 +15,13 @@ import type { TokenOwners } from "./token-directory";
  *
  * - **market/people** is public and the same for everyone: the profiles
  *   that are public, because their owner published them or has pulled the
- *   liquidity of their token. It reads no session and takes nothing from
- *   the request, and it may be cached by anyone.
+ *   liquidity of their token. And `connected` (2026-12-02): for a live
+ *   token, which of those profiles are connected to its owner, counted up
+ *   to the public counts' 10-minute mark (connections.ts:
+ *   publicConnections). Both halves of that are public already: who an
+ *   owner is connected with, by token number, and who is behind a public
+ *   profile's number. It reads no session and takes nothing from the
+ *   request, and it may be cached by anyone.
  * - **me/people** is one member's own: themselves, their connections and
  *   the members who invited them, with `viewer`, the member's own token
  *   number, so a browser can drop an answer that is for someone else. And
@@ -32,7 +37,9 @@ import type { TokenOwners } from "./token-directory";
  * - **A list holds only its own kind:** the public one only published and
  *   pulled profiles, the member's only their own people.
  * - **`mutual` names only people in the same answer:** a number is in it
- *   only if `people` holds that person as a connection of the member.
+ *   only if `people` holds that person as a connection of the member. So
+ *   does `connected`: a number is in it only if `people` holds that public
+ *   profile.
  * - Every person is written out field by field.
  *
  * Errors answer `{ error: { code, message } }`. Nothing about a request is
@@ -127,9 +134,58 @@ export async function readPublicPeople(
   );
 }
 
+export type PublicConnectionsDependencies = {
+  /** The live tokens' owners; null while they can't be told (token-directory.ts). */
+  owners(): Promise<TokenOwners | null>;
+  /**
+   * By owner (a member's id): the token numbers of the members in
+   * `publicIds` who are connected to that owner, up to the public counts'
+   * mark (connections.ts: publicConnections).
+   */
+  publicConnections(
+    publicIds: readonly string[],
+    ownerIds: readonly string[]
+  ): Promise<ReadonlyMap<string, readonly number[]>>;
+};
+
+/**
+ * For each live token, by its number: the token numbers of `people` (the
+ * public profiles as `readPublicPeople` lists them) who are connected to its
+ * owner, lowest first; tokens without one are left out. The Trade page
+ * draws them on the token's row by their picture (2026-12-02). Rejects
+ * while the tokens' owners can't be told, as `readPublicPeople` does.
+ */
+export async function readPublicConnections(
+  people: readonly KnownPerson[],
+  deps: PublicConnectionsDependencies
+): Promise<Record<string, number[]>> {
+  const owners = await deps.owners();
+  if (!owners) throw new Error("The tokens' owners can't be told");
+  const listed = new Set(people.map((person) => person.tokenNumber));
+  const publicIds = [...owners.members]
+    .filter(([number]) => listed.has(number))
+    .map(([, memberId]) => memberId);
+  const shared = await deps.publicConnections(publicIds, [
+    ...owners.members.values(),
+  ]);
+  const connected: Record<string, number[]> = {};
+  for (const [number, memberId] of owners.members) {
+    const numbers = [...new Set(shared.get(memberId) ?? [])]
+      .filter((other) => other !== number && listed.has(other))
+      .sort((a, b) => a - b);
+    if (numbers.length > 0) connected[String(number)] = numbers;
+  }
+  return connected;
+}
+
 export type PublicPeopleDependencies = {
   /** The public profiles as the server keeps them (market-runtime.ts); null if it has none to serve. */
   people(): Promise<readonly KnownPerson[] | null>;
+  /**
+   * By live token number: which of those profiles are connected to its
+   * owner, kept with them (readPublicConnections); null or absent: none.
+   */
+  connected?(): Promise<Readonly<Record<string, readonly number[]>> | null>;
 };
 
 /** GET /api/market/people (see above). */
@@ -139,11 +195,25 @@ export async function handlePublicPeople(
   try {
     const people = await deps.people();
     if (people) {
-      const body: PublicPeoplePayload = {
-        people: people
-          .filter((person) => PUBLIC_RELATIONS.has(person.relation))
-          .map(personOf),
-      };
+      const listed = people
+        .filter((person) => PUBLIC_RELATIONS.has(person.relation))
+        .map(personOf);
+      // Only people in this same answer, whatever was kept with them; and
+      // without these the profiles still go (they only add pictures).
+      let kept: Readonly<Record<string, readonly number[]>> | null = null;
+      try {
+        kept = (await deps.connected?.()) ?? null;
+      } catch {
+        kept = null;
+      }
+      const numbers = new Set(listed.map((person) => person.tokenNumber));
+      const connected: Record<string, number[]> = {};
+      for (const [number, others] of Object.entries(kept ?? {})) {
+        const shown = others.filter((other) => numbers.has(other));
+        if (/^[1-9][0-9]*$/.test(number) && shown.length > 0)
+          connected[number] = shown;
+      }
+      const body: PublicPeoplePayload = { people: listed, connected };
       return Response.json(body, { headers: PUBLIC });
     }
   } catch {

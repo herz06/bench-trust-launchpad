@@ -772,7 +772,7 @@ function tradeRows(filter: TradeFilter, search: string): TradeToken[] {
     );
 }
 
-/** The viewer's connections by picture, and the viewer themselves first where they are one, the others as plain dots, up to five, and the count (trade-view.tsx). */
+/** The viewer's connections by picture, and the viewer themselves first where they are one, the others as the question mark of a person who isn't shown, up to five, and the count (trade-view.tsx). */
 function Backers({ token }: { token: TradeToken }) {
   const named = token.mutual.slice(0, 5);
   const dots = Math.max(0, Math.min(5, token.connections) - named.length);
@@ -790,7 +790,7 @@ function Backers({ token }: { token: TradeToken }) {
         ))}
         {Array.from({ length: dots }, (_, index) => (
           <span key={`dot-${index}`} className="bstack-i">
-            <span className="av xs anon" />
+            <AnonAvatar size="xs" />
           </span>
         ))}
       </span>

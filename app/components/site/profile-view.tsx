@@ -736,7 +736,7 @@ function MyTokenSection({
             <p>
               {close.kind === "offer"
                 ? // The user's words, 2026-12-02.
-                  "Launch your token: the orders in your sale buy tokens at the opening, each until it is full or the sale reaches its trust level."
+                  "Launches your token. After the close, it is openly tradable for everyone."
                 : close.kind === "closed"
                   ? "Your Trusted Sale is closed. Your token is launching."
                   : close.kind === "reopened"
@@ -745,11 +745,12 @@ function MyTokenSection({
                       ? "Bench hasn't opened launches yet."
                       : close.kind === "empty"
                         ? "Nothing is committed yet: a sale closes once something is in it."
-                        : "Closing needs your passkey set up for pulls first: a pull asks for it later."}
+                        : // The user's words, 2026-12-02.
+                          "Launching your token requires you to fully set up your passkey first."}
             </p>
             {close.kind === "no_passkey" ? (
               <Link className="btn primary" href="/settings#pulls">
-                Use your passkey for pulls
+                Activate passkey
               </Link>
             ) : (
               <button
@@ -786,7 +787,8 @@ function MyTokenSection({
               ? "Everyone sees who is behind your token: your name, your picture and your X account."
               : publish.kind === "public_by_pull"
                 ? "Your profile is public since your pull: everyone sees who is behind your token."
-                : "Show your name, picture and X account with your token, to everyone, instead of only your TT number. This can't be undone."}
+                : // The user's words, 2026-12-02 ("Let's" in their note).
+                  "Lets everyone see your name, picture and X account, instead of only your TT number. This can't be undone."}
           </p>
           <button
             type="button"
@@ -826,7 +828,7 @@ function MyTokenSection({
             </p>
             {pull.kind === "no_passkey" ? (
               <Link className="btn danger" href="/settings#pulls">
-                Use your passkey for pulls
+                Activate passkey
               </Link>
             ) : (
               <button

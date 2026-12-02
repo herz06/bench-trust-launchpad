@@ -374,7 +374,8 @@ describe("the paper's text after the user's edits of 2026-12-01", () => {
     ],
     [
       "trust another person with money",
-      "would be willing to trust another person that way.",
+      // That sentence is cut since the user's list of 2026-12-02: the words that stand there now.
+      "but it could also mean a lot of different things.",
     ],
     [
       "would be trusted with a person that way",
@@ -660,6 +661,49 @@ describe("the paper's text after the user's third list of 2026-12-01", () => {
     expect(read("../../(site)/bench.css")).not.toContain(
       ".docs-fees-head small"
     );
+  });
+});
+
+describe("the paper's text after the user's list of 2026-12-02", () => {
+  // "apply these changes ... the other is just text": what stood there, and
+  // what stands there now (for a cut passage, the words around the cut).
+  const EDITED: [was: string, is: string][] = [
+    [
+      "All these assets failed to represent a person",
+      "All previous attempts failed to represent a person beyond the attention they attract. Tokens launched on Bench",
+    ],
+    ["financial access, their network", "financial access and reputation."],
+    [
+      "In other words, they are a way to monetize personal insights",
+      "the information they surface. Throughout the year",
+    ],
+    ["which are temporary by nature", "can be applied to job openings."],
+    ["the more thought that went into it", "the more thought going into it,"],
+    [
+      "incredibly versatile in its meaning",
+      "but it could also mean a lot of different things.",
+    ],
+    [
+      "a ton of reasons why somebody would be willing to trust",
+      "different things. By taking this idea further",
+    ],
+    [
+      "there needed to be a reason for people to surface it",
+      "there needs to be a reason to surface it.",
+    ],
+    ["metric, what is really traded", "metric, what's really traded"],
+    [
+      "grow influence and responsibility",
+      "grow in influence and responsibility",
+    ],
+  ];
+
+  test("each of its ten edits reads as the user wrote it, once, and its old wording is gone", () => {
+    expect(EDITED).toHaveLength(10);
+    for (const [was, is] of EDITED) {
+      expect(TEXT).not.toContain(was);
+      expect([is, TEXT.split(is).length - 1]).toEqual([is, 1]);
+    }
   });
 });
 
