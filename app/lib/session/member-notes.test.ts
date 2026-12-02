@@ -17,12 +17,13 @@ function storageWith(entries: Record<string, string>): NoteStorage & {
 }
 
 describe("forgetMemberNotes (the verification round's N-28)", () => {
-  test("what names a wallet or passkeys goes, and the skipped buy warning; the slippage and others' items stay", () => {
+  test("what names a wallet or passkeys goes, and the skipped buy and deposit warnings; the slippage and others' items stay", () => {
     const wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
     const storage = storageWith({
       [`bench-passkeys:${wallet}`]: "[]",
       "bench-sign-in-passkeys": "[]",
       "bench-buy-warning-hidden": "1",
+      "bench-deposit-warning-hidden": "1",
       [`bench:portfolio-costs:v2:devnet:Prog:${wallet}`]: "{}",
       [`bench:portfolio-costs:v2:mainnet:Prog:${wallet}`]: "{}",
       "bench-slippage-bps": "250",

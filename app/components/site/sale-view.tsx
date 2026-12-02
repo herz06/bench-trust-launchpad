@@ -21,6 +21,10 @@ import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
 import { lamportsAsTyped, type AmountUnit } from "@/app/lib/trade/amounts";
 import {
+  depositWarningHidden,
+  hideDepositWarning,
+} from "@/app/lib/trade/buy-warning";
+import {
   depositIntoTrustedSale,
   withdrawFromTrustedSale,
 } from "@/app/lib/trusted-sale/client";
@@ -86,9 +90,12 @@ function useNowSeconds(): number | null {
 }
 
 /**
- * The pop-up before every deposit, with the wording the spec gives for
- * depositors (docs/creator-withdrawal-model.md, Presale and launch 6).
- * Nothing is asked of Bench until "I understand, deposit".
+ * The pop-up before a deposit, with the wording the spec gives for
+ * depositors (docs/creator-withdrawal-model.md, Presale and launch 6), in
+ * grey since 2026-12-02 where a red box stood. Nothing is asked of Bench
+ * until "I understand, deposit". "Don't show this again", ticked, skips it
+ * from then on in this browser (app/lib/trade/buy-warning.ts), until
+ * sign-out, as before a buy; the form says the rest above its button.
  */
 function DepositConfirmation({
   label,
@@ -103,24 +110,36 @@ function DepositConfirmation({
   /** That the deposit opens the member's token account, and what that takes; null where it is open already. */
   opening: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `dontShowAgain`: the box above the buttons was ticked. */
+  onConfirm: (dontShowAgain: boolean) => void;
 }) {
+  const [dontShowAgain, setDontShowAgain] = useState(false);
   return (
     <Modal
       open={sentence !== null}
       onClose={onCancel}
       title={`Deposit into ${label}'s Trusted Sale?`}
     >
-      <div className="owner-warning" role="alert">
-        <span>{DEPOSIT_DISCLOSURE}</span>
-      </div>
       <p>{sentence ?? ""}</p>
       {opening && <p className="note">{opening}</p>}
+      <p className="note">{DEPOSIT_DISCLOSURE}</p>
+      <label className="tb-dont-show">
+        <input
+          type="checkbox"
+          checked={dontShowAgain}
+          onChange={(event) => setDontShowAgain(event.target.checked)}
+        />
+        Don&apos;t show this again
+      </label>
       <div className="modal-acts">
         <button type="button" className="btn rd" onClick={onCancel}>
           Cancel
         </button>
-        <button type="button" className="btn primary rd" onClick={onConfirm}>
+        <button
+          type="button"
+          className="btn primary rd"
+          onClick={() => onConfirm(dontShowAgain)}
+        >
           I understand, deposit
         </button>
       </div>
@@ -516,13 +535,16 @@ function DepositBox({
       act(action);
       return;
     }
-    // The deposit as it stands on the screen at this press.
-    setAsking(action);
+    // The deposit as it stands on the screen at this press: straight on
+    // where this browser was told not to show the pop-up again.
+    if (depositWarningHidden()) act(action);
+    else setAsking(action);
   }
 
-  function confirmDeposit() {
+  function confirmDeposit(dontShowAgain: boolean) {
     const action = asking;
     setAsking(null);
+    if (dontShowAgain) hideDepositWarning();
     if (action) act(action);
   }
 
@@ -1082,7 +1104,7 @@ export function SalePage({
                 ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
                 : closed
                   ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
-                  : // The user's words, 2026-11-30 (UI round 10). How an order's trust level buys is said before every deposit (DEPOSIT_DISCLOSURE), and the figures above say "Max".
+                  : // The user's words, 2026-11-30 (UI round 10). How an order's trust level buys is said under the level's choice, and the figures above say "Max".
                     `Only ${whose} connections can deposit. When ${who} closes the sale, the token launches. Deposits can be withdrawn in full until the owner closes the sale.`}
             </p>
           </div>
