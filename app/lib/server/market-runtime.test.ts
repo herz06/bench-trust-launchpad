@@ -696,8 +696,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       );
       const text = await response.text();
       const body = JSON.parse(text) as MarketTokensPayload;
-      // No Birdeye key in the tests' settings: no rate, so no dollars; and
-      // a local chain has no charts.
+      // No CoinGecko key in the tests' settings: no rate, so no dollars;
+      // and a local chain has no charts.
       expect(body.solUsd).toBeNull();
       expect(body.chart).toBe("none");
       expect(body.tokens).toEqual([
@@ -729,7 +729,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           lastPullAt: 1_762_800_000,
           restartPending: false,
           atMinimum: false,
-          // A local chain: Birdeye isn't asked, and no token has a trend.
+          // A local chain: GeckoTerminal isn't asked, and no token has a trend.
           trend: null,
         },
         {
@@ -1344,7 +1344,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
     // A dozen requests through the server's line, an eighth of a second apart.
   }, 30_000);
 
-  test("this server's dependencies: no Birdeye key in the tests, so no rate and nobody asked", async () => {
+  test("this server's dependencies: no CoinGecko key in the tests, so no rate and nobody asked", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
       throw new Error("The market fetched something");
     }) as unknown as typeof fetch);
@@ -3544,11 +3544,11 @@ describe("Birdeye and CoinGecko on this server", () => {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\s+/g, " ");
 
-  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's and SOL's hours' sources wait in it; the trends ask CoinGecko, outside it", () => {
+  test("one gate for every request to Birdeye in the process, kept on globalThis, and SOL's hours' source waits in it; the rate and the trends ask CoinGecko, outside it", () => {
     // Made on first use in market-runtime.ts, which no unit test runs with
     // a key: what is held here is that there is one gate, kept for the
-    // process as the rate's source is, and that every Birdeye source is
-    // given it.
+    // process as the sources are, and that every Birdeye source is given
+    // it. Since 2026-12-02 that is SOL's hours' alone.
     const source = runtime();
     expect(source).toContain(
       "const processSources = globalThis as typeof globalThis & {"
@@ -3558,8 +3558,10 @@ describe("Birdeye and CoinGecko on this server", () => {
       "function sharedBirdeyeGate(): BirdeyeGate { return (processSources.benchBirdeyeGate ??= createBirdeyeGate()); }"
     );
     expect(source.match(/\bcreateSolUsdSource\(/g)).toHaveLength(1);
+    // The SOL/USD rate, from CoinGecko with its key (Birdeye's until
+    // 2026-12-02), and not through the gate.
     expect(source).toContain(
-      "function sharedSolUsd(): SolUsdSource { return (processSources.benchSolUsd ??= createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+      "function sharedSolUsd(): SolUsdSource { return (processSources.benchSolUsd ??= createSolUsdSource({ apiKey: serverEnv.COINGECKO_API_KEY, })); }"
     );
     expect(source.match(/\bcreateMarketTrends\(/g)).toHaveLength(1);
     // GeckoTerminal's figures, with CoinGecko's key, fetched on mainnet
@@ -3575,7 +3577,8 @@ describe("Birdeye and CoinGecko on this server", () => {
     expect(source).toContain(
       "export const solUsdHoursDependencies: SolUsdHoursDependencies = { prices: (hours) => sharedSolUsdHours().prices(hours), now: () => Date.now(), };"
     );
-    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(3);
+    // Made once, given to SOL's hours' source: nothing else waits in it.
+    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(2);
     // Nothing here asks Birdeye or CoinGecko itself.
     expect(source).not.toContain("birdeye.so");
     expect(source).not.toContain("coingecko.com");
@@ -3596,7 +3599,7 @@ describe("Birdeye and CoinGecko on this server", () => {
     );
   });
 
-  test("on the tests' settings, a local chain and no key: no trends, nobody asked, one source and one gate", async () => {
+  test("on the tests' settings, a local chain and no key: no trends, no rate, nobody asked, one source of each", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
       throw new Error("The market fetched something");
     }) as unknown as typeof fetch);
@@ -3608,16 +3611,16 @@ describe("Birdeye and CoinGecko on this server", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(fetchSpy).not.toHaveBeenCalled();
       const kept = globalThis as typeof globalThis & {
-        benchBirdeyeGate?: unknown;
+        benchSolUsd?: unknown;
         benchMarketTrends?: unknown;
       };
-      const { benchBirdeyeGate: gate, benchMarketTrends: trends } = kept;
-      expect(gate).toBeDefined();
+      const { benchSolUsd: rate, benchMarketTrends: trends } = kept;
+      expect(rate).toBeDefined();
       expect(trends).toBeDefined();
       // Asked again: the same ones, not new ones.
       await marketDependencies.trends(mints);
       await marketDependencies.solUsd();
-      expect(kept.benchBirdeyeGate).toBe(gate);
+      expect(kept.benchSolUsd).toBe(rate);
       expect(kept.benchMarketTrends).toBe(trends);
     } finally {
       fetchSpy.mockRestore();

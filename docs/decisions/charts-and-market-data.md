@@ -6,7 +6,7 @@
 >
 > **Changed 2026-11-11:** a token's row and the head of its page show a pull as a red circle around the owner's image, with no number and no time beside it. The token's history still lists each pull. The prototype UI's 7-day line, 24h change, 24h volume and Trending filter are left out for now, since Bench follows no swaps; that is to be decided before mainnet, with Birdeye's answers (section 7).
 >
-> **Changed 2026-12-02:** the 24h change, 24h volume and 7-day line (built 2026-11-14 from Birdeye's API) come from GeckoTerminal through CoinGecko's API, on CoinGecko's Analyst plan: Birdeye's API has no figures for a token whose pool is DLMM Pro's. The chart stays Birdeye's widget, and the SOL/USD rate Birdeye's API (`docs-index.md`, step 9, "Changed 2026-12-02").
+> **Changed 2026-12-02:** the 24h change, 24h volume and 7-day line (built 2026-11-14 from Birdeye's API) come from GeckoTerminal through CoinGecko's API, on CoinGecko's Analyst plan: Birdeye's API has no figures for a token whose pool is DLMM Pro's. The chart stays Birdeye's widget (`docs-index.md`, step 9, "Changed 2026-12-02"). The same day the SOL/USD rate moved to CoinGecko's API as well, on the same plan: asked once a minute, it would have used up Birdeye's free allowance within the week. SOL's price by the hour, for the trades' dollars, stays Birdeye's (`docs-index.md`, step 41).
 
 ---
 

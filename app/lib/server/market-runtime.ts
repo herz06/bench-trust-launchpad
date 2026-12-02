@@ -85,10 +85,11 @@ import { within } from "./within";
 /**
  * The market routes' dependencies from the server's settings: the chain on
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
- * SOL/USD rate and SOL's past prices by the hour from Birdeye with
- * BIRDEYE_API_KEY (a secret too), on mainnet the live tokens' trends from
- * GeckoTerminal with COINGECKO_API_KEY (one more secret), and the one
- * snapshot of every live token that both routes answer from.
+ * SOL/USD rate from CoinGecko with COINGECKO_API_KEY (a secret too), which
+ * on mainnet brings the live tokens' trends from GeckoTerminal as well,
+ * SOL's past prices by the hour from Birdeye with BIRDEYE_API_KEY (one more
+ * secret), and the one snapshot of every live token that both routes
+ * answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
@@ -427,10 +428,12 @@ export function createMarketSnapshots(deps: {
  * with 429, so a page got no rate and showed SOL until the next answer (seen
  * 2026-11-14). Kept on `globalThis`, as db.ts keeps its pool.
  * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
- *   there, the rate's and SOL's past hours', one at a time and 1.1 seconds
- *   apart.
- * - The SOL/USD rate (sol-usd.ts): every route that answers in dollars asks
- *   the same cache, so Birdeye is asked for it once a minute at most in all.
+ *   there, one at a time and 1.1 seconds apart: SOL's past hours', the only
+ *   ones since the rate went to CoinGecko on 2026-12-02.
+ * - The SOL/USD rate (sol-usd.ts), from CoinGecko with its key (Birdeye's
+ *   until 2026-12-02): every route that answers in dollars asks the same
+ *   cache, so CoinGecko is asked for it once a minute at most in all,
+ *   outside the gate.
  * - The live tokens' trends (market-trends.ts), from GeckoTerminal through
  *   CoinGecko's API with its own key (Birdeye's until 2026-12-02): each
  *   token's 24-hour figures every hour and its 7-day line every 4 hours,
@@ -451,8 +454,7 @@ function sharedBirdeyeGate(): BirdeyeGate {
 }
 function sharedSolUsd(): SolUsdSource {
   return (processSources.benchSolUsd ??= createSolUsdSource({
-    apiKey: serverEnv.BIRDEYE_API_KEY,
-    gate: sharedBirdeyeGate(),
+    apiKey: serverEnv.COINGECKO_API_KEY,
   }));
 }
 function sharedTrends(): MarketTrends {

@@ -1,7 +1,6 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
-import { createSolUsdSource } from "./sol-usd";
 import {
   BIRDEYE_HISTORY_PRICE_URL,
   createSolUsdHours,
@@ -846,7 +845,7 @@ describe("through the server's one way to Birdeye", () => {
     expect(inTurn).toEqual([true, true, true]);
   });
 
-  test("the rate and the hours wait in the one gate: one request at a time, spaced out", async () => {
+  test("in the server's gate, the hours' requests go one at a time, spaced out (the rate waited there too until it went to CoinGecko on 2026-12-02)", async () => {
     const gate = createBirdeyeGate({ spacingMs: 30 });
     /** Each request's start and end, in milliseconds. */
     const spans: Array<{ what: string; start: number; end: number }> = [];
@@ -856,14 +855,6 @@ describe("through the server's one way to Birdeye", () => {
       spans.push(span);
       await new Promise((resolve) => setTimeout(resolve, 5));
       span.end = performance.now();
-      if (url.pathname === "/defi/price")
-        return json({
-          success: true,
-          data: {
-            value: 163.42,
-            updateUnixTime: Math.floor(Date.now() / 1000),
-          },
-        });
       return answer(
         pointsFor(
           Number(url.searchParams.get("time_from")),
@@ -871,19 +862,17 @@ describe("through the server's one way to Birdeye", () => {
         )
       );
     }) as typeof fetch;
-    const rate = createSolUsdSource({ apiKey: KEY, fetchImpl: impl, gate });
     const hours = createSolUsdHours({ apiKey: KEY, fetchImpl: impl, gate });
     const hourNow = Math.floor(Date.now() / HOUR_MS) * H;
+    // Two spans of 30 days apart: two requests.
     const asked = [hourNow - 800 * H, hourNow - 2 * H];
     expect(hours.prices(asked).complete).toBe(false);
-    expect((await rate.rate())?.usd).toBe(163.42);
     await eventually(
-      () => spans.length === 3 && spans.every((span) => span.end > 0)
+      () => spans.length === 2 && spans.every((span) => span.end > 0)
     );
-    expect(spans.map((span) => span.what).sort()).toEqual([
+    expect(spans.map((span) => span.what)).toEqual([
       "/defi/history_price",
       "/defi/history_price",
-      "/defi/price",
     ]);
     for (let i = 1; i < spans.length; i++) {
       // Never two at once, and a start 30 ms after the last at the least

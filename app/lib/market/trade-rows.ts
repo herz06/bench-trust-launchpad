@@ -44,7 +44,7 @@ function byMarketCap(a: MarketToken, b: MarketToken): number {
   return a.number - b.number;
 }
 
-/** Dollars traded in the last 24 hours, where Birdeye has a figure (types.ts: MarketTrend). */
+/** Dollars traded in the last 24 hours, where GeckoTerminal has a figure (types.ts: MarketTrend). */
 const volumeOf = (token: MarketToken): number | null => {
   const volume = token.trend?.volume24hUsd;
   return typeof volume === "number" && Number.isFinite(volume) && volume >= 0
@@ -54,8 +54,9 @@ const volumeOf = (token: MarketToken): number | null => {
 
 /**
  * Trending (decided 2026-11-14): the most traded in the last 24 hours
- * first. Tokens without a 24h figure (all of them on devnet, which Birdeye
- * doesn't follow) come after those with one, by market cap.
+ * first. Tokens without a 24h figure (all of them on devnet, where the
+ * server asks GeckoTerminal nothing) come after those with one, by market
+ * cap.
  */
 function byVolume(a: MarketToken, b: MarketToken): number {
   const [volumeA, volumeB] = [volumeOf(a), volumeOf(b)];

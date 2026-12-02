@@ -121,15 +121,15 @@ function Rate({ solUsd }: { solUsd: SolUsdRate | null }) {
     return (
       <p className="text-sm text-muted">
         No SOL/USD rate: every figure is in SOL. Set{" "}
-        <code>BIRDEYE_API_KEY</code> in <code>.env.local</code> for dollars.
+        <code>COINGECKO_API_KEY</code> in <code>.env.local</code> for dollars.
       </p>
     );
   return (
     <p className="text-sm text-muted">
-      1 SOL = <span className="font-mono">${solUsd.usd}</span>, by Birdeye as of{" "}
-      {when(solUsd.asOf)}
+      1 SOL = <span className="font-mono">${solUsd.usd}</span>, by CoinGecko as
+      of {when(solUsd.asOf)}
       {solUsd.stale
-        ? ". Birdeye didn't answer the last time: this is the rate from before."
+        ? ". CoinGecko didn't answer the last time: this is the rate from before."
         : "."}
     </p>
   );
