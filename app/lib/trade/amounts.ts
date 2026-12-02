@@ -2,10 +2,11 @@ import { maxSellTokensOn, quoteSellOn, type TradePool } from "../amm/trade";
 
 /**
  * What the trade box works out from what a member types, before any quote
- * (app/components/site/trade-box.tsx). Amounts are typed in dollars where
+ * (app/components/site/trade-box.tsx). Money is typed in dollars where
  * Bench has a dollar rate and in SOL where it hasn't: nothing is ever shown
  * as dollars that isn't (docs/docs-index.md, step 8), and a member can trade
- * without the rate. Pure, so the box only draws it.
+ * without the rate. A sale is typed in the token it sells (`typedTokens`,
+ * decided 2026-12-02). Pure, so the box only draws it.
  */
 
 export const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -68,8 +69,9 @@ export function typedLamports(
 
 /**
  * Lamports as the text a member would type for them, in `unit`: dollars
- * with two decimals, SOL with up to four. For the Max button, which fills
- * the field with what a sale of everything brings. "" without a rate.
+ * with two decimals, SOL with up to four. For the Max button of a buy and
+ * of a deposit, which fills the field with what it stands for. "" without
+ * a rate.
  */
 export function lamportsAsTyped(
   lamports: bigint,
@@ -92,10 +94,38 @@ export function lamportsAsTyped(
 }
 
 /**
- * The fewest tokens whose sale brings at least `lamportsWanted`, for a
- * member who types what they want to receive; at most `holding`, and at
- * most what the pool can pay for. Null if no such sale exists: the member
- * holds too little, or the pool can't pay that much.
+ * A typed number of tokens in base units, cut after the sixth decimal; null
+ * if it isn't an amount. What a sale's field holds (the user, 2026-12-02:
+ * "for all sells, the field should be in the token that is sold"): the
+ * member types how many tokens to sell, never what the sale should bring.
+ */
+export function typedTokens(text: string): bigint | null {
+  return parseScaled(text, BASE_UNITS_PER_TOKEN);
+}
+
+/**
+ * Base units as the text a member would type for them: tokens with up to
+ * six decimals and no thousands separators (a comma isn't an amount:
+ * `commaInAmount`). Exact: typed again it is the same amount. For Max and
+ * the shares of a sale, which fill the field with the tokens they stand for.
+ */
+export function tokensAsTyped(baseUnits: bigint): string {
+  const fraction = (baseUnits % BASE_UNITS_PER_TOKEN)
+    .toString()
+    .padStart(6, "0")
+    .replace(/0+$/, "");
+  return `${baseUnits / BASE_UNITS_PER_TOKEN}${fraction ? `.${fraction}` : ""}`;
+}
+
+/**
+ * The fewest tokens whose sale brings at least `lamportsWanted`; at most
+ * `holding`, and at most what the pool can pay for. Null if no such sale
+ * exists: the holding is too small, or the pool can't pay that much.
+ *
+ * Until 2026-12-02 a sale was typed as what it should bring, and this found
+ * its tokens. The box no longer asks it (a sale is typed in tokens:
+ * `typedTokens`); the tests of where a sale goes privately still size their
+ * sales with it.
  *
  * A larger sale never brings less, so the amount is found by halving. The
  * quote throws for a pool it doesn't know: so does this.

@@ -15,9 +15,8 @@
  *   and what the pool pays for, and the owner never trades their own token;
  * - every refusal says something true, and the sentence names the amounts
  *   it is about;
- * - a sale typed as what it should bring sells the fewest tokens that bring
- *   at least that, and what a sale brings at the most, typed back, is no
- *   longer more than it brings.
+ * - a sale sells the tokens that were typed, to the base unit (decided
+ *   2026-12-02), and with Max all the member can sell.
  * Each with the exact writer and with the trade box's own (refusal.ts:
  * tradeWords) at the form's rate. The refusals themselves:
  * refusal.property.test.ts. No network:
@@ -36,11 +35,10 @@ import {
 } from "../dlmm/quote";
 import { movedPoolArb, poolArb } from "../dlmm/test-pools";
 import { propertyOptions } from "../property-testing";
-import { typedLamports } from "./amounts";
+import { typedLamports, typedTokens } from "./amounts";
 import type { TradeState } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
-import { lamportsRounded } from "../money";
 import {
   orderOf,
   planTrade,
@@ -182,14 +180,14 @@ const EXACT: TradeWords = {
 const wordsOf = (input: { solUsd: number | null; exact: boolean }) =>
   input.exact ? EXACT : tradeWords(input.solUsd);
 
-/** Lamports as SOL to the lamport, as a member could type them. */
-const solText = (lamports: bigint) =>
-  `${lamports / SOL}.${(lamports % SOL).toString().padStart(9, "0")}`;
+/** Base units as tokens to the sixth decimal, as a member could type them. */
+const tokensText = (baseUnits: bigint) =>
+  `${baseUnits / 1_000_000n}.${(baseUnits % 1_000_000n).toString().padStart(6, "0")}`;
 
 /**
- * A form and who fills it in. Half the sales a member types are what a sale
- * of part of their holding brings (in SOL to the lamport, or a lamport more
- * or less): random amounts are mostly more than a holding brings.
+ * A form and who fills it in. Half the sales a member types are a part of
+ * what they can sell (in tokens to the base unit, or a base unit more or
+ * less): random amounts are mostly more than a holding.
  */
 const planArb = fc
   .record({
@@ -216,14 +214,10 @@ const planArb = fc
           fc.bigInt({ min: 1n, max: all }),
           fc.constantFrom(-1n, 0n, 0n, 1n)
         )
-        .map(([tokens, off]) => {
-          const brings = quoteSell(pool, tokens)?.amountOut ?? 0n;
-          const lamports = brings + off < 0n ? 0n : brings + off;
-          return {
-            ...input,
-            form: { ...form, text: solText(lamports), unit: "sol" as const },
-          };
-        })
+        .map(([tokens, off]) => ({
+          ...input,
+          form: { ...form, text: tokensText(tokens + off) },
+        }))
     );
   });
 
@@ -297,9 +291,9 @@ const richArb = planArb.map((input) => ({
 }));
 
 /**
- * A member's sale on a pool someone can sell into, typed as what a part of
- * their holding brings (to the lamport in SOL, or rounded to the cent either
- * way in dollars) or a little more than all of it brings; or Max.
+ * A member's sale on a pool someone can sell into, typed as a part of what
+ * they can sell (in tokens, to the base unit) or a little more than they
+ * hold; or Max.
  */
 const saleArb = fc
   .record({
@@ -312,7 +306,6 @@ const saleArb = fc
     share: fc.integer({ min: 1, max: 1_000 }),
     held: fc.integer({ min: 1, max: 2_000 }),
     typed: fc.constantFrom("part", "part", "part", "beyond", "max"),
-    round: fc.constantFrom("up" as const, "down" as const),
     protection: protectionArb,
     slippageBps: slippageArb,
   })
@@ -325,24 +318,16 @@ const saleArb = fc
       share,
       held,
       typed,
-      round,
       protection,
       slippageBps,
     }) => {
       const holding = (most * BigInt(held)) / 1_000n + 1n;
       const all = holding < most ? holding : most;
-      const tokens = (all * BigInt(share)) / 1_000n + 1n;
-      const brings = (sold: bigint) => quoteSell(pool, sold)?.amountOut ?? 0n;
-      const lamports =
+      const tokens =
         typed === "beyond"
-          ? brings(all) + 1n + brings(all) / 100n
-          : brings(tokens);
-      const text =
-        solUsd === null
-          ? solText(lamports)
-          : lamportsRounded(lamports, solUsd, round)
-              .slice(1)
-              .replaceAll(",", "");
+          ? holding + 1n + holding / 100n
+          : (all * BigInt(share)) / 1_000n + 1n;
+      const text = tokensText(tokens);
       return {
         pool,
         rents,
@@ -454,6 +439,14 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
           words: wordsOf(input),
         });
         if (plan.amountIn === null || plan.quote === null) return;
+        // A sale is typed in tokens, so it can name more than the member
+        // holds: refused for that, whatever the wallet holds.
+        if (input.form.side === "sell" && plan.amountIn > member.holding) {
+          expect(["nothing_held", "more_than_held"]).toContain(
+            plan.refusal?.code ?? "none"
+          );
+          return;
+        }
         const enough =
           member.walletLamports >=
           walletNeeds(
@@ -488,7 +481,7 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
     );
   });
 
-  test("a sale typed as what it should bring sells the fewest tokens that bring at least that; with Max, all it can", () => {
+  test("a sale sells the tokens that were typed, whatever the unit and the rate; with Max, all it can", () => {
     fc.assert(
       fc.property(fc.oneof(planArb, saleArb), (input) => {
         const { member, form, pool } = input;
@@ -504,62 +497,53 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
           expect(plan.amountIn).toBe(all > 0n ? all : null);
           return;
         }
-        const wanted = typedLamports(form.text, form.unit, input.solUsd);
-        if (plan.amountIn === null) {
-          // No sale brings it: all the member can sell brings less.
-          if (wanted !== null && wanted > 0n && all > 0n)
-            expect((quoteSell(pool, all)?.amountOut ?? 0n) < wanted).toBe(true);
-          return;
-        }
-        expect(wanted !== null && wanted > 0n).toBe(true);
-        const brings = (tokens: bigint) =>
-          tokens > 0n ? (quoteSell(pool, tokens)?.amountOut ?? 0n) : 0n;
-        expect(brings(plan.amountIn) >= wanted!).toBe(true);
-        expect(brings(plan.amountIn - 1n) < wanted!).toBe(true);
-        expect(plan.amountIn <= all).toBe(true);
+        expect(plan.amountIn).toBe(typedTokens(form.text));
+        // The same sale in the other unit and without a rate: both are a
+        // buy's.
+        const other = planTrade({
+          ...input,
+          form: { ...form, unit: form.unit === "usd" ? "sol" : "usd" },
+          solUsd: null,
+          ownToken: false,
+          words: wordsOf(input),
+        });
+        expect(other.amountIn).toBe(plan.amountIn);
+        expect(other.quote).toEqual(plan.quote);
       }),
       propertyOptions(400)
     );
   });
 
-  test("what a sale brings at the most, as the box writes it and typed back, is no longer more than it brings", () => {
+  test("a sale of a part of what a member can sell goes, and one of more than they hold doesn't", () => {
     fc.assert(
       fc.property(saleArb, (input) => {
+        const { member, form, pool } = input;
         const plan = planTrade({
           ...input,
           ownToken: false,
-          words: tradeWords(input.solUsd),
+          words: wordsOf(input),
         });
-        if (plan.refusal?.code !== "more_than_it_brings") return;
-        const found = /^You can sell for (.+) at the most right now\./.exec(
-          plan.refusal.message
-        );
-        expect(found).not.toBeNull();
-        const figure = found![1];
-        if (figure.startsWith("less than ")) {
-          // A bound, not an amount to type: worth less than a cent.
-          const brings =
-            quoteSell(
-              input.pool,
-              input.member.holding < maxSellTokens(input.pool)
-                ? input.member.holding
-                : maxSellTokens(input.pool)
-            )?.amountOut ?? 0n;
-          const rate = BigInt(Math.round(input.solUsd! * 1_000_000));
-          expect(brings > 0n && brings * rate < 10n ** 13n).toBe(true);
+        const most = maxSellTokens(pool);
+        const all = member.holding < most ? member.holding : most;
+        const order = orderOf(plan, input.slippageBps);
+        if (form.sellAll) {
+          // All of it, unless it is too little to sell for a lamport.
+          if (plan.quote !== null) expect(order?.amountIn).toBe(all);
+          else expect(plan.refusal?.code).toBe("too_small");
           return;
         }
-        const text = figure.startsWith("$")
-          ? figure.slice(1).replaceAll(",", "")
-          : figure.replace(/ SOL$/, "");
-        const again = planTrade({
-          ...input,
-          form: { ...input.form, text },
-          ownToken: false,
-          words: tradeWords(input.solUsd),
-        });
-        expect(again.refusal?.code).not.toBe("more_than_it_brings");
-        expect(again.amountIn).not.toBeNull();
+        const typed = typedTokens(form.text)!;
+        if (typed > member.holding) {
+          expect(plan.refusal?.code).toBe("more_than_held");
+          expect(order).toBeNull();
+        } else if (typed > most) {
+          expect(plan.refusal?.code).toBe("more_than_the_pool_pays");
+          expect(order).toBeNull();
+        } else if (plan.quote !== null) {
+          // The member here can pay for any trade: nothing stands against it.
+          expect(plan.refusal).toBeNull();
+          expect(order?.amountIn).toBe(typed);
+        } else expect(plan.refusal?.code).toBe("too_small");
       }),
       propertyOptions(300)
     );

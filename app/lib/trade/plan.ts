@@ -6,7 +6,7 @@ import {
   type TradePool,
   type TradeQuote,
 } from "../amm/trade";
-import { tokensForProceeds, typedLamports, type AmountUnit } from "./amounts";
+import { typedLamports, typedTokens, type AmountUnit } from "./amounts";
 import type { TradeState } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import { tradeCosts } from "./instructions";
@@ -31,13 +31,20 @@ import {
 /** What a member has put into the trade box. */
 export type TradeForm = {
   side: "buy" | "sell";
-  /** The amount field's text: what to pay for a buy, what to receive for a sale. */
+  /**
+   * The amount field's text: what to pay for a buy, the number of tokens to
+   * sell for a sale (decided 2026-12-02; until then what a sale should
+   * bring).
+   */
   text: string;
-  /** The unit the text is in: dollars with a rate, SOL without. */
+  /**
+   * The unit a buy's text is in: dollars with a rate, SOL without. A sale's
+   * text is in the token, whatever this says.
+   */
   unit: AmountUnit;
   /**
    * Max was pressed: a sale of as many of the member's tokens as can be
-   * sold. The text then only shows what that brings.
+   * sold. The text then only shows how many that is.
    */
   sellAll: boolean;
   /**
@@ -158,8 +165,6 @@ export function checkTrade(
   input: TradeSetting & {
     side: "buy" | "sell";
     amountIn: bigint | null;
-    /** See `TradeAttempt.sellsForAtMost` (refusal.ts). */
-    sellsForAtMost?: bigint | null;
   }
 ): TradeCheck {
   const { side, amountIn, pool, member } = input;
@@ -199,7 +204,6 @@ export function checkTrade(
         : member.tokenAccount,
       amountIn,
       quote,
-      sellsForAtMost: input.sellsForAtMost ?? null,
       maxSell,
       maxBuy,
       holding: member.holding,
@@ -231,9 +235,10 @@ export type TradePlan = TradeCheck & {
  * The trade a form stands for.
  *
  * - A buy pays what was typed: dollars at `solUsd`, or SOL.
- * - A sale is typed as what it should bring. It sells the fewest tokens
- *   that bring at least that much (amounts.ts: tokensForProceeds), or with
- *   Max as many of the member's tokens as the pool can pay for.
+ * - A sale sells the tokens that were typed (amounts.ts: typedTokens;
+ *   decided 2026-12-02), or with Max as many of the member's tokens as the
+ *   pool can pay for. The box's shares of the holding (10% to 75%) are
+ *   typed amounts like any other.
  * - Text that isn't an amount ("1,000", "-3") is said to be none, to a
  *   visitor too, where nothing weightier stands against the trade; a comma
  *   with the reason it is refused (amounts.ts: commaInAmount).
@@ -246,8 +251,8 @@ export function planTrade(
   }
 ): TradePlan {
   const { form, pool, member } = input;
-  const typed = typedLamports(form.text, form.unit, input.solUsd);
-  // Read as SOL the text needs no rate: it is an amount or it isn't.
+  // Read as SOL the text needs no rate: it is an amount or it isn't. The
+  // same holds for a sale's tokens, which are written the same way.
   const buyAll = form.side === "buy" && form.buyAll === true;
   const notAnAmount =
     form.text.trim() !== "" &&
@@ -256,7 +261,14 @@ export function planTrade(
     typedLamports(form.text, "sol", null) === null;
   const checked = (check: TradeCheck): TradeCheck =>
     notAnAmount && (!check.refusal || check.refusal.code === "no_amount")
-      ? { quote: null, refusal: notAnAmountRefusal(form.text, form.unit) }
+      ? {
+          quote: null,
+          // A sale's tokens have decimals, not cents: the words for SOL fit.
+          refusal: notAnAmountRefusal(
+            form.text,
+            form.side === "sell" ? "sol" : form.unit
+          ),
+        }
       : check;
   if (form.side === "buy") {
     const amountIn = buyAll
@@ -264,7 +276,7 @@ export function planTrade(
           pool,
           protection: input.protection ?? null,
         })
-      : typed;
+      : typedLamports(form.text, form.unit, input.solUsd);
     return {
       side: "buy",
       amountIn,
@@ -273,26 +285,20 @@ export function planTrade(
   }
 
   let amountIn: bigint | null = null;
-  let sellsForAtMost: bigint | null = null;
-  try {
-    const holding = member?.holding ?? 0n;
-    const maxSell = maxSellTokensOn(pool);
-    const most = holding < maxSell ? holding : maxSell;
-    if (form.sellAll) amountIn = most > 0n ? most : null;
-    else if (typed !== null && typed > 0n) {
-      amountIn = tokensForProceeds(pool, typed, holding);
-      if (amountIn === null && most > 0n)
-        sellsForAtMost = quoteSellOn(pool, most)?.amountOut ?? 0n;
+  if (form.sellAll) {
+    try {
+      const holding = member?.holding ?? 0n;
+      const maxSell = maxSellTokensOn(pool);
+      const most = holding < maxSell ? holding : maxSell;
+      amountIn = most > 0n ? most : null;
+    } catch {
+      // Not a pool Bench quotes: checkTrade says so.
     }
-  } catch {
-    // Not a pool Bench quotes: checkTrade says so.
-  }
+  } else amountIn = typedTokens(form.text);
   return {
     side: "sell",
     amountIn,
-    ...checked(
-      checkTrade({ ...input, side: "sell", amountIn, sellsForAtMost })
-    ),
+    ...checked(checkTrade({ ...input, side: "sell", amountIn })),
   };
 }
 

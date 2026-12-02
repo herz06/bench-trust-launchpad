@@ -32,7 +32,6 @@ const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
   tokenAccount: CLEAR_STANDING,
   amountIn: SOL,
   quote: quote("buy", SOL),
-  sellsForAtMost: null,
   maxSell: 5_000n * TOKEN,
   maxBuy: (3n * SOL) / 2n,
   holding: 0n,

@@ -5,8 +5,10 @@ import {
   formatFee,
   formatTokens,
   lamportsAsTyped,
+  tokensAsTyped,
   tokensForProceeds,
   typedLamports,
+  typedTokens,
   formatTokensFine,
 } from "./amounts";
 
@@ -58,6 +60,44 @@ describe("a typed amount, in lamports", () => {
   test("dollars without a rate are no amount: nothing is guessed", () => {
     for (const rate of [null, 0, -5, NaN, Infinity])
       expect(typedLamports("100", "usd", rate)).toBeNull();
+  });
+});
+
+describe("a sale's field: tokens, typed and written (decided 2026-12-02)", () => {
+  test("typed tokens in base units: to the sixth decimal, cut off", () => {
+    expect(typedTokens("1")).toBe(1_000_000n);
+    expect(typedTokens("2859.352587")).toBe(2_859_352_587n);
+    expect(typedTokens(".5")).toBe(500_000n);
+    expect(typedTokens("20.")).toBe(20_000_000n);
+    expect(typedTokens(" 0.000001 ")).toBe(1n);
+    // More digits than a token has are cut off, not rounded up.
+    expect(typedTokens("0.0000019")).toBe(1n);
+    expect(typedTokens("0.0000009")).toBe(0n);
+    expect(typedTokens("0")).toBe(0n);
+    // More tokens than there are of any Bench token: still a number.
+    expect(typedTokens("99999999999999999999")).toBe(10n ** 26n - 1_000_000n);
+  });
+
+  test("what isn't an amount is no number of tokens", () => {
+    for (const not of ["", " ", "abc", "1,5", "1.2.3", "-1", "1e3", "$5", "."])
+      expect(typedTokens(not)).toBeNull();
+  });
+
+  test("base units as a member would type them: every decimal that counts, no separators", () => {
+    expect(tokensAsTyped(2_859_352_587n)).toBe("2859.352587");
+    expect(tokensAsTyped(1_000_000n)).toBe("1");
+    expect(tokensAsTyped(1_500_000n)).toBe("1.5");
+    expect(tokensAsTyped(20_533_601_114n)).toBe("20533.601114");
+    expect(tokensAsTyped(1n)).toBe("0.000001");
+    expect(tokensAsTyped(0n)).toBe("0");
+    // 21,000,000 tokens: no thousands separators, which the field refuses.
+    expect(tokensAsTyped(21_000_000_000_000n)).toBe("21000000");
+    // A quarter of a holding, as the 25% button fills it in.
+    const holding = 2_859_352_587n;
+    expect(tokensAsTyped((holding * 25n) / 100n)).toBe("714.838146");
+    expect(typedTokens(tokensAsTyped((holding * 25n) / 100n))).toBe(
+      (holding * 25n) / 100n
+    );
   });
 });
 

@@ -23,6 +23,8 @@ import {
 } from "./quote";
 
 const SOL = 1_000_000_000n;
+/** A token in its base units: six decimals. */
+const TOKEN = 1_000_000n;
 const RENTS = { tokenAccount: 2_039_280n, wallet: 890_880n };
 /** Amounts as a test reads them, to the lamport, least and most alike. */
 const EXACT = {
@@ -141,7 +143,15 @@ describe("the trade a form stands for", () => {
           member: member({ holding: 5_000_000n }),
         });
         expect(not.quote).toBeNull();
-        expect(not.refusal).toEqual({ code: "not_an_amount", message });
+        expect(not.refusal).toEqual({
+          code: "not_an_amount",
+          // A sale's text is tokens, whatever unit a buy would be typed
+          // in: they have decimals, not cents.
+          message:
+            side === "sell"
+              ? "Type the amount without commas, with a dot before the decimals, like 0.25."
+              : message,
+        });
         expect(orderOf(not, DEFAULT_SLIPPAGE_BPS)).toBeNull();
       }
   });
@@ -201,26 +211,46 @@ describe("the trade a form stands for", () => {
     expect(later.refusal).toBeNull();
   });
 
-  test("a sale is typed as what it should bring, and sells the fewest tokens that bring it", () => {
+  test("a sale is typed in the token, and sells exactly the tokens typed (decided 2026-12-02)", () => {
     const holding = maxSellTokens(AFTER_A_BUY);
-    // $20 at $200 a SOL: a tenth of a SOL.
-    const sale = plan({
-      form: form({ side: "sell", text: "20" }),
-      member: member({ holding, hasTokenAccount: true }),
+    expect(holding).toBeGreaterThan(20n * TOKEN);
+    const holder = member({ holding, hasTokenAccount: true });
+    // 20 tokens: not $20, and not 20 SOL. The unit and the rate are a buy's.
+    for (const unit of ["usd", "sol"] as const)
+      for (const solUsd of [200, null]) {
+        const sale = plan({
+          form: form({ side: "sell", text: "20", unit }),
+          member: holder,
+          solUsd,
+        });
+        expect(sale.side).toBe("sell");
+        expect(sale.amountIn).toBe(20n * TOKEN);
+        expect(sale.quote).toEqual(quoteSell(AFTER_A_BUY, 20n * TOKEN));
+        expect(sale.refusal).toBeNull();
+      }
+    // To the token's sixth decimal; what is typed beyond it is cut.
+    const fine = (text: string) =>
+      plan({ form: form({ side: "sell", text }), member: holder }).amountIn;
+    expect(fine("1500.5")).toBe(1_500_500_000n);
+    expect(fine("0.000001")).toBe(1n);
+    expect(fine("0.0000019")).toBe(1n);
+    expect(fine(".5")).toBe(500_000n);
+    // Nothing typed, or nothing: no amount.
+    for (const text of ["", " ", "0", "0.0000001"])
+      expect(
+        plan({ form: form({ side: "sell", text }), member: holder }).refusal
+          ?.code
+      ).toBe("no_amount");
+    // A comma is refused with its reason, in the words for decimals: tokens
+    // have no cents.
+    expect(
+      plan({ form: form({ side: "sell", text: "1,5" }), member: holder })
+        .refusal
+    ).toEqual({
+      code: "not_an_amount",
+      message:
+        "Type the amount without commas, with a dot before the decimals, like 0.25.",
     });
-    expect(sale.side).toBe("sell");
-    expect(sale.amountIn).toBe(
-      tokensForProceeds(AFTER_A_BUY, SOL / 10n, holding)
-    );
-    expect(sale.amountIn).toBeGreaterThan(0n);
-    expect(sale.amountIn).toBeLessThan(holding);
-    expect(sale.quote).toEqual(quoteSell(AFTER_A_BUY, sale.amountIn!));
-    expect(sale.quote!.amountOut).toBeGreaterThanOrEqual(SOL / 10n);
-    // One base unit less would bring less than was typed.
-    expect(quoteSell(AFTER_A_BUY, sale.amountIn! - 1n)!.amountOut).toBeLessThan(
-      SOL / 10n
-    );
-    expect(sale.refusal).toBeNull();
   });
 
   test("Max sells all the member holds, or as much of it as the pool can pay for", () => {
@@ -243,19 +273,40 @@ describe("the trade a form stands for", () => {
     expect(capped.refusal).toBeNull();
   });
 
-  test("a sale typed for more than the member's tokens bring says what they bring", () => {
-    const holding = 1_000_000_000n;
-    const brings = quoteSell(AFTER_A_BUY, holding)!.amountOut;
-    const sale = plan({
-      form: form({ side: "sell", text: "5000" }),
-      member: member({ holding, hasTokenAccount: true }),
+  test("a sale typed for more tokens than the member holds says how many they hold", () => {
+    const holding = 1_000n * TOKEN;
+    const holder = member({ holding, hasTokenAccount: true });
+    // All of them go, to the base unit.
+    const all = plan({
+      form: form({ side: "sell", text: "1000" }),
+      member: holder,
     });
-    expect([sale.amountIn, sale.quote]).toEqual([null, null]);
+    expect(all.amountIn).toBe(holding);
+    expect(all.refusal).toBeNull();
+    // One base unit more doesn't.
+    const sale = plan({
+      form: form({ side: "sell", text: "1000.000001" }),
+      member: holder,
+    });
+    expect(sale.amountIn).toBe(holding + 1n);
     expect(sale.refusal).toEqual({
-      code: "more_than_it_brings",
-      message: `You can sell for ${brings} lamports at the most right now. Max sells that much.`,
+      code: "more_than_held",
+      message: "You hold 1,000 tokens.",
     });
     expect(orderOf(sale, DEFAULT_SLIPPAGE_BPS)).toBeNull();
+    // More than the pool can pay for, by a member who holds that many.
+    const most = maxSellTokens(AFTER_A_BUY);
+    const rich = member({ holding: most * 3n, hasTokenAccount: true });
+    const beyond = plan({
+      form: form({
+        side: "sell",
+        text: `${(most + 1n) / TOKEN + 1n}`,
+      }),
+      member: rich,
+    });
+    expect(beyond.quote).toBeNull();
+    expect(beyond.refusal?.code).toBe("more_than_the_pool_pays");
+    expect(orderOf(beyond, DEFAULT_SLIPPAGE_BPS)).toBeNull();
   });
 
   test("where nobody can sell, a sale says so, with Max too; a buy goes through", () => {
@@ -266,8 +317,9 @@ describe("the trade a form stands for", () => {
       form({ side: "sell" }),
     ]) {
       const sale = plan({ form: one, pool: ON_THE_FLOOR, member: holder });
-      expect(sale.amountIn).toBeNull();
+      expect(sale.quote).toBeNull();
       expect(sale.refusal?.code).toBe("nobody_can_sell");
+      expect(orderOf(sale, DEFAULT_SLIPPAGE_BPS)).toBeNull();
     }
     expect(
       plan({ form: form({ text: "100" }), pool: ON_THE_FLOOR }).refusal
@@ -290,17 +342,19 @@ describe("the trade a form stands for", () => {
     ).toBe("own_token");
   });
 
-  test("a visitor sees a buy's quote, and nothing that is a member's own", () => {
+  test("a visitor sees a buy's quote and a sale's, and nothing that is a member's own", () => {
     const buy = plan({ form: form({ text: "100" }), member: null });
     expect(buy.quote).toEqual(quoteBuy(AFTER_A_BUY, SOL / 2n));
     expect(buy.refusal).toBeNull();
+    // What 20 tokens would bring: a sale is typed in tokens, so it has a
+    // quote without a holding to work it out from.
     const sale = plan({
       form: form({ side: "sell", text: "20" }),
       member: null,
     });
     expect([sale.amountIn, sale.quote, sale.refusal]).toEqual([
-      null,
-      null,
+      20n * TOKEN,
+      quoteSell(AFTER_A_BUY, 20n * TOKEN),
       null,
     ]);
   });

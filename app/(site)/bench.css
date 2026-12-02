@@ -328,6 +328,7 @@ section[role="tabpanel"]{display:flex;flex-direction:column;gap:32px}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line);background:none;border-radius:999px;padding:6px 12px;color:var(--muted);font-weight:500;font-size:13px}
 .chip[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.chip[disabled]{opacity:.45;cursor:not-allowed}
 .tsearch{height:36px;border-radius:8px;border:1px solid var(--line);background:var(--surface);padding:0 12px;min-width:0;width:220px}
 .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;min-width:900px}

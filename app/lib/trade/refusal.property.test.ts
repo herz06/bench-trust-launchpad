@@ -117,10 +117,6 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
       { nil: null }
     ),
     quote: quoteArb,
-    sellsForAtMost: fc.option(fc.bigInt({ min: 0n, max: 10n * SOL }), {
-      nil: null,
-      freq: 3,
-    }),
     maxSell: fc.oneof(fc.constant(0n), fc.bigInt({ min: 0n, max: 100n * SOL })),
     holding: fc.oneof(fc.constant(0n), fc.bigInt({ min: 0n, max: 100n * SOL })),
     walletLamports: fc.oneof(
@@ -168,7 +164,6 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
     (a.side === "buy" ||
       (a.holding > 0n &&
         a.maxSell > 0n &&
-        a.sellsForAtMost === null &&
         a.amountIn <= a.holding &&
         a.amountIn <= a.maxSell));
 
@@ -247,7 +242,6 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
         amountIn,
         holding,
         maxSell,
-        sellsForAtMost: null,
         quote: attempt.quote ?? {
           side,
           amountIn,
@@ -346,15 +340,8 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
             case "nobody_can_sell":
               expect(sell && a.maxSell === 0n).toBe(true);
               break;
-            case "more_than_it_brings":
-              expect(sell && (a.sellsForAtMost ?? 0n) > 0n).toBe(true);
-              expect(figures.length).toBe(1);
-              most(figures[0], a.sellsForAtMost!);
-              break;
             case "too_small":
-              expect(
-                (sell && a.sellsForAtMost === 0n) || a.quote === null
-              ).toBe(true);
+              expect(a.quote === null).toBe(true);
               break;
             case "no_amount":
               expect(a.amountIn === null || a.amountIn === 0n).toBe(true);
@@ -367,6 +354,14 @@ describe("why a trade isn't sent (tradeRefusal)", () => {
               break;
             case "not_enough_sol": {
               expect(a.walletLamports < needs(a)).toBe(true);
+              // A seller reads one sentence, without a sum (decided
+              // 2026-12-02).
+              if (sell) {
+                expect(refusal.message).toBe(
+                  "Not enough SOL for the network fee."
+                );
+                break;
+              }
               // "needs X in your wallet, and you have Y": the two figures,
               // which never read the same; then what stays in the wallet or
               // what comes back with the trade, where the sentence says it.
