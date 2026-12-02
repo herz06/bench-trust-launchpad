@@ -80,9 +80,10 @@ import { within } from "./within";
 /**
  * The market routes' dependencies from the server's settings: the chain on
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
- * SOL/USD rate, SOL's past prices by the hour and, on mainnet, the live
- * tokens' trends from Birdeye with BIRDEYE_API_KEY (a secret too), and the
- * one snapshot of every live token that both routes answer from.
+ * SOL/USD rate and SOL's past prices by the hour from Birdeye with
+ * BIRDEYE_API_KEY (a secret too), on mainnet the live tokens' trends from
+ * GeckoTerminal with COINGECKO_API_KEY (one more secret), and the one
+ * snapshot of every live token that both routes answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
@@ -414,49 +415,49 @@ export function createMarketSnapshots(deps: {
 }
 
 /**
- * What the server asks of Birdeye, one of each for the whole server process.
- * The dev server loads each route's modules apart from the others', and a
- * source per route had them ask Birdeye in the same second: its free plan
- * answers one request a second and refuses the next with 429, so a page got
- * no rate and showed SOL until the next answer (seen 2026-11-14). Kept on
- * `globalThis`, as db.ts keeps its pool.
+ * What the server asks of Birdeye and of CoinGecko, one of each for the
+ * whole server process. The dev server loads each route's modules apart
+ * from the others', and a source per route had them ask Birdeye in the same
+ * second: its free plan answers one request a second and refuses the next
+ * with 429, so a page got no rate and showed SOL until the next answer (seen
+ * 2026-11-14). Kept on `globalThis`, as db.ts keeps its pool.
  * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
- *   there, the rate's, the trends' and SOL's past hours', one at a time and
- *   1.1 seconds apart.
+ *   there, the rate's and SOL's past hours', one at a time and 1.1 seconds
+ *   apart.
  * - The SOL/USD rate (sol-usd.ts): every route that answers in dollars asks
  *   the same cache, so Birdeye is asked for it once a minute at most in all.
- * - The live tokens' trends (market-trends.ts): each token's 24-hour figures
- *   every hour and its 7-day line every 4 hours, asked for behind the
- *   answers, and only where the cluster's charts are Birdeye's: on devnet
- *   and a local chain nothing is fetched.
+ * - The live tokens' trends (market-trends.ts), from GeckoTerminal through
+ *   CoinGecko's API with its own key (Birdeye's until 2026-12-02): each
+ *   token's 24-hour figures every hour and its 7-day line every 4 hours,
+ *   asked for behind the answers one request at a time, outside the gate,
+ *   and only on mainnet: on devnet and a local chain nothing is fetched.
  * - SOL's price by the hour (sol-usd-hours.ts): the hours a page shows
  *   trades of, each asked for once and kept for a year, behind the answers;
  *   on every cluster, SOL's price being the same on all of them.
  */
-const processBirdeye = globalThis as typeof globalThis & {
+const processSources = globalThis as typeof globalThis & {
   benchBirdeyeGate?: BirdeyeGate;
   benchSolUsd?: SolUsdSource;
   benchMarketTrends?: MarketTrends;
   benchSolUsdHours?: SolUsdHours;
 };
 function sharedBirdeyeGate(): BirdeyeGate {
-  return (processBirdeye.benchBirdeyeGate ??= createBirdeyeGate());
+  return (processSources.benchBirdeyeGate ??= createBirdeyeGate());
 }
 function sharedSolUsd(): SolUsdSource {
-  return (processBirdeye.benchSolUsd ??= createSolUsdSource({
+  return (processSources.benchSolUsd ??= createSolUsdSource({
     apiKey: serverEnv.BIRDEYE_API_KEY,
     gate: sharedBirdeyeGate(),
   }));
 }
 function sharedTrends(): MarketTrends {
-  return (processBirdeye.benchMarketTrends ??= createMarketTrends({
-    apiKey: serverEnv.BIRDEYE_API_KEY,
-    chart: CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
-    gate: sharedBirdeyeGate(),
+  return (processSources.benchMarketTrends ??= createMarketTrends({
+    apiKey: serverEnv.COINGECKO_API_KEY,
+    cluster: serverEnv.SOLANA_CLUSTER,
   }));
 }
 function sharedSolUsdHours(): SolUsdHours {
-  return (processBirdeye.benchSolUsdHours ??= createSolUsdHours({
+  return (processSources.benchSolUsdHours ??= createSolUsdHours({
     apiKey: serverEnv.BIRDEYE_API_KEY,
     gate: sharedBirdeyeGate(),
   }));

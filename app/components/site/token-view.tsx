@@ -341,8 +341,8 @@ function TokenActivity({
 
 /**
  * How far the price moved in the last 24 hours, beside the price, from
- * Birdeye (decided 2026-11-14): "—" where there is no figure, as on devnet,
- * which Birdeye doesn't follow.
+ * GeckoTerminal (decided 2026-11-14): "—" where there is no figure, as on
+ * devnet, which GeckoTerminal doesn't follow.
  */
 function DayChange({ change }: { change: number | null }) {
   return change === null ? (

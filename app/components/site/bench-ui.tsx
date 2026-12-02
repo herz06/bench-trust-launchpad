@@ -166,7 +166,7 @@ export function LockedTab({
 /**
  * A token's 7-day line (app/lib/market/spark.ts): green where the newest
  * price is at least the oldest, red where it is lower; "—" where there is
- * no line (devnet, which Birdeye doesn't follow).
+ * no line (devnet, which GeckoTerminal doesn't follow).
  */
 export function Spark({
   series,

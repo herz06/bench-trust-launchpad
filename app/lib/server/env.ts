@@ -403,6 +403,14 @@ const runtimeEnvSchema = z
      */
     BIRDEYE_API_KEY: optionalString,
     /**
+     * CoinGecko's API key, of a paid plan (Analyst): GeckoTerminal's 24-hour
+     * figures and 7-day line of each live token, on mainnet only
+     * (market-trends.ts). A secret: it goes into the requests to CoinGecko
+     * and never into a response or a log. Optional in production too:
+     * without it no token has those figures, and the pages show "—".
+     */
+    COINGECKO_API_KEY: optionalString,
+    /**
      * Resend's API key: Bench's mails, which are the code that confirms an
      * email address and the notice of a new invitation (mailer.ts). A secret:
      * it goes into the request to Resend and never into a response or a log.
@@ -866,6 +874,8 @@ const runtimeEnvSchema = z
       APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",
       /** Empty without a key: then there is no SOL/USD rate, and nothing is shown in dollars. */
       BIRDEYE_API_KEY: env.BIRDEYE_API_KEY ?? "",
+      /** Empty without a key: then no live token has a 24-hour figure or a 7-day line. */
+      COINGECKO_API_KEY: env.COINGECKO_API_KEY ?? "",
       /** Empty without a key: a dev build then keeps its mails in an outbox. */
       RESEND_API_KEY: env.RESEND_API_KEY ?? "",
       MAIL_FROM: env.MAIL_FROM ?? "",

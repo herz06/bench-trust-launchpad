@@ -1,69 +1,79 @@
 import "server-only";
 import { isAddress } from "@solana/kit";
-import type { ChartSource, MarketTrend } from "../market/types";
-import type { BirdeyeGate } from "./birdeye-gate";
+import type { MarketTrend } from "../market/types";
+import type { Cluster } from "./env";
 
 /**
- * Each live token's last 24 hours and its 7-day line, from Birdeye's API
- * (decided 2026-11-14, with what each request costs):
+ * Each live token's last 24 hours and its 7-day line, from GeckoTerminal
+ * through CoinGecko's on-chain API, with a key of CoinGecko's Analyst plan
+ * (COINGECKO_API_KEY; since 2026-12-02). Until then they were Birdeye's,
+ * which has none for a token whose pool is DLMM Pro's
+ * (docs/docs-index.md, step 9, "Changed 2026-12-02"). A request is one
+ * credit:
  *
  * - **The 24-hour figures** (`change24hPct`, `volume24hUsd`), once an hour
- *   per token: `GET /defi/price_volume/single?address=<mint>&type=24h`, 7
- *   compute units.
- * - **The 7-day line** (`spark7d`): Birdeye's price every 4 hours over the
- *   last 7 days, in dollars, oldest first, at most 42 points; once every 4
- *   hours per token: `GET /defi/history_price?address=<mint>&type=4H&…`,
- *   25 units.
- * - **Mainnet only.** Where Birdeye doesn't follow the cluster (its chart
- *   source isn't Birdeye: market-runtime.ts, CHART_SOURCES), or there is
- *   no key, nothing is fetched, and no token has figures.
- * - **An answer never waits for Birdeye.** `trends` reads what is kept and
- *   nothing else. Where a figure of a token it is asked about is missing or
- *   due, it starts a refresh pass behind the answer, one at a time per
- *   process. So the first answer after the server starts has no figures,
- *   and the next ones fill in as the pass goes.
- * - **A pass** asks for the due figures one by one, each through the
- *   server's one way to Birdeye (birdeye-gate.ts), so 1.1 seconds a figure
- *   at the least: those with nothing to show first, in the order their
- *   tokens were first asked about, then the oldest. It asks for each
- *   figure once at the most.
- * - **Where Birdeye or the way there fails** (429, a refused key, a status
- *   from 500, no answer within 10 seconds, no connection), the pass stops,
- *   and the next starts a minute later at the earliest, with what this one
- *   left. The figure it stopped at waits behind the others then, so that
- *   one which always fails can't keep the rest from being asked for.
- * - **A figure Birdeye answers badly** (another status, or what isn't an
+ *   per token: `GET /onchain/simple/networks/solana/token_price/<mint>`
+ *   with the 24-hour change and volume. Where GeckoTerminal has neither
+ *   for the token (one launched minutes ago, whose pool it hasn't seen
+ *   yet), they are asked for again 5 minutes later rather than an hour.
+ * - **The 7-day line** (`spark7d`): the closing prices of the token's
+ *   4-hour candles of the last 7 days, in dollars, oldest first, at most
+ *   42; once every 4 hours per token: `GET /onchain/networks/solana/
+ *   tokens/<mint>/ohlcv/hour?aggregate=4`. A 4 hours without a trade
+ *   between two with trades has the close before it; the line ends with
+ *   the last candle that had a trade.
+ * - **Over the pools GeckoTerminal picks for the token:** its most liquid,
+ *   and where none is active any more, the one last traded in.
+ * - **Mainnet only.** GeckoTerminal follows neither a local chain nor
+ *   devnet: there, or without a key, nothing is fetched, and no token has
+ *   figures.
+ * - **An answer never waits for CoinGecko.** `trends` reads what is kept
+ *   and nothing else. Where a figure of a token it is asked about is
+ *   missing or due, it starts a refresh pass behind the answer, one at a
+ *   time per process. So the first answer after the server starts has no
+ *   figures, and the next ones fill in as the pass goes.
+ * - **A pass** asks for the due figures one by one, each once the one
+ *   before has been answered or has failed: those with nothing to show
+ *   first, in the order their tokens were first asked about, then the
+ *   oldest. It asks for each figure once at the most.
+ * - **Where CoinGecko or the way there fails** (429, a refused key or
+ *   access, 408, a status from 500, no answer within 10 seconds, no
+ *   connection), the pass stops, and the next starts a minute later at the
+ *   earliest, with what this one left. The figure it stopped at waits
+ *   behind the others then, so that one which always fails can't keep the
+ *   rest from being asked for.
+ * - **A figure CoinGecko answers badly** (another status, or what isn't an
  *   answer) is asked for again when its interval comes round, as if it had
  *   answered.
  * - **A figure is served for a while after its refreshes failed:** the
  *   24-hour ones until they are 3 hours old, the line until it is 12 hours
  *   old. After that there is none, and the page shows "—".
  * - **What isn't a figure is none:** a change that isn't a finite number, a
- *   volume that isn't one from 0; a point of the line without a time or a
- *   finite price above 0. The points are put in order of time, one per
- *   time, the newest 42, and fewer than 2 are no line. A token with no
- *   figure at all has no trend.
+ *   volume that isn't one from 0 (GeckoTerminal writes both as decimal
+ *   numbers in strings); a candle without a time, without a finite closing
+ *   price above 0, or older than 7 days. The points are put in order of
+ *   time, one per time, the newest 42, and fewer than 2 are no line. A
+ *   token with no figure at all has no trend.
  * - **Mints no longer asked about are forgotten,** once answers have gone on
  *   for 10 minutes without them; nothing is forgotten while nobody asks.
  *   What isn't a mint is never asked for.
  * - **The key goes into the requests' header and nowhere else.** A failure
  *   is logged as a code (`[market] trends: http_429`), each code once per
- *   pass; what Birdeye or the network said about it is dropped, since it
+ *   pass; what CoinGecko or the network said about it is dropped, since it
  *   could repeat the key.
  *
  * In memory, so per server process: market-runtime.ts keeps one on
  * `globalThis`.
  */
 
-/** Birdeye's 24-hour price change and volume of one token. */
-export const BIRDEYE_TREND_DAY_URL =
-  "https://public-api.birdeye.so/defi/price_volume/single";
-/** Birdeye's price history of one token. */
-export const BIRDEYE_TREND_LINE_URL =
-  "https://public-api.birdeye.so/defi/history_price";
+/** CoinGecko's on-chain API, where the keys of its paid plans reach GeckoTerminal's figures. */
+export const COINGECKO_ONCHAIN_URL =
+  "https://pro-api.coingecko.com/api/v3/onchain";
 
 /** How often a token's 24-hour figures are asked for: every hour. */
 export const TRENDS_DAY_REFRESH_MS = 60 * 60_000;
+/** How soon they are asked for again where GeckoTerminal had neither for the token: 5 minutes. */
+export const TRENDS_DAY_EMPTY_REFRESH_MS = 5 * 60_000;
 /** How often a token's 7-day line is asked for: every 4 hours, as often as it gains a point. */
 export const TRENDS_LINE_REFRESH_MS = 4 * 60 * 60_000;
 /** How old a token's 24-hour figures may be served when their refreshes fail: 3 hours. */
@@ -74,19 +84,27 @@ export const TRENDS_LINE_STALE_MS = 12 * 60 * 60_000;
 export const TRENDS_RETRY_MS = 60_000;
 /** How long answers may go on without a mint before it is forgotten. */
 export const TRENDS_FORGET_MS = 10 * 60_000;
-/** How long Birdeye gets to answer one request. */
+/** How long CoinGecko gets to answer one request. */
 export const TRENDS_TIMEOUT_MS = 10_000;
 /** The most points a 7-day line has: one every 4 hours. */
 export const SPARK_7D_POINTS = 42;
 /** The time a 7-day line spans, in seconds. */
 export const SPARK_7D_SECONDS = 7 * 24 * 3_600;
 
+/** The request for a token's 24-hour figures, from a pool no longer active too where no other has them. */
+const dayUrl = (mint: string) =>
+  `${COINGECKO_ONCHAIN_URL}/simple/networks/solana/token_price/${encodeURIComponent(mint)}?include_24hr_price_change=true&include_24hr_vol=true&include_inactive_source=true`;
+
+/** The request for a token's 7-day line: its newest 42 candles of 4 hours, in dollars, the gaps between trades filled. */
+const lineUrl = (mint: string) =>
+  `${COINGECKO_ONCHAIN_URL}/networks/solana/tokens/${encodeURIComponent(mint)}/ohlcv/hour?aggregate=4&limit=${SPARK_7D_POINTS}&currency=usd&include_empty_intervals=true&include_inactive_source=true`;
+
 export type MarketTrends = {
   /**
    * By mint, for each of `mints` that has any: its figures as this server
-   * last read them from Birdeye (see above). Reads what is kept and nothing
-   * else, so it never waits; where a figure is missing or due, it starts a
-   * refresh pass behind the answer. Never throws.
+   * last read them from GeckoTerminal (see above). Reads what is kept and
+   * nothing else, so it never waits; where a figure is missing or due, it
+   * starts a refresh pass behind the answer. Never throws.
    */
   trends(mints: readonly string[]): ReadonlyMap<string, MarketTrend>;
 };
@@ -114,8 +132,8 @@ type Figure<T> = {
   /** When it was last asked for, answered or not, unless a failure stopped the pass there. */
   triedAt?: number;
   /**
-   * When a failure last stopped a pass at it. Cleared once Birdeye answers
-   * it again, well or badly.
+   * When a failure last stopped a pass at it. Cleared once CoinGecko
+   * answers it again, well or badly.
    */
   stalledAt?: number;
 };
@@ -132,24 +150,43 @@ type Kept = {
 type Failure = "timeout" | "unreachable" | `http_${number}` | "bad_answer";
 
 /**
- * Whether a failure is Birdeye's own or the way there's, rather than the
- * token's: the pass stops at it. A refused key (401) or too many requests
- * (429) fail every request alike, and so most likely do a status from 500,
- * no answer in time, and no connection.
+ * Whether a failure is CoinGecko's own or the way there's, rather than the
+ * token's: the pass stops at it. A refused key (401), refused access (403,
+ * CoinGecko's firewall), a request CoinGecko found too slow (408) and too
+ * many requests (429) fail every request alike, and so most likely do a
+ * status from 500, no answer in time, and no connection.
  */
 const stopsThePass = (failure: Failure): boolean =>
   failure === "timeout" ||
   failure === "unreachable" ||
   failure === "http_401" ||
+  failure === "http_403" ||
+  failure === "http_408" ||
   failure === "http_429" ||
   /^http_5[0-9]{2}$/.test(failure);
 
-/** Whether a figure is due: never asked for, or last asked for its interval ago or longer. */
-function isDue(figure: Figure<unknown>, kind: Kind, at: number): boolean {
+/** Whether the last request for a token's 24-hour figures was answered, with neither of them. */
+const answeredWithNone = (day: Figure<DayFigures>): boolean =>
+  day.value !== undefined &&
+  day.readAt === day.triedAt &&
+  day.value.change24hPct === null &&
+  day.value.volume24hUsd === null;
+
+/**
+ * Whether a token's figure is due: never asked for, or last asked for its
+ * interval ago or longer. The 24-hour figures' interval is 5 minutes while
+ * the last answer for them had neither.
+ */
+function isDue(one: Kept, kind: Kind, at: number): boolean {
+  const figure = one[kind];
   if (figure.triedAt === undefined) return true;
   const since = at - figure.triedAt;
+  const interval =
+    kind === "day" && answeredWithNone(one.day)
+      ? TRENDS_DAY_EMPTY_REFRESH_MS
+      : REFRESH_MS[kind];
   // A clock that was set back mustn't keep a figure from being asked for.
-  return since >= REFRESH_MS[kind] || since < 0;
+  return since >= interval || since < 0;
 }
 
 /** Whether a figure has a good answer young enough to be served. */
@@ -163,45 +200,75 @@ function isServed(figure: Figure<unknown>, kind: Kind, at: number): boolean {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A figure as Birdeye gave it, if it is one: a finite number, at least `min`. */
-const figureOf = (value: unknown, min = -Infinity): number | null =>
-  typeof value === "number" && Number.isFinite(value) && value >= min
-    ? value
-    : null;
+/** A decimal number in a string, as GeckoTerminal writes its figures: "-1.886", "313441016.145429". */
+const DECIMAL = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?(e[-+]?[0-9]+)?$/i;
+
+/** A figure as GeckoTerminal gave it, if it is one: a finite number, at least `min`, or such a number in a decimal string. */
+function figureOf(value: unknown, min = -Infinity): number | null {
+  const number =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && DECIMAL.test(value)
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(number) && number >= min ? number : null;
+}
+
+/** What one of an answer's lists by address holds for `mint`: nothing where it isn't such a list or doesn't name the mint. */
+const byMint = (list: unknown, mint: string): unknown =>
+  isRecord(list) && Object.prototype.hasOwnProperty.call(list, mint)
+    ? list[mint]
+    : undefined;
 
 /**
- * The 24-hour figures of a good answer: `{ success: true, data: {
- * priceChangePercent, volumeUSD } }`. A figure that isn't one is null.
+ * The 24-hour figures of `mint` in a good answer: `{ data: { attributes: {
+ * h24_price_change_percentage: { <mint>: "-1.886" }, h24_volume_usd: {
+ * <mint>: "313441016.14" }, … } } }`. A mint the answer doesn't name has
+ * neither: GeckoTerminal doesn't know its token (yet). A figure that isn't
+ * one is null.
  */
-function dayOf(body: unknown): DayFigures | "bad_answer" {
-  if (!isRecord(body) || body.success !== true || !isRecord(body.data))
+function dayOf(body: unknown, mint: string): DayFigures | "bad_answer" {
+  if (
+    !isRecord(body) ||
+    !isRecord(body.data) ||
+    !isRecord(body.data.attributes)
+  )
     return "bad_answer";
+  const { attributes } = body.data;
   return {
-    change24hPct: figureOf(body.data.priceChangePercent),
-    volume24hUsd: figureOf(body.data.volumeUSD, 0),
+    change24hPct: figureOf(
+      byMint(attributes.h24_price_change_percentage, mint)
+    ),
+    volume24hUsd: figureOf(byMint(attributes.h24_volume_usd, mint), 0),
   };
 }
 
 /**
- * The 7-day line of a good answer: `{ success: true, data: { items: [{
- * unixTime, value }, …] } }`. The good points in order of time, one per
- * time, the newest 42; null for fewer than 2.
+ * The 7-day line of a good answer: `{ data: { attributes: { ohlcv_list: [[
+ * time, open, high, low, close, volume], …] } } }`, newest first, the time
+ * in seconds. The closes of the candles of the 7 days up to `seconds`, in
+ * order of time, one per time, the newest 42; null for fewer than 2.
  */
-function lineOf(body: unknown): { line: number[] | null } | "bad_answer" {
+function lineOf(
+  body: unknown,
+  seconds: number
+): { line: number[] | null } | "bad_answer" {
   if (
     !isRecord(body) ||
-    body.success !== true ||
     !isRecord(body.data) ||
-    !Array.isArray(body.data.items)
+    !isRecord(body.data.attributes) ||
+    !Array.isArray(body.data.attributes.ohlcv_list)
   )
     return "bad_answer";
   const points: Array<{ time: number; price: number }> = [];
-  for (const item of body.data.items) {
-    if (!isRecord(item)) continue;
-    const time = item.unixTime;
-    const price = item.value;
+  for (const candle of body.data.attributes.ohlcv_list as unknown[]) {
+    if (!Array.isArray(candle)) continue;
+    const time: unknown = candle[0];
+    const price: unknown = candle[4];
     if (typeof time !== "number" || !Number.isSafeInteger(time) || time <= 0)
       continue;
+    // Before the 7 days: a token last traded a while ago.
+    if (time < seconds - SPARK_7D_SECONDS) continue;
     if (typeof price !== "number" || !Number.isFinite(price) || price <= 0)
       continue;
     points.push({ time, price });
@@ -218,8 +285,8 @@ function lineOf(body: unknown): { line: number[] | null } | "bad_answer" {
 const timedOut = (error: unknown) =>
   (error as { name?: unknown } | null)?.name === "TimeoutError";
 
-/** One request to Birdeye: its answer's body, or why there is none. Never throws. */
-async function askBirdeye(
+/** One request to CoinGecko: its answer's body, or why there is none. Never throws. */
+async function askCoinGecko(
   url: string,
   apiKey: string,
   fetchImpl: typeof fetch
@@ -227,8 +294,7 @@ async function askBirdeye(
   try {
     const response = await fetchImpl(url, {
       headers: {
-        "X-API-KEY": apiKey,
-        "x-chain": "solana",
+        "x-cg-pro-api-key": apiKey,
         accept: "application/json",
       },
       signal: AbortSignal.timeout(TRENDS_TIMEOUT_MS),
@@ -266,14 +332,12 @@ const goesBefore = (a: Candidate, b: Candidate): boolean =>
 
 /**
  * The live tokens' trends for this server (see above). `apiKey` is
- * Birdeye's (BIRDEYE_API_KEY), `chart` the cluster's chart source.
+ * CoinGecko's (COINGECKO_API_KEY), `cluster` the server's.
  */
 export function createMarketTrends(options: {
   apiKey: string;
-  /** Where the cluster's charts come from: nothing is fetched unless it is Birdeye. */
-  chart: ChartSource;
-  /** The server's one way to Birdeye (birdeye-gate.ts). */
-  gate: BirdeyeGate;
+  /** The server's cluster: nothing is fetched unless it is mainnet. */
+  cluster: Cluster;
   /** Default: the global `fetch`. */
   fetchImpl?: typeof fetch;
   /** Default: the wall clock. */
@@ -281,8 +345,8 @@ export function createMarketTrends(options: {
   /** Runs a pass with nobody waiting for it. Default: at once. */
   inBackground?: (pass: () => Promise<void>) => void;
 }): MarketTrends {
-  const { apiKey, gate } = options;
-  if (!apiKey || options.chart !== "birdeye")
+  const { apiKey } = options;
+  if (!apiKey || options.cluster !== "mainnet")
     return { trends: () => new Map() };
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
@@ -307,7 +371,7 @@ export function createMarketTrends(options: {
     for (const [mint, one] of kept)
       for (const kind of KINDS) {
         const figure = one[kind];
-        if (asked.has(`${kind} ${mint}`) || !isDue(figure, kind, at)) continue;
+        if (asked.has(`${kind} ${mint}`) || !isDue(one, kind, at)) continue;
         const stalled = figure.stalledAt !== undefined;
         const candidate: Candidate = {
           mint,
@@ -331,11 +395,11 @@ export function createMarketTrends(options: {
   /** Whether any figure kept is due. */
   function anyDue(at: number): boolean {
     for (const one of kept.values())
-      for (const kind of KINDS) if (isDue(one[kind], kind, at)) return true;
+      for (const kind of KINDS) if (isDue(one, kind, at)) return true;
     return false;
   }
 
-  /** One figure of one token from Birdeye, or why there is none. Never throws. */
+  /** One figure of one token from CoinGecko, or why there is none. Never throws. */
   async function ask(
     kind: Kind,
     mint: string,
@@ -345,19 +409,15 @@ export function createMarketTrends(options: {
     | { kind: "line"; value: number[] | null }
     | Failure
   > {
-    const address = encodeURIComponent(mint);
-    const seconds = Math.floor(at / 1000);
-    const url =
-      kind === "day"
-        ? `${BIRDEYE_TREND_DAY_URL}?address=${address}&type=24h`
-        : `${BIRDEYE_TREND_LINE_URL}?address=${address}&address_type=token&type=4H&time_from=${seconds - SPARK_7D_SECONDS}&time_to=${seconds}`;
-    const answer = await askBirdeye(url, apiKey, fetchImpl);
-    if (typeof answer === "string") return answer;
     if (kind === "day") {
-      const day = dayOf(answer.body);
+      const answer = await askCoinGecko(dayUrl(mint), apiKey, fetchImpl);
+      if (typeof answer === "string") return answer;
+      const day = dayOf(answer.body, mint);
       return day === "bad_answer" ? day : { kind, value: day };
     }
-    const line = lineOf(answer.body);
+    const answer = await askCoinGecko(lineUrl(mint), apiKey, fetchImpl);
+    if (typeof answer === "string") return answer;
+    const line = lineOf(answer.body, Math.floor(at / 1000));
     return line === "bad_answer" ? line : { kind, value: line.line };
   }
 
@@ -372,10 +432,8 @@ export function createMarketTrends(options: {
       if (!next) return;
       const { mint, kind, kept: one } = next;
       asked.add(`${kind} ${mint}`);
-      const { startedAt, answer } = await gate.run(async () => {
-        const startedAt = now();
-        return { startedAt, answer: await ask(kind, mint, startedAt) };
-      });
+      const startedAt = now();
+      const answer = await ask(kind, mint, startedAt);
       if (typeof answer === "string" && !logged.has(answer)) {
         logged.add(answer);
         console.error(`[market] trends: ${answer}`);

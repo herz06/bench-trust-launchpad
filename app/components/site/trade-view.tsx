@@ -39,8 +39,9 @@ const COLUMNS = 8;
 const ROWS_PAGE = 25;
 
 /**
- * A token's 24h change and volume, from Birdeye (decided 2026-11-14): "—"
- * where there is no figure, as on devnet, which Birdeye doesn't follow.
+ * A token's 24h change and volume, from GeckoTerminal (decided 2026-11-14):
+ * "—" where there is no figure, as on devnet, which GeckoTerminal doesn't
+ * follow.
  */
 function Change({ token }: { token: MarketToken }) {
   const change = token.trend?.change24hPct ?? null;

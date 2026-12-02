@@ -1,13 +1,13 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { ChartSource, MarketTrend } from "../market/types";
-import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
+import type { MarketTrend } from "../market/types";
+import type { Cluster } from "./env";
 import {
-  BIRDEYE_TREND_DAY_URL,
-  BIRDEYE_TREND_LINE_URL,
+  COINGECKO_ONCHAIN_URL,
   createMarketTrends,
   SPARK_7D_POINTS,
   SPARK_7D_SECONDS,
+  TRENDS_DAY_EMPTY_REFRESH_MS,
   TRENDS_DAY_REFRESH_MS,
   TRENDS_DAY_STALE_MS,
   TRENDS_FORGET_MS,
@@ -16,18 +16,18 @@ import {
   TRENDS_RETRY_MS,
   TRENDS_TIMEOUT_MS,
 } from "./market-trends";
-import { createSolUsdSource } from "./sol-usd";
 import { addressOf } from "./test-market";
 
 /**
- * The live tokens' trends from Birdeye, with a fake Birdeye behind `fetch`,
- * a clock that only moves when a test moves it, and passes that run when a
- * test says so: what is asked for and when, what an answer gives, how long
- * a figure is served, and what is logged.
+ * The live tokens' trends from GeckoTerminal through CoinGecko's API, with
+ * a fake CoinGecko behind `fetch`, a clock that only moves when a test
+ * moves it, and passes that run when a test says so: what is asked for and
+ * when, what an answer gives, how long a figure is served, and what is
+ * logged.
  */
 
-/** Stands for Birdeye's API key: it must never show up anywhere but the requests' header. */
-const KEY = "birdeye-secret-test-key";
+/** Stands for CoinGecko's API key: it must never show up anywhere but the requests' header. */
+const KEY = "coingecko-secret-test-key";
 
 /** Three live tokens' mints, as the snapshot names them. */
 const A = addressOf(1, 7);
@@ -40,7 +40,7 @@ const NAMES = new Map<string, string>([
 ]);
 const nameOf = (mint: string) => NAMES.get(mint) ?? mint;
 
-/** When the tests begin: the second Birdeye's verified answer was set, 2026-11-14. */
+/** When the tests begin: a moment of 2026-11-14. */
 const START = 1_794_664_110_000;
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
@@ -51,42 +51,93 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-/** Birdeye's 24-hour answer, as it was verified on 2026-11-14. */
+/**
+ * CoinGecko's 24-hour answer for `mint`, in the shape GeckoTerminal gave
+ * for the trial tokens on 2026-12-02: each list by address, each figure a
+ * decimal number in a string.
+ */
 const dayAnswer = (
-  priceChangePercent: unknown = -1.068,
-  volumeUSD: unknown = 6_907_567.98
+  mint: string,
+  change: unknown = "-1.068",
+  volume: unknown = "6907567.98"
 ) =>
   json({
-    success: true,
     data: {
-      isScaledUiToken: false,
-      price: 0.2638,
-      updateUnixTime: 1_794_664_110,
-      updateHumanTime: "2026-11-14T13:48:30",
-      volumeUSD,
-      volumeChangePercent: -48.3,
-      priceChangePercent,
+      id: "5c5a5a43-87b5-4e0c-9d3d-4d1b2f1d7a10",
+      type: "simple_token_price",
+      attributes: {
+        token_prices: { [mint]: "0.000344834864350831" },
+        h24_volume_usd: { [mint]: volume },
+        h24_price_change_percentage: { [mint]: change },
+        last_trade_timestamp: { [mint]: "1794663900" },
+      },
     },
   });
 
-/** `count` points of a line, 4 hours apart, the last at `last` (unix seconds), each 1% above the one before. */
-const points = (count: number, last = 1_794_657_600) =>
-  Array.from({ length: count }, (_, i) => ({
-    address: A,
-    unixTime: last - (count - 1 - i) * 14_400,
-    value: Number((0.2421 * 1.01 ** i).toFixed(6)),
-  }));
-
-/** Birdeye's 7-day answer with these points, as it was verified on 2026-11-14. */
-const lineAnswer = (items: unknown = points(42)) =>
+/** Its answer where GeckoTerminal doesn't know the token (yet), as it gave one on 2026-12-02: lists that name nobody. */
+const noneAnswer = () =>
   json({
-    data: { items, isScaledUiToken: false, multiplier: null },
-    success: true,
+    data: {
+      id: "fa294478-a702-4b6e-8e1d-961f39d72d88",
+      type: "simple_token_price",
+      attributes: {
+        token_prices: {},
+        h24_volume_usd: {},
+        h24_price_change_percentage: {},
+        last_trade_timestamp: {},
+      },
+    },
+  });
+
+/** The closes of `count` candles in a row, each 1% above the one before. */
+const closes = (count: number) =>
+  Array.from({ length: count }, (_, i) =>
+    Number((0.2421 * 1.01 ** i).toFixed(6))
+  );
+
+/**
+ * `count` candles of 4 hours, newest first as CoinGecko gives them, the
+ * newest beginning at `last` (unix seconds): [time, open, high, low, close,
+ * volume], each opening where the one before closed.
+ */
+const candles = (count: number, last = 1_794_657_600) => {
+  const prices = closes(count);
+  return prices
+    .map((close, i) => {
+      const open = i === 0 ? 0.24 : prices[i - 1];
+      return [
+        last - (count - 1 - i) * 14_400,
+        open,
+        close * 1.004,
+        open * 0.996,
+        close,
+        1_000 + i,
+      ];
+    })
+    .reverse();
+};
+
+/** CoinGecko's 7-day answer with these candles, in the shape its docs give. */
+const lineAnswer = (list: unknown = candles(42)) =>
+  json({
+    data: {
+      id: "b6a2cdd8-8b57-4b7a-9a6f-0e8f4c6b3c21",
+      type: "ohlcv_request_response",
+      attributes: { ohlcv_list: list },
+    },
+    meta: {
+      base: { address: A, name: "TT 7", symbol: "TT7" },
+      quote: {
+        address: "So11111111111111111111111111111111111111112",
+        name: "Wrapped SOL",
+        symbol: "SOL",
+      },
+    },
   });
 
 /** What a token's trend is with the answers above. */
 const DAY = { change24hPct: -1.068, volume24hUsd: 6_907_567.98 };
-const LINE = points(42).map((point) => point.value);
+const LINE = closes(42);
 const FULL: MarketTrend = { ...DAY, spark7d: LINE };
 
 type Call = {
@@ -96,27 +147,31 @@ type Call = {
   mint: string;
 };
 
-/** Birdeye, as far as the trends ask it: every call is noted and answered by `answer`. */
-function birdeye() {
+/** CoinGecko, as far as the trends ask it: every call is noted and answered by `answer`. */
+function coingecko() {
   const calls: Call[] = [];
   const state = {
     answer: (call: Call): Response | Promise<Response> =>
-      call.kind === "day" ? dayAnswer() : lineAnswer(),
+      call.kind === "day" ? dayAnswer(call.mint) : lineAnswer(),
   };
   const impl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
-    const kind =
-      url.pathname === "/defi/price_volume/single"
-        ? "day"
-        : url.pathname === "/defi/history_price"
-          ? "line"
-          : null;
-    if (!kind) throw new Error("Not a request for a token's trend");
+    const day =
+      /^\/api\/v3\/onchain\/simple\/networks\/solana\/token_price\/([^/]+)$/.exec(
+        url.pathname
+      );
+    const line =
+      /^\/api\/v3\/onchain\/networks\/solana\/tokens\/([^/]+)\/ohlcv\/hour$/.exec(
+        url.pathname
+      );
+    const found = day ?? line;
+    if (url.origin !== "https://pro-api.coingecko.com" || !found)
+      throw new Error("Not a request for a token's trend");
     const call: Call = {
       url: String(input),
       init: init ?? {},
-      kind,
-      mint: url.searchParams.get("address") ?? "",
+      kind: day ? "day" : "line",
+      mint: decodeURIComponent(found[1]),
     };
     calls.push(call);
     return state.answer(call);
@@ -126,25 +181,19 @@ function birdeye() {
   return { impl, calls, state, asked };
 }
 
-/** A gate that runs every request at once. */
-const atOnce: BirdeyeGate = { run: (request) => request() };
-
 /**
- * A source over a fake Birdeye and a clock that only moves when a test
+ * A source over a fake CoinGecko and a clock that only moves when a test
  * moves it. Its passes wait until the test runs them.
  */
-function world(
-  options: { apiKey?: string; chart?: ChartSource; gate?: BirdeyeGate } = {}
-) {
-  const b = birdeye();
+function world(options: { apiKey?: string; cluster?: Cluster } = {}) {
+  const api = coingecko();
   const state = { time: START };
   /** The passes started and not yet run. */
   const passes: Array<() => Promise<void>> = [];
   const source = createMarketTrends({
     apiKey: options.apiKey ?? KEY,
-    chart: options.chart ?? "birdeye",
-    gate: options.gate ?? atOnce,
-    fetchImpl: b.impl,
+    cluster: options.cluster ?? "mainnet",
+    fetchImpl: api.impl,
     now: () => state.time,
     inBackground: (pass) => {
       passes.push(pass);
@@ -159,27 +208,20 @@ function world(
   async function run() {
     while (passes.length > 0) await passes.shift()!();
   }
-  /** Asks for `mints` and runs the pass that starts: what is asked of Birdeye then. */
+  /** Asks for `mints` and runs the pass that starts: what is asked of CoinGecko then. */
   async function pass(...mints: string[]) {
-    const before = b.calls.length;
+    const before = api.calls.length;
     source.trends(mints);
     await run();
-    return b.asked().slice(before);
+    return api.asked().slice(before);
   }
-  return { b, state, source, passes, trends, run, pass };
+  return { api, state, source, passes, trends, run, pass };
 }
 
 /** Lets what can happen now happen, up to a hundred times over, until `done`. */
 async function until(done: () => boolean) {
   for (let i = 0; i < 100 && !done(); i++)
     await new Promise((resolve) => setImmediate(resolve));
-  expect(done()).toBe(true);
-}
-
-/** Waits on the real clock, up to 3 seconds, until `done`. */
-async function eventually(done: () => boolean) {
-  for (let i = 0; i < 300 && !done(); i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
   expect(done()).toBe(true);
 }
 
@@ -213,28 +255,27 @@ afterEach(() => {
   }
 });
 
-describe("the requests to Birdeye", () => {
+describe("the requests to CoinGecko", () => {
   test("a token's 24-hour figures and its 7-day line, with the key in the header and ten seconds to answer", async () => {
     const timeout = spyOn(AbortSignal, "timeout");
     try {
       const w = world();
       expect(await w.pass(A)).toEqual(["day A", "line A"]);
-      const seconds = START / 1000;
-      const [day, line] = w.b.calls;
+      const [day, line] = w.api.calls;
+      // The 24-hour change and volume, from a pool no longer active too
+      // where no other has them.
       expect(day.url).toBe(
-        `https://public-api.birdeye.so/defi/price_volume/single?address=${A}&type=24h`
+        `https://pro-api.coingecko.com/api/v3/onchain/simple/networks/solana/token_price/${A}?include_24hr_price_change=true&include_24hr_vol=true&include_inactive_source=true`
       );
-      expect(day.url).toStartWith(`${BIRDEYE_TREND_DAY_URL}?`);
-      // The last 7 days up to the request, every 4 hours.
+      // The newest 42 candles of 4 hours, in dollars, the gaps between
+      // trades filled.
       expect(line.url).toBe(
-        `https://public-api.birdeye.so/defi/history_price?address=${A}&address_type=token&type=4H&time_from=${seconds - 604_800}&time_to=${seconds}`
+        `https://pro-api.coingecko.com/api/v3/onchain/networks/solana/tokens/${A}/ohlcv/hour?aggregate=4&limit=42&currency=usd&include_empty_intervals=true&include_inactive_source=true`
       );
-      expect(line.url).toStartWith(`${BIRDEYE_TREND_LINE_URL}?`);
-      expect(SPARK_7D_SECONDS).toBe(604_800);
-      for (const { url, init } of w.b.calls) {
+      for (const { url, init } of w.api.calls) {
+        expect(url).toStartWith(`${COINGECKO_ONCHAIN_URL}/`);
         expect(init.headers).toEqual({
-          "X-API-KEY": KEY,
-          "x-chain": "solana",
+          "x-cg-pro-api-key": KEY,
           accept: "application/json",
         });
         // A GET, never cached, and never followed anywhere else with the key.
@@ -257,9 +298,10 @@ describe("the requests to Birdeye", () => {
 
   test("off mainnet, or without a key, nothing is fetched and no token has figures", async () => {
     for (const settings of [
-      { chart: "none" as const, apiKey: KEY },
-      { chart: "birdeye" as const, apiKey: "" },
-      { chart: "none" as const, apiKey: "" },
+      { cluster: "devnet" as const, apiKey: KEY },
+      { cluster: "localnet" as const, apiKey: KEY },
+      { cluster: "mainnet" as const, apiKey: "" },
+      { cluster: "devnet" as const, apiKey: "" },
     ]) {
       const w = world(settings);
       for (let i = 0; i < 5; i++) {
@@ -267,7 +309,7 @@ describe("the requests to Birdeye", () => {
         w.state.time += 5 * HOUR;
       }
       expect(w.passes).toHaveLength(0);
-      expect(w.b.calls).toHaveLength(0);
+      expect(w.api.calls).toHaveLength(0);
     }
     expect(errors).toEqual([]);
   });
@@ -277,8 +319,8 @@ describe("the requests to Birdeye", () => {
     const odd = [
       "",
       "abc",
-      "../../defi/price",
-      `${A}&type=1H`,
+      "../../simple/networks",
+      `${A}?include_24hr_vol=true`,
       `${A} `,
       "1".repeat(31),
       "x".repeat(45),
@@ -293,7 +335,7 @@ describe("the requests to Birdeye", () => {
   });
 });
 
-describe("an answer never waits for Birdeye", () => {
+describe("an answer never waits for CoinGecko", () => {
   test("the first answer has nothing and starts a pass; the answers after it have what the pass brought", async () => {
     const w = world();
     const first = w.source.trends([A, B]);
@@ -301,38 +343,37 @@ describe("an answer never waits for Birdeye", () => {
     expect(first).toBeInstanceOf(Map);
     expect(first.size).toBe(0);
     expect(w.passes).toHaveLength(1);
-    expect(w.b.calls).toHaveLength(0);
+    expect(w.api.calls).toHaveLength(0);
     await w.run();
     // Nothing to show first, in the order the tokens were asked about.
-    expect(w.b.asked()).toEqual(["day A", "line A", "day B", "line B"]);
+    expect(w.api.asked()).toEqual(["day A", "line A", "day B", "line B"]);
     expect(w.trends(A, B)).toEqual({ A: FULL, B: FULL });
     // Nothing is due: no pass, and nobody asked.
     expect(w.passes).toHaveLength(0);
-    expect(w.b.calls).toHaveLength(4);
+    expect(w.api.calls).toHaveLength(4);
     expect(errors).toEqual([]);
   });
 
   test("the pass runs behind the answers, and the answers meanwhile have what it has brought so far", async () => {
     // The source's own way of running a pass: at once, waited for by nobody.
-    const b = birdeye();
+    const api = coingecko();
     const waiting: Array<() => void> = [];
     let pending = 0;
     let mostPending = 0;
-    b.state.answer = (call) =>
+    api.state.answer = (call) =>
       new Promise<Response>((resolve) => {
         pending += 1;
         mostPending = Math.max(mostPending, pending);
         waiting.push(() => {
           pending -= 1;
-          resolve(call.kind === "day" ? dayAnswer() : lineAnswer());
+          resolve(call.kind === "day" ? dayAnswer(call.mint) : lineAnswer());
         });
       });
     const time = START;
     const source = createMarketTrends({
       apiKey: KEY,
-      chart: "birdeye",
-      gate: atOnce,
-      fetchImpl: b.impl,
+      cluster: "mainnet",
+      fetchImpl: api.impl,
       now: () => time,
     });
     const named = () =>
@@ -341,7 +382,7 @@ describe("an answer never waits for Birdeye", () => {
       );
     expect(named()).toEqual({});
     await until(() => waiting.length === 1);
-    expect(b.asked()).toEqual(["day A"]);
+    expect(api.asked()).toEqual(["day A"]);
     waiting.shift()!();
     await until(() => waiting.length === 1);
     expect(named()).toEqual({ A: { ...DAY, spark7d: null } });
@@ -353,7 +394,7 @@ describe("an answer never waits for Birdeye", () => {
     waiting.shift()!();
     await until(() => Array.isArray(named().B?.spark7d));
     expect(named()).toEqual({ A: FULL, B: FULL });
-    expect(b.asked()).toEqual(["day A", "line A", "day B", "line B"]);
+    expect(api.asked()).toEqual(["day A", "line A", "day B", "line B"]);
     // One request at a time: the next once the one before was answered.
     expect(mostPending).toBe(1);
   });
@@ -368,7 +409,7 @@ describe("an answer never waits for Birdeye", () => {
     w.source.trends([A, B]);
     expect(w.passes).toHaveLength(1);
     await w.run();
-    expect(w.b.asked()).toEqual(["day A", "line A", "day B", "line B"]);
+    expect(w.api.asked()).toEqual(["day A", "line A", "day B", "line B"]);
     // Once it has ended, the next answer that finds a figure due starts the next.
     w.source.trends([A, B]);
     expect(w.passes).toHaveLength(0);
@@ -378,18 +419,13 @@ describe("an answer never waits for Birdeye", () => {
   });
 
   test("a pass asks for each figure once at the most, even where the clock makes it look due again", async () => {
-    // A clock that goes back a second after each request: what was just
+    // A clock that goes back a second with each request: what was just
     // asked for looks as if it had been asked for later than now.
-    const clock: { state?: { time: number } } = {};
-    const gate: BirdeyeGate = {
-      async run(request) {
-        const answer = await request();
-        clock.state!.time -= 1_000;
-        return answer;
-      },
+    const w = world();
+    w.api.state.answer = (call) => {
+      w.state.time -= 1_000;
+      return call.kind === "day" ? dayAnswer(call.mint) : lineAnswer();
     };
-    const w = world({ gate });
-    clock.state = w.state;
     expect(await w.pass(A, B)).toEqual(["day A", "line A", "day B", "line B"]);
   });
 });
@@ -412,7 +448,9 @@ describe("how often each figure is asked for", () => {
           : ["day A", "day B"]
       );
     }
-    expect(w.trends(A, B)).toEqual({ A: FULL, B: FULL });
+    // 8 hours on, the same 42 candles' 2 oldest are older than 7 days.
+    const later = { ...DAY, spark7d: LINE.slice(2) };
+    expect(w.trends(A, B)).toEqual({ A: later, B: later });
   });
 
   test("nothing to show first, in the order the tokens were first asked about; then the oldest", async () => {
@@ -430,18 +468,91 @@ describe("how often each figure is asked for", () => {
       "day B",
     ]);
   });
+
+  test("where GeckoTerminal has neither 24-hour figure for a token, they are asked for again 5 minutes later; once it has one, every hour", async () => {
+    expect(TRENDS_DAY_EMPTY_REFRESH_MS).toBe(300_000);
+    const w = world();
+    let seen = false;
+    // A token launched a moment ago: GeckoTerminal hasn't seen its pool yet.
+    w.api.state.answer = (call) =>
+      call.kind === "line"
+        ? json({ errors: [{ status: "404", title: "Not Found" }] }, 404)
+        : seen
+          ? dayAnswer(call.mint)
+          : noneAnswer();
+    expect(await w.pass(A)).toEqual(["day A", "line A"]);
+    expect(w.trends(A)).toEqual({});
+    w.state.time = START + TRENDS_DAY_EMPTY_REFRESH_MS - 1;
+    expect(await w.pass(A)).toEqual([]);
+    w.state.time = START + TRENDS_DAY_EMPTY_REFRESH_MS;
+    expect(await w.pass(A)).toEqual(["day A"]);
+    seen = true;
+    w.state.time = START + 2 * TRENDS_DAY_EMPTY_REFRESH_MS;
+    expect(await w.pass(A)).toEqual(["day A"]);
+    expect(w.trends(A)).toEqual({ A: { ...DAY, spark7d: null } });
+    // Seen now: every hour, as any other.
+    w.state.time = START + 2 * TRENDS_DAY_EMPTY_REFRESH_MS + HOUR - 1;
+    expect(await w.pass(A)).toEqual([]);
+    w.state.time += 1;
+    expect(await w.pass(A)).toEqual(["day A"]);
+    // The line not found is the token's: every 4 hours, as before.
+    expect(errors).toEqual(["[market] trends: http_404"]);
+  });
+
+  test("one 24-hour figure is enough for the hour, and a bad answer after one with neither waits the hour", async () => {
+    // A volume without a change.
+    const w = world();
+    w.api.state.answer = (call) =>
+      call.kind === "day" ? dayAnswer(call.mint, null, "0") : lineAnswer();
+    await w.pass(A);
+    expect(w.trends(A)).toEqual({
+      A: { change24hPct: null, volume24hUsd: 0, spark7d: LINE },
+    });
+    w.state.time = START + HOUR - 1;
+    expect(await w.pass(A)).toEqual([]);
+
+    // Neither, then a bad answer: the hour from that one.
+    const v = world();
+    let bad = false;
+    v.api.state.answer = (call) =>
+      call.kind === "line"
+        ? lineAnswer()
+        : bad
+          ? json({ data: null })
+          : noneAnswer();
+    await v.pass(A);
+    v.state.time = START + TRENDS_DAY_EMPTY_REFRESH_MS;
+    bad = true;
+    expect(await v.pass(A)).toEqual(["day A"]);
+    v.state.time = START + 2 * TRENDS_DAY_EMPTY_REFRESH_MS;
+    expect(await v.pass(A)).toEqual([]);
+    v.state.time = START + TRENDS_DAY_EMPTY_REFRESH_MS + HOUR;
+    expect(await v.pass(A)).toEqual(["day A"]);
+    expect(errors).toEqual([
+      "[market] trends: bad_answer",
+      "[market] trends: bad_answer",
+    ]);
+  });
 });
 
-describe("when Birdeye fails", () => {
+describe("when CoinGecko fails", () => {
   test("a 429 stops the pass; the next starts a minute later and picks up the rest", async () => {
     expect(TRENDS_RETRY_MS).toBe(60_000);
     const w = world();
     let refuse = true;
-    w.b.state.answer = (call) =>
+    w.api.state.answer = (call) =>
       call.kind === "line" && refuse
-        ? json({ success: false, message: "Too many requests" }, 429)
+        ? json(
+            {
+              status: {
+                error_code: 429,
+                error_message: "You've exceeded the Rate Limit.",
+              },
+            },
+            429
+          )
         : call.kind === "day"
-          ? dayAnswer()
+          ? dayAnswer(call.mint)
           : lineAnswer();
     expect(await w.pass(A, B, C)).toEqual(["day A", "line A"]);
     expect(errors).toEqual(["[market] trends: http_429"]);
@@ -463,10 +574,23 @@ describe("when Birdeye fails", () => {
     expect(w.trends(A, B, C)).toEqual({ A: FULL, B: FULL, C: FULL });
   });
 
-  test("every failure of Birdeye or of the way there stops the pass, logged as a code", async () => {
+  test("every failure of CoinGecko or of the way there stops the pass, logged as a code", async () => {
     const stoppers: Array<[() => Response | Promise<Response>, string]> = [
       [() => json({}, 429), "http_429"],
-      [() => json({ message: "Unauthorized" }, 401), "http_401"],
+      [
+        () =>
+          json(
+            { status: { error_code: 10002, error_message: "API Key Missing" } },
+            401
+          ),
+        "http_401",
+      ],
+      [
+        () =>
+          new Response("<html>Access denied | 1020</html>", { status: 403 }),
+        "http_403",
+      ],
+      [() => json({}, 408), "http_408"],
       [() => json({}, 500), "http_500"],
       [
         () => new Response("<html>Bad gateway</html>", { status: 502 }),
@@ -507,7 +631,7 @@ describe("when Birdeye fails", () => {
     for (const [answer, code] of stoppers) {
       errors.length = 0;
       const w = world();
-      w.b.state.answer = answer;
+      w.api.state.answer = answer;
       expect(await w.pass(A, B)).toEqual(["day A"]);
       expect(errors).toEqual([`[market] trends: ${code}`]);
       expect(w.trends(A, B)).toEqual({});
@@ -516,13 +640,21 @@ describe("when Birdeye fails", () => {
 
   test("a token's bad answer doesn't stop the pass: that figure is asked for again when its interval comes round", async () => {
     const w = world();
-    w.b.state.answer = (call) =>
+    w.api.state.answer = (call) =>
       call.mint === A
         ? call.kind === "day"
-          ? json({ success: false, message: "Token not found" }, 400)
-          : json({ success: false })
+          ? json(
+              {
+                status: {
+                  error_code: 10014,
+                  error_message: "Invalid query parameter",
+                },
+              },
+              400
+            )
+          : json({ data: null })
         : call.kind === "day"
-          ? dayAnswer()
+          ? dayAnswer(call.mint)
           : lineAnswer();
     expect(await w.pass(A, B)).toEqual(["day A", "line A", "day B", "line B"]);
     expect(errors).toEqual([
@@ -543,14 +675,26 @@ describe("when Birdeye fails", () => {
   });
 
   test("another status that isn't a success is the token's too, whatever comes with it", async () => {
-    for (const status of [400, 403, 404, 422]) {
+    for (const status of [400, 404, 422]) {
       errors.length = 0;
       const w = world();
-      w.b.state.answer = (call) =>
+      w.api.state.answer = (call) =>
         call.mint === A
-          ? json({ success: true, data: DAY }, status)
+          ? call.kind === "day"
+            ? json(
+                {
+                  data: {
+                    attributes: {
+                      h24_price_change_percentage: { [A]: "-1.068" },
+                      h24_volume_usd: { [A]: "6907567.98" },
+                    },
+                  },
+                },
+                status
+              )
+            : json({ errors: [{ status: String(status) }] }, status)
           : call.kind === "day"
-            ? dayAnswer()
+            ? dayAnswer(call.mint)
             : lineAnswer();
       expect(await w.pass(A, B)).toEqual([
         "day A",
@@ -559,12 +703,14 @@ describe("when Birdeye fails", () => {
         "line B",
       ]);
       expect(errors).toEqual([`[market] trends: http_${status}`]);
+      expect(w.trends(A, B)).toEqual({ B: FULL });
     }
   });
 
   test("each failure is logged once a pass, however many tokens it hits", async () => {
     const w = world();
-    w.b.state.answer = () => new Response("<html>oops</html>", { status: 200 });
+    w.api.state.answer = () =>
+      new Response("<html>oops</html>", { status: 200 });
     expect(await w.pass(A, B, C)).toHaveLength(6);
     expect(errors).toEqual(["[market] trends: bad_answer"]);
     w.state.time = START + HOUR;
@@ -578,10 +724,10 @@ describe("when Birdeye fails", () => {
   test("a figure that always fails can't hold the others up: it waits behind them", async () => {
     const w = world();
     // A's line never comes in time.
-    w.b.state.answer = (call) => {
+    w.api.state.answer = (call) => {
       if (call.mint === A && call.kind === "line")
         throw new DOMException("The operation timed out.", "TimeoutError");
-      return call.kind === "day" ? dayAnswer() : lineAnswer();
+      return call.kind === "day" ? dayAnswer(call.mint) : lineAnswer();
     };
     expect(await w.pass(A, B, C)).toEqual(["day A", "line A"]);
     w.state.time += TRENDS_RETRY_MS;
@@ -604,30 +750,46 @@ describe("when Birdeye fails", () => {
     });
   });
 
-  test("a gate that fails ends the pass, logged as a code; the next starts a minute later", async () => {
+  test("a pass that throws all the same ends, logged as a code; the next starts a minute later", async () => {
+    const w = world();
     let broken = true;
-    const gate: BirdeyeGate = {
-      run: (request) =>
-        broken ? Promise.reject(new Error(`gate: ${KEY}`)) : request(),
+    w.api.state.answer = (call) => {
+      if (!broken)
+        return call.kind === "day" ? dayAnswer(call.mint) : lineAnswer();
+      // An answer whose body throws once its figures are read: no real one
+      // does. (It isn't a promise: `then` is the one thing it answers.)
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          new Proxy(
+            {},
+            {
+              get(_target, property) {
+                if (property === "then") return undefined;
+                throw new Error(`the body: ${KEY}`);
+              },
+            }
+          ),
+      } as unknown as Response;
     };
-    const w = world({ gate });
-    expect(await w.pass(A)).toEqual([]);
+    expect(await w.pass(A)).toEqual(["day A"]);
     expect(errors).toEqual(["[market] trends: failed"]);
     broken = false;
     w.state.time += TRENDS_RETRY_MS - 1;
     expect(await w.pass(A)).toEqual([]);
     w.state.time += 1;
     expect(await w.pass(A)).toEqual(["day A", "line A"]);
+    expect(w.trends(A)).toEqual({ A: FULL });
   });
 
   test("a pass that can't be started is logged, and the next answer tries again", async () => {
-    const b = birdeye();
+    const api = coingecko();
     let refuse = true;
     const source = createMarketTrends({
       apiKey: KEY,
-      chart: "birdeye",
-      gate: atOnce,
-      fetchImpl: b.impl,
+      cluster: "mainnet",
+      fetchImpl: api.impl,
       now: () => START,
       inBackground: (pass) => {
         if (refuse) throw new Error("no room");
@@ -640,7 +802,7 @@ describe("when Birdeye fails", () => {
     source.trends([A]);
     await until(() => Array.isArray(source.trends([A]).get(A)?.spark7d));
     expect(source.trends([A]).get(A)).toEqual(FULL);
-    expect(b.calls).toHaveLength(2);
+    expect(api.calls).toHaveLength(2);
   });
 });
 
@@ -650,8 +812,8 @@ describe("how long figures are served", () => {
     expect(TRENDS_LINE_STALE_MS).toBe(12 * HOUR);
     const w = world();
     await w.pass(A);
-    // From now on Birdeye fails every time.
-    w.b.state.answer = () => json({}, 503);
+    // From now on CoinGecko fails every time.
+    w.api.state.answer = () => json({}, 503);
     w.state.time = START + HOUR;
     expect(await w.pass(A)).toEqual(["day A"]);
     w.state.time = START + 3 * HOUR - 1;
@@ -673,13 +835,13 @@ describe("how long figures are served", () => {
   test("a refresh that works replaces the figures; a bad answer leaves the last good ones", async () => {
     const w = world();
     await w.pass(A);
-    w.b.state.answer = (call) =>
-      call.kind === "day" ? dayAnswer(12.5, 1_000) : lineAnswer();
+    w.api.state.answer = (call) =>
+      call.kind === "day" ? dayAnswer(call.mint, "12.5", "1000") : lineAnswer();
     w.state.time = START + HOUR;
     await w.pass(A);
     const later = { change24hPct: 12.5, volume24hUsd: 1_000, spark7d: LINE };
     expect(w.trends(A)).toEqual({ A: later });
-    w.b.state.answer = () => json({ success: true, data: null, message: KEY });
+    w.api.state.answer = () => json({ data: null, message: KEY });
     w.state.time = START + 2 * HOUR;
     expect(await w.pass(A)).toEqual(["day A"]);
     expect(w.trends(A)).toEqual({ A: later });
@@ -693,41 +855,62 @@ describe("how long figures are served", () => {
     expect(w.trends(A)).toEqual({});
     expect(w.passes).toHaveLength(1);
     await w.run();
-    expect(w.b.asked()).toEqual(["day A", "line A", "day A", "line A"]);
+    expect(w.api.asked()).toEqual(["day A", "line A", "day A", "line A"]);
     expect(w.trends(A)).toEqual({ A: FULL });
   });
 });
 
 describe("what isn't a figure is none", () => {
-  /** What one 24-hour answer gives a token, its line being good. */
-  async function day(answer: () => Response) {
+  /** What one 24-hour answer gives token A, its line being good. */
+  async function day(answer: (mint: string) => Response) {
     const w = world();
-    w.b.state.answer = (call) =>
-      call.kind === "day" ? answer() : lineAnswer();
+    w.api.state.answer = (call) =>
+      call.kind === "day" ? answer(call.mint) : lineAnswer();
     await w.pass(A);
     return w.trends(A).A;
   }
 
-  test("a change is a finite number, a volume one from 0; whatever else is null", async () => {
-    expect(await day(() => dayAnswer(0, 0))).toEqual({
+  test("a change is a finite number, a volume one from 0, either in a decimal string; whatever else is null", async () => {
+    expect(await day((m) => dayAnswer(m, "0", "0"))).toEqual({
       change24hPct: 0,
       volume24hUsd: 0,
       spark7d: LINE,
     });
-    expect(await day(() => dayAnswer(1_250.5, 3))).toEqual({
+    expect(await day((m) => dayAnswer(m, "1250.5", "3"))).toEqual({
       change24hPct: 1_250.5,
       volume24hUsd: 3,
       spark7d: LINE,
     });
+    // GeckoTerminal's long decimals, and the way JavaScript writes small ones.
+    expect(
+      await day((m) => dayAnswer(m, "-0.16265746218340701", "96.9717269024"))
+    ).toEqual({
+      change24hPct: -0.16265746218340701,
+      volume24hUsd: 96.9717269024,
+      spark7d: LINE,
+    });
+    expect(await day((m) => dayAnswer(m, "1.5e-7", "2E+3"))).toEqual({
+      change24hPct: 1.5e-7,
+      volume24hUsd: 2_000,
+      spark7d: LINE,
+    });
+    // Numbers as numbers are taken too.
+    expect(await day((m) => dayAnswer(m, -1.068, 6_907_567.98))).toEqual(FULL);
     const nulls: Array<[unknown, unknown]> = [
-      ["-1.068", "6907567.98"],
+      ["", ""],
+      [" -1.068", "6907567.98 "],
+      ["0x10", "1_000"],
+      ["NaN", "Infinity"],
+      ["1e999", "1e999"],
+      ["--1", "1."],
+      ["+1", ".5"],
       [null, null],
-      [true, -0.01],
-      [[1], { usd: 5 }],
-      [{}, -6_907_567.98],
+      [true, "-0.01"],
+      [["1"], { usd: "5" }],
+      [{}, "-6907567.98"],
     ];
     for (const [change, volume] of nulls)
-      expect(await day(() => dayAnswer(change, volume))).toEqual({
+      expect(await day((m) => dayAnswer(m, change, volume))).toEqual({
         change24hPct: null,
         volume24hUsd: null,
         spark7d: LINE,
@@ -735,19 +918,31 @@ describe("what isn't a figure is none", () => {
     // Too large to be a number: JSON reads it as Infinity.
     expect(
       await day(
-        () =>
+        (m) =>
           new Response(
-            '{"success":true,"data":{"priceChangePercent":1e999,"volumeUSD":-1e999}}'
+            `{"data":{"attributes":{"h24_price_change_percentage":{"${m}":1e999},"h24_volume_usd":{"${m}":-1e999}}}}`
           )
       )
     ).toEqual({ change24hPct: null, volume24hUsd: null, spark7d: LINE });
-    // Without them at all.
-    expect(await day(() => json({ success: true, data: {} }))).toEqual({
+    // Without the lists at all, or with lists that name other tokens alone.
+    expect(await day(() => json({ data: { attributes: {} } }))).toEqual({
       change24hPct: null,
       volume24hUsd: null,
       spark7d: LINE,
     });
-    expect(await day(() => dayAnswer(-1.068, "lots"))).toEqual({
+    expect(
+      await day(() =>
+        json({
+          data: {
+            attributes: {
+              h24_price_change_percentage: { [B]: "5" },
+              h24_volume_usd: [A, "5"],
+            },
+          },
+        })
+      )
+    ).toEqual({ change24hPct: null, volume24hUsd: null, spark7d: LINE });
+    expect(await day((m) => dayAnswer(m, "-1.068", "lots"))).toEqual({
       change24hPct: -1.068,
       volume24hUsd: null,
       spark7d: LINE,
@@ -755,15 +950,19 @@ describe("what isn't a figure is none", () => {
     expect(errors).toEqual([]);
   });
 
-  test("anything but success with its data is a bad answer: no figures from it", async () => {
-    const data = { priceChangePercent: -1.068, volumeUSD: 6_907_567.98 };
+  test("anything but data with its attributes is a bad answer: no figures from it", async () => {
+    const attributes = {
+      h24_price_change_percentage: { [A]: "-1.068" },
+      h24_volume_usd: { [A]: "6907567.98" },
+    };
     const bad: unknown[] = [
-      { success: false, data },
-      { success: "true", data },
-      { data },
-      { success: true },
-      { success: true, data: null },
-      { success: true, data: [data] },
+      { data: { attributes: null } },
+      { data: { attributes: [attributes] } },
+      { data: {} },
+      { data: null },
+      { data: [{ attributes }] },
+      { attributes },
+      { status: { error_code: 10002, error_message: "API Key Missing" } },
       null,
       [],
       "-1.068",
@@ -785,83 +984,127 @@ describe("what isn't a figure is none", () => {
     }
   });
 
-  /** What one 7-day answer gives a token, its 24-hour figures being good. */
+  /** What one 7-day answer gives token A, its 24-hour figures being good. */
   async function line(answer: () => Response) {
     const w = world();
-    w.b.state.answer = (call) =>
-      call.kind === "line" ? answer() : dayAnswer();
+    w.api.state.answer = (call) =>
+      call.kind === "line" ? answer() : dayAnswer(call.mint);
     await w.pass(A);
     return w.trends(A).A?.spark7d;
   }
 
-  test("the line: prices above 0 with their times, in order of time, one per time, the newest 42", async () => {
+  test("the line: the closes above 0 with their times, in order of time, one per time, the newest 42", async () => {
     expect(SPARK_7D_POINTS).toBe(42);
-    const all = points(50);
-    const prices = all.map((point) => point.value);
-    // More than 42: the newest 42, whatever order they came in.
-    expect(await line(() => lineAnswer([...all].reverse()))).toEqual(
-      prices.slice(-42)
+    // The closes, not the opens, oldest first as the candles came newest first.
+    expect(await line(() => lineAnswer())).toEqual(LINE);
+    // More than 42 within the 7 days (3 hours apart): the newest 42,
+    // whatever order they came in.
+    const many = closes(50).map((close, i) => [
+      1_794_657_600 - (49 - i) * 10_800,
+      0.2,
+      close,
+      close,
+      close,
+      1,
+    ]);
+    expect(await line(() => lineAnswer(many))).toEqual(closes(50).slice(-42));
+    expect(await line(() => lineAnswer([...many].reverse()))).toEqual(
+      closes(50).slice(-42)
     );
     // A time given twice is one point.
-    const four = points(4);
+    const four = candles(4).reverse();
     expect(
       await line(() =>
         lineAnswer([
           four[0],
           four[1],
-          { ...four[1], value: 9 },
+          [four[1][0], 1, 1, 1, 9, 1],
           four[2],
           four[3],
         ])
       )
-    ).toEqual(four.map((point) => point.value));
-    // Points that aren't points are left out.
-    const [p, q, r] = points(3);
+    ).toEqual(closes(4));
+    // Candles that aren't candles are left out.
+    const [p, q, r] = candles(3).reverse();
     const broken = [
-      { ...p, value: 0 },
-      { ...p, value: -0.25 },
-      { ...p, value: "0.25" },
-      { ...p, value: null },
-      { address: A, unixTime: p.unixTime },
-      { ...q, unixTime: q.unixTime + 0.5 },
-      { ...q, unixTime: String(q.unixTime) },
-      { ...q, unixTime: -14_400 },
-      { ...q, unixTime: 0 },
-      { value: q.value },
+      [p[0], 1, 1, 1, 0, 1],
+      [p[0], 1, 1, 1, -0.25, 1],
+      [p[0], 1, 1, 1, "0.25", 1],
+      [p[0], 1, 1, 1, null, 1],
+      [p[0], 1, 1, 1],
+      [p[0]],
+      [],
+      [Number(q[0]) + 0.5, 1, 1, 1, q[4], 1],
+      [String(q[0]), 1, 1, 1, q[4], 1],
+      [-14_400, 1, 1, 1, q[4], 1],
+      [0, 1, 1, 1, q[4], 1],
+      { time: q[0], close: q[4] },
       null,
-      "point",
-      [r.unixTime, r.value],
+      "candle",
+      q[4],
     ];
     expect(await line(() => lineAnswer([...broken, q, r]))).toEqual([
-      q.value,
-      r.value,
+      q[4],
+      r[4],
     ]);
     // Too large to be a number: JSON reads it as Infinity.
+    const t = 1_794_657_600;
     expect(
       await line(
         () =>
           new Response(
-            `{"success":true,"data":{"items":[{"unixTime":1,"value":1e999},{"unixTime":2,"value":0.5},{"unixTime":3,"value":0.6}]}}`
+            `{"data":{"attributes":{"ohlcv_list":[[${t},1,1,1,1e999,1],[${t - 14_400},1,1,1,0.5,1],[${t - 28_800},1,1,1,0.6,1]]}}}`
           )
+      )
+    ).toEqual([0.6, 0.5]);
+    expect(errors).toEqual([]);
+  });
+
+  test("the line is the last 7 days': candles older than that are left out", async () => {
+    expect(SPARK_7D_SECONDS).toBe(604_800);
+    const now = START / 1000;
+    // A token last traded 9 days ago: all its 42 candles are older.
+    expect(
+      await line(() => lineAnswer(candles(42, now - 9 * 86_400)))
+    ).toBeNull();
+    // One last traded 5 days ago: its candles of the 2 days before that.
+    const older = candles(42, now - 5 * 86_400);
+    const within = older
+      .filter((candle) => Number(candle[0]) >= now - SPARK_7D_SECONDS)
+      .map((candle) => candle[4])
+      .reverse();
+    expect(within).toHaveLength(13);
+    expect(await line(() => lineAnswer(older))).toEqual(within);
+    // A candle that began 7 days ago to the second is in; one a second
+    // earlier isn't.
+    expect(
+      await line(() =>
+        lineAnswer([
+          [now - 3_600, 1, 1, 1, 0.6, 1],
+          [now - SPARK_7D_SECONDS, 1, 1, 1, 0.5, 1],
+          [now - SPARK_7D_SECONDS - 1, 1, 1, 1, 0.4, 1],
+        ])
       )
     ).toEqual([0.5, 0.6]);
     expect(errors).toEqual([]);
   });
 
   test("fewer than 2 good points are no line, and answered as such", async () => {
-    for (const items of [[], points(1), [{ ...points(1)[0], value: 0 }]])
-      expect(await line(() => lineAnswer(items))).toBeNull();
+    for (const list of [[], candles(1), [[1_794_657_600, 1, 1, 1, 0, 1]]])
+      expect(await line(() => lineAnswer(list))).toBeNull();
     expect(errors).toEqual([]);
   });
 
-  test("a line answer without its list of points is a bad answer", async () => {
+  test("a line answer without its list of candles is a bad answer", async () => {
     for (const body of [
-      { success: true, data: { items: null } },
-      { success: true, data: { items: {} } },
-      { success: true, data: {} },
-      { success: true, data: points(42) },
-      { success: false, data: { items: points(42) } },
-      { data: { items: points(42) } },
+      { data: { attributes: { ohlcv_list: null } } },
+      { data: { attributes: { ohlcv_list: {} } } },
+      { data: { attributes: {} } },
+      { data: {} },
+      { data: { ohlcv_list: candles(42) } },
+      { attributes: { ohlcv_list: candles(42) } },
+      { errors: [{ status: "404", title: "Not Found" }] },
+      candles(42),
     ]) {
       errors.length = 0;
       expect(await line(() => json(body))).toBeNull();
@@ -871,10 +1114,12 @@ describe("what isn't a figure is none", () => {
 
   test("a token with no figure at all has no trend; one with some has those, and null for the rest", async () => {
     const w = world();
-    w.b.state.answer = (call) => {
+    w.api.state.answer = (call) => {
       if (call.kind === "day")
-        return call.mint === A ? dayAnswer() : dayAnswer(null, null);
-      return call.mint === B ? lineAnswer() : lineAnswer(points(1));
+        return call.mint === A
+          ? dayAnswer(call.mint)
+          : dayAnswer(call.mint, null, null);
+      return call.mint === B ? lineAnswer() : lineAnswer(candles(1));
     };
     await w.pass(A, B, C);
     expect(w.trends(A, B, C)).toEqual({
@@ -910,7 +1155,7 @@ describe("mints no longer asked about", () => {
     expect(w.trends(A, B)).toEqual({ A: FULL });
     expect(w.passes).toHaveLength(1);
     await w.run();
-    expect(w.b.asked().slice(4)).toEqual(["day B", "line B"]);
+    expect(w.api.asked().slice(4)).toEqual(["day B", "line B"]);
   });
 
   test("a forgotten token's figures aren't asked for", async () => {
@@ -931,98 +1176,38 @@ describe("mints no longer asked about", () => {
   });
 });
 
-describe("through the server's one way to Birdeye", () => {
-  test("every request goes through the gate, in a turn of its own", async () => {
-    const state = { turns: 0, inside: false };
-    const gate: BirdeyeGate = {
-      async run(request) {
-        state.turns += 1;
-        expect(state.inside).toBe(false);
-        state.inside = true;
-        try {
-          return await request();
-        } finally {
-          state.inside = false;
-        }
-      },
-    };
-    const w = world({ gate });
-    const inTurn: boolean[] = [];
-    w.b.state.answer = (call) => {
-      inTurn.push(state.inside);
-      return call.kind === "day" ? dayAnswer() : lineAnswer();
-    };
-    await w.pass(A, B);
-    expect(state.turns).toBe(4);
-    expect(inTurn).toEqual([true, true, true, true]);
-  });
-
-  test("the rate and the trends wait in the one gate: one request at a time, spaced out", async () => {
-    const gate = createBirdeyeGate({ spacingMs: 30 });
-    /** Each request's start and end, in milliseconds. */
-    const spans: Array<{ what: string; start: number; end: number }> = [];
-    const impl = (async (input: string | URL | Request) => {
-      const url = new URL(String(input));
-      const span = { what: url.pathname, start: performance.now(), end: 0 };
-      spans.push(span);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      span.end = performance.now();
-      if (url.pathname === "/defi/price")
-        return json({
-          success: true,
-          data: {
-            value: 163.42,
-            updateUnixTime: Math.floor(Date.now() / 1000),
-          },
-        });
-      return url.pathname === "/defi/price_volume/single"
-        ? dayAnswer()
-        : lineAnswer();
-    }) as typeof fetch;
-    const rate = createSolUsdSource({ apiKey: KEY, fetchImpl: impl, gate });
-    const trends = createMarketTrends({
-      apiKey: KEY,
-      chart: "birdeye",
-      gate,
-      fetchImpl: impl,
-    });
-    trends.trends([A, B]);
-    const asked = await rate.rate();
-    expect(asked?.usd).toBe(163.42);
-    await eventually(
-      () => spans.length === 5 && spans.every((span) => span.end > 0)
-    );
-    for (let i = 1; i < spans.length; i++) {
-      // Never two at once, and a start 30 ms after the last at the least
-      // (a timer fires its time or later, give or take a millisecond).
-      expect(spans[i].start).toBeGreaterThanOrEqual(spans[i - 1].end);
-      expect(spans[i].start - spans[i - 1].start).toBeGreaterThanOrEqual(29);
-    }
-  });
-});
-
 describe("the key", () => {
   test("never appears in a log line, a figure or an address", async () => {
     const leaks: Array<() => Response | Promise<Response>> = [
       () => {
-        throw new TypeError(`fetch failed: header X-API-KEY: ${KEY}`);
+        throw new TypeError(`fetch failed: header x-cg-pro-api-key: ${KEY}`);
       },
-      () => Promise.reject(new Error(`request to Birdeye with ${KEY} failed`)),
+      () =>
+        Promise.reject(new Error(`request to CoinGecko with ${KEY} failed`)),
       () => {
         throw new DOMException(`timed out (${KEY})`, "TimeoutError");
       },
-      () => json({ success: false, message: `Invalid API key ${KEY}` }, 401),
-      () => json({ success: false, message: `Invalid API key ${KEY}` }),
+      () =>
+        json(
+          {
+            status: {
+              error_code: 10010,
+              error_message: `Invalid API Key ${KEY}`,
+            },
+          },
+          401
+        ),
+      () => json({ status: { error_message: `Invalid API Key ${KEY}` } }),
       () => new Response(`<html>${KEY}</html>`, { status: 200 }),
       () => new Response(`<html>${KEY}</html>`, { status: 502 }),
     ];
     const seen: unknown[] = [];
     for (const leak of leaks) {
       const w = world();
-      w.b.state.answer = leak;
+      w.api.state.answer = leak;
       await w.pass(A);
       seen.push(w.trends(A));
-      for (const call of w.b.calls) expect(call.url).not.toContain(KEY);
+      for (const call of w.api.calls) expect(call.url).not.toContain(KEY);
     }
     expect(errors.length).toBeGreaterThan(0);
     expect(errors.join("\n")).not.toContain(KEY);
@@ -1031,23 +1216,29 @@ describe("the key", () => {
 
   test("a good answer that repeats it gives its figures and nothing else", async () => {
     const w = world();
-    w.b.state.answer = (call) =>
+    w.api.state.answer = (call) =>
       call.kind === "day"
         ? json({
-            success: true,
             apiKey: KEY,
             data: {
-              priceChangePercent: -1.068,
-              volumeUSD: 6_907_567.98,
-              key: KEY,
+              id: KEY,
+              type: "simple_token_price",
+              attributes: {
+                token_prices: { [A]: "0.26", key: KEY },
+                h24_price_change_percentage: { [A]: "-1.068", key: KEY },
+                h24_volume_usd: { [A]: "6907567.98", key: KEY },
+                key: KEY,
+              },
             },
           })
         : json({
-            success: true,
             data: {
-              items: points(42).map((point) => ({ ...point, key: KEY })),
-              key: KEY,
+              attributes: {
+                ohlcv_list: candles(42).map((candle) => [...candle, KEY]),
+                key: KEY,
+              },
             },
+            meta: { key: KEY },
           });
     await w.pass(A);
     const trend = w.source.trends([A]).get(A)!;
@@ -1065,12 +1256,11 @@ describe("the key", () => {
     const passes: Array<() => Promise<void>> = [];
     const source = createMarketTrends({
       apiKey: broken,
-      chart: "birdeye",
-      gate: atOnce,
+      cluster: "mainnet",
       // The real fetch refuses such a header and says why.
       fetchImpl: (async (_url, init) => {
         new Headers(init?.headers);
-        return dayAnswer();
+        return dayAnswer(A);
       }) as typeof fetch,
       now: () => START,
       inBackground: (pass) => {

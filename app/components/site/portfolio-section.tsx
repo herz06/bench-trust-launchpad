@@ -363,7 +363,7 @@ function PositionRow({
           </small>
         )}
       </div>
-      {/* The token's 7-day line, from Birdeye; "—" on devnet. */}
+      {/* The token's 7-day line, from GeckoTerminal; "—" on devnet. */}
       <span className="pspark">
         <Spark series={token.trend?.spark7d} width={90} height={26} />
       </span>

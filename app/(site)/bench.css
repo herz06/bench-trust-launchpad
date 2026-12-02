@@ -959,7 +959,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .terms h1{font-size:30px;font-weight:400;letter-spacing:-.04em;margin:0}
 .terms h2{font-size:17px;font-weight:600;margin:0 0 6px}
 .terms p{margin:0;color:var(--ink60);line-height:1.6}
-/* 24h figures and 7-day lines from Birdeye (decided 2026-11-14): the line in a table cell, and the change beside a token's price (trade-view.tsx, token-view.tsx, portfolio-section.tsx). */
+/* 24h figures and 7-day lines from GeckoTerminal (decided 2026-11-14, from Birdeye until 2026-12-02): the line in a table cell, and the change beside a token's price (trade-view.tsx, token-view.tsx, portfolio-section.tsx). */
 .spark{display:block}
 .tp-chg{font-size:14px}
 /* UI round 2 (2026-11-14). My Token's token address in a box of its own, in full (profile-view.tsx; bench-ui.tsx: CopyAddress full). */
