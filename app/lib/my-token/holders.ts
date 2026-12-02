@@ -59,6 +59,17 @@ function holderOf(value: unknown): MyHolder | null {
   return null;
 }
 
+/**
+ * Whether an answer that didn't come is a failure to show. A token that
+ * launched within the last minute isn't in Bench's list of live tokens yet
+ * (`not_listed`): its holders come with a later poll, so the page goes on
+ * loading instead of saying they can't be read (the user, 2026-12-02).
+ */
+export function holdersFailed(error: unknown): boolean {
+  if (!error) return false;
+  return !(error instanceof MyHoldersError && error.code === "not_listed");
+}
+
 /** Asks Bench for the signed-in owner's holders; throws `MyHoldersError` for a refusal or an answer that can't be read. */
 export async function fetchMyHolders(
   fetchImpl: (input: string, init: RequestInit) => Promise<Response> = (

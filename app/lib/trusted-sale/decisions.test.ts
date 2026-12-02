@@ -496,10 +496,10 @@ describe("a deposit that opens the member's token account (the second review's H
 
   test("the box says so plainly, with what it takes and that it comes back; nothing where nothing is opened", () => {
     expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, 140)).toBe(
-      "This deposit also opens your token account for this token, which will hold your tokens. That takes $0.21 (0.001488 SOL) from your wallet, and you get it back if you close the account."
+      "Also opens your token account: $0.21 (0.001488 SOL), which you get back if you close it."
     );
     expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, null)).toBe(
-      "This deposit also opens your token account for this token, which will hold your tokens. That takes 0.001488 SOL from your wallet, and you get it back if you close the account."
+      "Also opens your token account: 0.001488 SOL, which you get back if you close it."
     );
     expect(tokenAccountNote(0n, 140)).toBeNull();
   });

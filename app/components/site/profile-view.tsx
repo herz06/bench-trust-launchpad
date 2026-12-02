@@ -25,6 +25,7 @@ import {
   CloseSaleRequestError,
   type CloseSaleOutcome,
 } from "@/app/lib/close-sale/client";
+import { useDepositorsSeen } from "@/app/lib/hooks/use-badges";
 import { useClosingSoon } from "@/app/lib/hooks/use-closing-soon";
 import { useMarketToken } from "@/app/lib/hooks/use-market";
 import {
@@ -119,7 +120,7 @@ export function ProfileView({
   const { me } = useSession();
   const { login, pending } = useLogin();
   return (
-    <AppShell view="profile">
+    <AppShell view="profile" counted="depositors">
       <section role="tabpanel" aria-label="Profile">
         {!me ? (
           <>
@@ -734,7 +735,8 @@ function MyTokenSection({
             <b>Close Trusted Sale</b>
             <p>
               {close.kind === "offer"
-                ? `Launch your token: the orders in your sale, ${lamports(close.committed)} now, buy tokens at the opening, each until it is full or the sale reaches its trust level; what an order doesn't buy goes back to its depositor. Nothing can be deposited or taken back after this. One signature, no passkey.`
+                ? // The user's words, 2026-12-02.
+                  "Launch your token: the orders in your sale buy tokens at the opening, each until it is full or the sale reaches its trust level."
                 : close.kind === "closed"
                   ? "Your Trusted Sale is closed. Your token is launching."
                   : close.kind === "reopened"
@@ -854,13 +856,7 @@ function MyTokenSection({
         onClose={() => setAsking(null)}
         title="Close your Trusted Sale?"
       >
-        <p>
-          Your token launches: each order buys tokens at the opening, from the
-          sale&apos;s start until it is full or the sale reaches its trust
-          level, and what it doesn&apos;t buy goes back to its depositor.
-          Nothing can be deposited or taken back after this. Your wallet signs
-          once; no passkey is asked for.
-        </p>
+        {/* A second step only: the heading and the buttons, no text (the user, 2026-12-02). */}
         <div className="modal-acts">
           <button
             type="button"
@@ -1090,6 +1086,9 @@ function ParticipantsList({ number }: { number: number }) {
     { refreshInterval: MY_TOKEN_POLL_MS, revalidateOnFocus: true }
   );
   const { people } = usePeople();
+  // The depositors on this page are seen: the header's number for them
+  // clears (app/lib/badges/seen.ts).
+  useDepositorsSeen(number, data?.total ?? null);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="sec-head">

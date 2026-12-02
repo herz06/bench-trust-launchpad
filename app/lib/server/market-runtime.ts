@@ -829,26 +829,30 @@ export function createHoldersCount(deps: {
  * the same book and with the same mark as a token's route counts them, so
  * the owner's page and the token's page set off each read once between
  * them. The token is found in the server's snapshot by its mint, which
- * names its pool and what its mark is made of. Null where the snapshot
- * doesn't have it (a token launched within the last minute isn't listed as
- * live yet), or the book has nothing to serve. The book gets as long as it
- * takes for its read, 10 seconds at the most: the holders are what this
- * answer is about. Never rejects.
+ * names its pool and what its mark is made of. `"not_listed"` where a
+ * snapshot is in hand and doesn't have it yet: the list of live tokens is
+ * read at most once a minute (LIVE_TOKENS_REFRESH_MS), so a token that
+ * launched within the last minute isn't in it, and that is no failure (the
+ * owner saw "can't be read" right after a launch, 2026-12-02). Null where
+ * there is no snapshot, or the book has nothing to serve. The book gets as
+ * long as it takes for its read, 10 seconds at the most: the holders are
+ * what this answer is about. Never rejects.
  */
 export function createOwnerHolders(deps: {
   snapshot(): Promise<ReadSnapshot | null>;
   book: HoldersBook;
   /** Default: the wall clock. */
   now?: () => number;
-}): (mint: Address) => Promise<HoldersRead | null> {
+}): (mint: Address) => Promise<HoldersRead | "not_listed" | null> {
   const now = deps.now ?? Date.now;
   return async (mint) => {
     try {
       const snapshot = await deps.snapshot();
-      const token = snapshot?.tokens.find(
+      if (!snapshot) return null;
+      const token = snapshot.tokens.find(
         (candidate) => candidate.mint === mint
       );
-      if (!token) return null;
+      if (!token) return "not_listed";
       return await deps.book.holders({
         mint,
         pool: token.pool,
@@ -1003,7 +1007,8 @@ let holdersBook: HoldersBook | undefined;
 /** This server's holders' count, for a token's route: made on first use. */
 let holdersCount: MarketTokenDependencies["holders"] | undefined;
 /** This server's holders for an owner's list: made on first use. */
-let ownerHolders: ((mint: Address) => Promise<HoldersRead | null>) | undefined;
+let ownerHolders:
+  ((mint: Address) => Promise<HoldersRead | "not_listed" | null>) | undefined;
 /** This server's holders for a token's public list: made on first use. */
 let tokenHolders:
   ((token: TokenMarket) => Promise<HoldersRead | null>) | undefined;
@@ -1066,7 +1071,7 @@ export function marketParticipantsDependencies(): MarketParticipantsDependencies
  * reads a session or knows whose token it is: the owner's route says that.
  */
 export function ownerHoldersDependencies(): {
-  holders(mint: Address): Promise<HoldersRead | null>;
+  holders(mint: Address): Promise<HoldersRead | "not_listed" | null>;
   partyNumbers(
     wallets: readonly Address[]
   ): Promise<ReadonlyMap<string, number>>;

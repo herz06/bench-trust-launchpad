@@ -43,8 +43,9 @@ export type TradeForm = {
    */
   unit: AmountUnit;
   /**
-   * Max was pressed: a sale of as many of the member's tokens as can be
-   * sold. The text then only shows how many that is.
+   * Max was pressed: a sale of all the member's tokens, 100% of them (since
+   * 2026-12-02; until then as many of them as the pool could pay for). The
+   * text then only shows how many that is.
    */
   sellAll: boolean;
   /**
@@ -286,14 +287,11 @@ export function planTrade(
 
   let amountIn: bigint | null = null;
   if (form.sellAll) {
-    try {
-      const holding = member?.holding ?? 0n;
-      const maxSell = maxSellTokensOn(pool);
-      const most = holding < maxSell ? holding : maxSell;
-      amountIn = most > 0n ? most : null;
-    } catch {
-      // Not a pool Bench quotes: checkTrade says so.
-    }
+    // All the member holds: Max is 100% (the user, 2026-12-02: "the max
+    // button on Sell should be equivalent to 100%"). Where the pool can't
+    // pay for all of it, the refusal says how many it can.
+    const holding = member?.holding ?? 0n;
+    amountIn = holding > 0n ? holding : null;
   } else amountIn = typedTokens(form.text);
   return {
     side: "sell",

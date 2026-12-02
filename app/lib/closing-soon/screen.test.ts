@@ -113,19 +113,19 @@ describe("My Token's box", () => {
     expect(closingSoonBoxText({ kind: "offer" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "loading" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "active", until: 42 }, when)).toBe(
-      "Your connections know you're closing soon. Your green circle shows until at 42, and after that you can announce it again."
+      "Your connections see a green circle around your profile until at 42."
     );
     expect(closingSoonBoxText({ kind: "launches_closed" }, when)).toBe(
       "Bench hasn't opened launches yet."
     );
   });
 
-  test("the confirmation says what happens, that it can't be taken back, and that nothing changes on-chain", () => {
+  test("the confirmation, in the user's words (2026-12-02)", () => {
     expect(CLOSING_SOON_CONFIRM_TITLE).toBe(
       "Announce that you're closing soon?"
     );
     expect(CLOSING_SOON_CONFIRM_TEXT).toBe(
-      "Each of your connections gets an email saying that a connection is closing their Trusted Sale soon, and sees a green circle around your picture in their Connections for 3 days. It can't be taken back, and you can announce it again once the 3 days are over. Closing stays up to you: nothing changes on-chain."
+      "Share that you intend to close the sale soon. Your connections will see a green circle around your profile."
     );
   });
 

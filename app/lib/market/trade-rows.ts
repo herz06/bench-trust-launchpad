@@ -20,7 +20,11 @@ export type TradeRow = {
   owner: KnownPerson | null;
   /** The owner has pulled this token's liquidity at least once: the red circle, for good. */
   pulled: boolean;
-  /** The viewer's own connections among the owner's connections. */
+  /**
+   * The viewer's own connections among the owner's connections, and first
+   * of all the viewer themselves where they are one of them (the user,
+   * 2026-12-02: "I should see myself as a connection of another person").
+   */
   mutual: KnownPerson[];
 };
 
@@ -106,6 +110,10 @@ export function tradeRows(input: {
   search: string;
 }): TradeRow[] {
   const { tokens, people, publicNumbers, mutual, filter, search } = input;
+  // The viewer's own entry, where the lists hold one: a member's own
+  // people name them first (people-handlers.ts).
+  const self =
+    [...people.values()].find((person) => person.relation === "self") ?? null;
   return tokens
     .filter((token) => {
       if (filter === "public")
@@ -123,20 +131,25 @@ export function tradeRows(input: {
     )
     .map((token) => {
       const owner = ownerOf(token, people);
+      // Whose connections they are is the owner's: none for a token
+      // whose owner isn't confirmed.
+      const theirs = (
+        token.ownerConfirmed ? (mutual[String(token.number)] ?? []) : []
+      ).flatMap((number) => {
+        const person = people.get(number);
+        return person ? [person] : [];
+      });
       return {
         token,
         label: tokenLabel(token.number, owner ?? undefined),
         owner,
         pulled: token.pulls > 0,
-        // Whose connections they are is the owner's: none for a token
-        // whose owner isn't confirmed.
-        mutual: (token.ownerConfirmed
-          ? (mutual[String(token.number)] ?? [])
-          : []
-        ).flatMap((number) => {
-          const person = people.get(number);
-          return person ? [person] : [];
-        }),
+        // A viewer connected with the owner is one of the owner's
+        // connections: drawn first, by their own picture.
+        mutual:
+          self && owner?.relation === "connection"
+            ? [self, ...theirs.filter((person) => person !== self)]
+            : theirs,
       };
     });
 }

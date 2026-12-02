@@ -162,6 +162,28 @@ describe("the Trade page's list", () => {
     ).toEqual([]);
   });
 
+  test("the viewer is among a connection's connections: first, by their own picture, and only there", () => {
+    const rows = tradeRows({ ...base, mutual: { "10": [12], "12": [99, 7] } });
+    const row = (number: number) =>
+      rows.find((one) => one.token.number === number)!;
+    // TT 12's owner is the viewer's connection, so the viewer is one of
+    // theirs: drawn first, and once, whatever the answer holds.
+    expect(
+      row(12).mutual.map((one) => [one.tokenNumber, one.relation])
+    ).toEqual([[7, "self"]]);
+    // Not where the owner isn't the viewer's connection.
+    expect(row(10).mutual.map((one) => one.tokenNumber)).toEqual([12]);
+    expect(row(9).mutual).toEqual([]);
+    // Without the viewer's own entry (not yet confirmed on the chain), nobody.
+    const withoutSelf = tradeRows({
+      ...base,
+      people: joinPeople(everyone, [person(12, "connection", "lena")]),
+    });
+    expect(withoutSelf.find((one) => one.token.number === 12)!.mutual).toEqual(
+      []
+    );
+  });
+
   test("a search by number finds that token, however it is written", () => {
     for (const search of ["12", "TT 12", "tt12", " Tt 12 "])
       expect(numbers(tradeRows({ ...base, search }))).toEqual([12]);

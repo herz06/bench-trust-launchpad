@@ -91,7 +91,7 @@ export function addressNote(
           text: "No email address is confirmed for your account. Without one, your passkey can't be replaced if you lose it.",
           confirmAgain: false,
         };
-  const shown = `Your address: ${email}. It is never shown to others.`;
+  const shown = `Your address: ${email}.`;
   if (settings.emailNewUntil !== null)
     return {
       text: `${shown} It was confirmed less than 7 days ago, so it gets a code to replace your passkey from ${day(

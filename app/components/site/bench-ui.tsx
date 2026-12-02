@@ -13,6 +13,12 @@ import {
   type ReactNode,
 } from "react";
 import { avatarSources } from "@/app/lib/avatar";
+import {
+  badgeLabel,
+  badgeWords,
+  type BadgeCount,
+  type SeenKind,
+} from "@/app/lib/badges/seen";
 import { sparkShape } from "@/app/lib/market/spark";
 import { shortAddress } from "@/app/lib/short-address";
 import { Dialog, Tooltip } from "radix-ui";
@@ -193,6 +199,44 @@ export function Spark({
 /** The loading sign: a small turning ring where a figure isn't read yet. */
 export function LoadingSign({ label = "Loading" }: { label?: string }) {
   return <span className="ldr" role="status" aria-label={label} />;
+}
+
+/**
+ * A small number beside a tab or a picture (app/lib/badges/seen.ts), and
+ * its words for whoever can't see it. Nothing where there is none.
+ */
+export function CountBadge({
+  kind,
+  badge,
+}: {
+  kind: SeenKind;
+  badge: BadgeCount | null;
+}) {
+  const label = badgeLabel(badge);
+  if (label === null) return null;
+  return (
+    <>
+      <span className="nbadge" aria-hidden="true">
+        {label}
+      </span>
+      <span className="sr-only">, {badgeWords(kind, badge)}</span>
+    </>
+  );
+}
+
+/**
+ * The image every Bench token carries (assets/token-image.png, on Arweave
+ * since 2026-12-01): a 128-pixel copy, served by the app itself.
+ */
+export const TOKEN_IMAGE_SRC = "/media/token-image.png";
+
+/** A token's own image, as round as a picture (token-avatar.tsx). */
+export function TokenImage({ size = "" }: { size?: string }) {
+  return (
+    <span className={`av ${size} av-token`}>
+      <img src={TOKEN_IMAGE_SRC} alt="" />
+    </span>
+  );
 }
 
 export function AnonAvatar({ size = "" }: { size?: string }) {

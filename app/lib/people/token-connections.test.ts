@@ -83,6 +83,20 @@ describe("a token's connections as its page draws them", () => {
     expect(circles.map((circle) => circle.number)).toEqual([12, 3, 9]);
   });
 
+  test("the viewer themselves first, where they are one of the owner's connections (2026-12-02)", () => {
+    const me: KnownPerson = { ...person(70, "mira"), relation: "self" };
+    const withMe = joinPeople([], [person(12, "lena"), me]);
+    const circles = connectionCircles({
+      numbers: [3, 9, 12, 70],
+      mutual: [12],
+      people: withMe,
+      tokens,
+    });
+    // 70 isn't live and isn't the viewer's connection: first all the same, by their own picture.
+    expect(circles.map((circle) => circle.number)).toEqual([70, 12, 9, 3]);
+    expect(circles[0].person).toEqual(me);
+  });
+
   test("a number given twice is drawn once; none is none", () => {
     expect(
       connectionCircles({ numbers: [9, 9], mutual: [], people, tokens }).map(

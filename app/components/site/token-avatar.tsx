@@ -4,11 +4,13 @@ import { CLOSING_SOON_LABEL } from "@/app/lib/closing-soon/screen";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import { ruggedLabel, ruggedRing } from "@/app/lib/market/rugged";
 import { handleOf } from "@/app/lib/people/join";
-import { AnonAvatar, Avatar } from "./bench-ui";
+import { Avatar, TokenImage } from "./bench-ui";
 
 /**
- * A token's image: its owner's picture where the viewer may see them, a
- * blank one otherwise. Once the owner has pulled the token's liquidity it
+ * A token's image: its owner's picture where the viewer may see them, the
+ * token's own image otherwise (the user, 2026-12-02: "a token without a
+ * connection should show the token image instead of the ?"; a blank one
+ * until then). Once the owner has pulled the token's liquidity it
  * carries a red circle, for good, and a darker red one from the second
  * pull on; on hover it says how often, or that the owner never has
  * (decided 2026-11-14; docs/docs-index.md, step 9). The image carries the
@@ -36,7 +38,7 @@ export function TokenAvatar({
   const avatar = owner ? (
     <Avatar handle={`@${handleOf(owner)}`} url={owner.avatarUrl} size={size} />
   ) : (
-    <AnonAvatar size={size} />
+    <TokenImage size={size} />
   );
   const ring = ruggedRing(pulls);
   const closing = closingSoon && ring === "none";

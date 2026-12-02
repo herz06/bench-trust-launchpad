@@ -5,7 +5,7 @@ import { useCallback, useMemo } from "react";
 import useSWR from "swr";
 import { createFeeChainReader, loadClaimable } from "../claim-fees/chain";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
-import { fetchMyHolders } from "../my-token/holders";
+import { fetchMyHolders, holdersFailed } from "../my-token/holders";
 import { fetchMyTokenConfig, loadMyToken } from "../my-token/load";
 import { createPullChainReader } from "../pull/chain";
 import { retryWithNextPoll } from "./use-market";
@@ -117,5 +117,6 @@ export function useMyHolders(live: boolean, owner: string | null) {
       onErrorRetry: retryWithNextPoll,
     }
   );
-  return { holders: data ?? null, failed: Boolean(error) };
+  // A token not listed yet is loading, not failed (holders.ts: holdersFailed).
+  return { holders: data ?? null, failed: holdersFailed(error) };
 }

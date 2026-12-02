@@ -574,7 +574,8 @@ describe("the owner's holders from the server's holders book", () => {
       now: () => START,
     });
     const count = createHoldersCount({ book: watched, now: () => START });
-    expect((await owner(MINT))?.count).toBe(2);
+    const listed = await owner(MINT);
+    expect(listed !== "not_listed" ? listed?.count : listed).toBe(2);
     expect(await count(TOKEN)).toBe(2);
     expect(reads).toBe(1);
     expect(asked).toEqual([
@@ -583,7 +584,7 @@ describe("the owner's holders from the server's holders book", () => {
     ]);
   });
 
-  test("a token the snapshot doesn't have yet (launched within the last minute), or no snapshot: no holders, and the book isn't asked", async () => {
+  test("a token the snapshot doesn't have yet (launched within the last minute): not listed, which the route says as such; no snapshot: no holders; the book isn't asked", async () => {
     let asked = 0;
     const book = {
       holders: async () => {
@@ -595,7 +596,7 @@ describe("the owner's holders from the server's holders book", () => {
       snapshot: async () => ({ tokens: [], leftOut: 0, readAt: START / 1000 }),
       book,
     });
-    expect(await notYet(MINT)).toBeNull();
+    expect(await notYet(MINT)).toBe("not_listed");
     const none = createOwnerHolders({ snapshot: async () => null, book });
     expect(await none(MINT)).toBeNull();
     const failing = createOwnerHolders({
@@ -605,8 +606,19 @@ describe("the owner's holders from the server's holders book", () => {
     });
     expect(await failing(MINT)).toBeNull();
     expect(asked).toBe(0);
-    // And the route says it can't read them right now.
-    const { deps } = dependencies({ holders: notYet });
-    expect((await handleMyTokenHolders(deps)).status).toBe(503);
+    // The route says the token isn't listed yet, which the page shows as
+    // loading (the owner saw "can't be read" right after a launch,
+    // 2026-12-02); without a snapshot it can't read them right now.
+    const listing = await handleMyTokenHolders(
+      dependencies({ holders: notYet }).deps
+    );
+    expect(listing.status).toBe(503);
+    expect(listing.headers.get("cache-control")).toBe("private, no-store");
+    expect((await listing.json()).error.code).toBe("not_listed");
+    const unreadable = await handleMyTokenHolders(
+      dependencies({ holders: none }).deps
+    );
+    expect(unreadable.status).toBe(503);
+    expect((await unreadable.json()).error.code).toBe("unavailable");
   });
 });

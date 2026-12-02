@@ -73,7 +73,9 @@ type FieldUnit = AmountUnit | "token";
 
 /**
  * The reasons a member reads as a fact about the token or themselves, not
- * as something wrong with what they typed.
+ * as something wrong with what they typed: written grey, the others red.
+ * Not "Insufficient liquidity", which the user asked for in red
+ * (2026-12-02).
  */
 const STANDING: readonly TradeRefusalCode[] = [
   "own_token",
@@ -82,7 +84,6 @@ const STANDING: readonly TradeRefusalCode[] = [
   "account_delegated",
   "not_traded_here",
   "nothing_held",
-  "nobody_can_sell",
   "nobody_can_buy",
 ];
 
