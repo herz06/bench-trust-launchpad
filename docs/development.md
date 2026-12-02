@@ -860,7 +860,7 @@ The Squads app's own import screen isn't part of that rehearsal, and devnet can'
 
 ## The public Docs page (bench.markets/docs)
 
-The concept paper is public at https://bench.markets/docs as plain files, served by Cloudflare in front of the phase-1 app (`docs/docs-index.md`, step 9, "Changed 2026-11-24: the Docs page is public"). It is the same paper the app shows at `/docs`, without the app's header and footer.
+Until go-live the concept paper was public at https://bench.markets/docs as plain files, served by Cloudflare in front of the phase-1 app (`docs/docs-index.md`, step 9, "Changed 2026-11-24: the Docs page is public"): the same paper the app shows at `/docs`, without the app's header and footer. **Since the switch of 2026-12-01 `/docs` is the app's own page:** the Worker's two routes came off (step 30). The build and the Worker's files remain:
 
 ```bash
 npm run build:docs-site     # next build with DOCS_EXPORT=1, laid out in deploy/docs-site/dist
@@ -871,6 +871,22 @@ npm run deploy:docs-site    # the build, then wrangler deploy (needs `npx wrangl
 - To look at it before sending it: `npx wrangler@4.159.0 dev --config deploy/docs-site/wrangler.jsonc --port 8790`, then http://localhost:8790/docs.
 - `deploy/docs-site/wrangler.jsonc` names the two routes, `_headers` the headers sent with the files, and `worker.js` sends the clip in parts (its tests: `scripts/lib/docs-site-worker.test.ts`).
 - To take the page down: `npx wrangler@4.159.0 delete --config deploy/docs-site/wrangler.jsonc`; `/docs` is then the phase-1 app's again.
+
+### The docs as plain text, for agents
+
+The app serves its docs as text for AI agents (`docs/docs-index.md`, step 33): `/docs.md` is this repository's `README.md` followed by the concept paper, and `/llms.txt` is a short index that names it. `/docs` itself answers with `/docs.md`'s text when a request asks for Markdown or comes from an assistant's own fetcher (`app/lib/docs/agent-request.ts`, the rewrites in `next.config.ts`). To see each answer:
+
+```bash
+curl -s https://bench.markets/llms.txt
+curl -s https://bench.markets/docs.md | head -20
+curl -s -H "Accept: text/markdown" https://bench.markets/docs | head -5   # the text
+curl -s -A "Claude-User/1.0" https://bench.markets/docs | head -5         # the text
+curl -s https://bench.markets/docs | head -c 300                          # the page
+```
+
+- Both files are built with the site, so a change to `README.md` or to the paper (`app/components/site/docs/concept-paper.ts`) reaches them with the next deploy, and never between two.
+- Another assistant's fetcher gets the text at `/docs` once its name is in `AGENT_FETCHERS`; until then it gets the page, whose first line links the text.
+- Keep the rule a rewrite in `next.config.ts`. A rewrite by the proxy can leave the server (step 33).
 
 ## Regenerating the Client
 

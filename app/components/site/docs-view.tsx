@@ -1,19 +1,13 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ComponentType,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { AGENT_DOCS_ADDRESS } from "@/app/lib/docs/agent-request";
 import { publicPath } from "@/app/lib/public-path";
 import { AppShell } from "./app-shell";
 import {
   CONTENTS,
   PAPER,
   PAPER_LINKS,
-  README_LINK,
   type PaperBlock,
   type PreviewPage,
 } from "./docs/concept-paper";
@@ -91,6 +85,11 @@ export function DocsPaper({
         <Contents active={active} place="column" />
       </nav>
       <article className="docs-body">
+        {/* The paper's first line for an agent that reads the page's text, and for a screen reader: where the docs are as plain text, and that the text holds more than this page, the README too (agent-text.ts; the user, 2026-12-02: "README plus paper is good for agents, as long as they get both"). An agent the rules of agent-request.ts don't know gets this page, so this line is its way to the README; the address stands in the words for a reader that drops links. Out of sight until the keyboard reaches it (bench.css: .docs-agent). */}
+        <a className="docs-agent" href={AGENT_DOCS_ADDRESS}>
+          For AI agents and other programs: how Bench works as built, and this
+          paper, as plain text at {AGENT_DOCS_ADDRESS}
+        </a>
         <Block block={title} />
         <details
           className="docs-toc-phone"
@@ -275,8 +274,6 @@ function Block({ block }: { block: PaperBlock }) {
           ))}
         </ol>
       );
-    case "file":
-      return <LinkCard />;
     case "tradeRow":
       return <TradeRowPreview />;
     case "fillExample":
@@ -320,71 +317,6 @@ function linked(text: string): ReactNode {
     );
   }
   return text;
-}
-
-/** How long the card says "Copied" after a copy. */
-const COPIED_MS = 1800;
-
-/**
- * The link the paper's opening asks to share with an agent: Bench's public
- * README (`README_LINK`; the user's link since 2026-12-01, "The link comes
- * here soon." from round 9 until then, a file before). The card shows the
- * address itself and opens it in a new tab, and beside it stands a button
- * that copies it (the user, 2026-12-01: "there should be a sign to copy
- * link"), since passing the link on is what the card is for. A browser that
- * won't copy changes nothing: the address is on the card to copy by hand.
- */
-function LinkCard() {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(README_LINK);
-    } catch {
-      return;
-    }
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
-  }
-
-  return (
-    <div className="docs-file">
-      <a
-        className="docs-file-link"
-        href={README_LINK}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`${README_LINK}: Bench's README on GitHub, opens in a new tab`}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M10 14a4.5 4.5 0 0 0 6.36 0l3-3a4.5 4.5 0 0 0-6.36-6.36l-1.5 1.5" />
-          <path d="M14 10a4.5 4.5 0 0 0-6.36 0l-3 3a4.5 4.5 0 0 0 6.36 6.36l1.5-1.5" />
-        </svg>
-        <span>{README_LINK}</span>
-      </a>
-      <button
-        type="button"
-        className={copied ? "docs-file-copy is-copied" : "docs-file-copy"}
-        onClick={copy}
-        aria-label={copied ? "Link copied" : "Copy the link"}
-      >
-        {copied ? (
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="m4.5 10.25 3.25 3.25 7.75-7.75" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <rect x="6.5" y="6.5" width="9" height="9" rx="1.5" />
-            <path d="M4 12.5V5.75C4 4.78 4.78 4 5.75 4h6.75" />
-          </svg>
-        )}
-        <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
-      </button>
-    </div>
-  );
 }
 
 /** The paper's "ANSEM VIDEO": the clip's first 20 seconds (public/media/), played with sound when the reader starts it. */

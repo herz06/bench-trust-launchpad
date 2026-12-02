@@ -33,16 +33,13 @@
  * most parts of How it works (docs/previews.tsx, docs/fill-example.tsx),
  * and, since 2026-12-01, the token lifecycle under Preserving Privacy
  * (docs/token-lifecycle.tsx).
+ * Since 2026-12-02 the opening asks to share "the link of this site" with
+ * the reader's agent, and the card under it, which linked Bench's README on
+ * GitHub, is gone (the user: "make the docs site readable for agents and
+ * remove the github link thats linked? the text wll then go the link of
+ * this site with your clanker"): the site serves its docs as plain text
+ * itself (app/lib/docs/agent-text.ts; docs/docs-index.md, step 33).
  */
-
-/**
- * The link the opening asks to share with an agent ("share the link below
- * with your clanker"): Bench's public README, in a repository of its own
- * (the user, 2026-12-01: "this is the link for the beginning of the doc").
- * It holds this repository's README.md; read that day, the two were the same
- * byte for byte, and the page answered without a sign-in.
- */
-export const README_LINK = "https://github.com/herz06/Bench_README";
 
 /**
  * The words of the paper that are links on the page (the user, 2026-12-01:
@@ -72,8 +69,6 @@ export type PaperBlock =
   | { kind: "p"; text: string }
   /** Lines that follow each other without a gap, as the paper sets the two questions under "Why invest in trust tokens?". */
   | { kind: "list"; items: readonly string[] }
-  /** The link the opening asks to share with an agent (`README_LINK`; a file until round 9, which the kind's name is from). */
-  | { kind: "file" }
   /** A trust token as the Trade page lists it (the user, round 9: "add a line of a trust token like they are in the trade page"). */
   | { kind: "tradeRow" }
   /** A trusted sale of three orders worked through (the user, round 9: "an example for the trusted sale distribution, with refunds"). */
@@ -132,8 +127,7 @@ export const CONTENTS: ReadonlyArray<{
 
 export const PAPER: readonly PaperBlock[] = [
   { kind: "title", text: "Bench Concept Paper" },
-  { kind: "p", text: "This paper is entirely written by hand. For a polished and interactive introduction to Bench, share the link below with your clanker." },
-  { kind: "file" },
+  { kind: "p", text: "This paper is entirely written by hand. For a polished and interactive introduction to Bench, share the link of this site with your clanker." },
   { kind: "section", id: "summary", text: "Summary" },
   { kind: "p", text: "Assets connected to people have immense trading interest, as friend.tech, Believe, Trump Coin, $ANSEM and others have shown. All these assets failed to represent a person beyond the attention they attract, which made them destined to go to zero. Tokens launched on Bench are tied to the value of a person, defined as the amount of money they can be trusted with. This amount is incredibly versatile, as it is influenced by popularity, responsibility, morality, financial access, their network and reputation. The many facets this metric depends on, while being fully backed by capital at risk, makes it the ideal way to represent a person in completion and the perfect foundation for a capital market for people." },
   { kind: "section", id: "introduction", text: "Introduction" },

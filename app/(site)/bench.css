@@ -1085,19 +1085,12 @@ main.wrap:has(>.docs){max-width:1480px}
 .docs-bare .docs-body h2,.docs-bare .docs-body h3{scroll-margin-top:32px}
 @media (max-width:900px){.docs{grid-template-columns:minmax(0,1fr);gap:0}.docs-toc{display:none}.docs-toc-phone{display:block;border:1px solid var(--ink10);border-radius:12px;padding:2px 6px}.docs-toc-phone summary{cursor:pointer;padding:9px 8px;font-weight:500;color:var(--ink)}.docs-toc-phone .docs-toc-list{padding-bottom:8px}.docs-body h1{font-size:calc(var(--docs-fs) * 1.9)}}
 @media (prefers-reduced-motion:no-preference){:root:has(.docs){scroll-behavior:smooth}}
-/* Its link and its clip. The link is the address of Bench's public README in a card that opens it (the user's link, 2026-12-01); the card's line was dashed and its text grey while it waited for the link (a file until round 9). */
-.docs-file{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 16px;border:1px solid var(--ink25);border-radius:14px;color:var(--ink);font-size:14px}
-.docs-file:hover{border-color:var(--teal)}
-.docs-file-link{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:6px 0;color:inherit;text-decoration:none}
-.docs-file-link:hover span{text-decoration:underline;text-underline-offset:3px}
-.docs-file-link span{min-width:0;overflow-wrap:anywhere}
-.docs-file-link svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-/* The sign that copies the link (the user, 2026-12-01): a soft button at the card's end, which says so once it has. On a phone it is the sign alone, and the link's own sign makes room for the address. */
-.docs-file-copy{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border:0;border-radius:10px;background:var(--soft);color:var(--ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer}
-.docs-file-copy:hover{background:var(--soft2)}
-.docs-file-copy.is-copied{background:var(--ok-soft);color:var(--teal-text)}
-.docs-file-copy svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-@media (max-width:520px){.docs-file{padding-left:12px}.docs-file-link svg{display:none}.docs-file-copy{width:34px;padding:0;justify-content:center}.docs-file-copy span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+/* The line a reader without scripts gets on every page in the app's place (app/(site)/layout.tsx, a noscript element): where Bench's docs are as plain text. */
+.noscript-note{max-width:720px;margin:0 auto;padding:20px 24px;font-size:15px;line-height:1.6}
+.noscript-note a{color:var(--teal-text);overflow-wrap:anywhere}
+/* Its clip, and the link to the docs as plain text (docs/docs-index.md, step 33): the paper's first line for an agent that reads the page's text and for a screen reader, out of sight like .docs-sr until the keyboard reaches it, then a chip over the page's top left corner, so nothing on the page moves. */
+.docs-agent{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.docs-agent:focus{position:fixed;top:12px;left:12px;z-index:100;width:auto;height:auto;margin:0;padding:10px 14px;overflow:visible;clip-path:none;white-space:normal;background:var(--surface);border:1px solid var(--line);border-radius:10px;font-size:14px;color:var(--teal-text)}
 .docs-video{margin:6px 0;border:1px solid var(--ink10);border-radius:14px;overflow:hidden;background:var(--surface-2)}
 .docs-video video{display:block;width:100%;height:auto;aspect-ratio:1288/720}
 /* The Missing Piece's graphic (UI round 7, 2026-11-24; docs/missing-piece.tsx): the user's sketch of the model, drawn with its arrows. The token in the brand's teal; the arrows where money moves in teal, those that tie the owner to it in grey; each label in its arrow's color. Lines and arrowheads are opaque colors, so where they meet nothing shows darker. In the fee model's frame. */

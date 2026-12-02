@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
+import { agentDocsRewrites } from "./app/lib/docs/agent-request";
 
 /**
  * Every answer of Bench's site says no other site may show it in a frame
@@ -86,11 +87,24 @@ const sharedConfig: NextConfig = {
   },
 };
 
-/** The app's own builds: the headers above, and the proxy's copy of a body. */
+/**
+ * The app's own builds: the headers above, the proxy's copy of a body, and
+ * the Docs page's address answering an agent with the docs as plain text
+ * (app/lib/docs/agent-request.ts; docs/docs-index.md, step 33). That rule
+ * comes before the page is looked up, and after the proxy has run: the
+ * text goes out with a page's headers, which do it no harm.
+ */
 function appConfig(production: boolean): NextConfig {
   return {
     ...sharedConfig,
     experimental: { proxyClientMaxBodySize: PROXY_BODY_COPY_BYTES },
+    async rewrites() {
+      return {
+        beforeFiles: agentDocsRewrites(),
+        afterFiles: [],
+        fallback: [],
+      };
+    },
     async headers() {
       return [
         {

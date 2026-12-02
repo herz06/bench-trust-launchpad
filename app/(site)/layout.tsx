@@ -4,6 +4,7 @@ import "./site.css";
 import "./bench.css";
 import { SiteProviders } from "@/app/components/site/site-providers";
 import { inter, jetBrainsMono } from "@/app/fonts";
+import { AGENT_DOCS_ADDRESS } from "@/app/lib/docs/agent-request";
 import { loadMe } from "@/app/lib/server/me";
 
 /**
@@ -56,6 +57,16 @@ export default async function SiteLayout({
       suppressHydrationWarning
     >
       <body>
+        {/* For a reader without scripts, who gets the app's empty shell (a
+            browser with them off, an agent's page fetcher): where Bench's
+            docs are as plain text (app/lib/docs/agent-text.ts). */}
+        <noscript>
+          <p className="noscript-note">
+            Bench is an app that needs JavaScript. What Bench is and how it
+            works, as plain text:{" "}
+            <a href={AGENT_DOCS_ADDRESS}>{AGENT_DOCS_ADDRESS}</a>
+          </p>
+        </noscript>
         <SiteProviders initial={me} nonce={nonce}>
           {children}
         </SiteProviders>
