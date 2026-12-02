@@ -228,12 +228,13 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
       .finally(() => void chain.refresh());
   }
 
-  /** Your passkey's own "Use for pulls": the first pull key. */
+  /** Your passkey's own "Activate passkey": the first pull key. */
   const useForPulls = (row: SignInPasskey) =>
     pullChange(
       "set_up",
-      "Use your passkey for pulls",
-      "Your passkey approves pulls now.",
+      // The user's words, 2026-12-02: the button that leads here says it too.
+      "Activate passkey",
+      "Your passkey is fully set up.",
       (input, deps) =>
         setUpPasskey({ ...input, existing: existingPasskey(row) }, deps)
     );
@@ -386,7 +387,8 @@ function PasskeyPanel({
         Signing in to Bench takes your X account and your passkey. It stays on
         its device, which asks for your PIN, your fingerprint or your face.
         {network &&
-          " A pull of your token's liquidity is approved with it too: closing your Trusted Sale sets it up for pulls, if it isn't yet."}
+          // The user's words, 2026-12-02: "fully set up" is a passkey that approves pulls; closing needs it first.
+          " Once it is fully set up, it also approves a pull of your token's liquidity. Launching your token requires that first."}
       </p>
       {!promptable && (
         <p className="callout" role="status">
@@ -430,7 +432,7 @@ function PasskeyPanel({
                         disabled={pullBusy}
                         onClick={() => onUseForPulls(row)}
                       >
-                        Use for pulls
+                        Activate passkey
                       </button>
                     </span>
                   )}
@@ -460,27 +462,27 @@ function PasskeyPanel({
             </div>
           )}
           {network && !hasWallet && (
-            <Note text="Your wallet is still being created. Pulls can be set up once it is there." />
+            <Note text="Your wallet is still being created. Your passkey can be fully set up once it is there." />
           )}
           {network && hasWallet && !pulls && (
             <Note
               status
               text={
                 pullsFailed
-                  ? "Whether your passkey approves pulls can't be read right now. Trying again."
-                  : "Reading whether your passkey approves pulls…"
+                  ? "Whether your passkey is fully set up can't be read right now. Trying again."
+                  : "Reading whether your passkey is fully set up…"
               }
             />
           )}
           {shown && pulls.kind === "none" && row && (
-            <Note text="Your passkey doesn't approve pulls yet. Use it for pulls: your device asks you to confirm with it, and your wallet signs." />
+            <Note text="Your passkey isn't fully set up yet. Activate it: your device asks you to confirm with it, and your wallet signs." />
           )}
           {shown && pulls.kind === "set_up" && (
             <>
               {pullsFailed && (
                 <Note
                   status
-                  text="Whether your passkey approves pulls can't be read right now. What is shown is what was read last."
+                  text="Whether your passkey is fully set up can't be read right now. What is shown is what was read last."
                 />
               )}
               {pulls.replacedAt !== null && !pulls.noneOfYours && (

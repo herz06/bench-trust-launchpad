@@ -108,7 +108,8 @@ export function rowDates(row: SignInRow, f: Formats): string {
 export function rowMarks(row: SignInRow): string | null {
   const marks = [
     row.here ? "On this device" : null,
-    row.pullKey ? "Approves pulls" : null,
+    // The user's words, 2026-12-02: a passkey that approves pulls is "fully set up".
+    row.pullKey ? "Fully set up" : null,
   ].filter((mark) => mark !== null);
   return marks.length > 0 ? marks.join(" · ") : null;
 }

@@ -814,7 +814,7 @@ describe("what the page says in the approved words", () => {
     );
     // An owner without a pull key sets up the passkey they sign in with.
     expect(others[2]).toBe(
-      "A pull is approved with your passkey: set it up for pulls first."
+      "Pulling liquidity requires you to fully set up your passkey first."
     );
     expect(others[5]).toContain("7 lamports");
     expect(others[6]).toBe(WALLET_NOT_PLAIN_PULL_TEXT);

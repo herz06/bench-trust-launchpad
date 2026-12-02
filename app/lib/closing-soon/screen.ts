@@ -61,8 +61,9 @@ export function closingSoonBoxOf(input: {
   return { kind: "offer" };
 }
 
+/** The user's words, 2026-12-02. Each connection still gets an email. */
 const OFFER_TEXT =
-  "Let your connections know you mean to close your Trusted Sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
+  "Let your connections know you want to close your Trusted Sale soon. They see a green circle around your profile for the next three days.";
 
 /** What the box says; `when` writes a moment (Unix seconds) in the reader's own time zone. */
 export function closingSoonBoxText(

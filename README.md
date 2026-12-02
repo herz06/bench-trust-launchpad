@@ -215,7 +215,7 @@ Who is behind a token is hidden by default.
 - **Profile:** your name, X account, Bench handle, token status, whether your profile is private or public, and your total on Bench (balance and portfolio).
   - **My Token:** your token's address and figures (during the sale: what is committed and the opening figures at most; once live: claimable fees, market cap, "trusted with", holders). Its controls: Close Trusted Sale, which becomes Claim fees; Publish profile; Announce Close, which becomes Pull liquidity. Below them, your depositors or your holders, split into connections and market buyers.
   - **My Portfolio:** open positions, what you invested, current value and profit or loss, each with a 7-day price line and a link to the token.
-- **Settings:** your passkey ("Use for pulls", "Replace my passkey"), your email, your display name, and how signing in works.
+- **Settings:** your passkey ("Activate passkey", "Replace my passkey"), your email, your display name, and how signing in works.
 - **Everywhere:** Deposit (your wallet's address; send only SOL on Solana), your balance, Withdraw (send SOL to another wallet), a light and dark theme, and the Docs: Bench's concept paper, with previews of the pages and an interactive fee chart.
 
 Amounts are shown in dollars by default, converted from SOL.

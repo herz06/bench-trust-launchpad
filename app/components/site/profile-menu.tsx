@@ -33,7 +33,7 @@ export function ProfileMenu({
    * button (app-shell.tsx). Opens the header's deposit dialog.
    */
   deposit?: { balance: ReactNode; open(): void };
-  /** New depositors in the member's trusted sale (app/lib/badges/seen.ts), on the picture and on the Profile row; null for none. */
+  /** New depositors in the member's trusted sale (app/lib/badges/seen.ts), on the pill's top right corner and on the Profile row; null for none. */
   depositors?: BadgeCount | null;
 }) {
   const { signOut } = useSession();
@@ -80,11 +80,10 @@ export function ProfileMenu({
                 : `Open account menu, ${badgeWords("depositors", depositors)}`
             }
           >
-            <span className="nb-at">
-              <Avatar handle={handle} url={image} size="sm" />
-              <CountBadge kind="depositors" badge={depositors} />
-            </span>
+            <Avatar handle={handle} url={image} size="sm" />
             <span className="mono">{handle}</span>
+            {/* On the pill's top right corner (the user, 2026-12-02). */}
+            <CountBadge kind="depositors" badge={depositors} />
           </button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>

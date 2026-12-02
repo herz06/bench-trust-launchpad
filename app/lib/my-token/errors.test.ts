@@ -271,7 +271,7 @@ describe("what the owner is told", () => {
     expect(
       myTokenErrorMessage(failed("close", "preparing", close("no_pull_key")))
     ).toBe(
-      "Set up your passkey for pulls in Settings first: a sale can't be closed without it. Nothing was sent."
+      "Activate your passkey in Settings first: a sale can't be closed without it. Nothing was sent."
     );
     expect(
       myTokenErrorMessage(

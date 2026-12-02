@@ -405,7 +405,7 @@ describe("what the member is told", () => {
     // can mail it to a confirmed address (N-22, kept by the re-check
     // round's 01-5).
     expect(told(notApproved("no_token"))).toBe(
-      "A passkey approves pulls once you have a token on Bench. Nothing was changed."
+      "Your passkey can be fully set up once you have a token on Bench. Nothing was changed."
     );
     expect(told(notApproved("no_address"))).toBe(
       "Bench mails every replacement to your confirmed email address, and you have none yet: confirm one in Settings first. Nothing was changed."

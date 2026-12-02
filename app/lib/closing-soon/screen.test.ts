@@ -109,7 +109,7 @@ describe("My Token's box", () => {
     expect(CLOSING_SOON_BUTTON).toBe("Announce Close");
     expect(CLOSING_SOON_DONE).toBe("Announced");
     const offer =
-      "Let your connections know you mean to close your Trusted Sale soon. Each of them gets an email, and your picture has a green circle in their Connections for 3 days. Nothing changes on-chain.";
+      "Let your connections know you want to close your Trusted Sale soon. They see a green circle around your profile for the next three days.";
     expect(closingSoonBoxText({ kind: "offer" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "loading" }, when)).toBe(offer);
     expect(closingSoonBoxText({ kind: "active", until: 42 }, when)).toBe(
