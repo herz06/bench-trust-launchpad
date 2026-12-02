@@ -315,6 +315,17 @@ describe("the verification round: the close's RPC and the follow-up's lines", ()
         kind: "read-back-failed",
         checks: ["pool-creator"],
       }),
+      launchLine({
+        status: "failed",
+        kind: "simulation-failed",
+        error: "BlockhashNotFound",
+      }),
+      launchLine({
+        status: "failed",
+        kind: "simulation-failed",
+        error: "InstructionError 2 Custom 6012",
+      }),
+      launchLine({ status: "failed", kind: "simulation-failed" }),
     ];
     expect(lines).toEqual([
       "[close-sale] [alert] sealed orders whose level Bench doesn't hold: 2; the launch waits for them",
@@ -326,6 +337,9 @@ describe("the verification round: the close's RPC and the follow-up's lines", ()
       "[close-sale] the follow-up's spending cap is reached: the settle job goes on",
       "[close-sale] launch failed: payer-short",
       "[close-sale] launch read-back failed: pool-creator",
+      "[close-sale] launch failed: simulation-failed (BlockhashNotFound)",
+      "[close-sale] launch failed: simulation-failed (InstructionError 2 Custom 6012)",
+      "[close-sale] launch failed: simulation-failed",
     ]);
   });
 });

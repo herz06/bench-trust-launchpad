@@ -43,7 +43,12 @@ import { LAMPORTS_PER_SIGNATURE } from "./token-chain";
  * - The other signers (the new mint) sign first; bench_payer signs last,
  *   once the message is final.
  * - Simulated with signature checks, then sent and resent every
- *   `resendIntervalMs` until it's confirmed. When its blockhash expires
+ *   `resendIntervalMs` until it's confirmed. A simulation answered
+ *   BlockhashNotFound comes from a node behind the one that gave the
+ *   blockhash: it is asked again, as signed (`simulateAsSigned`), and only
+ *   then signed anew under a fresh blockhash. Until 2026-12-02 that answer
+ *   ended the send, the likely cause of mainnet's first launch waiting a
+ *   minute for the settle job's next run. When its blockhash expires
  *   unconfirmed, `landed()` asks the chain whether its effect is there
  *   anyway; if not, the same instructions (same mint, same URI) are signed
  *   again with a fresh blockhash. After `timeoutMs` it gives up: the
@@ -347,10 +352,98 @@ export type SendOutcome =
       status: "failed";
       kind: "simulation-failed" | "landed-with-error" | "timeout" | "rpc-error";
       logs?: readonly string[];
+      /** With `simulation-failed`: the node's error by name (`simulationErrorName`), for a log line. */
+      error?: string;
     };
 
 const defaultSleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The error a node answers for a transaction whose blockhash it doesn't know (yet, or any more). */
+const BLOCKHASH_NOT_FOUND = "BlockhashNotFound";
+
+/**
+ * How often a simulation answered BlockhashNotFound is asked again, as
+ * signed, and how far apart. The blockhash was just given, so it hasn't run
+ * out: the node that answered is behind the one that gave it, as a node of
+ * a pooled RPC can be, and knows it a moment later. Asking again signs and
+ * spends nothing; three seconds in all, before a fresh blockhash.
+ */
+export const UNKNOWN_BLOCKHASH_RETRIES = 3;
+export const UNKNOWN_BLOCKHASH_RETRY_MS = 1_000;
+
+/** A TransactionError's or an InstructionError's variant: a few capitalised words, never digits (an address has them). */
+const ERROR_NAME = /^(?:[A-Z][a-z]+){1,12}$/;
+
+/** A whole number from 0, as a node gives an instruction's index or a program's code. */
+const wholeNumber = (value: unknown): string | null =>
+  (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) ||
+  (typeof value === "bigint" && value >= 0n && value < 2n ** 64n)
+    ? String(value)
+    : null;
+
+/**
+ * A simulation's error by name, for a log line: the variant of the node's
+ * TransactionError ("BlockhashNotFound"), and for an instruction that
+ * failed its index and its own error ("InstructionError 2 Custom 6012").
+ * Nothing else of the answer, which could name an account; "unknown" for
+ * an error in no such form.
+ */
+export function simulationErrorName(err: unknown): string {
+  if (typeof err === "string") return ERROR_NAME.test(err) ? err : "unknown";
+  if (err === null || typeof err !== "object" || Array.isArray(err))
+    return "unknown";
+  const keys = Object.keys(err);
+  if (keys.length !== 1 || !ERROR_NAME.test(keys[0])) return "unknown";
+  const [name] = keys;
+  const value = (err as Record<string, unknown>)[name];
+  if (name !== "InstructionError" || !Array.isArray(value)) return name;
+  const index = wholeNumber(value[0]);
+  if (index === null || value.length !== 2) return name;
+  const reason = value[1];
+  if (typeof reason === "string")
+    return ERROR_NAME.test(reason)
+      ? `${name} ${index} ${reason}`
+      : `${name} ${index}`;
+  if (reason === null || typeof reason !== "object" || Array.isArray(reason))
+    return `${name} ${index}`;
+  const inner = Object.keys(reason);
+  if (inner.length !== 1 || !ERROR_NAME.test(inner[0]))
+    return `${name} ${index}`;
+  const code =
+    inner[0] === "Custom"
+      ? wholeNumber((reason as Record<string, unknown>).Custom)
+      : null;
+  return code === null
+    ? `${name} ${index} ${inner[0]}`
+    : `${name} ${index} Custom ${code}`;
+}
+
+/**
+ * Simulates `wire`, and again while the node answers BlockhashNotFound:
+ * the same signed transaction, UNKNOWN_BLOCKHASH_RETRY_MS apart, at most
+ * UNKNOWN_BLOCKHASH_RETRIES more times and never past `msLeft()`. Throws
+ * what `simulate` throws.
+ */
+async function simulateAsSigned(
+  rpc: SenderRpc,
+  wire: Base64EncodedWireTransaction,
+  sleep: (ms: number) => Promise<void>,
+  msLeft: () => number
+): ReturnType<SenderRpc["simulate"]> {
+  let simulation = await rpc.simulate(wire);
+  for (
+    let again = 0;
+    again < UNKNOWN_BLOCKHASH_RETRIES &&
+    simulation.err === BLOCKHASH_NOT_FOUND &&
+    msLeft() > 0;
+    again++
+  ) {
+    await sleep(Math.min(UNKNOWN_BLOCKHASH_RETRY_MS, msLeft()));
+    simulation = await rpc.simulate(wire);
+  }
+  return simulation;
+}
 
 /**
  * The transaction for one blockhash: a version 1 message paid by
@@ -460,8 +553,9 @@ function spendOn(
  * Version 1 message, bench_payer the fee payer and the last to sign;
  * simulated, sent and resent until confirmed, re-signed with a fresh
  * blockhash (and, if it has a priority fee, a higher one) when one expires
- * and `landed()` says no. Throws SpendCapError, before signing, where the
- * signing's fee doesn't fit `deps.spend`.
+ * and `landed()` says no, or when the simulation's node still doesn't know
+ * the blockhash after `simulateAsSigned` asked again. Throws SpendCapError,
+ * before signing, where the signing's fee doesn't fit `deps.spend`.
  */
 export async function sendBenchTransaction(
   transaction: BenchTransaction,
@@ -497,14 +591,28 @@ export async function sendBenchTransaction(
 
     let simulation;
     try {
-      simulation = await deps.rpc.simulate(wire);
+      simulation = await simulateAsSigned(
+        deps.rpc,
+        wire,
+        sleep,
+        () => deadline - now()
+      );
     } catch {
       return { status: "failed", kind: "rpc-error" };
     }
+    // Still unknown to the node: signed anew under a fresh blockhash, a
+    // round of its own like an expiry's, while rounds and time are left.
+    if (
+      simulation.err === BLOCKHASH_NOT_FOUND &&
+      round + 1 < maxBlockhashes &&
+      now() < deadline
+    )
+      continue;
     if (simulation.err) {
       return {
         status: "failed",
         kind: "simulation-failed",
+        error: simulationErrorName(simulation.err),
         ...(simulation.logs ? { logs: simulation.logs } : {}),
       };
     }
@@ -583,14 +691,16 @@ export async function sendBenchTransaction(
 }
 
 /**
- * One simulation (sigVerify), nothing sent. `err` is the node's own error
- * of a failed simulation, as it answered it (`{ InstructionError: [index,
- * reason] }` for an instruction that failed), for a caller that has to
- * tell one failure from another; null where it passed.
+ * One simulation (sigVerify), nothing sent, asked again as signed while its
+ * node doesn't know the blockhash (`simulateAsSigned`): one signing. `err`
+ * is the node's own error of a failed simulation, as it answered it (`{
+ * InstructionError: [index, reason] }` for an instruction that failed), for
+ * a caller that has to tell one failure from another; null where it passed.
  */
 export async function simulateBenchTransaction(
   transaction: Omit<BenchTransaction, "landed">,
-  deps: SendDependencies
+  deps: SendDependencies,
+  options: Pick<SendOptions, "sleep"> = {}
 ): Promise<{
   ok: boolean;
   unitsConsumed: bigint | null;
@@ -605,6 +715,11 @@ export async function simulateBenchTransaction(
     deps.benchPayer,
     lifetime
   );
-  const { err, logs, unitsConsumed } = await deps.rpc.simulate(wire);
+  const { err, logs, unitsConsumed } = await simulateAsSigned(
+    deps.rpc,
+    wire,
+    options.sleep ?? defaultSleep,
+    () => Infinity
+  );
   return { ok: !err, unitsConsumed, logs, err: err ?? null };
 }
