@@ -220,14 +220,9 @@ export function ProfileMenu({
               </Link>
             </DropdownMenu.Item>
 
-            {/* Bench's docs, in a new tab (UI round 6, 2026-11-23); the footer links there too. */}
+            {/* Bench's docs, in the same tab (the user, 2026-12-02: "Docs should not be opening in a new tab, staying in the same one"; a new tab since UI round 6, 2026-11-23); the footer links there too. */}
             <DropdownMenu.Item asChild className="pmenu-row">
-              <a
-                href="/docs"
-                target="_blank"
-                rel="noopener"
-                aria-label="Docs, opens in a new tab"
-              >
+              <Link prefetch={false} href="/docs">
                 <svg
                   className="pmenu-start"
                   viewBox="0 0 16 16"
@@ -242,9 +237,9 @@ export function ProfileMenu({
                   viewBox="0 0 16 16"
                   aria-hidden="true"
                 >
-                  <path d="M6.5 3.5h6v6M12.5 3.5 4.5 11.5" />
+                  <path d="M6 3.5 10.5 8 6 12.5" />
                 </svg>
-              </a>
+              </Link>
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
