@@ -5,10 +5,12 @@ import type { TradeQuote } from "./quote";
 import {
   ACCOUNT_DELEGATED_TEXT,
   ACCOUNT_HANDED_AWAY_TEXT,
+  saysRefusal,
   tradeRefusal,
   tradeWords,
   WALLET_NOT_PLAIN_TRADE_TEXT,
   type TradeAttempt,
+  type TradeRefusalCode,
 } from "./refusal";
 
 const SOL = 1_000_000_000n;
@@ -31,7 +33,6 @@ const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
   tokenAccount: CLEAR_STANDING,
   amountIn: SOL,
   quote: quote("buy", SOL),
-  sellsForAtMost: null,
   maxSell: 5_000n * TOKEN,
   holding: 0n,
   walletLamports: 2n * SOL,
@@ -257,62 +258,78 @@ describe("why the trade box won't send a trade", () => {
     );
   });
 
-  test("what a sale brings at the most is said rounded down: typed, it is no more than that (step 10)", () => {
+  test("a most amount is said rounded down, and never as nothing (step 10)", () => {
     // 7.226266 SOL at $100 is $722.6266: $722.62, not $722.63.
-    const refused = tradeRefusal(
-      sell({
-        amountIn: null,
-        quote: null,
-        sellsForAtMost: 7_226_266_000n,
-        words: tradeWords(100),
-      })
-    );
-    expect(refused?.message).toBe(
-      "You can sell for $722.62 at the most right now. Max sells that much."
-    );
+    expect(tradeWords(100).atMost(7_226_266_000n)).toBe("$722.62");
     // Something worth less than a cent is never written as nothing: at
     // $0.01 a SOL, a cent is a whole SOL.
-    expect(
-      tradeRefusal(
-        sell({
-          amountIn: null,
-          quote: null,
-          sellsForAtMost: 2n,
-          words: tradeWords(0.01),
-        })
-      )?.message
-    ).toBe(
-      "You can sell for less than $0.01 at the most right now. Max sells that much."
-    );
+    expect(tradeWords(0.01).atMost(2n)).toBe("less than $0.01");
   });
 
-  test("a sale typed for more than the member's tokens bring", () => {
-    const more = tradeRefusal(
-      sell({ amountIn: null, quote: null, sellsForAtMost: 70_000_000n })
-    );
-    expect(more).toEqual({
-      code: "more_than_it_brings",
-      message:
-        "You can sell for 70000000 lamports at the most right now. Max sells that much.",
-    });
-    // Tokens that bring nothing at all.
-    expect(
-      code(sell({ amountIn: null, quote: null, sellsForAtMost: 0n }))
-    ).toBe("too_small");
-    // Nothing held, or nobody can sell, comes first.
-    expect(
-      code(
-        sell({ amountIn: null, quote: null, sellsForAtMost: 5n, holding: 0n })
-      )
-    ).toBe("nothing_held");
+  test("a sale is typed in tokens: no refusal names what it should bring (decided 2026-12-02)", () => {
+    // Until then a sale was typed as money, and one typed for more than the
+    // member's tokens bring was refused with the most they bring. Typed in
+    // tokens, too many are more than the member holds, and tokens that sell
+    // for nothing are too small an amount.
+    const messages = [
+      sell({ amountIn: 5_001n * TOKEN, holding: 5_000n * TOKEN }),
+      sell({ amountIn: 1n, quote: null }),
+      sell({ amountIn: null, quote: null }),
+    ].map((attempt) => tradeRefusal(attempt)!);
+    expect(messages.map((refusal) => refusal.code)).toEqual([
+      "more_than_held",
+      "too_small",
+      "no_amount",
+    ]);
+    for (const { message } of messages)
+      expect(message).not.toMatch(/sell for|at the most right now|Max sells/);
   });
 
   test("a sale needs only what the trade costs", () => {
     expect(tradeRefusal(sell({ walletLamports: 2_044_280n }))).toBeNull();
-    const short = tradeRefusal(sell({ walletLamports: 2_044_279n }));
-    expect(short?.code).toBe("not_enough_sol");
-    expect(short?.message).toContain("Not enough SOL for the network fee");
-    expect(short?.message).toContain("2044280 lamports");
+    // A lamport short: the sentence is that, whole, and names no sum.
+    expect(tradeRefusal(sell({ walletLamports: 2_044_279n }))).toEqual({
+      code: "not_enough_sol",
+      message: "Not enough SOL for the network fee.",
+    });
+  });
+
+  test("a sale the wallet can't pay for says why; a buy's button is only off (decided 2026-12-02, 2026-11-14)", () => {
+    // A holder whose wallet keeps little more than its minimum, as after a
+    // Max buy: the sale lends an account's rent, which it gets back.
+    // The sentence is the user's, whole (2026-12-02: "thats all it should
+    // say"), in dollars as in SOL, and whatever the wallet lacks.
+    for (const words of [tradeWords(100), tradeWords(null)])
+      for (const walletLamports of [0n, 1_000_000n, 2_044_279n])
+        expect(tradeRefusal(sell({ walletLamports, words }))).toEqual({
+          code: "not_enough_sol",
+          message: "Not enough SOL for the network fee.",
+        });
+    expect(saysRefusal("not_enough_sol", "sell")).toBe(true);
+    // The same shortfall on a buy: Max says what is possible.
+    expect(saysRefusal("not_enough_sol", "buy")).toBe(false);
+    // No amount yet is never written: a press asks for one.
+    for (const side of ["buy", "sell"] as const)
+      expect(saysRefusal("no_amount", side)).toBe(false);
+    // Every other reason is, on either side.
+    const others: TradeRefusalCode[] = [
+      "own_token",
+      "wallet_not_plain",
+      "account_handed_away",
+      "account_delegated",
+      "not_traded_here",
+      "nothing_held",
+      "nobody_can_sell",
+      "nobody_can_buy",
+      "not_an_amount",
+      "more_than_held",
+      "more_than_the_pool_pays",
+      "more_than_the_pool_fills",
+      "too_small",
+    ];
+    for (const code of others)
+      for (const side of ["buy", "sell"] as const)
+        expect(saysRefusal(code, side)).toBe(true);
   });
 
   test("the first reason is the one given", () => {

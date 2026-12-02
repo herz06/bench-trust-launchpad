@@ -17,6 +17,7 @@ import {
   formatTokens,
   formatTokensFine,
   lamportsAsTyped,
+  tokensAsTyped,
   typedLamports,
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
@@ -34,7 +35,11 @@ import {
   DEFAULT_SLIPPAGE_BPS,
   SLIPPAGE_PRESETS_BPS,
 } from "@/app/lib/trade/quote";
-import { tradeWords, type TradeRefusalCode } from "@/app/lib/trade/refusal";
+import {
+  saysRefusal,
+  tradeWords,
+  type TradeRefusalCode,
+} from "@/app/lib/trade/refusal";
 import { resendTrade, sameTradeOnRetry } from "@/app/lib/trade/send";
 import {
   SLIPPAGE_WARNING_ABOVE_BPS,
@@ -46,11 +51,25 @@ import { AccountWarning } from "./account-warning";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
-/** The amounts one press fills in: dollars with a rate, SOL without. */
+/** The amounts one press fills in for a buy: dollars with a rate, SOL without. */
 export const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
   usd: [50, 100, 500, 1000],
   sol: [0.1, 0.5, 1, 5],
 };
+
+/**
+ * The shares of the member's tokens one press fills in for a sale, in
+ * percent; Max stands beside them (the user, 2026-12-02: "suggested fields
+ * should be 10%, 25%, 50%, 75% and Max").
+ */
+export const SELL_SHARES: readonly number[] = [10, 25, 50, 75];
+
+/**
+ * What the amount field holds: money for a buy, the token itself for a
+ * sale (the user, 2026-12-02: "for all sells, the field should be in the
+ * token that is sold").
+ */
+type FieldUnit = AmountUnit | "token";
 
 /**
  * The reasons a member reads as a fact about the token or themselves, not
@@ -160,11 +179,13 @@ function SignInButton() {
 /**
  * Buying and selling a live token (docs/docs-index.md, step 9).
  *
- * What a member types is an amount of money: what a buy pays, what a sale
- * should bring. The box quotes it from the token's pool as the member's
- * own browser read it from the chain, and says why a trade can't be sent
- * before anything is built (app/lib/trade/plan.ts). A press sends the
- * trade as it stood on the screen at that moment, for at least the
+ * A buy is typed as money: what it pays, in dollars or in SOL. A sale is
+ * typed in the token: how many tokens to sell, or a share of the member's
+ * own with one press (step 34; until 2026-12-02 a sale was typed as the
+ * money it should bring). The box quotes it from the token's pool as the
+ * member's own browser read it from the chain, and says why a trade can't
+ * be sent before anything is built (app/lib/trade/plan.ts). A press sends
+ * the trade as it stood on the screen at that moment, for at least the
  * member's slippage less than that quote (app/lib/trade/client.ts): built,
  * signed and sent in this browser, with no server of Bench's in its path.
  * The slippage is the member's to set beside the quote, 2.5% until they do
@@ -182,13 +203,15 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const solUsd = market.solUsd?.usd ?? null;
   const unit: AmountUnit = solUsd === null ? "sol" : "usd";
   const [side, setSide] = useState<"buy" | "sell">("buy");
+  const fieldUnit: FieldUnit = side === "sell" ? "token" : unit;
   // What was typed counts only in the unit it was typed in: 100 dollars
-  // must never become 100 SOL because the rate went away.
-  const [typed, setTyped] = useState<{ text: string; unit: AmountUnit }>({
+  // must never become 100 SOL because the rate went away, nor 100 tokens
+  // because the member turned to Sell.
+  const [typed, setTyped] = useState<{ text: string; unit: FieldUnit }>({
     text: "",
-    unit,
+    unit: fieldUnit,
   });
-  const text = typed.unit === unit ? typed.text : "";
+  const text = typed.unit === fieldUnit ? typed.text : "";
   // Max was pressed, for the side shown: all the wallet can pay for a buy,
   // as many tokens as can be sold for a sale.
   const [all, setAll] = useState(false);
@@ -235,7 +258,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
 
   function type(next: string) {
     setAll(false);
-    setTyped({ text: next, unit });
+    setTyped({ text: next, unit: fieldUnit });
   }
 
   function send(order: TradeOrder) {
@@ -295,7 +318,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         () => {
           toast(`${bought ? "Bought" : "Sold"} ${label}.`);
           setAll(false);
-          setTyped({ text: "", unit });
+          setTyped({ text: "", unit: fieldUnit });
         },
         // The pop-up has said what went wrong.
         () => {}
@@ -311,7 +334,11 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   function submit() {
     if (!plan) return;
     if (plan.refusal?.code === "no_amount") {
-      toast(`Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`);
+      toast(
+        side === "sell"
+          ? "Enter the number of tokens to sell"
+          : `Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`
+      );
       return;
     }
     const order = orderOf(plan, slippageBps);
@@ -349,14 +376,14 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const member = state?.member ?? null;
   const quote = plan?.quote ?? null;
   const refusal = plan?.refusal ?? null;
-  // A refusal stops the button; its words show, but for an amount above
-  // what a sale can bring and for a wallet short of SOL: there the button
-  // is only off, and Max says what is possible (decided 2026-11-14).
+  // A refusal stops the button, and its words show; but for a buy the
+  // wallet can't pay for, where the button is only off and Max says what
+  // is possible (refusal.ts: saysRefusal). A sale the wallet can't pay for
+  // says why (decided 2026-12-02).
   const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
   const saidRefusal =
     shownRefusal &&
-    shownRefusal.code !== "more_than_it_brings" &&
-    shownRefusal.code !== "not_enough_sol" &&
+    saysRefusal(shownRefusal.code, side) &&
     !WARNED.includes(shownRefusal.code)
       ? shownRefusal
       : null;
@@ -370,27 +397,40 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           protection: setup.config.protection,
         })
       : null;
-  // The SOL a trade moves: what a buy pays, what a sale brings, or what
-  // was typed for it until there is a quote.
+  // The SOL a trade moves: what a sale's quote brings; what a buy pays, or
+  // what was typed for it until the chain has been read.
   const lamportsMoved =
-    plan?.side === "buy"
-      ? plan.amountIn
-      : quote
-        ? quote.amountOut
+    side === "sell"
+      ? (quote?.amountOut ?? null)
+      : plan
+        ? plan.amountIn
         : text.trim() !== ""
           ? typedLamports(text, unit, solUsd)
           : null;
-  // With Max the field shows the amount it stands for, as it stands now.
-  const fieldValue =
-    all && lamportsMoved !== null
-      ? lamportsAsTyped(lamportsMoved, unit, solUsd)
-      : text;
+  // The member's tokens a share stands for, in base units, rounded down;
+  // null where they hold none, or so few that the share is none.
+  const shareOfHolding = (percent: number) => {
+    const tokens = ((member?.holding ?? 0n) * BigInt(percent)) / 100n;
+    return tokens > 0n ? tokens : null;
+  };
+  // With Max the field shows the amount it stands for, as it stands now:
+  // a sale's tokens, a buy's money.
+  const fieldValue = !all
+    ? text
+    : side === "sell"
+      ? plan && plan.amountIn !== null
+        ? tokensAsTyped(plan.amountIn)
+        : text
+      : lamportsMoved !== null
+        ? lamportsAsTyped(lamportsMoved, unit, solUsd)
+        : text;
   const tokensMoved =
     quote === null ? null : side === "buy" ? quote.amountOut : quote.amountIn;
-  // The amount the button and a sale's "You receive" name: in dollars the
-  // field's own figure, so they never differ from it by a cent (Max rounds
-  // the field down), then the SOL.
-  const typedDollars = unit === "usd" ? Number(fieldValue) : Number.NaN;
+  // The amount the button names: for a buy in dollars the field's own
+  // figure, so they never differ from it by a cent (Max rounds the field
+  // down), then the SOL; for a sale what its quote brings.
+  const typedDollars =
+    side === "buy" && unit === "usd" ? Number(fieldValue) : Number.NaN;
   const buttonAmount =
     quote === null || lamportsMoved === null || lamportsMoved <= 0n
       ? null
@@ -426,18 +466,16 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         </button>
       </div>
       <label className="in">
-        {unit === "usd" && <span className="note">$</span>}
+        {fieldUnit === "usd" && <span className="note">$</span>}
         <input
           type="text"
           inputMode="decimal"
           aria-label={
-            unit === "usd"
-              ? side === "buy"
+            fieldUnit === "token"
+              ? `Tokens to sell, in ${label}`
+              : fieldUnit === "usd"
                 ? "Amount to pay, in dollars"
-                : "Amount to receive, in dollars"
-              : side === "buy"
-                ? "Amount to pay, in SOL"
-                : "Amount to receive, in SOL"
+                : "Amount to pay, in SOL"
           }
           placeholder="0"
           value={fieldValue}
@@ -447,44 +485,71 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
             if (/^[0-9.,]*$/.test(event.target.value)) type(event.target.value);
           }}
         />
-        {/* In dollars, the SOL they come to; in SOL, the unit. */}
+        {/* In dollars, the SOL they come to; in SOL or in the token, the unit. */}
         <span className="note num">
-          {unit === "sol"
-            ? "SOL"
-            : lamportsMoved !== null && lamportsMoved > 0n
-              ? `~${formatSol(lamportsMoved)}`
-              : ""}
+          {fieldUnit === "token"
+            ? label
+            : fieldUnit === "sol"
+              ? "SOL"
+              : lamportsMoved !== null && lamportsMoved > 0n
+                ? `~${formatSol(lamportsMoved)}`
+                : ""}
         </span>
       </label>
-      {/* The tokens the amount buys or sells, right under it; nothing
-          while there is no amount, so the amounts follow the field closely. */}
+      {/* What the amount comes to, right under it: the tokens a buy buys,
+          the money a sale brings; nothing while there is no amount, so the
+          amounts follow the field closely. */}
       {(!plan || tokensMoved !== null) && (
         <div className="note num tb-est" aria-live="polite">
           {!plan
             ? failed
               ? "The network can't be read right now. Trying again."
               : "Loading…"
-            : `≈ ${formatTokensFine(tokensMoved ?? 0n)} ${label}`}
+            : side === "sell" && quote !== null
+              ? `≈ ${moved(quote.amountOut)}`
+              : `≈ ${formatTokensFine(tokensMoved ?? 0n)} ${label}`}
         </div>
       )}
       <div className="chips">
-        {AMOUNT_CHIPS[unit].map((chip) => (
-          <button
-            key={chip}
-            type="button"
-            className="chip"
-            onClick={() => type(String(chip))}
-          >
-            {unit === "usd" ? `$${chip}` : `${chip} SOL`}
-          </button>
-        ))}
-        {(side === "buy"
-          ? mostToBuy !== null
-          : member !== null && member.holding > 0n) && (
+        {side === "sell"
+          ? // A share of the member's tokens, typed into the field for them.
+            SELL_SHARES.map((share) => {
+              const tokens = shareOfHolding(share);
+              return (
+                <button
+                  key={share}
+                  type="button"
+                  className="chip"
+                  disabled={tokens === null}
+                  aria-pressed={
+                    !all && tokens !== null && plan?.amountIn === tokens
+                  }
+                  onClick={() => {
+                    if (tokens !== null) type(tokensAsTyped(tokens));
+                  }}
+                >
+                  {share}%
+                </button>
+              );
+            })
+          : AMOUNT_CHIPS[unit].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                className="chip"
+                onClick={() => type(String(chip))}
+              >
+                {unit === "usd" ? `$${chip}` : `${chip} SOL`}
+              </button>
+            ))}
+        {/* A buy's Max only where the wallet can pay for one; a sale's
+            beside the shares, off like them where nothing is held. */}
+        {(side === "sell" || mostToBuy !== null) && (
           <button
             type="button"
             className="chip"
             aria-pressed={all}
+            disabled={side === "sell" && shareOfHolding(100) === null}
             onClick={() => setAll(true)}
           >
             Max
@@ -500,7 +565,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
               <dd className="num">
                 {side === "buy"
                   ? `≈ ${formatTokensFine(quote.amountOut)} ${label}`
-                  : `≈ ${buttonAmount ?? moved(quote.amountOut)}`}
+                  : `≈ ${moved(quote.amountOut)}`}
               </dd>
             </div>
             <div>

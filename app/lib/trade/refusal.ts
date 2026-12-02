@@ -23,7 +23,6 @@ export type TradeRefusalCode =
   | "nothing_held"
   | "nobody_can_sell"
   | "nobody_can_buy"
-  | "more_than_it_brings"
   | "more_than_held"
   | "more_than_the_pool_pays"
   | "more_than_the_pool_fills"
@@ -31,6 +30,34 @@ export type TradeRefusalCode =
   | "not_enough_sol";
 
 export type TradeRefusal = { code: TradeRefusalCode; message: string };
+
+/**
+ * What a seller reads whose wallet can't pay for the sale: this, whole (the
+ * user, 2026-12-02: "Not enough SOL for the network fee. thats all it
+ * should say"). A sale needs the fee and the rent of the account the trade
+ * opens for its SOL, which comes back; the sentence names neither sum.
+ */
+export const SALE_NEEDS_SOL_TEXT = "Not enough SOL for the network fee.";
+
+/**
+ * Whether the trade box writes a refusal's words, or only acts on it:
+ * - no amount yet: nothing is written, and a press asks for one;
+ * - a buy the wallet can't pay for: the button is only off, and Max says
+ *   what is possible (decided 2026-11-14);
+ * - a sale the wallet can't pay for: written (decided 2026-12-02). No
+ *   button says what is possible there: the wallet needs SOL, for the fee
+ *   and for what the trade lends and gets back, and until then a holder
+ *   saw a grey button and no reason.
+ * Every other refusal is written.
+ */
+export function saysRefusal(
+  code: TradeRefusalCode,
+  side: "buy" | "sell"
+): boolean {
+  if (code === "no_amount") return false;
+  if (code === "not_enough_sol") return side === "sell";
+  return true;
+}
 
 /**
  * The pool can't fill a trade of the size asked: what the page says when a
@@ -112,12 +139,6 @@ export type TradeAttempt = {
   amountIn: bigint | null;
   /** The quote for `amountIn` (app/lib/amm/trade.ts); null if there is none. */
   quote: TradeQuote | null;
-  /**
-   * For a sale typed as what it should bring: the most a sale of the
-   * member's brings right now, in lamports, where that is less than what
-   * they typed (plan.ts). Null otherwise.
-   */
-  sellsForAtMost: bigint | null;
   /** The most tokens one sale can be filled for (app/lib/amm/trade.ts: maxSellTokensOn). */
   maxSell: bigint;
   /**
@@ -154,14 +175,14 @@ export type TradeAttempt = {
 /**
  * How a refusal writes an amount of SOL, rounded the way that keeps what it
  * says true (as the deposit box's AmountWords): a least amount up, a most
- * amount down. With dollars a cent is coarser than a lamport: "you can sell
- * for $722.63 at the most", rounded to the nearest cent, would be refused
- * again once typed.
+ * amount down. With dollars a cent is coarser than a lamport: "this buy
+ * needs $722.63", rounded to the nearest cent, could name less than it
+ * needs, and the buy would be refused again with that much in the wallet.
  */
 export type TradeWords = {
   /** A least amount: what a trade needs, what must stay in the wallet. */
   atLeast(lamports: bigint): string;
-  /** A most amount: what a sale brings, what the wallet holds. */
+  /** A most amount: what the wallet holds, what comes back with a trade. */
   atMost(lamports: bigint): string;
 };
 
@@ -204,6 +225,8 @@ export function tradeWords(solUsd: number | null): TradeWords {
  * - **A sale the pool can't pay for.** At its lowest price a pool holds no
  *   SOL: nobody can sell until someone has bought. Above it a sale is filled
  *   whole or not at all, up to what the pool can pay.
+ * - **A sale of more tokens than the member holds,** since a sale is typed
+ *   in tokens (decided 2026-12-02): the note says how many they hold.
  * - **A buy the pool can't fill,** where the pool's range has a top (DLMM
  *   Pro: app/lib/amm/trade.ts, maxBuyOn). Bought up to the tick below its
  *   top, a pool has no tokens left to sell: nobody can buy until someone
@@ -216,7 +239,9 @@ export function tradeWords(solUsd: number | null): TradeWords {
  *   is wrong with it is the wallet.
  * - **Not enough SOL.** A buy needs what it pays, the network fee and the
  *   rent of the accounts it creates, part of which comes back with the
- *   trade; a sale needs the fee and the rent it gets back. A trade that goes
+ *   trade; a sale needs the fee and the rent it gets back. A buyer is told
+ *   the sums; a seller only that the wallet lacks SOL for the network fee
+ *   (`SALE_NEEDS_SOL_TEXT`). A trade that goes
  *   privately pays a tip too, which counts as network fee. And never less
  *   than the fee and the wallet's own rent minimum: the chain takes a fee
  *   only from a wallet that keeps that minimum. Every trade lends its own
@@ -248,16 +273,6 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
         message:
           "Nobody can sell this token right now. At its lowest price the pool holds no SOL to pay a seller with: that changes with the next buy.",
       };
-    if (attempt.sellsForAtMost !== null)
-      return attempt.sellsForAtMost === 0n
-        ? {
-            code: "too_small",
-            message: "Your tokens are too few to sell for anything right now.",
-          }
-        : {
-            code: "more_than_it_brings",
-            message: `You can sell for ${words.atMost(attempt.sellsForAtMost)} at the most right now. Max sells that much.`,
-          };
   }
   const maxBuy = attempt.maxBuy ?? null;
   if (side === "buy" && maxBuy === 0n)
@@ -289,6 +304,11 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
   const needed = forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
   const have = attempt.walletLamports;
   if (have < needed) {
+    // A sale says this and no more (the user, 2026-12-02: "thats all it
+    // should say"): the box writes it for a seller (saysRefusal), who
+    // needs to know that the wallet needs SOL, not the sums behind it.
+    if (side === "sell")
+      return { code: "not_enough_sol", message: SALE_NEEDS_SOL_TEXT };
     // What is needed is a least amount, what the wallet holds a most one:
     // the two never read the same. Where the wallet holds a buy's own amount
     // and the fee is all the buy needs besides, the note says so.
@@ -298,17 +318,14 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
         ? ` ${words.atLeast(walletMinimum)} of it has to stay in the wallet.`
         : costs.returned > 0n
           ? ` ${words.atMost(costs.returned)} of it comes back with the trade.`
-          : side === "buy" && amountIn <= have && costs.needed === networkFee
+          : amountIn <= have && costs.needed === networkFee
             ? " The network fee comes on top of the amount."
             : "";
     const needs = words.atLeast(needed);
     const holds = words.atMost(have);
     return {
       code: "not_enough_sol",
-      message:
-        side === "buy"
-          ? `Not enough SOL. This buy needs ${needs} in your wallet, and you have ${holds}.${note}`
-          : `Not enough SOL for the network fee. This sale needs ${needs} in your wallet, and you have ${holds}.${note}`,
+      message: `Not enough SOL. This buy needs ${needs} in your wallet, and you have ${holds}.${note}`,
     };
   }
   if (side === "buy" && maxBuy !== null && amountIn > maxBuy)

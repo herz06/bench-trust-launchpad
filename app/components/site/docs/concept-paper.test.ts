@@ -863,3 +863,19 @@ describe("the previews after the user's third list of 2026-12-01", () => {
     ).toEqual(["connections", "trade", "tokenPage", "leaderboard", "profile"]);
   });
 });
+
+describe("the made-up trade box sells as the page's does (docs-index.md, step 34)", () => {
+  test("a sale is typed in the token, with the page's shares beside Max", () => {
+    const shares = (file: string) =>
+      /const SELL_SHARES(?:: readonly number\[\])? = \[([0-9, ]+)\];/.exec(
+        read(file)
+      )?.[1];
+    // Written out a second time: the user's "10%, 25%, 50%, 75% and Max".
+    expect(shares("trade-box.tsx")).toBe("10, 25, 50, 75");
+    expect(shares("docs/previews.tsx")).toBe(shares("trade-box.tsx"));
+    // A sale's field is named for the token, never for money.
+    const preview = read("docs/previews.tsx");
+    expect(preview).toContain('"Tokens to sell, in TT 12"');
+    expect(read("trade-box.tsx")).toContain("`Tokens to sell, in ${label}`");
+  });
+});

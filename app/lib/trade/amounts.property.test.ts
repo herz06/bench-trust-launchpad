@@ -1,7 +1,8 @@
 /**
  * Property tests of what the trade box works out from what a member types
  * (amounts.ts): a typed amount in lamports, the text the Max button fills
- * in, and the fewest tokens that bring what a member wants to receive. The
+ * in, a sale's tokens as they are typed and written, and the fewest tokens
+ * that bring an amount. The
  * oracle for the parsing is the digits themselves, as bigints; the one for
  * the sale is DLMM Pro's own quote, on the pools of the SDK's vectors and
  * those pools moved to every size and price (app/lib/dlmm/test-pools.ts).
@@ -17,8 +18,10 @@ import {
   formatFee,
   formatTokens,
   lamportsAsTyped,
+  tokensAsTyped,
   tokensForProceeds,
   typedLamports,
+  typedTokens,
 } from "./amounts";
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -120,6 +123,51 @@ describe("a typed amount, in lamports (typedLamports)", () => {
           expect(typedLamports(text, "usd", solUsd)).toBeNull();
         }
       ),
+      propertyOptions(200)
+    );
+  });
+});
+
+describe("a sale's tokens, typed and written (typedTokens, tokensAsTyped)", () => {
+  test("typed tokens are the digits in base units, cut after the sixth decimal", () => {
+    fc.assert(
+      fc.property(typedArb, ({ text, whole, fraction }) => {
+        expect(typedTokens(text)).toBe(scaled(whole, fraction, 6));
+      }),
+      propertyOptions(400)
+    );
+  });
+
+  test("written as a member would type them, tokens are the same amount again: Max and the shares sell exactly what they show", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.bigInt({ min: 0n, max: 10n ** 7n }),
+          fc.bigInt({ min: 0n, max: U64_MAX })
+        ),
+        (baseUnits) => {
+          const text = tokensAsTyped(baseUnits);
+          // Figures and at most one point: what the field takes, and no
+          // zeros that say nothing.
+          expect(text).toMatch(/^(0|[1-9][0-9]*)(\.[0-9]{0,5}[1-9])?$/);
+          expect(typedTokens(text)).toBe(baseUnits);
+        }
+      ),
+      propertyOptions(400)
+    );
+  });
+
+  test("a share of a holding is never more than the holding, and the shares rise with their percent", () => {
+    fc.assert(
+      fc.property(fc.bigInt({ min: 0n, max: U64_MAX }), (holding) => {
+        const shares = [10n, 25n, 50n, 75n].map((percent) =>
+          typedTokens(tokensAsTyped((holding * percent) / 100n))!
+        );
+        for (const [index, share] of shares.entries()) {
+          expect(share <= holding).toBe(true);
+          if (index > 0) expect(share >= shares[index - 1]).toBe(true);
+        }
+      }),
       propertyOptions(200)
     );
   });

@@ -976,20 +976,22 @@ const FEE_BPS =
     .filter((step) => step.fromMarketCapSol <= TT12.marketCap / SOL_USD)
     .at(-1)?.feeBps ?? 0;
 const FEE = FEE_BPS / 10_000;
-/** What @mira can pay for a buy (her balance, less what the wallet keeps), and what selling all her TT 12 brings. */
+/** What @mira can pay for a buy: her balance, less what the wallet keeps. */
 const MOST_TO_BUY = MY_BALANCE - 2;
-const MOST_TO_SELL = Math.round(MY_TT12 * (1 - FEE) * 100) / 100;
 /** The TT 12 @mira holds: $278,000.00 at its price. */
 const HELD_TOKENS = Math.floor(MY_TT12 / PRICE);
 const AMOUNT_CHIPS = [50, 100, 500, 1000];
+/** The shares of her tokens one press fills in for a sale, in percent (trade-box.tsx: SELL_SHARES). */
+const SELL_SHARES = [10, 25, 50, 75];
 const SLIPPAGES = [0.5, 1, 2.5, 5, 10];
 
 /**
- * The trade box (trade-box.tsx): Buy and Sell, an amount in dollars that
- * takes figures only, the amounts one press fills in and Max, what the
- * trade comes to, and the button that names it. Its press only says that
- * nothing is traded; above what the wallet can pay, or the tokens bring,
- * the button is off, as on the page.
+ * The trade box (trade-box.tsx): Buy and Sell; a buy's amount in dollars
+ * and a sale's in the token itself, figures only; the amounts one press
+ * fills in (dollars for a buy, shares of her tokens for a sale) and Max;
+ * what the trade comes to, and the button that names it. Its press only
+ * says that nothing is traded; above what the wallet can pay, or the tokens
+ * she holds, the button is off, as on the page.
  */
 function TradeBoxPreview() {
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -998,19 +1000,20 @@ function TradeBoxPreview() {
   const [slippage, setSlippage] = useState(2.5);
   const [choosing, setChoosing] = useState(false);
   const [said, setSaid] = useState("");
-  const most = side === "buy" ? MOST_TO_BUY : MOST_TO_SELL;
-  const field = all ? most.toFixed(2) : text;
+  const selling = side === "sell";
+  const most = selling ? HELD_TOKENS : MOST_TO_BUY;
+  const field = all ? (selling ? String(most) : most.toFixed(2)) : text;
   const typed = Number(field);
   const amount =
     field.trim() !== "" && Number.isFinite(typed) && typed > 0 ? typed : null;
   const fits = amount !== null && amount <= most;
+  // The tokens that move, and the dollars: the fee comes off what a buy
+  // pays, and off what a sale brings.
   const tokens =
-    amount === null
-      ? 0
-      : side === "buy"
-        ? (amount * (1 - FEE)) / PRICE
-        : amount / (1 - FEE) / PRICE;
-  const moved = amount === null ? "" : `${dollars(amount)} (${sol(amount)})`;
+    amount === null ? 0 : selling ? amount : (amount * (1 - FEE)) / PRICE;
+  const money =
+    amount === null ? 0 : selling ? amount * PRICE * (1 - FEE) : amount;
+  const moved = amount === null ? "" : `${dollars(money)} (${sol(money)})`;
 
   function type(next: string) {
     setAll(false);
@@ -1018,7 +1021,10 @@ function TradeBoxPreview() {
     setSaid("");
   }
   function chooseSide(next: "buy" | "sell") {
+    if (next === side) return;
     setSide(next);
+    // Dollars typed for a buy are no tokens to sell, as on the page.
+    setText("");
     setAll(false);
     setSaid("");
   }
@@ -1042,14 +1048,12 @@ function TradeBoxPreview() {
         </button>
       </div>
       <label className="in">
-        <span className="note">$</span>
+        {!selling && <span className="note">$</span>}
         <input
           type="text"
           inputMode="decimal"
           aria-label={
-            side === "buy"
-              ? "Amount to pay, in dollars"
-              : "Amount to receive, in dollars"
+            selling ? "Tokens to sell, in TT 12" : "Amount to pay, in dollars"
           }
           placeholder="0"
           value={field}
@@ -1059,24 +1063,41 @@ function TradeBoxPreview() {
             if (/^[0-9.]*$/.test(next) && next.length <= 10) type(next);
           }}
         />
-        <span className="note num">{amount === null ? "" : `~${sol(amount)}`}</span>
+        <span className="note num">
+          {selling ? "TT 12" : amount === null ? "" : `~${sol(amount)}`}
+        </span>
       </label>
       {fits && (
         <div className="note num tb-est" aria-live="polite">
-          ≈ {tokensFine(tokens)} TT 12
+          {selling ? `≈ ${moved}` : `≈ ${tokensFine(tokens)} TT 12`}
         </div>
       )}
       <div className="chips">
-        {AMOUNT_CHIPS.map((chip) => (
-          <button
-            key={chip}
-            type="button"
-            className="chip"
-            onClick={() => type(String(chip))}
-          >
-            ${chip}
-          </button>
-        ))}
+        {selling
+          ? SELL_SHARES.map((share) => {
+              const part = String(Math.floor((HELD_TOKENS * share) / 100));
+              return (
+                <button
+                  key={share}
+                  type="button"
+                  className="chip"
+                  aria-pressed={!all && field === part}
+                  onClick={() => type(part)}
+                >
+                  {share}%
+                </button>
+              );
+            })
+          : AMOUNT_CHIPS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                className="chip"
+                onClick={() => type(String(chip))}
+              >
+                ${chip}
+              </button>
+            ))}
         <button
           type="button"
           className="chip"
@@ -1147,7 +1168,9 @@ function TradeBoxPreview() {
         onClick={() =>
           setSaid(
             amount === null
-              ? "Enter an amount in dollars"
+              ? selling
+                ? "Enter the number of tokens to sell"
+                : "Enter an amount in dollars"
               : side === "buy"
                 ? "This is only a preview: nothing is bought."
                 : "This is only a preview: nothing is sold."
