@@ -2,101 +2,68 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { pointAt } from "@/app/lib/docs/line-point";
-import { CONTENTS, PAPER, PAPER_LINKS, README_LINK } from "./concept-paper";
+import { CONTENTS, PAPER, PAPER_LINKS } from "./concept-paper";
 
 /**
- * The link the Docs page's opening asks to share with an agent
- * (concept-paper.ts: `README_LINK`; docs-view.tsx shows it as the opening's
- * card). No network here: that the address answers without a sign-in and
- * holds the README was read when the link was set (docs/docs-index.md,
- * step 28), and is read again whenever it changes.
+ * The Docs page's opening and its graphics (concept-paper.ts, docs-view.tsx).
+ * Since 2026-12-02 the opening asks to share this site's own link with the
+ * reader's agent, and the card that linked Bench's README on GitHub is gone
+ * (docs/docs-index.md, step 33); what an agent then reads is tested in
+ * app/lib/docs/agent-text.test.ts.
+ *
  *   bun test app/components/site/docs/concept-paper.test.ts
  */
 
 const SITE = path.resolve(import.meta.dir, "..");
 const read = (file: string) => readFileSync(path.join(SITE, file), "utf8");
 
-describe("the Docs page's opening link", () => {
-  test("is Bench's public README on GitHub", () => {
-    // Written out a second time: a slip in the constant fails here.
-    expect(README_LINK).toBe("https://github.com/herz06/Bench_README");
-  });
-
-  test("is a plain https address: nothing in it but the host and the path", () => {
-    const url = new URL(README_LINK);
-    expect(url.protocol).toBe("https:");
-    expect(url.hostname).toBe("github.com");
-    expect([
-      url.username,
-      url.password,
-      url.port,
-      url.search,
-      url.hash,
-    ]).toEqual(["", "", "", "", ""]);
-    // As written is as a browser reads it: no dot segments, no stray spaces.
-    expect(url.href).toBe(README_LINK);
-    expect(url.pathname.split("/")).toEqual(["", "herz06", "Bench_README"]);
-  });
-
-  test("the card comes once, right under the sentence that asks to share the link", () => {
-    const cards = PAPER.flatMap((block, index) =>
-      block.kind === "file" ? [index] : []
-    );
-    expect(cards).toEqual([2]);
+describe("the Docs page's opening", () => {
+  test("asks to share this site's link, and the Summary follows it at once", () => {
+    // The user, 2026-12-02: "the text wll then go the link of this site with your clanker".
     const opening = PAPER[1];
-    expect(opening.kind).toBe("p");
-    expect(opening.kind === "p" && opening.text).toContain(
-      "share the link below"
+    expect(opening.kind === "p" && opening.text).toBe(
+      "This paper is entirely written by hand. For a polished and interactive introduction to Bench, share the link of this site with your clanker."
     );
+    const next = PAPER[2];
+    expect(next.kind === "section" && next.id).toBe("summary");
   });
 
-  test("the card is a link to it that shows the address and opens in a new tab", () => {
-    const source = read("docs-view.tsx");
-    const start = source.indexOf("function LinkCard()");
-    expect(start).toBeGreaterThan(0);
-    const card = source.slice(start, source.indexOf("\n}\n", start));
-    // One element links, to the address and nowhere else.
-    expect(card.match(/<a\b/g)).toHaveLength(1);
-    expect(card.match(/href=/g)).toHaveLength(1);
-    expect(card).toContain("href={README_LINK}");
-    // A new tab that can't reach back into the page, and learns no referrer.
-    expect(card).toContain('target="_blank"');
-    expect(card).toContain('rel="noopener noreferrer"');
-    // The address is the card's text: it is there to be copied.
-    expect(card).toContain("<span>{README_LINK}</span>");
-    // What a screen reader says starts with what the card shows.
-    expect(card).toContain("aria-label={`${README_LINK}: ");
-    // The place that waited for the link is gone, here and in the stylesheet.
-    expect(source).not.toContain("comes here soon");
-    expect(read("../../(site)/bench.css")).not.toMatch(
-      /\.docs-file\{[^}]*dashed/
-    );
+  test("the card that linked the README on GitHub is gone: from the paper, the page and the stylesheet", () => {
+    expect(PAPER.map((block): string => block.kind)).not.toContain("file");
+    const page = read("docs-view.tsx");
+    const paper = read("docs/concept-paper.ts");
+    for (const source of [page, paper]) {
+      expect(source).not.toContain("github.com");
+      expect(source).not.toContain("README_LINK");
+    }
+    expect(page).not.toContain("LinkCard");
+    // Nothing on the page writes to the clipboard any more.
+    expect(page).not.toContain("clipboard");
+    expect(read("../../(site)/bench.css")).not.toContain(".docs-file");
   });
 
-  test("beside the link stands one button that copies exactly that address, and says when it has", () => {
-    // The user, 2026-12-01: "there should be a sign to copy link".
-    const source = read("docs-view.tsx");
-    const start = source.indexOf("function LinkCard()");
-    const card = source.slice(start, source.indexOf("\n}\n", start));
-    expect(card.match(/<button\b/g)).toHaveLength(1);
-    expect(card).toContain('type="button"');
-    // What is copied is the address the card shows, and nothing else is written to the clipboard.
-    expect(card.match(/clipboard\.writeText\(/g)).toHaveLength(1);
-    expect(card).toContain("navigator.clipboard.writeText(README_LINK)");
-    // It has a name for a screen reader before and after, and its word changes with it.
-    expect(card).toContain(
-      'aria-label={copied ? "Link copied" : "Copy the link"}'
+  test("the paper's first line on the page is one link to the docs as plain text", () => {
+    const page = read("docs-view.tsx");
+    const body = page.slice(page.indexOf('<article className="docs-body">'));
+    const link = body.indexOf('<a className="docs-agent" href={AGENT_DOCS_ADDRESS}>');
+    // Before the title: the first thing an agent reads of the paper.
+    expect(link).toBeGreaterThan(0);
+    expect(link).toBeLessThan(body.indexOf("<Block block={title} />"));
+    expect(page.match(/className="docs-agent"/g)).toHaveLength(1);
+    // An agent the rules don't know reads this page, so the line says the
+    // text holds more than it, the README too, and gives the address in its
+    // words (the user, 2026-12-02: "README plus paper is good for agents, as
+    // long as they get both").
+    const words = body
+      .slice(link, body.indexOf("</a>", link))
+      .replace(/\s+/g, " ");
+    expect(words).toContain(
+      "how Bench works as built, and this paper, as plain text at {AGENT_DOCS_ADDRESS}"
     );
-    expect(card).toContain('{copied ? "Copied" : "Copy"}');
-    // A browser that refuses leaves the card as it is: no "Copied" without a copy.
-    const refused = card.slice(
-      card.indexOf("catch"),
-      card.indexOf("setCopied(true)")
-    );
-    expect(refused).toContain("return;");
-    // The button isn't inside the link: a button in a link is neither.
-    const link = card.slice(card.indexOf("<a"), card.indexOf("</a>"));
-    expect(link).not.toContain("<button");
+    // Out of sight, and in sight once the keyboard is on it.
+    const css = read("../../(site)/bench.css");
+    expect(css).toMatch(/\.docs-agent\{[^}]*clip-path:inset\(50%\)/);
+    expect(css).toMatch(/\.docs-agent:focus\{[^}]*clip-path:none/);
   });
 });
 
@@ -180,7 +147,7 @@ describe("the Docs page's own graphics", () => {
     expect(source).not.toContain("docs-life-mark");
   });
 
-  test("four small round pictures sit on each line: the user's four down the public profile's dump, TT four times up the private one's rise", () => {
+  test("two small round pictures sit on each line: Ansem's and Trump's down the public profile's dump, TT twice at the start of the private one's rise", () => {
     const source = read("docs/token-lifecycle.tsx");
     const launches = source.slice(source.indexOf("const LAUNCHES"));
     const privateAt = launches.indexOf('key: "private"');
@@ -189,18 +156,25 @@ describe("the Docs page's own graphics", () => {
       privateAt,
       launches.indexOf("];", privateAt)
     );
-    // Public: the four pictures the user gave, in their order, each a file of the site's own.
+    // Public: two of the four pictures the user gave, in their order, each a file of the site's own
+    // (the user, 2026-12-02: "remove the friend tech and believe logo circles").
     const pictures = [
       ...publicPart.matchAll(
         /\{ at: \d+, picture: `\$\{PICTURES\}([a-z]+\.webp)` \}/g
       ),
     ].map((match) => match[1]);
-    expect(pictures).toEqual([
-      "ansem.webp",
-      "trump.webp",
-      "believe.webp",
-      "friendtech.webp",
-    ]);
+    expect(pictures).toEqual(["ansem.webp", "trump.webp"]);
+    // The two taken away are gone from the site's files too.
+    for (const gone of ["believe.webp", "friendtech.webp"])
+      expect(
+        existsSync(
+          path.resolve(
+            import.meta.dir,
+            "../../../../public/media/lifecycle",
+            gone
+          )
+        )
+      ).toBe(false);
     expect(source).toContain('const PICTURES = "/media/lifecycle/";');
     for (const picture of pictures) {
       const file = path.resolve(
@@ -213,10 +187,11 @@ describe("the Docs page's own graphics", () => {
       expect(statSync(file).size).toBeLessThan(8_000);
     }
     expect(publicPart).not.toContain("token:");
-    // Private: four trust tokens, each drawn by the app's own circle, which holds "TT" alone
-    // (the first two letters of its name, on the token's colour).
+    // Private: two trust tokens, each drawn by the app's own circle, which holds "TT" alone
+    // (the first two letters of its name, on the token's colour; the user, 2026-12-02: "remove
+    // two TT circles from the privacy graphic").
     expect(privatePart.match(/\{ at: \d+, token: "TT \d+" \}/g)).toHaveLength(
-      4
+      2
     );
     expect(privatePart).not.toContain("picture");
     expect(source).toContain('<Avatar handle={token.token} size="sm" />');
@@ -237,8 +212,8 @@ describe("the Docs page's own graphics", () => {
       );
     });
     const [onPublic, onPrivate] = placed;
-    expect(onPublic).toHaveLength(4);
-    expect(onPrivate).toHaveLength(4);
+    expect(onPublic).toHaveLength(2);
+    expect(onPrivate).toHaveLength(2);
     for (const points of placed) {
       for (const point of points) {
         expect(point.x).toBeGreaterThan(0);
@@ -257,7 +232,11 @@ describe("the Docs page's own graphics", () => {
         expect(apart).toBeGreaterThan(34);
       }
     }
-    // Public: from just past the peak, down the dump. Private: up the rise.
+    // Public: where Believe's and friend.tech's stood (the user, 2026-12-02: "place the ansem and
+    // trump circles where those two were"), past the peak and down the dump.
+    const moments = (part: string) =>
+      [...part.matchAll(/\{ at: (\d+), /g)].map((match) => Number(match[1]));
+    expect(moments(publicPart)).toEqual([66, 113]);
     const publicLine = (publicPart.match(/line:\s*"([^"]+)"/)?.[1] ?? "")
       .match(/-?\d+(?:\.\d+)?/g)
       ?.map(Number) as number[];
@@ -266,11 +245,11 @@ describe("the Docs page's own graphics", () => {
     for (let i = 0; i < publicLine.length; i += 2)
       if (publicLine[i + 1] < peakY) [peakX, peakY] = [publicLine[i], publicLine[i + 1]];
     expect(onPublic[0].x).toBeGreaterThan(peakX);
-    expect(onPublic[0].y).toBeLessThan(height / 4);
-    for (let i = 1; i < 4; i++) {
-      expect(onPublic[i].y).toBeGreaterThan(onPublic[i - 1].y);
-      expect(onPrivate[i].y).toBeLessThan(onPrivate[i - 1].y);
-    }
+    // Private: at the start of the rise (the user: "place the two remaining ones at the start of
+    // the curve"), both in its first fifth, and up it.
+    for (const point of onPrivate) expect(point.x).toBeLessThan(width / 5);
+    expect(onPublic[1].y).toBeGreaterThan(onPublic[0].y);
+    expect(onPrivate[1].y).toBeLessThan(onPrivate[0].y);
     // Decoration to a screen reader, and loaded as the build serves public/.
     expect(source).toContain(
       '<span className="docs-life-tokens" aria-hidden="true">'

@@ -121,7 +121,7 @@ The launch buys with 57 SOL and pays the 1.5% trading fee like any buy (the aver
 ## Trading
 
 - Live tokens are public: anyone can buy and sell them, connected or not. Trusted sales are never on the open market.
-- On a token's page you type amounts in dollars, and the box shows the SOL, the tokens, the fee and the share of the supply. You set your own slippage limit.
+- On a token's page you type a buy in dollars and a sale in tokens, and the box shows the SOL, the tokens, the fee and the share of the supply. You set your own slippage limit.
 - Before a buy, a pop-up states what the owner can do: _"The creator can withdraw all liquidity in the pool at once, which drops the price to near zero."_ A member can tick "Don't show this again".
 - Only Bench's program can add liquidity or place orders in a token's pool. Everyone else can only trade, so every SOL in the pool is the owner's to pull.
 - The owner's own wallet can't trade their token on Bench.
@@ -210,7 +210,7 @@ Who is behind a token is hidden by default.
 
 - **Connections** (the home page when signed in): invite people by X handle, and three tabs: Invites received, Invites sent, Connections. Each connection shows their Bench and X handles, whether their token is live or in its trusted sale, what each of you holds of the other's token, and a button to Deposit or Trade. A "How it works" guide is one click away. People outside the network see that it is invite-only.
 - **Trade:** every live token, with totals for the number of live tokens, their combined market cap, the total they are trusted with, and 24-hour volume. Filters: Trending (by 24-hour volume, the default), Top market cap, New, Public profiles and Anonymous; search by @handle or TT number. Each row shows the token (and its owner, where you may see them), its connections (yours by name), a 7-day price line, price, 24-hour change, market cap, "trusted with" and 24-hour volume.
-- **Token page:** one page per token for its whole life. During the trusted sale it shows your deposit, the total committed, depositors, the opening market cap and share of the supply at most, the participants, and the box to deposit or withdraw with your trust level. Once live: price, 24-hour change, market cap, "trusted with", holders, volume, a chart, the trade box, the owner's connections by token number, and tabs for trades and top holders.
+- **Token page:** one page per token for its whole life. During the trusted sale it shows your deposit, the total committed, depositors, the opening market cap and share of the supply at most, the participants, and the box to deposit or withdraw with your trust level. Once live: price, 24-hour change, market cap, "trusted with", holders, volume, a chart, the trade box, the owner's connections (by picture where you may see them, otherwise by token number), and tabs for trades and top holders.
 - **Leaderboard:** ranks wallets by portfolio value in dollars: live tokens at the market price, and open trusted-sale deposits at what was deposited. Rows show the person where you may see them, otherwise the wallet address, plus its own token number and "trusted with". Your own row is pinned on top. It shows no profit and loss, on purpose: it shows who is most invested in people.
 - **Profile:** your name, X account, Bench handle, token status, whether your profile is private or public, and your total on Bench (balance and portfolio).
   - **My Token:** your token's address and figures (during the sale: what is committed and the opening figures at most; once live: claimable fees, market cap, "trusted with", holders). Its controls: Close Trusted Sale, which becomes Claim fees; Publish profile; Announce Close, which becomes Pull liquidity. Below them, your depositors or your holders, split into connections and market buyers.
@@ -236,10 +236,6 @@ None of this is built yet.
 - **Turnkey:** members' wallets and signing.
 - **X:** sign-in, and finding people to invite.
 - **Passkeys:** the sign-in standard built into today's devices and browsers.
-
-## Status
-
-Bench is being prepared for launch.
 
 ## Glossary
 

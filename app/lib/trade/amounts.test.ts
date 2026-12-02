@@ -7,6 +7,7 @@ import {
   lamportsAsTyped,
   tokensAsTyped,
   tokensForProceeds,
+  tokensToOneDecimal,
   typedLamports,
   typedTokens,
   formatTokensFine,
@@ -98,6 +99,32 @@ describe("a sale's field: tokens, typed and written (decided 2026-12-02)", () =>
     expect(typedTokens(tokensAsTyped((holding * 25n) / 100n))).toBe(
       (holding * 25n) / 100n
     );
+  });
+
+  test('a share and Max show one decimal, rounded down (the user, 2026-12-02: "just show one number behind the .")', () => {
+    const holding = 2_859_352_587n;
+    // 25% of 2,859.352587 tokens: the field shows 714.8, and that is what the share sells.
+    const quarter = tokensToOneDecimal((holding * 25n) / 100n);
+    expect(quarter).toBe(714_800_000n);
+    expect(tokensAsTyped(quarter)).toBe("714.8");
+    expect(typedTokens(tokensAsTyped(quarter))).toBe(quarter);
+    // Max shows all of them to one decimal; the sale itself takes every one (plan.test.ts).
+    expect(tokensAsTyped(tokensToOneDecimal(holding))).toBe("2859.3");
+    // Rounded down, never up: 0.99 is 0.9, and 1.96 is 1.9.
+    expect(tokensToOneDecimal(990_000n)).toBe(900_000n);
+    expect(tokensToOneDecimal(1_960_000n)).toBe(1_900_000n);
+    // Whole tokens and tenths stand as they are; "2.0" is written "2".
+    expect(tokensToOneDecimal(2_000_000n)).toBe(2_000_000n);
+    expect(tokensAsTyped(tokensToOneDecimal(2_040_000n))).toBe("2");
+    expect(tokensToOneDecimal(100_000n)).toBe(100_000n);
+    // Under a tenth an amount keeps its own digits: the field never shows 0 for tokens there are.
+    expect(tokensToOneDecimal(99_999n)).toBe(99_999n);
+    expect(tokensAsTyped(tokensToOneDecimal(50_000n))).toBe("0.05");
+    expect(tokensToOneDecimal(1n)).toBe(1n);
+    expect(tokensToOneDecimal(0n)).toBe(0n);
+    // Never more than the amount: a share sells no token the member doesn't have.
+    for (const amount of [1n, 99_999n, 100_001n, 714_838_146n, holding])
+      expect(tokensToOneDecimal(amount) <= amount).toBe(true);
   });
 });
 

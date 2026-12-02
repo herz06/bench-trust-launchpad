@@ -1,7 +1,13 @@
 import type { Metadata } from "next";
 import { DocsView } from "@/app/components/site/docs-view";
+import { AGENT_DOCS_ADDRESS } from "@/app/lib/docs/agent-request";
 
-export const metadata: Metadata = { title: "Docs" };
+export const metadata: Metadata = {
+  title: "Docs",
+  // For a program that reads the page's head: the same docs as plain text
+  // (app/lib/docs/agent-text.ts).
+  alternates: { types: { "text/markdown": AGENT_DOCS_ADDRESS } },
+};
 
 /**
  * Bench's docs: the user's concept paper (docs-view.tsx). The account menu

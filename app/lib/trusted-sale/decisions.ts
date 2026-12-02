@@ -446,12 +446,12 @@ export function mayTakeBack(input: {
 }
 
 /**
- * What a depositor reads before every deposit
- * (docs/creator-withdrawal-model.md, Presale and launch 6: "use this
- * wording").
+ * What a depositor reads before a deposit, in plain grey where a red box
+ * stood (docs/creator-withdrawal-model.md, Presale and launch 6: "use this
+ * wording"; the user's one sentence since 2026-12-02, of the five it had).
  */
 export const DEPOSIT_DISCLOSURE =
-  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the Trusted Sale. Your order buys from the sale's start until it is full or the sale reaches your trust level, and what it doesn't buy comes back to you after the launch. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
+  "The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero.";
 
 /** A participant's share of what is committed, as a list writes it: one decimal, "<0.1%" for less. */
 export function shareLabel(lamports: bigint, total: bigint): string {

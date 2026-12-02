@@ -13,6 +13,8 @@
  *   (app/lib/portfolio/cost-store.ts), a cache the next visit reads again.
  * - `bench-buy-warning-hidden`: "Don't show this again" before a buy
  *   (app/lib/trade/buy-warning.ts; since 2026-11-30).
+ * - `bench-deposit-warning-hidden`: the same before a deposit into a
+ *   trusted sale (since 2026-12-02).
  *
  * The slippage setting stays: it names nobody
  * (docs/creator-withdrawal-model.md, Trading). So does the note of which
@@ -28,9 +30,11 @@ export const MEMBER_NOTE_PREFIXES: readonly string[] = [
 /** Items of exactly these names. */
 export const MEMBER_NOTE_KEYS: readonly string[] = [
   "bench-sign-in-passkeys",
-  // "Don't show this again" before a buy (app/lib/trade/buy-warning.ts):
-  // the next person on a shared browser reads the warning again.
+  // "Don't show this again" before a buy, and before a deposit
+  // (app/lib/trade/buy-warning.ts): the next person on a shared browser
+  // reads the warnings again.
   "bench-buy-warning-hidden",
+  "bench-deposit-warning-hidden",
 ];
 
 /** What clearing needs of `localStorage`: tests pass their own. */

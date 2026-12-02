@@ -18,18 +18,22 @@ import { Avatar } from "../bench-ui";
  * drawings, "Huge pump", "Huge dump" and "Continuous growth", went on
  * 2026-12-01 at the user's word, and the pump moved to the very start).
  *
- * On each line sit four small round pictures, the tokens it is about (the
- * user, the same day: "add small circles with images in the beginning of
- * the price chart. add 4 for each graph private profile should have just TT
- * in them, the 4 for public profile are attached", and when they stood
- * beside it: "place the four images in the privacy design on the token
- * graph"): four launches around a public profile, in the pictures the
- * user gave (public/media/lifecycle/), down the dump from just past its
- * peak; and four trust tokens as the app itself draws one whose owner is
- * hidden, its own circle with "TT" on the token's colour, up the rise. Each
- * is placed by where the line is at its moment (`pointAt`), so a picture
- * can't come off a line that is redrawn. They say nothing a reader needs
- * read out, so they are decoration to a screen reader.
+ * On each line sit small round pictures, the tokens it is about (the user,
+ * the same day: "add small circles with images in the beginning of the
+ * price chart. add 4 for each graph private profile should have just TT in
+ * them, the 4 for public profile are attached", and when they stood beside
+ * it: "place the four images in the privacy design on the token graph").
+ * Two of each since 2026-12-02 (the user: "remove two TT circles from the
+ * privacy graphic, and place the two remaining ones at the start of the
+ * curve", and "remove the friend tech and believe logo circles, and place
+ * the ansem and trump circles where those two were"): two launches around
+ * a public profile, in the pictures the user gave (public/media/lifecycle/),
+ * down the dump; and two trust tokens as the app itself draws one whose
+ * owner is hidden, its own circle with "TT" on the token's colour, at the
+ * start of the rise. Each is placed by where the line is at its moment
+ * (`pointAt`), so a picture can't come off a line that is redrawn. They
+ * say nothing a reader needs read out, so they are decoration to a screen
+ * reader.
  *
  * Under each drawing stands what the buying is based on, by itself (the
  * user: "remove Buying behavior on both sides and place hype etc and
@@ -63,9 +67,9 @@ type Launch = {
   /** The price over time, left to right. */
   line: string;
   /**
-   * The four tokens on the line, each at its moment (`at`, in the drawing's
-   * own measure, left to right): a picture, or the trust token whose circle
-   * the app draws.
+   * The tokens on the line, each at its moment (`at`, in the drawing's own
+   * measure, left to right): a picture, or the trust token whose circle the
+   * app draws.
    */
   tokens: readonly (
     | { at: number; picture: `/${string}` }
@@ -73,7 +77,7 @@ type Launch = {
   )[];
 };
 
-/** Where the tokens' pictures are (the user's four, cut round and small). */
+/** Where the tokens' pictures are (two of the user's four, cut round and small). */
 const PICTURES = "/media/lifecycle/";
 
 const LAUNCHES: readonly Launch[] = [
@@ -86,12 +90,11 @@ const LAUNCHES: readonly Launch[] = [
     // Everyone buys in at once: straight up from the first moment, then
     // straight down, then nothing.
     line: "M0,124 C3,122 6,58 11,24 C13,10 18,7 22,17 C31,42 40,97 66,109 C110,124 215,128 300,129",
-    // Just past the peak, so its tip stays in sight, and down the dump.
+    // Down the dump, where Believe's and friend.tech's stood until
+    // 2026-12-02 (at 66 and 113), in their order as before.
     tokens: [
-      { at: 24, picture: `${PICTURES}ansem.webp` },
-      { at: 40, picture: `${PICTURES}trump.webp` },
-      { at: 66, picture: `${PICTURES}believe.webp` },
-      { at: 113, picture: `${PICTURES}friendtech.webp` },
+      { at: 66, picture: `${PICTURES}ansem.webp` },
+      { at: 113, picture: `${PICTURES}trump.webp` },
     ],
   },
   {
@@ -101,13 +104,11 @@ const LAUNCHES: readonly Launch[] = [
     shows: "The price over time: continuous growth.",
     // One steady rise.
     line: "M0,120 C60,114 105,98 150,84 C200,68 250,46 300,26",
-    // Four tokens whose circles the app colours differently (bench-ui.tsx),
-    // evenly up the rise.
+    // Two tokens whose circles the app colours differently (bench-ui.tsx),
+    // at the start of the rise, as far apart as a phone needs them.
     tokens: [
-      { at: 40, token: "TT 2" },
-      { at: 105, token: "TT 4" },
-      { at: 170, token: "TT 5" },
-      { at: 235, token: "TT 7" },
+      { at: 20, token: "TT 2" },
+      { at: 56, token: "TT 4" },
     ],
   },
 ];
