@@ -641,7 +641,8 @@ const TOKENS: TradeToken[] = [
     volume: 984_000,
     spark: TT12_SPARK,
     connections: 14,
-    mutual: [THEO, JUNO],
+    // The viewer first: Lena is their connection (2026-12-02; trade-rows.ts).
+    mutual: [MIRA, THEO, JUNO],
     pulls: 0,
   },
   {
@@ -771,7 +772,7 @@ function tradeRows(filter: TradeFilter, search: string): TradeToken[] {
     );
 }
 
-/** The viewer's connections by picture, the others as plain dots, up to five, and the count (trade-view.tsx). */
+/** The viewer's connections by picture, and the viewer themselves first where they are one, the others as plain dots, up to five, and the count (trade-view.tsx). */
 function Backers({ token }: { token: TradeToken }) {
   const named = token.mutual.slice(0, 5);
   const dots = Math.max(0, Math.min(5, token.connections) - named.length);
@@ -1191,8 +1192,9 @@ function TradeBoxPreview() {
   );
 }
 
-/** TT 12's owner's connections by TT number: the viewer's own first, then by what each is trusted with (token-view.tsx). */
+/** TT 12's owner's connections, by picture where the viewer may see them and by TT number otherwise: the viewer first, then their own connections, then by what each is trusted with (token-view.tsx). */
 const CIRCLES = [
+  { number: 52, who: MIRA, trusted: 0, mutual: false },
   { number: 18, who: THEO, trusted: trustedOf(18), mutual: true },
   { number: 33, who: JUNO, trusted: 0, mutual: true },
   { number: 7, who: OMAR, trusted: trustedOf(7), mutual: false },
@@ -1200,7 +1202,6 @@ const CIRCLES = [
   { number: 9, who: INES, trusted: trustedOf(9), mutual: false },
   { number: 23, who: null, trusted: trustedOf(23), mutual: false },
   { number: 44, who: null, trusted: trustedOf(44), mutual: false },
-  { number: 52, who: MIRA, trusted: 0, mutual: false },
   { number: 41, who: null, trusted: 0, mutual: false },
   { number: 27, who: null, trusted: 0, mutual: false },
   { number: 60, who: null, trusted: 0, mutual: false },
@@ -1240,12 +1241,21 @@ function TokenConnections() {
             <button
               key={circle.number}
               type="button"
-              className="cn-tt"
+              className={circle.who ? "cn-tt cn-pic" : "cn-tt"}
               title={tip}
               aria-label={tip}
             >
-              <small>TT</small>
-              <b>{circle.number}</b>
+              {circle.who ? (
+                <Avatar
+                  handle={`@${circle.who.xHandle}`}
+                  url={circle.who.avatarUrl}
+                />
+              ) : (
+                <>
+                  <small>TT</small>
+                  <b>{circle.number}</b>
+                </>
+              )}
             </button>
           );
         })}

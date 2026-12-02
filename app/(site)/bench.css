@@ -853,6 +853,8 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .av-pulled.av-pulled-more .av{box-shadow:0 0 0 2px var(--gap),0 0 0 4px var(--pulled-more)!important}
 /* A connection who is closing their trusted sale soon: a small green circle, built like the red one, for 3 days (decided 2026-11-27; token-avatar.tsx, docs/creator-withdrawal-model.md, Closing the trusted sale, rule 7). */
 .av-closing .av{box-shadow:0 0 0 2px var(--gap),0 0 0 4px var(--closing)!important}
+/* A token whose owner the viewer can't see: the token's own image (bench-ui.tsx: TokenImage), on the neutral fill while it loads. */
+.av.av-token{background:var(--surface-2)}
 
 /* The Trade page's search box, wide enough for its own placeholder. */
 .v-trade .tsearch{width:264px}
@@ -979,6 +981,8 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .cn-tt small{font-size:8.5px;font-weight:500;color:var(--ink60)}
 .cn-tt b{font-size:12.5px;font-weight:600}
 .cn-tt:hover,.cn-tt:focus-visible{transform:translateY(-1px)}
+.cn-tt.cn-pic{border:0;background:none}
+.cn-pic .av{width:40px;height:40px;font-size:12.5px}
 .cn-showmore{margin-left:4px}
 .cn-grid{gap:10px}
 /* UI round 3 (2026-11-14). My Token's figures under a head that names the token and its full address, in one box (profile-view.tsx). */

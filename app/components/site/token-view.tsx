@@ -28,7 +28,7 @@ import {
   money,
   priceLabel,
 } from "@/app/lib/money";
-import { tokenLabel, type People } from "@/app/lib/people/join";
+import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { CONNECTIONS_SHOWN } from "@/app/lib/people/shown-connections";
 import {
   connectionCircles,
@@ -39,7 +39,7 @@ import { useSession } from "@/app/lib/session/session";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
-import { CopyAddress, TapTooltip, XLink } from "./bench-ui";
+import { Avatar, CopyAddress, TapTooltip, XLink } from "./bench-ui";
 import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
@@ -49,10 +49,13 @@ import { TradeBox } from "./trade-box";
 export type { From };
 
 /**
- * One connection: its TT number in a circle; on hover, who it is where the
- * viewer may see them, and what its owner is trusted with. The viewer's own
- * connections come first, with no ring and no "your connection" since
- * 2026-11-30 (UI round 10: their name already shows who they are).
+ * One connection: their picture where the viewer may see them, its TT
+ * number in a circle otherwise (2026-12-02: "the profile pictures should
+ * also show in the token page under connections- but there only the one
+ * the person can see, not the standard token image"); on hover, who it is
+ * and what its owner is trusted with. The viewer's own connections come
+ * first, with no ring and no "your connection" since 2026-11-30 (UI round
+ * 10: their name already shows who they are).
  */
 function ConnectionCircleView({ circle }: { circle: ConnectionCircle }) {
   const name = tokenLabel(circle.number, circle.person ?? undefined);
@@ -63,18 +66,28 @@ function ConnectionCircleView({ circle }: { circle: ConnectionCircle }) {
   }`;
   return (
     <TapTooltip tip={tip}>
-      <button type="button" className="cn-tt" aria-label={tip}>
-        <small>TT</small>
-        <b>{circle.number}</b>
-      </button>
+      {circle.person ? (
+        <button type="button" className="cn-tt cn-pic" aria-label={tip}>
+          <Avatar
+            handle={`@${handleOf(circle.person)}`}
+            url={circle.person.avatarUrl}
+          />
+        </button>
+      ) : (
+        <button type="button" className="cn-tt" aria-label={tip}>
+          <small>TT</small>
+          <b>{circle.number}</b>
+        </button>
+      )}
     </TapTooltip>
   );
 }
 
 /**
  * The people the token's owner is connected with, by TT number, for
- * everyone (decided 2026-11-14): the viewer's own first, then by what each
- * one's owner is trusted with. One line of the first 5, and "Show more"
+ * everyone (decided 2026-11-14), by picture where the viewer may see them
+ * (2026-12-02): the viewer themselves first, then their own connections,
+ * then by what each one's owner is trusted with. One line of the first 5, and "Show more"
  * beside the count opens all of them in the box itself, which grows down
  * its column (decided 2026-11-18: no pop-up). Names only where the viewer
  * may see the person (app/lib/people/token-connections.ts).

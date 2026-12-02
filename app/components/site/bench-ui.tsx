@@ -195,6 +195,21 @@ export function LoadingSign({ label = "Loading" }: { label?: string }) {
   return <span className="ldr" role="status" aria-label={label} />;
 }
 
+/**
+ * The image every Bench token carries (assets/token-image.png, on Arweave
+ * since 2026-12-01): a 128-pixel copy, served by the app itself.
+ */
+export const TOKEN_IMAGE_SRC = "/media/token-image.png";
+
+/** A token's own image, as round as a picture (token-avatar.tsx). */
+export function TokenImage({ size = "" }: { size?: string }) {
+  return (
+    <span className={`av ${size} av-token`}>
+      <img src={TOKEN_IMAGE_SRC} alt="" />
+    </span>
+  );
+}
+
 export function AnonAvatar({ size = "" }: { size?: string }) {
   return <span className={`av anon ${size}`}>?</span>;
 }

@@ -58,7 +58,8 @@ function Volume({ token }: { token: MarketToken }) {
 
 /**
  * How many people a token's owner is connected with. The viewer's own
- * connections among them are drawn by name, the others as plain dots: the
+ * connections among them are drawn by name, and the viewer themselves
+ * first where they are one (2026-12-02), the others as plain dots: the
  * row only counts them. A token's own page lists every one by TT number
  * (decided 2026-11-14; token-view.tsx).
  */
