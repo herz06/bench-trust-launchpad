@@ -821,7 +821,7 @@ Rehearsed on a local copy of mainnet with the real Squads program, Bench's real 
 
    - `<bench.so>` is the audited build: 1,170,568 bytes, SHA-256 `945a513291a94b5bdd4bcbd04e73a2ed743daa94cad48390490bdd418dc6034f` (`docs/audit.md`). The dump must be that file byte for byte.
    - On the copy it took about 14 seconds and 5.9540024 SOL: 5.94736428 SOL stays with the program as rent and 0.00083312 SOL with its address, and about 0.0058 SOL went in fees, for some 1,160 transactions.
-   - **[VERIFY] at go-live:** mainnet's own conditions. A copy shows neither the priority fee the deploy's transactions need there (`--with-compute-unit-price`), nor how long it takes, nor a deploy that stops halfway and is resumed from its buffer.
+   - **[VERIFY] at go-live:** mainnet's own conditions. A copy shows neither the priority fee the deploy's transactions need there (`--with-compute-unit-price`), nor how long it takes, nor a deploy that stops halfway and is resumed from its buffer. **Answered 2026-12-01 (`docs-index.md`, step 32):** with `--with-compute-unit-price 100000 --max-sign-attempts 30 --use-rpc` the deploy went through in a few minutes at the first try (slot 476279689, 5.9546 SOL); a resume wasn't needed, so it stays untried on mainnet.
 
 2. **The upgrade authority to the vault:**
 
