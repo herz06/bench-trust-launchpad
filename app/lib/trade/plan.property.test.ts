@@ -481,20 +481,21 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
     );
   });
 
-  test("a sale sells the tokens that were typed, whatever the unit and the rate; with Max, all it can", () => {
+  test("a sale sells the tokens that were typed, whatever the unit and the rate; with Max, all the member holds", () => {
     fc.assert(
       fc.property(fc.oneof(planArb, saleArb), (input) => {
-        const { member, form, pool } = input;
+        const { member, form } = input;
         if (form.side !== "sell" || !member) return;
         const plan = planTrade({
           ...input,
           ownToken: false,
           words: wordsOf(input),
         });
-        const most = maxSellTokens(pool);
-        const all = member.holding < most ? member.holding : most;
         if (form.sellAll) {
-          expect(plan.amountIn).toBe(all > 0n ? all : null);
+          // Max is all the member holds, 100% (2026-12-02).
+          expect(plan.amountIn).toBe(
+            member.holding > 0n ? member.holding : null
+          );
           return;
         }
         expect(plan.amountIn).toBe(typedTokens(form.text));
@@ -524,11 +525,15 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
           words: wordsOf(input),
         });
         const most = maxSellTokens(pool);
-        const all = member.holding < most ? member.holding : most;
         const order = orderOf(plan, input.slippageBps);
         if (form.sellAll) {
-          // All of it, unless it is too little to sell for a lamport.
-          if (plan.quote !== null) expect(order?.amountIn).toBe(all);
+          // All the member holds, 100% (2026-12-02): refused with how many
+          // the pool can pay for where that is fewer, and as too small
+          // where it brings less than a lamport.
+          if (member.holding > most)
+            expect(plan.refusal?.code).toBe("more_than_the_pool_pays");
+          else if (plan.quote !== null)
+            expect(order?.amountIn).toBe(member.holding);
           else expect(plan.refusal?.code).toBe("too_small");
           return;
         }

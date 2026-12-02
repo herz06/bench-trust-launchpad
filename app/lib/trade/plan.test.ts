@@ -253,7 +253,7 @@ describe("the trade a form stands for", () => {
     });
   });
 
-  test("Max sells all the member holds, or as much of it as the pool can pay for", () => {
+  test("Max sells all the member holds, 100%: where the pool can't pay for all of it, it says how many it can", () => {
     const most = maxSellTokens(AFTER_A_BUY);
     // All of it; what is typed beside it doesn't count.
     const all = plan({
@@ -263,14 +263,17 @@ describe("the trade a form stands for", () => {
     expect(all.amountIn).toBe(1_000_000n);
     expect(all.quote).toEqual(quoteSell(AFTER_A_BUY, 1_000_000n));
     expect(all.refusal).toBeNull();
-    // More than the pool can pay for: what it can.
-    const capped = plan({
+    // More than the pool can pay for: still all of it, refused with how
+    // many the pool can pay for (the user, 2026-12-02: "the max button on
+    // Sell should be equivalent to 100%").
+    const beyond = plan({
       form: form({ side: "sell", sellAll: true }),
       member: member({ holding: most * 3n, hasTokenAccount: true }),
     });
-    expect(capped.amountIn).toBe(most);
-    expect(capped.quote).toEqual(quoteSell(AFTER_A_BUY, most));
-    expect(capped.refusal).toBeNull();
+    expect(beyond.amountIn).toBe(most * 3n);
+    expect(beyond.quote).toBeNull();
+    expect(beyond.refusal?.code).toBe("more_than_the_pool_pays");
+    expect(orderOf(beyond, DEFAULT_SLIPPAGE_BPS)).toBeNull();
   });
 
   test("a sale typed for more tokens than the member holds says how many they hold", () => {

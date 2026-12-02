@@ -20,6 +20,7 @@ import {
 } from "../dlmm/program";
 import { dlmmRefusalOf, tradeErrorMessageWith } from "../trade/errors";
 import {
+  INSUFFICIENT_LIQUIDITY,
   NOT_AN_AMOUNT,
   NOT_TRADED_HERE,
   notAnAmount,
@@ -243,8 +244,13 @@ describe("nothing a member reads names an AMM", () => {
       "Nobody can buy this token right now. The pool has no tokens left to sell: that changes with the next sale."
     );
     expect(refusals.more_than_the_pool_fills[0].message).toBe(POOL_CANT_FILL);
+    // The one exception, in the user's words (2026-12-02: "chnage that just
+    // to Insufficient liquidity written in red"): "liquidity" is the
+    // product's own word too ("Pull liquidity"), and names no AMM.
+    expect(refusals.nobody_can_sell[0].message).toBe(INSUFFICIENT_LIQUIDITY);
     for (const list of Object.values(refusals))
       for (const refusal of list) {
+        if (refusal.message === INSUFFICIENT_LIQUIDITY) continue;
         expect(refusal.message).not.toMatch(AMM_WORDS);
         expect(tradeErrorMessageOn(new TradeRefusedError(refusal))).not.toMatch(
           AMM_WORDS

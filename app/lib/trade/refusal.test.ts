@@ -96,7 +96,7 @@ describe("why the trade box won't send a trade", () => {
       sell({ maxSell: 0n, amountIn: null, quote: null })
     );
     expect(refusal?.code).toBe("nobody_can_sell");
-    expect(refusal?.message).toContain("Nobody can sell this token right now");
+    expect(refusal?.message).toBe("Insufficient liquidity");
     // A buy there is fine: it is what changes it.
     expect(tradeRefusal(buy({ maxSell: 0n }))).toBeNull();
   });

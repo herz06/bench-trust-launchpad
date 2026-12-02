@@ -40,6 +40,14 @@ export type TradeRefusal = { code: TradeRefusalCode; message: string };
 export const SALE_NEEDS_SOL_TEXT = "Not enough SOL for the network fee.";
 
 /**
+ * What a seller reads where nobody can sell: at its lowest price the pool
+ * holds no SOL to pay a seller with, until the next buy. This, whole, in red
+ * (the user, 2026-12-02: "chnage that just to Insufficient liquidity
+ * written in red").
+ */
+export const INSUFFICIENT_LIQUIDITY = "Insufficient liquidity";
+
+/**
  * Whether the trade box writes a refusal's words, or only acts on it:
  * - no amount yet: nothing is written, and a press asks for one;
  * - a buy the wallet can't pay for: the button is only off, and Max says
@@ -267,12 +275,10 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
   if (side === "sell") {
     if (holding === 0n)
       return { code: "nothing_held", message: "You don't hold this token." };
+    // At its lowest price the pool holds no SOL to pay a seller with, until
+    // the next buy: said in the user's words (2026-12-02), in red.
     if (maxSell === 0n)
-      return {
-        code: "nobody_can_sell",
-        message:
-          "Nobody can sell this token right now. At its lowest price the pool holds no SOL to pay a seller with: that changes with the next buy.",
-      };
+      return { code: "nobody_can_sell", message: INSUFFICIENT_LIQUIDITY };
   }
   const maxBuy = attempt.maxBuy ?? null;
   if (side === "buy" && maxBuy === 0n)
