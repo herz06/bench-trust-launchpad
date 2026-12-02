@@ -18,6 +18,7 @@ import {
   formatTokensFine,
   lamportsAsTyped,
   tokensAsTyped,
+  tokensToOneDecimal,
   typedLamports,
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
@@ -408,19 +409,21 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         : text.trim() !== ""
           ? typedLamports(text, unit, solUsd)
           : null;
-  // The member's tokens a share stands for, in base units, rounded down;
-  // null where they hold none, or so few that the share is none.
+  // The member's tokens a share stands for, in base units, rounded down to
+  // one decimal (amounts.ts: tokensToOneDecimal), which is what it then
+  // sells; null where they hold none, or so few that the share is none.
   const shareOfHolding = (percent: number) => {
     const tokens = ((member?.holding ?? 0n) * BigInt(percent)) / 100n;
-    return tokens > 0n ? tokens : null;
+    return tokens > 0n ? tokensToOneDecimal(tokens) : null;
   };
   // With Max the field shows the amount it stands for, as it stands now:
-  // a sale's tokens, a buy's money.
+  // a sale's tokens, to one decimal while it sells every one of them, the
+  // decimals not shown too (plan.ts: sellAll); a buy's money.
   const fieldValue = !all
     ? text
     : side === "sell"
       ? plan && plan.amountIn !== null
-        ? tokensAsTyped(plan.amountIn)
+        ? tokensAsTyped(tokensToOneDecimal(plan.amountIn))
         : text
       : lamportsMoved !== null
         ? lamportsAsTyped(lamportsMoved, unit, solUsd)

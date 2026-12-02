@@ -107,7 +107,8 @@ export function typedTokens(text: string): bigint | null {
  * Base units as the text a member would type for them: tokens with up to
  * six decimals and no thousands separators (a comma isn't an amount:
  * `commaInAmount`). Exact: typed again it is the same amount. For Max and
- * the shares of a sale, which fill the field with the tokens they stand for.
+ * the shares of a sale, which fill the field with the tokens they stand for,
+ * to one decimal since 2026-12-02 (`tokensToOneDecimal`).
  */
 export function tokensAsTyped(baseUnits: bigint): string {
   const fraction = (baseUnits % BASE_UNITS_PER_TOKEN)
@@ -115,6 +116,24 @@ export function tokensAsTyped(baseUnits: bigint): string {
     .padStart(6, "0")
     .replace(/0+$/, "");
   return `${baseUnits / BASE_UNITS_PER_TOKEN}${fraction ? `.${fraction}` : ""}`;
+}
+
+/** A tenth of a token, in base units. */
+const TENTH_OF_A_TOKEN = BASE_UNITS_PER_TOKEN / 10n;
+
+/**
+ * Tokens rounded down to one decimal: what a sale's field shows for a share
+ * and for Max (the user, 2026-12-02: "when selling and selecting a % it
+ * shows too many numbers behind the . just show one number behind the . ,
+ * max should still sell all of it, also the smaller decimals that are not
+ * shown in the field"). A share then sells what the field shows; Max sells
+ * every token, the decimals not shown too (plan.ts: `sellAll`). An amount
+ * under a tenth keeps its own digits, so the field never shows 0 for
+ * tokens there are.
+ */
+export function tokensToOneDecimal(baseUnits: bigint): bigint {
+  const tenths = baseUnits - (baseUnits % TENTH_OF_A_TOKEN);
+  return tenths > 0n ? tenths : baseUnits;
 }
 
 /**

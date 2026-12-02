@@ -147,7 +147,7 @@ describe("the Docs page's own graphics", () => {
     expect(source).not.toContain("docs-life-mark");
   });
 
-  test("four small round pictures sit on each line: the user's four down the public profile's dump, TT four times up the private one's rise", () => {
+  test("two small round pictures sit on each line: Ansem's and Trump's down the public profile's dump, TT twice at the start of the private one's rise", () => {
     const source = read("docs/token-lifecycle.tsx");
     const launches = source.slice(source.indexOf("const LAUNCHES"));
     const privateAt = launches.indexOf('key: "private"');
@@ -156,18 +156,25 @@ describe("the Docs page's own graphics", () => {
       privateAt,
       launches.indexOf("];", privateAt)
     );
-    // Public: the four pictures the user gave, in their order, each a file of the site's own.
+    // Public: two of the four pictures the user gave, in their order, each a file of the site's own
+    // (the user, 2026-12-02: "remove the friend tech and believe logo circles").
     const pictures = [
       ...publicPart.matchAll(
         /\{ at: \d+, picture: `\$\{PICTURES\}([a-z]+\.webp)` \}/g
       ),
     ].map((match) => match[1]);
-    expect(pictures).toEqual([
-      "ansem.webp",
-      "trump.webp",
-      "believe.webp",
-      "friendtech.webp",
-    ]);
+    expect(pictures).toEqual(["ansem.webp", "trump.webp"]);
+    // The two taken away are gone from the site's files too.
+    for (const gone of ["believe.webp", "friendtech.webp"])
+      expect(
+        existsSync(
+          path.resolve(
+            import.meta.dir,
+            "../../../../public/media/lifecycle",
+            gone
+          )
+        )
+      ).toBe(false);
     expect(source).toContain('const PICTURES = "/media/lifecycle/";');
     for (const picture of pictures) {
       const file = path.resolve(
@@ -180,10 +187,11 @@ describe("the Docs page's own graphics", () => {
       expect(statSync(file).size).toBeLessThan(8_000);
     }
     expect(publicPart).not.toContain("token:");
-    // Private: four trust tokens, each drawn by the app's own circle, which holds "TT" alone
-    // (the first two letters of its name, on the token's colour).
+    // Private: two trust tokens, each drawn by the app's own circle, which holds "TT" alone
+    // (the first two letters of its name, on the token's colour; the user, 2026-12-02: "remove
+    // two TT circles from the privacy graphic").
     expect(privatePart.match(/\{ at: \d+, token: "TT \d+" \}/g)).toHaveLength(
-      4
+      2
     );
     expect(privatePart).not.toContain("picture");
     expect(source).toContain('<Avatar handle={token.token} size="sm" />');
@@ -204,8 +212,8 @@ describe("the Docs page's own graphics", () => {
       );
     });
     const [onPublic, onPrivate] = placed;
-    expect(onPublic).toHaveLength(4);
-    expect(onPrivate).toHaveLength(4);
+    expect(onPublic).toHaveLength(2);
+    expect(onPrivate).toHaveLength(2);
     for (const points of placed) {
       for (const point of points) {
         expect(point.x).toBeGreaterThan(0);
@@ -224,7 +232,11 @@ describe("the Docs page's own graphics", () => {
         expect(apart).toBeGreaterThan(34);
       }
     }
-    // Public: from just past the peak, down the dump. Private: up the rise.
+    // Public: where Believe's and friend.tech's stood (the user, 2026-12-02: "place the ansem and
+    // trump circles where those two were"), past the peak and down the dump.
+    const moments = (part: string) =>
+      [...part.matchAll(/\{ at: (\d+), /g)].map((match) => Number(match[1]));
+    expect(moments(publicPart)).toEqual([66, 113]);
     const publicLine = (publicPart.match(/line:\s*"([^"]+)"/)?.[1] ?? "")
       .match(/-?\d+(?:\.\d+)?/g)
       ?.map(Number) as number[];
@@ -233,11 +245,11 @@ describe("the Docs page's own graphics", () => {
     for (let i = 0; i < publicLine.length; i += 2)
       if (publicLine[i + 1] < peakY) [peakX, peakY] = [publicLine[i], publicLine[i + 1]];
     expect(onPublic[0].x).toBeGreaterThan(peakX);
-    expect(onPublic[0].y).toBeLessThan(height / 4);
-    for (let i = 1; i < 4; i++) {
-      expect(onPublic[i].y).toBeGreaterThan(onPublic[i - 1].y);
-      expect(onPrivate[i].y).toBeLessThan(onPrivate[i - 1].y);
-    }
+    // Private: at the start of the rise (the user: "place the two remaining ones at the start of
+    // the curve"), both in its first fifth, and up it.
+    for (const point of onPrivate) expect(point.x).toBeLessThan(width / 5);
+    expect(onPublic[1].y).toBeGreaterThan(onPublic[0].y);
+    expect(onPrivate[1].y).toBeLessThan(onPrivate[0].y);
     // Decoration to a screen reader, and loaded as the build serves public/.
     expect(source).toContain(
       '<span className="docs-life-tokens" aria-hidden="true">'

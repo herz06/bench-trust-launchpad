@@ -288,8 +288,9 @@ export function WithdrawDialog({
       title={named ? `Withdraw ${named} SOL` : "Withdraw SOL"}
       description={
         named
-          ? `Send SOL on Solana ${clusterName(named)} from your Bench wallet to another wallet.`
-          : "Send SOL on Solana from your Bench wallet to another wallet."
+          ? `Send SOL on Solana ${clusterName(named)} from Bench to another wallet.`
+          : // The user's words, 2026-12-02 ("from your Bench wallet" until then).
+            "Send SOL on Solana from Bench to another wallet."
       }
     >
       {open && (

@@ -1055,7 +1055,8 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* Since UI round 9 (2026-11-30; the user: "make the full text bigger, adjusted to the width of the page") the text grows with the window, from 17 px to 20.5 px (--docs-fs, at 1,280 and 1,980 px wide), and its column with it, 46 times the text's size (about 90 characters a line): 782 px at 17 px, 943 px at 20.5. The page's column is wider than the other pages' 1,180 px to make room. */
 main.wrap:has(>.docs){max-width:1480px}
 .docs{--docs-fs:clamp(17px,calc(.5vw + 10.6px),20.5px);display:grid;grid-template-columns:clamp(232px,17.5vw,320px) minmax(0,calc(var(--docs-fs) * 46));gap:clamp(40px,4vw,72px);justify-content:center;align-items:start;padding-bottom:40px}
-.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 24px);max-height:calc(100dvh - 80px * var(--page-zoom) - 48px);overflow-y:auto;font-size:calc(var(--docs-fs) * .88)}
+/* The contents stick where they start, so they never move (the user, 2026-12-02: "the table of content shouldnt move. When scrolling down it does a small move"): under the header, 80 px times --page-zoom and its 1 px line, by the page's own 32 px (.v-terms main.wrap, which the Docs page wears). Until then they stuck at 24 px, 9 px higher, and slid up over the first scroll. The column ends 24 px above the window's foot, as before. */
+.docs-toc{position:sticky;top:calc(80px * var(--page-zoom) + 33px);max-height:calc(100dvh - 80px * var(--page-zoom) - 57px);overflow-y:auto;font-size:calc(var(--docs-fs) * .88)}
 .docs-toc-list,.docs-toc-sub{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
 .docs-toc-list a{display:flex;gap:8px;padding:6px 10px;border-radius:8px;color:var(--ink60);text-decoration:none;line-height:1.35}
 .docs-toc-list a:hover{background:var(--soft);color:var(--ink)}

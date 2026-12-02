@@ -45,7 +45,9 @@ export type TradeForm = {
   /**
    * Max was pressed: a sale of all the member's tokens, 100% of them (since
    * 2026-12-02; until then as many of them as the pool could pay for). The
-   * text then only shows how many that is.
+   * text then only shows how many that is, to one decimal (the same day:
+   * amounts.ts, tokensToOneDecimal); the sale takes every token, the
+   * decimals the field doesn't show too.
    */
   sellAll: boolean;
   /**
