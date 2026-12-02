@@ -11,7 +11,11 @@ import {
   sharedPacedSender,
   type PacedSender,
 } from "./chain-history";
-import { connectionCounts, connectionNumbers } from "./connections";
+import {
+  connectionCounts,
+  connectionNumbers,
+  publicConnections,
+} from "./connections";
 import {
   createHoldersBook,
   createHoldersRpc,
@@ -40,6 +44,7 @@ import type {
 import type { MarketHoldersDependencies } from "./market-holders-handlers";
 import type { MarketParticipantsDependencies } from "./market-participants-handlers";
 import {
+  readPublicConnections,
   readPublicPeople,
   type PublicPeopleDependencies,
 } from "./people-handlers";
@@ -550,23 +555,40 @@ export const PUBLIC_PEOPLE_TIMEOUT_MS = 3_000;
 
 /**
  * The profiles everyone may see, kept for everyone who asks: read from the
- * database at most every 15 seconds, with one read in flight. A profile
- * that is public stays public, so if a read fails the last list is served
- * while it is younger than a minute: it can only lack the newest.
+ * database at most every 15 seconds, with one read in flight, and with
+ * them which of them each live token's owner is connected with (since
+ * 2026-12-02), read for the profiles just read, so the two always go
+ * together (where that second read fails, the profiles go with none). A
+ * profile that is public stays public, so if a read fails the last list is
+ * served while it is younger than a minute: it can only lack the newest.
  */
 export function createPublicPeople(deps: {
   /** The profiles as the route lists them (people-handlers.ts: readPublicPeople). */
   read(): Promise<readonly KnownPerson[]>;
+  /** Which of `people` each live token's owner is connected with (people-handlers.ts: readPublicConnections). Default: none. */
+  connected?(people: readonly KnownPerson[]): Promise<Record<string, number[]>>;
   /** Default: the wall clock. */
   now?: () => number;
   /** Default: PUBLIC_PEOPLE_TIMEOUT_MS. */
   readTimeoutMs?: number;
-}): PublicPeopleDependencies {
+}): Required<PublicPeopleDependencies> {
+  const both = async () => {
+    const people = await deps.read();
+    // The profiles say who is behind a token; the connections only add
+    // pictures to a row. So these can't keep the profiles from being served.
+    let connected: Record<string, number[]> = {};
+    try {
+      connected = (await deps.connected?.(people)) ?? {};
+    } catch {
+      console.error("[market] people: connections unreadable");
+    }
+    return { people, connected };
+  };
   const profiles = createCachedRead({
     async read() {
       try {
         return await within(
-          deps.read(),
+          both(),
           deps.readTimeoutMs ?? PUBLIC_PEOPLE_TIMEOUT_MS
         );
       } catch (error) {
@@ -580,33 +602,48 @@ export function createPublicPeople(deps: {
   });
   return {
     async people() {
-      return (await profiles.get())?.value ?? null;
+      return (await profiles.get())?.value.people ?? null;
+    },
+    async connected() {
+      return (await profiles.get())?.value.connected ?? null;
     },
   };
 }
 
 /** This server's public profiles: made on first use. */
-let publicProfiles: PublicPeopleDependencies | undefined;
+let publicProfiles: Required<PublicPeopleDependencies> | undefined;
+
+/** This server's public profiles, made on first use. */
+function keptPublicProfiles() {
+  publicProfiles ??= createPublicPeople({
+    // A test account that published its profile isn't among them while
+    // the trial tokens are hidden.
+    read: async () =>
+      serverTrialFilter().people(
+        await readPublicPeople({
+          owners: tokenOwners,
+          publicPeople: (pulled) => publicPeople(pulled),
+        })
+      ),
+    // For those profiles alone, so a hidden one is in no token's row; and
+    // a hidden trial token is no live token here (`tokenOwners`).
+    connected: (people) =>
+      readPublicConnections(people, {
+        owners: tokenOwners,
+        publicConnections: (publicIds, ownerIds) =>
+          publicConnections(publicIds, ownerIds),
+      }),
+  });
+  return publicProfiles;
+}
 
 /**
  * `GET /api/market/people`'s dependencies for this server. Like every
  * market route's, they read no session: the list is the same for everyone.
  */
 export const publicPeopleDependencies: PublicPeopleDependencies = {
-  people() {
-    publicProfiles ??= createPublicPeople({
-      // A test account that published its profile isn't among them while
-      // the trial tokens are hidden.
-      read: async () =>
-        serverTrialFilter().people(
-          await readPublicPeople({
-            owners: tokenOwners,
-            publicPeople: (pulled) => publicPeople(pulled),
-          })
-        ),
-    });
-    return publicProfiles.people();
-  },
+  people: () => keptPublicProfiles().people(),
+  connected: () => keptPublicProfiles().connected(),
 };
 
 // ---------------------------------------------------------------- a token's pulls

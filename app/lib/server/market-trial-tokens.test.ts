@@ -58,6 +58,8 @@ const realTrialFilter = { ...(await import("./trial-filter")) };
 
 /** How often each stand-in was asked. */
 const asked = { sales: 0, deposits: 0, numbers: 0, people: 0, readings: 0 };
+/** The profiles each reading of their connections was asked for. */
+const connectionsFor: number[][] = [];
 /** The filter the copy of market-runtime.ts under test is given as the server's. */
 let filter: TrialFilter = realTrialFilter.createTrialFilter(true);
 
@@ -96,6 +98,11 @@ mock.module("./people-handlers", () => ({
   readPublicPeople: async () => {
     asked.people += 1;
     return PEOPLE;
+  },
+  // Each profile it is asked about is connected to TT 7's owner.
+  readPublicConnections: async (people: readonly KnownPerson[]) => {
+    connectionsFor.push(people.map((person) => person.tokenNumber));
+    return { "7": people.map((person) => person.tokenNumber) };
   },
 }));
 mock.module("./trial-filter", () => ({
@@ -184,6 +191,12 @@ describe("Bench's trial tokens in this server's lists", () => {
       expect(await runtime.publicPeopleDependencies.people()).toEqual([
         PEOPLE[0],
       ]);
+      // A hidden test account is in no token's row either: its connections
+      // are read for the profiles that are shown, and for those alone.
+      expect(await runtime.publicPeopleDependencies.connected?.()).toEqual({
+        "7": [7],
+      });
+      expect(connectionsFor.at(-1)).toEqual([7]);
     });
   });
 
@@ -208,6 +221,9 @@ describe("Bench's trial tokens in this server's lists", () => {
         sorted(await runtime.marketTradesDependencies().traderNumbers(WALLETS))
       ).toEqual(all);
       expect(await runtime.publicPeopleDependencies.people()).toEqual(PEOPLE);
+      expect(await runtime.publicPeopleDependencies.connected?.()).toEqual({
+        "7": [7, 99_000_001],
+      });
     });
   });
 });
@@ -253,6 +269,7 @@ describe("the server's one filter, from the setting (trial-filter.ts)", () => {
     expect(source.match(/[^.\w]listSales\([^)]/g)).toHaveLength(1);
     expect(source.match(/\blistDeposits\(/g)).toHaveLength(1);
     expect(source.match(/\breadPublicPeople\(/g)).toHaveLength(1);
+    expect(source.match(/\breadPublicConnections\(/g)).toHaveLength(1);
     expect(source.match(/\bcreateTraderNumbers\(/g)).toHaveLength(2);
     expect(
       source.match(/withoutTrialNumbers\( createTraderNumbers\(/g)

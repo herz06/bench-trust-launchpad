@@ -23,7 +23,7 @@ import {
   shownDots,
 } from "@/app/lib/people/shown-connections";
 import { AppShell } from "./app-shell";
-import { Avatar, CopyAddress, Spark, XLink } from "./bench-ui";
+import { AnonAvatar, Avatar, CopyAddress, Spark, XLink } from "./bench-ui";
 import { TokenAvatar } from "./token-avatar";
 
 const FILTERS: Array<[TradeFilter, string]> = [
@@ -59,15 +59,21 @@ function Volume({ token }: { token: MarketToken }) {
 /**
  * How many people a token's owner is connected with. The viewer's own
  * connections among them are drawn by name, and the viewer themselves
- * first where they are one (2026-12-02), the others as plain dots: the
- * row only counts them. A token's own page lists every one by TT number
- * (decided 2026-11-14; token-view.tsx).
+ * first where they are one (2026-12-02), then the public profiles among
+ * them (2026-12-02, the user: "public profiles (like scootlesai) should be
+ * visible there with image"); everyone else as the question mark of a
+ * person who isn't shown (the user, 2026-12-02: "these connection images
+ * should be the question mark"): the row only counts them. A token's own
+ * page lists every one by TT number (decided 2026-11-14; token-view.tsx).
  */
 function ConnectionsCell({ row }: { row: TradeRow }) {
   const count = row.token.connections;
   if (count === null) return <span className="note">—</span>;
-  const named = row.mutual.slice(0, CONNECTIONS_SHOWN);
-  const dots = shownDots(count, named.length);
+  const named = [...row.mutual, ...row.publicConnections].slice(
+    0,
+    CONNECTIONS_SHOWN
+  );
+  const unseen = shownDots(count, named.length);
   return (
     <div className="backers">
       <Tooltip.Provider delayDuration={100}>
@@ -90,9 +96,9 @@ function ConnectionsCell({ row }: { row: TradeRow }) {
               </Tooltip.Portal>
             </Tooltip.Root>
           ))}
-          {Array.from({ length: dots }, (_, index) => (
+          {Array.from({ length: unseen }, (_, index) => (
             <span key={`anon-${index}`} className="bstack-i">
-              <span className="av xs anon" />
+              <AnonAvatar size="xs" />
             </span>
           ))}
         </span>
@@ -108,7 +114,7 @@ function ConnectionsCell({ row }: { row: TradeRow }) {
 export function TradeView() {
   const router = useRouter();
   const { market, error } = useMarketTokens();
-  const { people, publicNumbers, mutual } = usePeople();
+  const { people, publicNumbers, mutual, publicConnected } = usePeople();
   // What the member holds, read by their own browser: "You hold".
   const { me } = useSession();
   const { holdings } = useHoldings(me?.wallet ?? null);
@@ -132,11 +138,12 @@ export function TradeView() {
             people,
             publicNumbers,
             mutual,
+            publicConnected,
             filter,
             search,
           })
         : null,
-    [market, people, publicNumbers, mutual, filter, search]
+    [market, people, publicNumbers, mutual, publicConnected, filter, search]
   );
   // The first 25 rows, and 25 more for each "Load more" (decided
   // 2026-11-18); another filter or search starts again from 25.

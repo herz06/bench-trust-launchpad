@@ -136,7 +136,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|sales: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable|participants: unreadable|template: unreadable)|\[trades\] unreadable)$/
+      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|sales: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: (unreadable|connections unreadable)|traders: unreadable|participants: unreadable|template: unreadable)|\[trades\] unreadable)$/
     );
   }
 });
@@ -3146,6 +3146,39 @@ describe("the public profiles the server keeps", () => {
     expect(await kept.people()).toBeNull();
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(errors).toEqual(["[market] people: unreadable"]);
+  });
+
+  test("which of them each live token's owner is connected with: read for the profiles just read, kept with them", async () => {
+    const people = [lena];
+    const asked: (readonly KnownPerson[])[] = [];
+    const kept = createPublicPeople({
+      read: async () => people,
+      connected: async (read) => {
+        asked.push(read);
+        return { "31": read.map((person) => person.tokenNumber) };
+      },
+      now: () => 1_762_810_830_000,
+    });
+    expect(await kept.people()).toEqual([lena]);
+    expect(await kept.connected()).toEqual({ "31": [7] });
+    expect(asked).toEqual([[lena]]);
+
+    // Where that second read fails, the profiles go with none: the
+    // connections only add pictures to a row.
+    const kept2 = createPublicPeople({
+      read: async () => people,
+      connected: async () => {
+        throw new Error("connect ECONNREFUSED database-secret");
+      },
+    });
+    expect(await kept2.people()).toEqual([lena]);
+    expect(await kept2.connected()).toEqual({});
+    expect(errors).toEqual(["[market] people: connections unreadable"]);
+    expect(errors.join("\n")).not.toContain("database-secret");
+
+    // Without a reader of them, none.
+    const kept3 = createPublicPeople({ read: async () => people });
+    expect(await kept3.connected()).toEqual({});
   });
 
   test("this server's own: neither a node nor a database in the tests, so no list, and only codes in the log", async () => {

@@ -9,7 +9,16 @@ import type { KnownPerson } from "../identity/types";
  */
 
 /** `GET /api/market/people`: the profiles everyone may see, by token number. */
-export type PublicPeoplePayload = { people: KnownPerson[] };
+export type PublicPeoplePayload = {
+  people: KnownPerson[];
+  /**
+   * For a live token, by its number: the token numbers of the public
+   * profiles in `people` who are connected to that token's owner
+   * (2026-12-02). Tokens without one are left out. Absent from an answer
+   * made before it was added: none.
+   */
+  connected?: Record<string, number[]>;
+};
 
 /** `GET /api/me/people`: the people the signed-in member may see besides. */
 export type MyPeoplePayload = {

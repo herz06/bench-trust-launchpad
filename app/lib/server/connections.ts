@@ -1,6 +1,7 @@
 import "server-only";
 import { connections, users } from "@bench-network/db";
 import { and, eq, sql } from "drizzle-orm";
+import { CONNECTIONS_SHOWN } from "../people/shown-connections";
 import { db, type Database } from "./db";
 import { idList, MEMBER_ID, memberIds, readMembers } from "./member-sql";
 
@@ -239,6 +240,12 @@ export async function sharedConnections(
       order by theirs.owner_id, connection.token_number
       limit ${SHARED_CONNECTIONS_LIMIT}`)
   );
+  return byOwner(rows);
+}
+
+/** Rows of an owner's id and a token number, as a list of numbers by owner (in the rows' order). */
+function byOwner(rows: readonly Record<string, unknown>[]) {
+  const shared = new Map<string, number[]>();
   for (const row of rows) {
     const { owner_id: owner, token_number: number } = row;
     if (typeof owner !== "string" || typeof number !== "number") continue;
@@ -247,4 +254,71 @@ export async function sharedConnections(
     else shared.set(owner, [number]);
   }
   return shared;
+}
+
+/**
+ * For each of `ownerIds`: which of the members in `publicIds` are connected
+ * to that member, as their token numbers, lowest first. `publicIds` are the
+ * members whose profile everyone may see (visibility.ts: publicPeople), and
+ * the Trade page draws them by their picture on a token's row (2026-12-02,
+ * the user: "public profiles (like scootlesai) should be visible there with
+ * image"). An owner none of them is connected to is absent.
+ *
+ * Both halves are public already: who an owner is connected with, by token
+ * number (`connectionNumbers`), and the person behind a public profile's
+ * number. So it is **counted up to the same mark** as `connectionCounts`
+ * and `connectionNumbers` (`markOf`): a public profile joins a token's row
+ * when the connection joins its owner's count, which never says to the
+ * minute when it was made. `asOf` puts the mark somewhere else: for tests.
+ *
+ * **The lowest `perOwner` of them for each owner** (`CONNECTIONS_SHOWN`
+ * unless a test says otherwise): a row draws no more pictures than that,
+ * and those are always enough, since the viewer's own connections, drawn
+ * before them, can only take places that public profiles among them would
+ * have taken. So one answer for every token stays as small as five numbers
+ * a token, however many public profiles there are, and never meets the
+ * ceiling.
+ *
+ * Two index scans, one per side of the pair, as `connectionCounts`, then
+ * each public member's row by its key for their number.
+ */
+export async function publicConnections(
+  publicIds: readonly string[],
+  ownerIds: readonly string[],
+  database: Database = db,
+  asOf?: Date,
+  perOwner: number = CONNECTIONS_SHOWN
+): Promise<Map<string, number[]>> {
+  const publics = memberIds(publicIds);
+  const owners = memberIds(ownerIds);
+  if (publics.length === 0 || owners.length === 0) return new Map();
+  const mark = markOf(asOf);
+  const rows = await readMembers("connections", () =>
+    database.execute(sql`
+      select ranked.owner_id, ranked.token_number
+      from (
+        select side.owner_id, person.token_number,
+          row_number() over (
+            partition by side.owner_id order by person.token_number
+          ) as place
+        from (
+        select pair.user_a_id as public_id, pair.user_b_id as owner_id
+        from ${connections} pair
+        where pair.user_a_id = any(${idList(publics)})
+          and pair.user_b_id = any(${idList(owners)})
+          and pair.created_at <= ${mark}
+        union all
+        select pair.user_b_id as public_id, pair.user_a_id as owner_id
+        from ${connections} pair
+        where pair.user_b_id = any(${idList(publics)})
+          and pair.user_a_id = any(${idList(owners)})
+          and pair.created_at <= ${mark}
+        ) side
+        join ${users} person on person.id = side.public_id
+      ) ranked
+      where ranked.place <= ${perOwner}
+      order by ranked.owner_id, ranked.token_number
+      limit ${SHARED_CONNECTIONS_LIMIT}`)
+  );
+  return byOwner(rows);
 }

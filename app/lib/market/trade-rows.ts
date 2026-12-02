@@ -26,6 +26,13 @@ export type TradeRow = {
    * 2026-12-02: "I should see myself as a connection of another person").
    */
   mutual: KnownPerson[];
+  /**
+   * The public profiles among the owner's connections that `mutual` doesn't
+   * hold, lowest number first (the user, 2026-12-02: "public profiles (like
+   * scootlesai) should be visible there with image"). The row draws them
+   * after `mutual`, by their picture.
+   */
+  publicConnections: KnownPerson[];
 };
 
 const lamports = (amount: MarketAmount) => BigInt(amount.lamports);
@@ -106,10 +113,13 @@ export function tradeRows(input: {
   publicNumbers: ReadonlySet<number>;
   /** By token number: the numbers of the viewer's connections connected to its owner. */
   mutual: Readonly<Record<string, readonly number[]>>;
+  /** By token number: the numbers of the public profiles connected to its owner. */
+  publicConnected?: Readonly<Record<string, readonly number[]>>;
   filter: TradeFilter;
   search: string;
 }): TradeRow[] {
   const { tokens, people, publicNumbers, mutual, filter, search } = input;
+  const publicConnected = input.publicConnected ?? {};
   // The viewer's own entry, where the lists hold one: a member's own
   // people name them first (people-handlers.ts).
   const self =
@@ -139,17 +149,29 @@ export function tradeRows(input: {
         const person = people.get(number);
         return person ? [person] : [];
       });
+      // A viewer connected with the owner is one of the owner's
+      // connections: drawn first, by their own picture.
+      const mine =
+        self && owner?.relation === "connection"
+          ? [self, ...theirs.filter((person) => person !== self)]
+          : theirs;
+      const drawn = new Set(mine.map((person) => person.tokenNumber));
+      const publicConnections = (
+        token.ownerConfirmed
+          ? (publicConnected[String(token.number)] ?? [])
+          : []
+      ).flatMap((number) => {
+        const person = drawn.has(number) ? undefined : people.get(number);
+        if (person) drawn.add(number);
+        return person ? [person] : [];
+      });
       return {
         token,
         label: tokenLabel(token.number, owner ?? undefined),
         owner,
         pulled: token.pulls > 0,
-        // A viewer connected with the owner is one of the owner's
-        // connections: drawn first, by their own picture.
-        mutual:
-          self && owner?.relation === "connection"
-            ? [self, ...theirs.filter((person) => person !== self)]
-            : theirs,
+        mutual: mine,
+        publicConnections,
       };
     });
 }

@@ -1020,6 +1020,10 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .backers .bstack{width:62px;flex:none}
 .backers .bstack-i{margin-left:-12px}
 .backers .bstack-i:first-child{margin-left:0}
+/* 2026-12-02: the first circle on top, each next one behind it, so the pictures (they come first: the viewer, their connections, then public profiles) stay whole and the question marks of people who aren't shown tuck in behind (the user: "public profiles (like scootlesai) should be visible there with image"). Until now each circle lay over the one before. In a stacking context of its own, so it rises over nothing outside the stack. */
+.backers .bstack{isolation:isolate}
+.backers .bstack-i{position:relative}
+.backers .bstack-i:nth-child(1){z-index:5}.backers .bstack-i:nth-child(2){z-index:4}.backers .bstack-i:nth-child(3){z-index:3}.backers .bstack-i:nth-child(4){z-index:2}.backers .bstack-i:nth-child(5){z-index:1}
 /* UI round 4 (2026-11-14). A sale's button and a withdrawal's: dark red, a lighter red on hover, as the buy button's dark ink turns teal (trade-box.tsx, sale-view.tsx). */
 .btn.sell,.btn.primary.sell{background:var(--sell);border-color:var(--sell);color:var(--on-color)}
 .btn.sell:hover:not(:disabled),.btn.primary.sell:hover:not(:disabled){background:var(--sell-hover);border-color:var(--sell-hover)}
@@ -1194,6 +1198,8 @@ main.wrap:has(>.docs){max-width:1480px}
 /* UI round 6 (2026-11-23). The Trade page's connection pictures (trade-view.tsx) without a broad white circle (the user: "There shouldnt be that big of a white circle around connections"). Each was a 16 px picture inside 2 px of white border and 2 px of white ring, so a stack showed thin strips between white bands, and a hovered row a white circle around every picture. Now the picture fills its 20 px, and a thin ring in the row's own color parts it from the next one: on a hovered row the mint (--gap-mint), as in dark. */
 .av.xs{border:0}
 :is(.v-trade,.v-leaderboard,.v-profile,.v-token) .av.xs{box-shadow:0 0 0 1.5px var(--gap)}
+/* 2026-12-02: a connection the viewer may not see is the question mark of a person who isn't shown, as an owner was before the token image (the user: "these connection images should be the question mark that was before the token image, for people that arent shown"): its "?" and dashed edge at this size too. */
+.av.xs.anon{font-size:11px;border:1px dashed var(--faint)}
 /* Every page starts 32 px under the header, 24 on a phone (the user: "there's a lot of white space between the header and where the page starts"). It was the prototype's 64 (48 on a phone) on Trade, the Leaderboard, the profile and a token's page; 92 on Settings, whose own 28 came on top; 56 on Terms and Privacy. The Connections page keeps its band right under the header. */
 .v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:24px}
 @media (min-width:640px){.v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:32px}}
