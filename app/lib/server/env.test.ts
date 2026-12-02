@@ -648,6 +648,35 @@ describe("server settings", () => {
     expect(message).not.toContain("birdeye-secret-key");
   });
 
+  test("the CoinGecko key: optional, in production too (no 24-hour figures or 7-day lines), never in an error", () => {
+    expect(parseServerEnv(base).COINGECKO_API_KEY).toBe("");
+    expect(
+      parseServerEnv({ ...base, COINGECKO_API_KEY: "  " }).COINGECKO_API_KEY
+    ).toBe("");
+    expect(
+      parseServerEnv({ ...base, COINGECKO_API_KEY: " coingecko-secret-key " })
+        .COINGECKO_API_KEY
+    ).toBe("coingecko-secret-key");
+    // Production starts without it: the pages show "—" in its figures' place.
+    expect(parseServerEnv(production).COINGECKO_API_KEY).toBe("");
+    const withKey = {
+      ...production,
+      COINGECKO_API_KEY: "coingecko-secret-key",
+    };
+    expect(parseServerEnv(withKey).COINGECKO_API_KEY).toBe(
+      "coingecko-secret-key"
+    );
+    // Another setting's problem doesn't show the key.
+    let message = "";
+    try {
+      parseServerEnv({ ...withKey, APP_URL: "not-a-url" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("APP_URL");
+    expect(message).not.toContain("coingecko-secret-key");
+  });
+
   test("the mail and X lookup keys: optional locally, required in production, never in an error", () => {
     const local = parseServerEnv(base);
     expect([

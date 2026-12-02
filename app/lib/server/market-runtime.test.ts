@@ -3535,7 +3535,7 @@ describe("a token's trades, for its route", () => {
 
 // ---------------------------------------------------------------- Birdeye
 
-describe("Birdeye on this server", () => {
+describe("Birdeye and CoinGecko on this server", () => {
   const ROOT = path.resolve(import.meta.dir, "../../..");
   /** market-runtime.ts without its comments, every run of spaces one space. */
   const runtime = () =>
@@ -3544,38 +3544,41 @@ describe("Birdeye on this server", () => {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\s+/g, " ");
 
-  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's, the trends' and SOL's hours' sources wait in it", () => {
+  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's and SOL's hours' sources wait in it; the trends ask CoinGecko, outside it", () => {
     // Made on first use in market-runtime.ts, which no unit test runs with
     // a key: what is held here is that there is one gate, kept for the
-    // process as the rate's source is, and that every source is given it.
+    // process as the rate's source is, and that every Birdeye source is
+    // given it.
     const source = runtime();
     expect(source).toContain(
-      "const processBirdeye = globalThis as typeof globalThis & {"
+      "const processSources = globalThis as typeof globalThis & {"
     );
     expect(source.match(/\bcreateBirdeyeGate\(/g)).toHaveLength(1);
     expect(source).toContain(
-      "function sharedBirdeyeGate(): BirdeyeGate { return (processBirdeye.benchBirdeyeGate ??= createBirdeyeGate()); }"
+      "function sharedBirdeyeGate(): BirdeyeGate { return (processSources.benchBirdeyeGate ??= createBirdeyeGate()); }"
     );
     expect(source.match(/\bcreateSolUsdSource\(/g)).toHaveLength(1);
     expect(source).toContain(
-      "function sharedSolUsd(): SolUsdSource { return (processBirdeye.benchSolUsd ??= createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+      "function sharedSolUsd(): SolUsdSource { return (processSources.benchSolUsd ??= createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
     );
     expect(source.match(/\bcreateMarketTrends\(/g)).toHaveLength(1);
-    // Fetched where the cluster's charts are Birdeye's, and only there.
+    // GeckoTerminal's figures, with CoinGecko's key, fetched on mainnet
+    // and only there (market-trends.ts).
     expect(source).toContain(
-      "function sharedTrends(): MarketTrends { return (processBirdeye.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.BIRDEYE_API_KEY, chart: CHART_SOURCES[serverEnv.SOLANA_CLUSTER], gate: sharedBirdeyeGate(), })); }"
+      "function sharedTrends(): MarketTrends { return (processSources.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.COINGECKO_API_KEY, cluster: serverEnv.SOLANA_CLUSTER, })); }"
     );
     expect(source.match(/\bcreateSolUsdHours\(/g)).toHaveLength(1);
     // SOL's price is the same on every cluster: fetched wherever there is a key.
     expect(source).toContain(
-      "function sharedSolUsdHours(): SolUsdHours { return (processBirdeye.benchSolUsdHours ??= createSolUsdHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+      "function sharedSolUsdHours(): SolUsdHours { return (processSources.benchSolUsdHours ??= createSolUsdHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
     );
     expect(source).toContain(
       "export const solUsdHoursDependencies: SolUsdHoursDependencies = { prices: (hours) => sharedSolUsdHours().prices(hours), now: () => Date.now(), };"
     );
-    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(4);
-    // Nothing here asks Birdeye itself.
+    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(3);
+    // Nothing here asks Birdeye or CoinGecko itself.
     expect(source).not.toContain("birdeye.so");
+    expect(source).not.toContain("coingecko.com");
   });
 
   test("the routes' trends are the shared source's, a token's route's as the list's", () => {

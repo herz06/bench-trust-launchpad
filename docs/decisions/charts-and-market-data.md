@@ -5,6 +5,8 @@
 > **Status: DECIDED 2026-11-10.** The chart is Birdeye's embedded widget. Price, market cap and "trusted with" are read from the chain and shown in dollars by default. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles.
 >
 > **Changed 2026-11-11:** a token's row and the head of its page show a pull as a red circle around the owner's image, with no number and no time beside it. The token's history still lists each pull. The prototype UI's 7-day line, 24h change, 24h volume and Trending filter are left out for now, since Bench follows no swaps; that is to be decided before mainnet, with Birdeye's answers (section 7).
+>
+> **Changed 2026-12-02:** the 24h change, 24h volume and 7-day line (built 2026-11-14 from Birdeye's API) come from GeckoTerminal through CoinGecko's API, on CoinGecko's Analyst plan: Birdeye's API has no figures for a token whose pool is DLMM Pro's. The chart stays Birdeye's widget, and the SOL/USD rate Birdeye's API (`docs-index.md`, step 9, "Changed 2026-12-02").
 
 ---
 
