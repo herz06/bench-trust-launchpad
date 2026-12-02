@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
+import type { BadgeCount } from "@/app/lib/badges/seen";
+import { useHeaderBadges } from "@/app/lib/hooks/use-badges";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { balanceLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { useLogin } from "@/app/lib/session/use-login";
 import {
+  CountBadge,
   INVITE_TIP,
   LoadingSign,
   LockedTab,
@@ -30,7 +33,13 @@ const TABS = [
   { key: "leaderboard", label: "Leaderboard", href: "/leaderboard" },
 ] as const;
 
-function TopRight({ profileActive }: { profileActive: boolean }) {
+function TopRight({
+  profileActive,
+  depositors,
+}: {
+  profileActive: boolean;
+  depositors: BadgeCount | null;
+}) {
   const { me } = useSession();
   const { login, pending, error } = useLogin();
 
@@ -80,7 +89,12 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
       </div>
     );
   return (
-    <WalletTopRight me={me} wallet={me.wallet} profileActive={profileActive} />
+    <WalletTopRight
+      me={me}
+      wallet={me.wallet}
+      profileActive={profileActive}
+      depositors={depositors}
+    />
   );
 }
 
@@ -99,10 +113,13 @@ function WalletTopRight({
   me,
   wallet,
   profileActive,
+  depositors,
 }: {
   me: MePayload;
   wallet: string;
   profileActive: boolean;
+  /** New depositors in the member's trusted sale, for the account menu's picture and its Profile row. */
+  depositors: BadgeCount | null;
 }) {
   const [depositOpen, setDepositOpen] = useState(false);
   const { holdings, worth, solUsd, rateRead, setup, failed } =
@@ -166,6 +183,7 @@ function WalletTopRight({
         walletAddress={wallet}
         active={profileActive}
         deposit={{ balance, open: () => setDepositOpen(true) }}
+        depositors={depositors}
       />
       <DepositDialog
         open={depositOpen}
@@ -180,15 +198,24 @@ function WalletTopRight({
 export function AppShell({
   view,
   tab,
+  counted,
   children,
 }: {
   view: AppView;
   /** Which tab stays highlighted on the token page. */
   tab?: "connect" | "trade" | "leaderboard" | "profile";
+  /** The page that shows what a badge counts, and so clears it: the badge isn't drawn here. */
+  counted?: "invites" | "depositors";
   children: ReactNode;
 }) {
   const selected = tab ?? view;
   const { me } = useSession();
+  // The header's small numbers (the user, 2026-12-02): new invitations on
+  // Connections, new depositors on the account menu's picture.
+  const badges = useHeaderBadges(me, {
+    invites: counted !== "invites",
+    depositors: counted !== "depositors",
+  });
   // Connections is a member's page, and opens with their first invite:
   // until then its tab is locked, for a visitor who isn't signed in too
   // (the user, 2026-12-01: "the Connections are locked when signed out- same
@@ -226,12 +253,18 @@ export function AppShell({
                   style={{ textDecoration: "none" }}
                 >
                   {item.label}
+                  {item.key === "connect" && (
+                    <CountBadge kind="invites" badge={badges.invites} />
+                  )}
                 </Link>
               );
             })}
           </nav>
           {/* Profile lives in the account menu, which lights up on the profile and its token pages. */}
-          <TopRight profileActive={selected === "profile"} />
+          <TopRight
+            profileActive={selected === "profile"}
+            depositors={badges.depositors}
+          />
         </div>
       </header>
       <main className="wrap">{children}</main>

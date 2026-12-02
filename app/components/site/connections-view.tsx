@@ -36,6 +36,7 @@ import type {
   ConnectionsOverviewPayload,
   XSuggestion,
 } from "@/app/lib/connections/types";
+import { useInvitesSeen } from "@/app/lib/hooks/use-badges";
 import { useConnections } from "@/app/lib/hooks/use-connections";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import type { MarketToken } from "@/app/lib/market/types";
@@ -268,6 +269,9 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const { overview, error, loading, loadMore, refresh } = useConnections(
     me.terms && me.onboarded
   );
+  // The invitations on this page are seen: the header's number for them
+  // clears (app/lib/badges/seen.ts).
+  useInvitesSeen(me.tokenNumber, overview?.received ?? null);
   const { market } = useMarketTokens();
   const live = useMemo<ReadonlyMap<number, MarketToken> | null>(
     () =>

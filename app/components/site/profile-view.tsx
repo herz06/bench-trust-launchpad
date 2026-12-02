@@ -25,6 +25,7 @@ import {
   CloseSaleRequestError,
   type CloseSaleOutcome,
 } from "@/app/lib/close-sale/client";
+import { useDepositorsSeen } from "@/app/lib/hooks/use-badges";
 import { useClosingSoon } from "@/app/lib/hooks/use-closing-soon";
 import { useMarketToken } from "@/app/lib/hooks/use-market";
 import {
@@ -119,7 +120,7 @@ export function ProfileView({
   const { me } = useSession();
   const { login, pending } = useLogin();
   return (
-    <AppShell view="profile">
+    <AppShell view="profile" counted="depositors">
       <section role="tabpanel" aria-label="Profile">
         {!me ? (
           <>
@@ -1085,6 +1086,9 @@ function ParticipantsList({ number }: { number: number }) {
     { refreshInterval: MY_TOKEN_POLL_MS, revalidateOnFocus: true }
   );
   const { people } = usePeople();
+  // The depositors on this page are seen: the header's number for them
+  // clears (app/lib/badges/seen.ts).
+  useDepositorsSeen(number, data?.total ?? null);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="sec-head">

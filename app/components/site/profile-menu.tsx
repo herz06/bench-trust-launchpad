@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
+import { badgeLabel, badgeWords, type BadgeCount } from "@/app/lib/badges/seen";
 import { useSession } from "@/app/lib/session/session";
-import { Avatar } from "./bench-ui";
+import { Avatar, CountBadge } from "./bench-ui";
 import { ThemeMenuItem } from "./theme-switch";
 import { WithdrawDialog } from "./withdraw-dialog";
 
@@ -18,6 +19,7 @@ export function ProfileMenu({
   walletAddress,
   active,
   deposit,
+  depositors = null,
 }: {
   /** Includes the leading @. */
   handle: string;
@@ -31,6 +33,8 @@ export function ProfileMenu({
    * button (app-shell.tsx). Opens the header's deposit dialog.
    */
   deposit?: { balance: ReactNode; open(): void };
+  /** New depositors in the member's trusted sale (app/lib/badges/seen.ts), on the picture and on the Profile row; null for none. */
+  depositors?: BadgeCount | null;
 }) {
   const { signOut } = useSession();
   const [withdrawOpen, setWithdrawOpen] = useState(false);
@@ -70,9 +74,16 @@ export function ProfileMenu({
           <button
             type="button"
             className={`wallet who-btn ${active ? "on" : ""}`}
-            aria-label="Open account menu"
+            aria-label={
+              badgeLabel(depositors) === null
+                ? "Open account menu"
+                : `Open account menu, ${badgeWords("depositors", depositors)}`
+            }
           >
-            <Avatar handle={handle} url={image} size="sm" />
+            <span className="nb-at">
+              <Avatar handle={handle} url={image} size="sm" />
+              <CountBadge kind="depositors" badge={depositors} />
+            </span>
             <span className="mono">{handle}</span>
           </button>
         </DropdownMenu.Trigger>
@@ -98,6 +109,7 @@ export function ProfileMenu({
                   <path d="M2.75 13.5c.6-2.4 2.7-4 5.25-4s4.65 1.6 5.25 4" />
                 </svg>
                 <b>Profile</b>
+                <CountBadge kind="depositors" badge={depositors} />
                 <svg
                   className="pmenu-end"
                   viewBox="0 0 16 16"

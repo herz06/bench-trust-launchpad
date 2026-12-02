@@ -19,7 +19,7 @@ export function HomeView({
 }) {
   const { me } = useSession();
   return (
-    <AppShell view="connect">
+    <AppShell view="connect" counted="invites">
       <section role="tabpanel" aria-label="Connections">
         {me && <ConnectionsView me={me} invite={invite} />}
       </section>
