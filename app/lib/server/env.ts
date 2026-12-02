@@ -397,17 +397,21 @@ const runtimeEnvSchema = z
      */
     APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
     /**
-     * Birdeye's API key: the SOL/USD rate behind every figure in dollars
-     * (sol-usd.ts). A secret: it goes into the request to Birdeye and never
-     * into a response or a log. Without it the market data is in SOL alone.
+     * Birdeye's API key: SOL's price by the hour, so that a trade shows in
+     * the dollars of its own hour (sol-usd-hours.ts). The SOL/USD rate was
+     * Birdeye's too until 2026-12-02 (now COINGECKO_API_KEY's). A secret: it
+     * goes into the request to Birdeye and never into a response or a log.
+     * Without it a trade older than the previous hour is shown in SOL alone.
      */
     BIRDEYE_API_KEY: optionalString,
     /**
-     * CoinGecko's API key, of a paid plan (Analyst): GeckoTerminal's 24-hour
-     * figures and 7-day line of each live token, on mainnet only
+     * CoinGecko's API key, of a paid plan (Analyst): the SOL/USD rate behind
+     * every figure in dollars (sol-usd.ts; since 2026-12-02), and on mainnet
+     * GeckoTerminal's 24-hour figures and 7-day line of each live token
      * (market-trends.ts). A secret: it goes into the requests to CoinGecko
-     * and never into a response or a log. Optional in production too:
-     * without it no token has those figures, and the pages show "—".
+     * and never into a response or a log. Required in production where the
+     * site runs (`web`); the jobs never ask CoinGecko and need none. Without
+     * it the market data is in SOL alone, and no token has those figures.
      */
     COINGECKO_API_KEY: optionalString,
     /**
@@ -742,6 +746,8 @@ const runtimeEnvSchema = z
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
         TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
         BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
+        // The SOL/USD rate's: the site asks CoinGecko, the jobs never do.
+        ...(inServer ? { COINGECKO_API_KEY: env.COINGECKO_API_KEY } : {}),
         RESEND_API_KEY: env.RESEND_API_KEY,
         RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
@@ -872,9 +878,9 @@ const runtimeEnvSchema = z
       BENCH_PAYER_KEYPAIR_PATH: env.BENCH_PAYER_KEYPAIR_PATH ?? "",
       METADATA_UPLOADER_KEYPAIR_PATH: env.METADATA_UPLOADER_KEYPAIR_PATH ?? "",
       APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",
-      /** Empty without a key: then there is no SOL/USD rate, and nothing is shown in dollars. */
+      /** Empty without a key: then no hour has SOL's price, and an older trade is shown in SOL alone. */
       BIRDEYE_API_KEY: env.BIRDEYE_API_KEY ?? "",
-      /** Empty without a key: then no live token has a 24-hour figure or a 7-day line. */
+      /** Empty without a key: then there is no SOL/USD rate, nothing is shown in dollars, and no live token has a 24-hour figure or a 7-day line. */
       COINGECKO_API_KEY: env.COINGECKO_API_KEY ?? "",
       /** Empty without a key: a dev build then keeps its mails in an outbox. */
       RESEND_API_KEY: env.RESEND_API_KEY ?? "",

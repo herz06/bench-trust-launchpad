@@ -5,9 +5,10 @@ import { agentDocs } from "@/app/lib/docs/agent-text";
 
 /**
  * /docs.md: Bench's docs as plain Markdown, for agents (app/lib/docs/
- * agent-text.ts; docs/docs-index.md, step 33): the repository's README,
- * then the concept paper. The Docs page's own address answers agents with
- * this text too (next.config.ts: the rewrites of agent-request.ts).
+ * agent-text.ts; docs/docs-index.md, steps 33 and 40): one document whose
+ * two sections are the repository's README and the concept paper. The Docs
+ * page's own address answers agents with this text too (next.config.ts:
+ * the rewrites of agent-request.ts).
  *
  * Built once with the site: it reads no setting and no cookie, and says
  * the same to everyone. The README is read from the repository the site is

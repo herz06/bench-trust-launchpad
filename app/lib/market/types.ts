@@ -133,24 +133,24 @@ export type MarketToken = {
    */
   atMinimum: boolean;
   /**
-   * The token's last 24 hours and its 7-day line, from Birdeye: null where
-   * there is none (devnet, which Birdeye doesn't follow, or a token Bench
-   * hasn't asked about yet). docs/docs-index.md, step 9, "Changed
-   * 2026-11-14".
+   * The token's last 24 hours and its 7-day line, from GeckoTerminal: null
+   * where there is none (devnet, where the server asks nothing, or a token
+   * Bench hasn't asked about yet). docs/docs-index.md, step 9, "Changed
+   * 2026-11-14" and "Changed 2026-12-02".
    */
   trend: MarketTrend | null;
 };
 
 /**
- * A live token's figures from Birdeye, as Bench last asked for them: the
- * 24-hour ones every hour, the 7-day line every 4 hours (decided
- * 2026-11-14). The routes give them as they are; nothing here is Bench's
- * own reading of the chain.
+ * A live token's figures from GeckoTerminal (Birdeye's until 2026-12-02),
+ * as Bench last asked for them: the 24-hour ones every hour, the 7-day
+ * line every 4 hours (decided 2026-11-14). The routes give them as they
+ * are; nothing here is Bench's own reading of the chain.
  */
 export type MarketTrend = {
-  /** How far the price moved in the last 24 hours, in percent (-1.07 is −1.07%); null where Birdeye has no figure. */
+  /** How far the price moved in the last 24 hours, in percent (-1.07 is −1.07%); null where GeckoTerminal has no figure. */
   change24hPct: number | null;
-  /** Dollars traded in the last 24 hours; null where Birdeye has no figure. */
+  /** Dollars traded in the last 24 hours; null where GeckoTerminal has no figure. */
   volume24hUsd: number | null;
   /** The price in dollars every 4 hours over the last 7 days, oldest first (at most 42 points); null until read. */
   spark7d: number[] | null;

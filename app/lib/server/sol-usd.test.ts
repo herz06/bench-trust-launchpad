@@ -1,21 +1,20 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
 import {
-  BIRDEYE_SOL_PRICE_URL,
+  COINGECKO_SOL_PRICE_URL,
   createSolUsdSource,
   SOL_USD_REFRESH_MS,
   SOL_USD_STALE_MS,
   SOL_USD_TIMEOUT_MS,
 } from "./sol-usd";
 
-/** Stands for Birdeye's API key: it must never show up anywhere but the request's header. */
-const KEY = "birdeye-secret-test-key";
+/** Stands for CoinGecko's API key: it must never show up anywhere but the request's header. */
+const KEY = "coingecko-secret-test-key";
 
 type Call = { url: string; init: RequestInit };
 
-/** Birdeye, as far as the source asks it: every call is noted and answered by `answer`. */
-function birdeye(
+/** CoinGecko, as far as the source asks it: every call is noted and answered by `answer`. */
+function coingecko(
   answer: (call: Call) => Response | Promise<Response> = () => good()
 ) {
   const calls: Call[] = [];
@@ -34,18 +33,13 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-/** Birdeye's answer for a price, with the fields the source doesn't read. */
-const good = (value = 163.42, updateUnixTime = 1_762_810_830) =>
-  json({
-    success: true,
-    data: {
-      value,
-      updateUnixTime,
-      updateHumanTime: "2026-11-10T21:40:30",
-      priceChange24h: -1.2345,
-      priceInNative: 1,
-    },
-  });
+/**
+ * CoinGecko's answer for SOL's price, as `/simple/price` gives it with the
+ * time it was set (seen 2026-12-02: `{"solana":{"usd":72.58,
+ * "last_updated_at":1796242767}}`).
+ */
+const good = (usd = 163.42, lastUpdatedAt = 1_762_810_830) =>
+  json({ solana: { usd, last_updated_at: lastUpdatedAt } });
 
 /** A clock that only moves when a test moves it. */
 function clock() {
@@ -83,11 +77,11 @@ afterEach(() => {
   }
 });
 
-describe("the request to Birdeye", () => {
+describe("the request to CoinGecko", () => {
   test("SOL's price in dollars, with the key in its header and ten seconds to answer", async () => {
     const timeout = spyOn(AbortSignal, "timeout");
     try {
-      const b = birdeye();
+      const b = coingecko();
       const source = createSolUsdSource({
         apiKey: KEY,
         fetchImpl: b.impl,
@@ -100,13 +94,13 @@ describe("the request to Birdeye", () => {
       });
       expect(b.calls).toHaveLength(1);
       const [{ url, init }] = b.calls;
+      // SOL's price in dollars, every decimal of it, and when it was set.
       expect(url).toBe(
-        "https://public-api.birdeye.so/defi/price?address=So11111111111111111111111111111111111111112"
+        "https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_last_updated_at=true&precision=full"
       );
-      expect(url).toBe(BIRDEYE_SOL_PRICE_URL);
+      expect(url).toBe(COINGECKO_SOL_PRICE_URL);
       expect(init.headers).toEqual({
-        "X-API-KEY": KEY,
-        "x-chain": "solana",
+        "x-cg-pro-api-key": KEY,
         accept: "application/json",
       });
       // A GET, never cached, and never followed anywhere else with the key.
@@ -125,7 +119,7 @@ describe("the request to Birdeye", () => {
   });
 
   test("nothing is fetched unless the rate is asked for", async () => {
-    const b = birdeye();
+    const b = coingecko();
     const c = clock();
     const source = createSolUsdSource({
       apiKey: KEY,
@@ -135,14 +129,14 @@ describe("the request to Birdeye", () => {
     c.state.time += 3_600_000;
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(b.calls).toHaveLength(0);
-    // An hour on, Birdeye's price is of that hour.
+    // An hour on, CoinGecko's price is of that hour.
     b.state.answer = () => good(163.42, Math.floor(c.state.time / 1000) - 10);
     await source.rate();
     expect(b.calls).toHaveLength(1);
   });
 
   test("without a key there is no rate, and nobody is asked", async () => {
-    const b = birdeye();
+    const b = coingecko();
     const c = clock();
     const source = createSolUsdSource({
       apiKey: "",
@@ -158,10 +152,10 @@ describe("the request to Birdeye", () => {
   });
 });
 
-describe("how often Birdeye is asked", () => {
+describe("how often CoinGecko is asked", () => {
   test("once a minute at the most, however many ask", async () => {
     expect(SOL_USD_REFRESH_MS).toBe(60_000);
-    const b = birdeye();
+    const b = coingecko();
     const c = clock();
     const source = createSolUsdSource({
       apiKey: KEY,
@@ -185,7 +179,7 @@ describe("how often Birdeye is asked", () => {
 
   test("those who ask at the same time share one request", async () => {
     let answer!: (response: Response) => void;
-    const b = birdeye(
+    const b = coingecko(
       () =>
         new Promise<Response>((resolve) => {
           answer = resolve;
@@ -205,8 +199,8 @@ describe("how often Birdeye is asked", () => {
     expect(b.calls).toHaveLength(1);
   });
 
-  test("a failed request counts: Birdeye isn't asked again before the minute is over", async () => {
-    const b = birdeye(() => json({ success: false }, 500));
+  test("a failed request counts: CoinGecko isn't asked again before the minute is over", async () => {
+    const b = coingecko(() => json({ status: { error_code: 500 } }, 500));
     const c = clock();
     const source = createSolUsdSource({
       apiKey: KEY,
@@ -229,7 +223,7 @@ describe("how often Birdeye is asked", () => {
   test("the times can be set", async () => {
     const c = clock();
     // A price of the clock's own second: 3 seconds of staleness leave no room for an older one.
-    const b = birdeye(() => good(163.42, Math.floor(c.state.time / 1000)));
+    const b = coingecko(() => good(163.42, Math.floor(c.state.time / 1000)));
     const source = createSolUsdSource({
       apiKey: KEY,
       fetchImpl: b.impl,
@@ -252,149 +246,11 @@ describe("how often Birdeye is asked", () => {
   });
 });
 
-describe("through the server's one way to Birdeye", () => {
-  /** A gate that runs each request at once, and notes its turns and whether a request runs in one. */
-  function noting() {
-    const state = { turns: 0, inside: false };
-    const gate: BirdeyeGate = {
-      async run(request) {
-        state.turns += 1;
-        state.inside = true;
-        try {
-          return await request();
-        } finally {
-          state.inside = false;
-        }
-      },
-    };
-    return { state, gate };
-  }
-
-  test("given a gate, the request goes to Birdeye in its turn there, and only then", async () => {
-    const g = noting();
-    const inTurn: boolean[] = [];
-    const b = birdeye(() => {
-      inTurn.push(g.state.inside);
-      return good();
-    });
-    const c = clock();
-    const source = createSolUsdSource({
-      apiKey: KEY,
-      fetchImpl: b.impl,
-      now: c.now,
-      gate: g.gate,
-    });
-    expect(await source.rate()).toEqual({
-      usd: 163.42,
-      asOf: 1_762_810_830,
-      stale: false,
-    });
-    // Once a minute through the gate, as without it.
-    c.state.time += SOL_USD_REFRESH_MS - 1;
-    for (let i = 0; i < 20; i++) await source.rate();
-    expect(g.state.turns).toBe(1);
-    c.state.time += 1;
-    await source.rate();
-    expect(g.state.turns).toBe(2);
-    expect(inTurn).toEqual([true, true]);
-  });
-
-  test("while another request holds the gate, the rate waits for it, then comes", async () => {
-    const gate = createBirdeyeGate({ spacingMs: 0 });
-    let release!: () => void;
-    const held = gate.run(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        })
-    );
-    const b = birdeye();
-    const source = createSolUsdSource({
-      apiKey: KEY,
-      fetchImpl: b.impl,
-      now: clock().now,
-      gate,
-    });
-    const rate = source.rate();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(b.calls).toHaveLength(0);
-    release();
-    await held;
-    expect(await rate).toEqual({
-      usd: 163.42,
-      asOf: 1_762_810_830,
-      stale: false,
-    });
-    expect(b.calls).toHaveLength(1);
-  });
-
-  test("how old a price may be is reckoned when the request leaves, not when it began to wait", async () => {
-    const c = clock();
-    let release!: () => void;
-    // The gate is held 5 minutes before the request may go.
-    const gate: BirdeyeGate = {
-      async run(request) {
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        return request();
-      },
-    };
-    const seconds = () => Math.floor(c.state.time / 1000);
-    const asked = seconds();
-    // A price set 10 minutes and a second before the request leaves: too old
-    // then, though not yet when it was asked for.
-    const b = birdeye(() =>
-      good(163.42, asked + 300 - SOL_USD_STALE_MS / 1000 - 1)
-    );
-    const source = createSolUsdSource({
-      apiKey: KEY,
-      fetchImpl: b.impl,
-      now: c.now,
-      gate,
-    });
-    const rate = source.rate();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    c.state.time += 300_000;
-    release();
-    expect(await rate).toBeNull();
-    expect(errors).toEqual(["[market] sol-usd: old_price"]);
-  });
-
-  test("a gate that fails leaves no rate, and the rate still never rejects", async () => {
-    const b = birdeye();
-    const source = createSolUsdSource({
-      apiKey: KEY,
-      fetchImpl: b.impl,
-      now: clock().now,
-      gate: {
-        run: () => Promise.reject(new Error(`gate broken: ${KEY}`)),
-      },
-    });
-    expect(await source.rate()).toBeNull();
-    expect(b.calls).toHaveLength(0);
-    expect(errors).toEqual([]);
-  });
-
-  test("without a key nobody is asked, and the gate isn't either", async () => {
-    const g = noting();
-    const b = birdeye();
-    const source = createSolUsdSource({
-      apiKey: "",
-      fetchImpl: b.impl,
-      gate: g.gate,
-    });
-    expect(await source.rate()).toBeNull();
-    expect(g.state.turns).toBe(0);
-    expect(b.calls).toHaveLength(0);
-  });
-});
-
 describe("an answer that isn't a rate", () => {
   /** What a source that never had a rate makes of one answer: null, and one line. */
   async function refused(answer: () => Response | Promise<Response>) {
     errors.length = 0;
-    const b = birdeye(answer);
+    const b = coingecko(answer);
     const source = createSolUsdSource({ apiKey: KEY, fetchImpl: b.impl });
     expect(await source.rate()).toBeNull();
     expect(b.calls).toHaveLength(1);
@@ -402,31 +258,36 @@ describe("an answer that isn't a rate", () => {
     return errors[0];
   }
 
-  test("anything but success with a price from $0.01 to $1,000,000 a SOL and its time is a bad answer", async () => {
-    const data = { value: 163.42, updateUnixTime: 1_762_810_830 };
+  test("anything but SOL's price from $0.01 to $1,000,000 and its time is a bad answer", async () => {
+    const sol = { usd: 163.42, last_updated_at: 1_762_810_830 };
     const bad: unknown[] = [
-      { success: false, data },
-      { success: "true", data },
-      { data },
-      { success: true },
-      { success: true, data: null },
-      { success: true, data: [163.42, 1_762_810_830] },
-      { success: true, data: { ...data, value: 0 } },
-      { success: true, data: { ...data, value: -163.42 } },
+      {},
+      { solana: null },
+      { solana: {} },
+      { solana: [163.42, 1_762_810_830] },
+      // Another coin's price, or SOL's in another currency.
+      { bitcoin: sol },
+      { solana: { eur: sol.usd, last_updated_at: sol.last_updated_at } },
+      { solana: { ...sol, usd: 0 } },
+      { solana: { ...sol, usd: -163.42 } },
       // Outside the rates taken as SOL's (step 10): a cent to a million dollars.
-      { success: true, data: { ...data, value: 0.0099 } },
-      { success: true, data: { ...data, value: 4e-7 } },
-      { success: true, data: { ...data, value: 1_000_000.01 } },
-      { success: true, data: { ...data, value: 1e303 } },
-      { success: true, data: { ...data, value: "163.42" } },
-      { success: true, data: { ...data, value: null } },
-      { success: true, data: { updateUnixTime: data.updateUnixTime } },
-      { success: true, data: { value: data.value } },
-      { success: true, data: { ...data, updateUnixTime: 0 } },
-      { success: true, data: { ...data, updateUnixTime: -5 } },
-      { success: true, data: { ...data, updateUnixTime: 1_762_810_830.5 } },
-      { success: true, data: { ...data, updateUnixTime: "1762810830" } },
-      { success: true, data: { ...data, updateUnixTime: 2 ** 60 } },
+      { solana: { ...sol, usd: 0.0099 } },
+      { solana: { ...sol, usd: 4e-7 } },
+      { solana: { ...sol, usd: 1_000_000.01 } },
+      { solana: { ...sol, usd: 1e303 } },
+      { solana: { ...sol, usd: "163.42" } },
+      { solana: { ...sol, usd: null } },
+      { solana: { last_updated_at: sol.last_updated_at } },
+      { solana: { usd: sol.usd } },
+      { solana: { ...sol, last_updated_at: 0 } },
+      { solana: { ...sol, last_updated_at: -5 } },
+      { solana: { ...sol, last_updated_at: 1_762_810_830.5 } },
+      { solana: { ...sol, last_updated_at: "1762810830" } },
+      { solana: { ...sol, last_updated_at: null } },
+      { solana: { ...sol, last_updated_at: 2 ** 60 } },
+      // CoinGecko's ways of saying no, under a status of success.
+      { status: { error_code: 429, error_message: "Rate limit exceeded" } },
+      { error: "coin not found" },
       null,
       [],
       "163.42",
@@ -438,7 +299,7 @@ describe("an answer that isn't a rate", () => {
       );
     // A price too large to be a number, and what isn't JSON at all.
     for (const text of [
-      '{"success":true,"data":{"value":1e999,"updateUnixTime":1762810830}}',
+      '{"solana":{"usd":1e999,"last_updated_at":1762810830}}',
       "<html>Bad gateway</html>",
       "",
     ])
@@ -449,7 +310,7 @@ describe("an answer that isn't a rate", () => {
 
   test("a price at either bound is a rate: a cent and a million dollars a SOL (step 10)", async () => {
     for (const value of [0.01, 1_000_000]) {
-      const b = birdeye(() => good(value));
+      const b = coingecko(() => good(value));
       const source = createSolUsdSource({
         apiKey: KEY,
         fetchImpl: b.impl,
@@ -511,10 +372,10 @@ async function withStatus(response: Response, status: number) {
   return new Response(await response.text(), { status });
 }
 
-describe("when Birdeye stops giving a rate", () => {
+describe("when CoinGecko stops giving a rate", () => {
   test("the last good rate is served, marked stale, for ten minutes; after that there is none", async () => {
     expect(SOL_USD_STALE_MS).toBe(600_000);
-    const b = birdeye();
+    const b = coingecko();
     const c = clock();
     const source = createSolUsdSource({
       apiKey: KEY,
@@ -541,7 +402,7 @@ describe("when Birdeye stops giving a rate", () => {
     expect(await source.rate()).toBeNull();
     expect(new Set(errors)).toEqual(new Set(["[market] sol-usd: timeout"]));
 
-    // Birdeye answers again: its rate, no longer stale.
+    // CoinGecko answers again: its rate, no longer stale.
     b.state.answer = () => good(171.01, 1_762_814_445);
     c.state.time += SOL_USD_REFRESH_MS;
     expect(await source.rate()).toEqual({
@@ -552,7 +413,7 @@ describe("when Birdeye stops giving a rate", () => {
   });
 
   test("a bad answer after a good one doesn't replace it", async () => {
-    const b = birdeye();
+    const b = coingecko();
     const c = clock();
     const source = createSolUsdSource({
       apiKey: KEY,
@@ -560,8 +421,7 @@ describe("when Birdeye stops giving a rate", () => {
       now: c.now,
     });
     await source.rate();
-    b.state.answer = () =>
-      json({ success: true, data: { value: 0, updateUnixTime: 1 } });
+    b.state.answer = () => json({ solana: { usd: 0, last_updated_at: 1 } });
     c.state.time += SOL_USD_REFRESH_MS;
     expect(await source.rate()).toEqual({
       usd: 163.42,
@@ -572,11 +432,11 @@ describe("when Birdeye stops giving a rate", () => {
   });
 });
 
-describe("a price Birdeye itself hasn't set for a long time", () => {
-  test("older than ten minutes it is no rate: Birdeye answers, but not with today's price", async () => {
+describe("a price CoinGecko itself hasn't set for a long time", () => {
+  test("older than ten minutes it is no rate: CoinGecko answers, but not with today's price", async () => {
     const c = clock();
     const seconds = () => Math.floor(c.state.time / 1000);
-    const b = birdeye(() =>
+    const b = coingecko(() =>
       good(163.42, seconds() - SOL_USD_STALE_MS / 1000 - 1)
     );
     const source = createSolUsdSource({
@@ -599,7 +459,7 @@ describe("a price Birdeye itself hasn't set for a long time", () => {
 
   test("after a good rate, an old price doesn't replace it: the good one is served, marked stale", async () => {
     const c = clock();
-    const b = birdeye();
+    const b = coingecko();
     const source = createSolUsdSource({
       apiKey: KEY,
       fetchImpl: b.impl,
@@ -608,7 +468,7 @@ describe("a price Birdeye itself hasn't set for a long time", () => {
     const first = await source.rate();
     expect(first?.stale).toBe(false);
     c.state.time += SOL_USD_REFRESH_MS;
-    // Birdeye now gives a price from an hour before.
+    // CoinGecko now gives a price from an hour before.
     b.state.answer = () => good(1, Math.floor(c.state.time / 1000) - 3_600);
     expect(await source.rate()).toEqual({ ...first!, stale: true });
     expect(errors).toEqual(["[market] sol-usd: old_price"]);
@@ -618,30 +478,33 @@ describe("a price Birdeye itself hasn't set for a long time", () => {
 describe("the key", () => {
   test("never appears in an error, a log line or a return value", async () => {
     // Everything that could repeat it: what the network throws, and what
-    // Birdeye answers.
+    // CoinGecko answers.
+    const refusal = {
+      status: { error_code: 10002, error_message: `Invalid API key ${KEY}` },
+    };
     const leaks: Array<() => Response | Promise<Response>> = [
       () => {
-        throw new TypeError(`fetch failed: header X-API-KEY: ${KEY}`);
+        throw new TypeError(`fetch failed: header x-cg-pro-api-key: ${KEY}`);
       },
-      () => Promise.reject(new Error(`request to Birdeye with ${KEY} failed`)),
+      () =>
+        Promise.reject(new Error(`request to CoinGecko with ${KEY} failed`)),
       () => {
         throw new DOMException(`timed out (${KEY})`, "TimeoutError");
       },
-      () => json({ success: false, message: `Invalid API key ${KEY}` }, 401),
-      () => json({ success: false, message: `Invalid API key ${KEY}` }),
+      () => json(refusal, 401),
+      () => json(refusal),
       () => new Response(`<html>${KEY}</html>`, { status: 200 }),
       () => new Response(`<html>${KEY}</html>`, { status: 502 }),
       // A good answer that repeats it: only the rate is taken from it.
       () =>
         json({
-          success: true,
           apiKey: KEY,
-          data: { value: 163.42, updateUnixTime: 1_762_810_830, key: KEY },
+          solana: { usd: 163.42, last_updated_at: 1_762_810_830, key: KEY },
         }),
     ];
     const seen: unknown[] = [];
     for (const leak of leaks) {
-      const b = birdeye();
+      const b = coingecko();
       const c = clock();
       const source = createSolUsdSource({
         apiKey: KEY,

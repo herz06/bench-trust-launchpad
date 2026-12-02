@@ -4,7 +4,8 @@
  * Dev mocks on, a fixed test encryption key, a server RPC URL that stands for
  * a secret (it must never show up in a response), the fake Turnkey
  * organization in place of the real one, the fake permanent storage in
- * place of Arweave, and no Birdeye key, so that no test asks Birdeye.
+ * place of Arweave, and no Birdeye or CoinGecko key, so that no test asks
+ * either.
  */
 export const TEST_FOUNDER_X_USER_ID = "fake_founder";
 /** Bench's own test accounts for the trial launch, in the tests' settings (TRIAL_X_USER_IDS). */
@@ -33,6 +34,7 @@ Object.assign(process.env, {
   METADATA_UPLOADER_KEYPAIR_PATH: "",
   APPROVAL_SIGNER_KEYPAIR_PATH: "",
   BIRDEYE_API_KEY: "",
+  COINGECKO_API_KEY: "",
   RESEND_API_KEY: "",
   MAIL_FROM: "",
   TWITTERAPI_IO_KEY: "",

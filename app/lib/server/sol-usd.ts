@@ -1,46 +1,51 @@
 import "server-only";
 import { z } from "zod";
 import type { SolUsdRate } from "../market/types";
-import type { BirdeyeGate } from "./birdeye-gate";
 import { createCachedRead } from "./cached-read";
 
 /**
- * The SOL/USD rate, from Birdeye's API: the one number of the market data
- * that isn't read from the chain. Bench's pools trade against SOL, so every
- * figure in dollars is its figure in SOL at this rate
- * (app/lib/market/numbers.ts).
+ * The SOL/USD rate, from CoinGecko's API (Birdeye's until 2026-12-02): the
+ * one number of the market data that isn't read from the chain. Bench's
+ * pools trade against SOL, so every figure in dollars is its figure in SOL
+ * at this rate (app/lib/market/numbers.ts).
  *
+ * - **CoinGecko's price of SOL** (`/simple/price`, the coin `solana`) to
+ *   full precision, with the time CoinGecko last set it, through the key of
+ *   its paid plan (COINGECKO_API_KEY: the key that brings the live tokens'
+ *   trends too, market-trends.ts). The user, 2026-12-02: "move SOL's price
+ *   to coingecko". Asked once a minute, the rate alone would have used up
+ *   Birdeye's free allowance (30,000 units a month, 3 a request) in under a
+ *   week; at CoinGecko it is a credit a request, about 43,000 of the plan's
+ *   500,000 a month. SOL's past hours stay Birdeye's (sol-usd-hours.ts).
  * - **One request per `refreshMs` at the most**, once a minute (decided
  *   2026-11-14), shared by everyone who asks meanwhile, and none unless
- *   somebody asks (cached-read.ts): Birdeye is asked as often with a
+ *   somebody asks (cached-read.ts): CoinGecko is asked as often with a
  *   thousand visitors as with one.
- * - **Through the server's one way to Birdeye**, when it is given one
- *   (birdeye-gate.ts): the request waits its turn there, behind the live
- *   tokens' trends' (market-trends.ts), so that no two of the server's
- *   requests reach Birdeye within the same second.
  * - **Without a key nothing is fetched**, and there is no rate.
- * - **If Birdeye can't be asked or gives a bad answer**, the last good rate
- *   is served, marked stale, while it is younger than `staleMs`; after that
- *   there is none, and the pages show SOL alone. Nothing is ever shown as
- *   dollars that isn't. A price that Birdeye itself last set longer ago than
- *   `staleMs` is a bad answer too: it answers, but not with today's rate.
+ * - **If CoinGecko can't be asked or gives a bad answer**, the last good
+ *   rate is served, marked stale, while it is younger than `staleMs`; after
+ *   that there is none, and the pages show SOL alone. Nothing is ever shown
+ *   as dollars that isn't. A price that CoinGecko itself last set longer ago
+ *   than `staleMs` is a bad answer too: it answers, but not with today's
+ *   rate.
  * - **`rate` never rejects.**
  * - **The key goes into the request's header and nowhere else.** A failure
- *   is logged as a code (`[market] sol-usd: timeout`); what Birdeye or the
+ *   is logged as a code (`[market] sol-usd: timeout`); what CoinGecko or the
  *   network said about it is dropped, since it could repeat the key.
  */
 
-/** Wrapped SOL's mint: Birdeye prices SOL under it. */
-const SOL_MINT = "So11111111111111111111111111111111111111112";
+/**
+ * CoinGecko's price of SOL in dollars: every decimal of it (two without
+ * `precision=full`), and the time it was set, in unix seconds.
+ */
+export const COINGECKO_SOL_PRICE_URL =
+  "https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd&include_last_updated_at=true&precision=full";
 
-/** Birdeye's price of one token, here SOL, in dollars. */
-export const BIRDEYE_SOL_PRICE_URL = `https://public-api.birdeye.so/defi/price?address=${SOL_MINT}`;
-
-/** How long Birdeye gets to answer. */
+/** How long CoinGecko gets to answer. */
 export const SOL_USD_TIMEOUT_MS = 10_000;
-/** The least time between two requests to Birdeye for the rate: a minute. */
+/** The least time between two requests to CoinGecko for the rate: a minute. */
 export const SOL_USD_REFRESH_MS = 60_000;
-/** How old the last good rate may be served when Birdeye doesn't give a new one. */
+/** How old the last good rate may be served when CoinGecko doesn't give a new one. */
 export const SOL_USD_STALE_MS = 600_000;
 
 export type { SolUsdRate };
@@ -63,14 +68,13 @@ export type SolUsdSource = {
 export const SOL_USD_MIN = 0.01;
 export const SOL_USD_MAX = 1_000_000;
 
-/** A good answer: `{ success: true, data: { value, updateUnixTime } }` with a price within the bounds above. */
+/** A good answer: `{ solana: { usd, last_updated_at } }` with a price within the bounds above. */
 const answerSchema = z.object({
-  success: z.literal(true),
-  data: z.object({
+  solana: z.object({
     /** Dollars per SOL. */
-    value: z.number().min(SOL_USD_MIN).max(SOL_USD_MAX),
+    usd: z.number().min(SOL_USD_MIN).max(SOL_USD_MAX),
     /** Unix time of that price, in seconds. */
-    updateUnixTime: z.number().int().positive(),
+    last_updated_at: z.number().int().positive(),
   }),
 });
 
@@ -82,8 +86,8 @@ type Failure =
 const timedOut = (error: unknown) =>
   (error as { name?: unknown } | null)?.name === "TimeoutError";
 
-/** One request to Birdeye: the rate, or why there is none. Never throws. */
-async function askBirdeye(
+/** One request to CoinGecko: the rate, or why there is none. Never throws. */
+async function askCoinGecko(
   apiKey: string,
   fetchImpl: typeof fetch,
   /** The oldest price that still counts, as unix seconds. */
@@ -91,10 +95,9 @@ async function askBirdeye(
 ): Promise<Omit<SolUsdRate, "stale"> | Failure> {
   let body: unknown;
   try {
-    const response = await fetchImpl(BIRDEYE_SOL_PRICE_URL, {
+    const response = await fetchImpl(COINGECKO_SOL_PRICE_URL, {
       headers: {
-        "X-API-KEY": apiKey,
-        "x-chain": "solana",
+        "x-cg-pro-api-key": apiKey,
         accept: "application/json",
       },
       signal: AbortSignal.timeout(SOL_USD_TIMEOUT_MS),
@@ -115,16 +118,16 @@ async function askBirdeye(
   }
   const answer = answerSchema.safeParse(body);
   if (!answer.success) return "bad_answer";
-  if (answer.data.data.updateUnixTime < notBefore) return "old_price";
+  if (answer.data.solana.last_updated_at < notBefore) return "old_price";
   return {
-    usd: answer.data.data.value,
-    asOf: answer.data.data.updateUnixTime,
+    usd: answer.data.solana.usd,
+    asOf: answer.data.solana.last_updated_at,
   };
 }
 
 /**
- * The SOL/USD rate for this server. `apiKey` is Birdeye's (BIRDEYE_API_KEY);
- * empty, the source gives no rate and asks nobody.
+ * The SOL/USD rate for this server. `apiKey` is CoinGecko's
+ * (COINGECKO_API_KEY); empty, the source gives no rate and asks nobody.
  */
 export function createSolUsdSource(options: {
   apiKey: string;
@@ -134,23 +137,20 @@ export function createSolUsdSource(options: {
   now?: () => number;
   refreshMs?: number;
   staleMs?: number;
-  /**
-   * The server's one way to Birdeye (birdeye-gate.ts), where the request
-   * waits its turn. Default: none, and the request goes at once.
-   */
-  gate?: BirdeyeGate;
 }): SolUsdSource {
-  const { apiKey, gate } = options;
+  const { apiKey } = options;
   if (!apiKey) return { rate: async () => null };
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
   const staleMs = options.staleMs ?? SOL_USD_STALE_MS;
-  /** The request, with the oldest price that counts as of when it leaves. */
-  const ask = () =>
-    askBirdeye(apiKey, fetchImpl, Math.floor((now() - staleMs) / 1000));
   const cache = createCachedRead({
     async read() {
-      const answer = await (gate ? gate.run(ask) : ask());
+      // The oldest price that counts, as of when the request leaves.
+      const answer = await askCoinGecko(
+        apiKey,
+        fetchImpl,
+        Math.floor((now() - staleMs) / 1000)
+      );
       if (typeof answer !== "string") return answer;
       console.error(`[market] sol-usd: ${answer}`);
       throw new Error(answer);

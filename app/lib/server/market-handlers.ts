@@ -70,10 +70,11 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   `ownerConfirmed` is false then: no page puts a person to that token.
  *   The chain's numbers are answered all the same.
  * - A live token's `trend` is its last 24 hours and its 7-day line from
- *   Birdeye, as the server keeps them (market-trends.ts): null where there
- *   is none (devnet, no key, not read yet, or too old), and any one figure
- *   of it null where Birdeye has none. The answer never waits for Birdeye,
- *   and trends that can't be had only take themselves away.
+ *   GeckoTerminal, as the server keeps them (market-trends.ts): null where
+ *   there is none (devnet, no key, not read yet, or too old), and any one
+ *   figure of it null where GeckoTerminal has none. The answer never waits
+ *   for GeckoTerminal, and trends that can't be had only take themselves
+ *   away.
  *
  * A token's trusted sale (docs/creator-withdrawal-model.md: Template,
  * Transparency; Presale and launch; Closing the trusted sale):
@@ -141,9 +142,10 @@ export type MarketHandlerDependencies = {
   confirmedOwners(): Promise<ReadonlySet<number> | null>;
   /**
    * By mint, for the snapshot's live tokens: their last 24 hours and their
-   * 7-day line from Birdeye, as the server keeps them (market-trends.ts); a
-   * mint without any is missing. Answered from what is kept, so it never
-   * waits for Birdeye. It may reject: no token has a trend then.
+   * 7-day line from GeckoTerminal, as the server keeps them
+   * (market-trends.ts); a mint without any is missing. Answered from what is
+   * kept, so it never waits for GeckoTerminal. It may reject: no token has a
+   * trend then.
    */
   trends(mints: readonly string[]): Promise<ReadonlyMap<string, MarketTrend>>;
 };
@@ -190,7 +192,7 @@ type Extras = {
   connections: ReadonlyMap<number, number> | null;
   /** The numbers of the tokens whose owner is confirmed. */
   confirmed: ReadonlySet<number> | null;
-  /** By mint: Birdeye's figures for the live tokens, as the trends source gave them. */
+  /** By mint: GeckoTerminal's figures for the live tokens, as the trends source gave them. */
   trends: ReadonlyMap<string, unknown> | null;
 };
 

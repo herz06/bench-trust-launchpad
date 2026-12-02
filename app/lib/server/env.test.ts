@@ -26,6 +26,7 @@ const production = {
   TURNKEY_X_CLIENT_ID: "client-id",
   TURNKEY_SESSION_PROFILE_ID: "profile-id",
   BIRDEYE_API_KEY: "birdeye-secret-key",
+  COINGECKO_API_KEY: "coingecko-secret-key",
   RESEND_API_KEY: "resend-secret-key",
   RESEND_SECURITY_API_KEY: "resend-security-secret-key",
   TURNSTILE_SITE_KEY: "turnstile-site-key",
@@ -285,7 +286,7 @@ describe("server settings", () => {
     expect(parseServerEnv(production).DEV_MOCKS).toBe(false);
   });
 
-  test("production names its RPC, passkey, app, Turnkey, Birdeye, mail and X lookup settings, and needs the encryption key", () => {
+  test("production names its RPC, passkey, app, Turnkey, Birdeye, CoinGecko, mail and X lookup settings, and needs the encryption key", () => {
     for (const key of [
       "SOLANA_RPC_URL",
       "PASSKEY_RP_ID",
@@ -299,6 +300,7 @@ describe("server settings", () => {
       "TURNKEY_X_CLIENT_ID",
       "TURNKEY_SESSION_PROFILE_ID",
       "BIRDEYE_API_KEY",
+      "COINGECKO_API_KEY",
       "RESEND_API_KEY",
       "RESEND_SECURITY_API_KEY",
       "MAIL_FROM",
@@ -619,7 +621,7 @@ describe("server settings", () => {
     }
   });
 
-  test("the Birdeye key: optional locally (no rate, so no dollars), required in production, never in an error", () => {
+  test("the Birdeye key: optional locally (no hours, so older trades in SOL alone), required in production, never in an error", () => {
     expect(parseServerEnv(base).BIRDEYE_API_KEY).toBe("");
     expect(
       parseServerEnv({ ...base, BIRDEYE_API_KEY: "  " }).BIRDEYE_API_KEY
@@ -648,7 +650,7 @@ describe("server settings", () => {
     expect(message).not.toContain("birdeye-secret-key");
   });
 
-  test("the CoinGecko key: optional, in production too (no 24-hour figures or 7-day lines), never in an error", () => {
+  test("the CoinGecko key: optional locally (no rate, so no dollars), required where the site runs in production, not in a job, never in an error", () => {
     expect(parseServerEnv(base).COINGECKO_API_KEY).toBe("");
     expect(
       parseServerEnv({ ...base, COINGECKO_API_KEY: "  " }).COINGECKO_API_KEY
@@ -657,19 +659,26 @@ describe("server settings", () => {
       parseServerEnv({ ...base, COINGECKO_API_KEY: " coingecko-secret-key " })
         .COINGECKO_API_KEY
     ).toBe("coingecko-secret-key");
-    // Production starts without it: the pages show "—" in its figures' place.
-    expect(parseServerEnv(production).COINGECKO_API_KEY).toBe("");
-    const withKey = {
-      ...production,
-      COINGECKO_API_KEY: "coingecko-secret-key",
-    };
-    expect(parseServerEnv(withKey).COINGECKO_API_KEY).toBe(
+    expect(parseServerEnv(production).COINGECKO_API_KEY).toBe(
       "coingecko-secret-key"
     );
+    // The site's own process (Next's) asks CoinGecko for the SOL/USD rate:
+    // without the key it doesn't start, as without Birdeye's.
+    const site: Record<string, string> = { ...production };
+    delete site.COINGECKO_API_KEY;
+    expect(() => parseServerEnv(site)).toThrow(
+      /COINGECKO_API_KEY: is required/
+    );
+    // A job never asks CoinGecko, and starts without it (Railway's `jobs`
+    // has none).
+    const job: Record<string, string> = { ...site };
+    delete job.NEXT_RUNTIME;
+    delete job.TURNKEY_API_PRIVATE_KEY_PATH;
+    expect(parseServerEnv(job).COINGECKO_API_KEY).toBe("");
     // Another setting's problem doesn't show the key.
     let message = "";
     try {
-      parseServerEnv({ ...withKey, APP_URL: "not-a-url" });
+      parseServerEnv({ ...production, APP_URL: "not-a-url" });
     } catch (error) {
       message = (error as Error).message;
     }

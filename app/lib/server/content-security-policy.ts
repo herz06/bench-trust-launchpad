@@ -25,8 +25,9 @@ import { TRADE_PATHS } from "./trade-paths";
  *   RPC (PUBLIC_SOLANA_RPC_URL, or the cluster's public one), and Jito's
  *   block engines where large trades go to them from the browser
  *   (trade-paths.ts: mainnet); in development the dev
- *   server's websocket too. Birdeye isn't among them: its API is asked by
- *   Bench's server only, and the page shows its chart in a frame.
+ *   server's websocket too. Birdeye and CoinGecko aren't among them: their
+ *   APIs are asked by Bench's server only, and the page shows Birdeye's
+ *   chart in a frame.
  * - **frame-src** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts),
  *   and Cloudflare Turnstile's challenge, the bot check on X's sign-in
  *   (app/lib/passkeys/turnstile-widget.ts; the verification round's R-H-01),
