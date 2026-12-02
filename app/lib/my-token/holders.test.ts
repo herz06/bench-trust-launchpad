@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { fetchMyHolders, holderGroups, MyHoldersError } from "./holders";
+import {
+  fetchMyHolders,
+  holderGroups,
+  holdersFailed,
+  MyHoldersError,
+} from "./holders";
 
 const answering =
   (status: number, body: unknown, calls: RequestInit[] = []) =>
@@ -69,6 +74,18 @@ describe("the owner's holders", () => {
       throw new TypeError("Failed to fetch");
     }).catch((caught: unknown) => caught);
     expect(unreachable).toMatchObject({ code: "request_failed", status: 0 });
+  });
+
+  test("a token not listed yet goes on loading; any other error is a failure to show", async () => {
+    const notListed = await fetchMyHolders(
+      answering(503, { error: { code: "not_listed" } })
+    ).catch((caught: unknown) => caught);
+    expect(notListed).toMatchObject({ code: "not_listed", status: 503 });
+    expect(holdersFailed(notListed)).toBe(false);
+    expect(holdersFailed(undefined)).toBe(false);
+    for (const code of ["unavailable", "request_failed", "not_live"])
+      expect(holdersFailed(new MyHoldersError(code, 503))).toBe(true);
+    expect(holdersFailed(new TypeError("Failed to fetch"))).toBe(true);
   });
 });
 

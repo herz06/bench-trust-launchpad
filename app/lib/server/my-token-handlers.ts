@@ -26,7 +26,10 @@ import type { SaleDepositors } from "./sale-payouts";
  *   pool's and Bench's own accounts of the token. `{ readAt, total,
  *   holders }`: the largest first, 100 at the most, `total` how many in all,
  *   `readAt` when they were read, in Unix seconds. While they can't be
- *   read: 503 `unavailable`.
+ *   read: 503 `unavailable`. A token that launched within the last minute
+ *   isn't in the server's list of live tokens yet (it is read once a
+ *   minute): 503 `not_listed`, which the page shows as loading, not as a
+ *   failure.
  * - **A holder is a token number or a wallet, never a name.** A wallet that
  *   owns a Bench token, by the chain and by Bench's own record of whose
  *   wallet it is, is given as that token's number, without the wallet
@@ -68,8 +71,8 @@ export type MyTokenHoldersDependencies = {
   memberWallet(memberId: string): Promise<Address | null>;
   /** The token `wallet` owns, as its token state says; null if it owns none. Rejects if that can't be read. */
   ownToken(wallet: Address): Promise<OwnToken | null>;
-  /** A live token's holders (holders-book.ts); null while there are none to serve. */
-  holders(mint: Address): Promise<HoldersRead | null>;
+  /** A live token's holders (holders-book.ts); `"not_listed"` while the server's list of live tokens doesn't have it yet; null while there are none to serve. */
+  holders(mint: Address): Promise<HoldersRead | "not_listed" | null>;
   /** The trusted sale's depositors as its payouts tell them (sale-payouts.ts). */
   depositors(token: {
     mint: Address;
@@ -90,6 +93,7 @@ type MyHoldersErrorCode =
   | "rate_limited"
   | "no_token"
   | "not_live"
+  | "not_listed"
   | "unavailable";
 
 const PRIVATE = { "cache-control": "private, no-store" };
@@ -156,6 +160,12 @@ export async function handleMyTokenHolders(
         )
         .catch(() => UNTOLD),
     ]);
+    if (read === "not_listed")
+      return errorResponse(
+        503,
+        "not_listed",
+        "Your token has just launched: its holders show within a minute"
+      );
     if (!read) return unavailable();
 
     const listed = read.holders.slice(0, MY_HOLDERS_LISTED);
