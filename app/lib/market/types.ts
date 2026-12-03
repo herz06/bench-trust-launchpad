@@ -7,6 +7,7 @@
  *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
  *   GET /api/market/tokens/<number>/holders      → MarketHoldersPayload
  *   GET /api/market/tokens/<number>/connections  → MarketConnectionsPayload
+ *   GET /api/market/map                          → MarketMapPayload
  *   GET /api/market/sol-usd/hours?at=<hours>     → SolUsdHoursPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
@@ -438,6 +439,48 @@ export type MarketConnectionsPayload = {
   total: number;
   /** Their token numbers, the lowest first, 2,000 at the most. Never the owner's own. */
   numbers: number[];
+};
+
+/**
+ * What `GET /api/market/map` answers: every token on Bench's list, live or
+ * in its trusted sale, and every connection between members that may be
+ * drawn, by token number (decided 2026-12-03: every connection, also
+ * between two tokens still in their sale). Only numbers, the tokens'
+ * addresses and two flags: never a name, a handle, a wallet or anything
+ * else of a member. Who is behind a number is for the lists of people to
+ * say, to whoever may see it (app/lib/people/join.ts), and the live
+ * tokens' figures are `MarketTokensPayload`'s.
+ */
+export type MarketMapPayload = {
+  /**
+   * Unix time, in seconds, when the server read the map: up to a minute
+   * ago, and up to 10 minutes while its database can't be read.
+   */
+  readAt: number;
+  /** Every token on the list, the lowest number first. */
+  tokens: MarketMapToken[];
+  /**
+   * The connections, each as the two members' token numbers, the smaller
+   * first, in the order of the numbers. Counted up to the last 10-minute
+   * mark of Bench's database, like a token's `connections`. A number that
+   * no token has is a member whose token isn't open yet. A token whose
+   * owner Bench hasn't confirmed has no lines.
+   */
+  links: [number, number][];
+  /** False where there were more connections than one answer carries (20,000): those of the lowest numbers are given. */
+  complete: boolean;
+};
+
+/** A token on the map. */
+export type MarketMapToken = {
+  /** The n in "TT n". */
+  number: number;
+  /** The token's address. */
+  mint: string;
+  /** Whether the server's list has it as live: up to a minute old, so `MarketTokensPayload` tells it first. */
+  live: boolean;
+  /** Whether Bench has confirmed its owner: else nobody is put to its number, and it has no lines. */
+  ownerConfirmed: boolean;
 };
 
 /**

@@ -11,6 +11,7 @@
  *   fetchSaleParticipants(number) → { readAt, total, participants }
  *   fetchTokenHolders(number)     → { readAt, stale, total, holders }
  *   fetchTokenConnections(number) → { readAt, total, numbers }
+ *   fetchMarketMap()              → { readAt, tokens, links, complete }
  *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
  *                                     total, rows }
  *   fetchLeaderboardValues()      → { readAt, values }
@@ -35,6 +36,8 @@ import type {
   MarketConnectionsPayload,
   MarketHolder,
   MarketHoldersPayload,
+  MarketMapPayload,
+  MarketMapToken,
   MarketParticipantsPayload,
   MarketTokenPayload,
   MarketTokensPayload,
@@ -271,6 +274,67 @@ export async function fetchTokenConnections(
     throw unreadable();
   // Written out field by field: nothing else of the answer reaches a page.
   return { readAt, total, numbers: [...(numbers as number[])] };
+}
+
+/** A token number as the map answers it: a whole number from 1. */
+const isTokenNumber = (value: unknown): value is number =>
+  isCount(value) && value >= 1;
+
+/** One token of the map, written out field by field; null where it isn't one. */
+function mapTokenOf(value: unknown): MarketMapToken | null {
+  if (!isObject(value)) return null;
+  const { number, mint, live, ownerConfirmed } = value as {
+    [field in keyof MarketMapToken]?: unknown;
+  };
+  if (
+    !isTokenNumber(number) ||
+    typeof mint !== "string" ||
+    !isAddress(mint) ||
+    typeof live !== "boolean" ||
+    typeof ownerConfirmed !== "boolean"
+  )
+    return null;
+  return { number, mint, live, ownerConfirmed };
+}
+
+/**
+ * The map: every token on Bench's list, live or in its trusted sale, and
+ * every connection that may be drawn, as pairs of token numbers
+ * (app/lib/server/market-map-handlers.ts). Numbers, never names: who is
+ * behind a number is for the lists of people to say.
+ */
+export async function fetchMarketMap(
+  deps: MarketClientDeps = {}
+): Promise<MarketMapPayload> {
+  const answer = (await get(deps.fetch ?? defaultFetch, "/api/market/map")) as {
+    [field in keyof MarketMapPayload]?: unknown;
+  };
+  const { readAt, tokens, links, complete } = answer;
+  if (
+    typeof readAt !== "number" ||
+    !Number.isFinite(readAt) ||
+    typeof complete !== "boolean" ||
+    !Array.isArray(tokens) ||
+    !Array.isArray(links)
+  )
+    throw unreadable();
+  const written = tokens.map(mapTokenOf);
+  if (written.some((token) => token === null)) throw unreadable();
+  const lines: [number, number][] = [];
+  for (const link of links as unknown[]) {
+    if (!Array.isArray(link) || link.length !== 2) throw unreadable();
+    const [low, high] = link as unknown[];
+    if (!isTokenNumber(low) || !isTokenNumber(high) || low >= high)
+      throw unreadable();
+    lines.push([low, high]);
+  }
+  // Written out field by field: nothing else of the answer reaches a page.
+  return {
+    readAt,
+    tokens: written as MarketMapToken[],
+    links: lines,
+    complete,
+  };
 }
 
 /**

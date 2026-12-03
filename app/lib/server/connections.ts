@@ -183,6 +183,65 @@ export async function connectionNumbers(
 }
 
 /**
+ * The most pairs `connectionGraph` gives: the lowest numbers. Far above the
+ * hundreds of members the map is drawn for at first, and a ceiling on what
+ * one answer can carry.
+ */
+export const CONNECTION_GRAPH_LIMIT = 20_000;
+
+/**
+ * Every connection, as the two members' token numbers, for the map
+ * (GET /api/market/map). Since 2026-12-03 every connection is public by
+ * token number, also between two tokens still in their trusted sale
+ * (docs/connections-and-approvals.md §1, item 2); names stay private. So
+ * the statement reads two numbers per pair and nothing else of anyone: no
+ * name, handle, wallet or id comes out of it.
+ *
+ * **Counted up to the same mark as `connectionCounts`** (`markOf`): a pair
+ * joins the map when it joins its two members' counts, at a 10-minute mark
+ * of the database's clock, and never says to the minute when it was made.
+ * **Ordered by the numbers, never by time**: each pair smaller number
+ * first, the pairs by their smaller number and then their larger, so the
+ * order doesn't tell which connection came first either.
+ *
+ * `limit` pairs at the most (`CONNECTION_GRAPH_LIMIT` unless a test says
+ * otherwise), the lowest; `complete` is false where there are more. `asOf`
+ * puts the mark somewhere else: for tests.
+ *
+ * One scan of the pairs up to the mark, then both members' rows by their
+ * key for their numbers.
+ */
+export async function connectionGraph(
+  database: Database = db,
+  asOf?: Date,
+  limit: number = CONNECTION_GRAPH_LIMIT
+): Promise<{ links: [number, number][]; complete: boolean }> {
+  if (!Number.isSafeInteger(limit) || limit < 0)
+    throw new Error("connections: not a limit");
+  const mark = markOf(asOf);
+  const rows = await readMembers("connections", () =>
+    database.execute(sql`
+      select least(one.token_number, other.token_number) as low,
+        greatest(one.token_number, other.token_number) as high
+      from ${connections} pair
+      join ${users} one on one.id = pair.user_a_id
+      join ${users} other on other.id = pair.user_b_id
+      where pair.created_at <= ${mark}
+      order by low, high
+      limit ${limit + 1}`)
+  );
+  const links: [number, number][] = [];
+  for (const { low, high } of rows) {
+    if (typeof low !== "number" || typeof high !== "number")
+      throw new Error("connections: the pairs could not be read");
+    links.push([low, high]);
+  }
+  // One row past the ceiling says that there are more.
+  const complete = links.length <= limit;
+  return { links: links.slice(0, limit), complete };
+}
+
+/**
  * The most pairs of an owner and a connection `sharedConnections` hands
  * out, by owner: far above what a page draws, and a ceiling on what one
  * answer can carry.

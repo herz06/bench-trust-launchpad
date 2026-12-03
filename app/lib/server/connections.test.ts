@@ -15,8 +15,10 @@ import "./test-env";
 import {
   areConnected,
   CONNECTION_COUNTS_STEP_MINUTES,
+  CONNECTION_GRAPH_LIMIT,
   CONNECTION_NUMBERS_LISTED,
   connectionCounts,
+  connectionGraph,
   connectionNumbers,
   publicConnections,
   SHARED_CONNECTIONS_LIMIT,
@@ -752,6 +754,129 @@ run("connections: who is connected to whom", () => {
       });
     });
   });
+
+  describe("every connection by token number, for the map", () => {
+    /**
+     * Connections made in 2001, before every other connection here (made
+     * now, or in November 2026): a mark in 2001 counts these alone.
+     */
+    const at = (iso: string) => new Date(`2001-01-01T${iso}Z`);
+
+    /** An accepted invite and its connection, made at `createdAt` (the database's now if null). */
+    async function pairAt(a: string, b: string, createdAt: Date | null) {
+      const [invite] = await database
+        .insert(connectionRequests)
+        .values({
+          fromUserId: ids[a],
+          toXUserId: `x_${b}`,
+          toXHandle: b,
+          status: "accepted",
+          respondedAt: createdAt ?? new Date(),
+        })
+        .returning({ id: connectionRequests.id });
+      const [userAId, userBId] =
+        ids[a] < ids[b] ? [ids[a], ids[b]] : [ids[b], ids[a]];
+      await database.insert(connections).values({
+        userAId,
+        userBId,
+        requestId: invite.id,
+        ...(createdAt ? { createdAt } : {}),
+      });
+    }
+
+    /** The pair of two members' numbers, the smaller first. */
+    const pairOf = (a: string, b: string): [number, number] =>
+      numbers[a] < numbers[b]
+        ? [numbers[a], numbers[b]]
+        : [numbers[b], numbers[a]];
+
+    beforeAll(async () => {
+      for (const handle of ["map_a", "map_b", "map_c", "map_d", "map_e"])
+        await addMember(handle);
+      // Made in an order that isn't the numbers': map_a's number is the
+      // lowest, map_e's the highest. Whoever invited whom, and whichever
+      // id came first in the stored pair.
+      await pairAt("map_c", "map_d", at("10:01:00"));
+      await pairAt("map_b", "map_a", at("10:02:00"));
+      await pairAt("map_e", "map_b", at("10:03:00"));
+      await pairAt("map_a", "map_d", at("10:04:00"));
+      // At the next mark, to the instant, and a thousandth after it.
+      await pairAt("map_c", "map_e", at("10:10:00"));
+      await pairAt("map_e", "map_d", at("10:10:00.001"));
+    }, 60_000);
+
+    test("each pair as the two numbers, the smaller first, ordered by the numbers and never by when it was made", async () => {
+      expect(CONNECTION_GRAPH_LIMIT).toBe(20_000);
+      expect(await connectionGraph(database, at("10:09:59.999"))).toEqual({
+        links: [
+          pairOf("map_a", "map_b"),
+          pairOf("map_a", "map_d"),
+          pairOf("map_b", "map_e"),
+          pairOf("map_c", "map_d"),
+        ],
+        complete: true,
+      });
+    });
+
+    test("up to the mark, to the instant, and nothing after it; nothing before the first", async () => {
+      expect(await connectionGraph(database, at("10:00:00"))).toEqual({
+        links: [],
+        complete: true,
+      });
+      const atMark = await connectionGraph(database, at("10:10:00"));
+      expect(atMark.links).toContainEqual(pairOf("map_c", "map_e"));
+      expect(atMark.links).not.toContainEqual(pairOf("map_d", "map_e"));
+      expect(atMark.links).toHaveLength(5);
+      const later = await connectionGraph(database, at("10:20:00"));
+      expect(later.links).toContainEqual(pairOf("map_d", "map_e"));
+      expect(later.links).toHaveLength(6);
+    });
+
+    test("the lowest pairs up to the limit; complete only where none is left out", async () => {
+      const all = (await connectionGraph(database, at("10:20:00"))).links;
+      expect(await connectionGraph(database, at("10:20:00"), 4)).toEqual({
+        links: all.slice(0, 4),
+        complete: false,
+      });
+      expect(await connectionGraph(database, at("10:20:00"), 6)).toEqual({
+        links: all,
+        complete: true,
+      });
+      expect(await connectionGraph(database, at("10:20:00"), 0)).toEqual({
+        links: [],
+        complete: false,
+      });
+    });
+
+    test("at the database's own mark: a connection made 11 minutes ago is drawn, one made now is not, and the counts agree", async () => {
+      for (const handle of ["map_f", "map_g", "map_h"]) await addMember(handle);
+      await pairAt("map_f", "map_g", new Date(Date.now() - 11 * 60_000));
+      await pairAt("map_h", "map_f", null);
+      const { links, complete } = await connectionGraph(database);
+      expect(complete).toBe(true);
+      expect(links).toContainEqual(pairOf("map_f", "map_g"));
+      expect(links).not.toContainEqual(pairOf("map_f", "map_h"));
+      const counts = await connectionCounts(
+        ["map_f", "map_g", "map_h"].map((handle) => ids[handle]),
+        database
+      );
+      for (const handle of ["map_f", "map_g", "map_h"])
+        expect(
+          links.filter((link) => link.includes(numbers[handle])).length
+        ).toBe(counts.get(ids[handle])!);
+      // Every pair: two numbers, the smaller first, in the order of the
+      // numbers, each pair once.
+      for (const [index, [low, high]] of links.entries()) {
+        expect(low).toBeLessThan(high);
+        if (index > 0) {
+          const [lastLow, lastHigh] = links[index - 1];
+          expect(lastLow < low || (lastLow === low && lastHigh < high)).toBe(
+            true
+          );
+        }
+      }
+    });
+  });
 });
 
 describe("connections when the database fails", () => {
@@ -773,6 +898,7 @@ describe("connections when the database fails", () => {
       () => connectionCounts([OWNER], failing),
       () => sharedConnections(VIEWER, [OWNER], failing),
       () => connectionNumbers(OWNER, failing),
+      () => connectionGraph(failing),
     ]) {
       const failure = (await read().catch(
         (caught: unknown) => caught
@@ -827,5 +953,49 @@ describe("connections when the database fails", () => {
       );
       expect(failure.message).not.toContain(OWNER);
     }
+  });
+
+  test("the map's pairs: two numbers each and nothing else of a row; a row that isn't two numbers is no list", async () => {
+    const answering = (rows: object[]) =>
+      ({ execute: async () => rows }) as unknown as Database;
+    expect(
+      await connectionGraph(
+        answering([
+          { low: 3, high: 9, x_handle: "lena", id: OWNER },
+          { low: 4, high: 5 },
+        ])
+      )
+    ).toEqual({
+      links: [
+        [3, 9],
+        [4, 5],
+      ],
+      complete: true,
+    });
+    for (const row of [
+      { low: "3", high: 9 },
+      { low: 3, high: null },
+      { low: 3 },
+      { number: 3, total: 1 },
+    ]) {
+      const failure = (await connectionGraph(answering([row])).catch(
+        (caught: unknown) => caught
+      )) as Error;
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.message).toBe("connections: the pairs could not be read");
+    }
+    // A limit that isn't one never reaches Postgres.
+    let asked = 0;
+    const counting = {
+      execute: async () => {
+        asked += 1;
+        return [];
+      },
+    } as unknown as Database;
+    for (const limit of [-1, 1.5, Number.NaN, Infinity])
+      await expect(connectionGraph(counting, undefined, limit)).rejects.toThrow(
+        "connections: not a limit"
+      );
+    expect(asked).toBe(0);
   });
 });
