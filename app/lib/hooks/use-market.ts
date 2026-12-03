@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import useSWR, { type Revalidator, type RevalidatorOptions } from "swr";
 import {
+  fetchMarketMap,
   fetchMarketToken,
   fetchMarketTokens,
   fetchMarketTrades,
@@ -273,5 +274,48 @@ export function useTokenConnections(number?: number | null) {
     list: data ?? null,
     error: error as MarketRequestError | undefined,
     refresh: mutate,
+  };
+}
+
+/** How often the Map tab asks for the map again: as often as Bench's server reads it. */
+export const MARKET_MAP_POLL_MS = 60_000;
+
+/** After a request for the map that failed, the next one: one poll later, every time. */
+function retryWithNextMapPoll(
+  _error: unknown,
+  _key: string,
+  _config: unknown,
+  revalidate: Revalidator,
+  options: Required<RevalidatorOptions>
+) {
+  setTimeout(() => void revalidate(options), MARKET_MAP_POLL_MS);
+}
+
+/**
+ * The connection map's tokens and connections, kept up to date
+ * (GET /api/market/map): every listed token by number with its address,
+ * whether it is live, and every connection as a pair of token numbers,
+ * counted up to the same mark as the site's other public figures. Numbers
+ * only, never a name: who is behind a number is for the lists of people to
+ * say (app/lib/people/join.ts). Asked every minute and when the tab comes
+ * back into view.
+ *
+ * `map` is null until the first answer. While Bench can't be asked it keeps
+ * the last answer, and `error` says why: a `MarketRequestError` with the
+ * server's code.
+ */
+export function useMarketMap() {
+  const { data, error } = useSWR(
+    ["market", "map"] as const,
+    () => fetchMarketMap(),
+    {
+      refreshInterval: MARKET_MAP_POLL_MS,
+      revalidateOnFocus: true,
+      onErrorRetry: retryWithNextMapPoll,
+    }
+  );
+  return {
+    map: data ?? null,
+    error: error as MarketRequestError | undefined,
   };
 }

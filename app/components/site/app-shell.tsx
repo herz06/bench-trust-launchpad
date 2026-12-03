@@ -24,13 +24,14 @@ import { SiteFooter } from "./site-footer";
 import { ThemeSwitch } from "./theme-switch";
 
 export type AppView =
-  "connect" | "trade" | "leaderboard" | "profile" | "token" | "terms";
+  "connect" | "trade" | "leaderboard" | "map" | "profile" | "token" | "terms";
 
 /** The header's tabs, named as docs/README__Bench.md names them. */
 const TABS = [
   { key: "connect", label: "Connections", href: "/" },
   { key: "trade", label: "Trade", href: "/trade" },
   { key: "leaderboard", label: "Leaderboard", href: "/leaderboard" },
+  { key: "map", label: "Map", href: "/map" },
 ] as const;
 
 function TopRight({
@@ -203,7 +204,7 @@ export function AppShell({
 }: {
   view: AppView;
   /** Which tab stays highlighted on the token page. */
-  tab?: "connect" | "trade" | "leaderboard" | "profile";
+  tab?: "connect" | "trade" | "leaderboard" | "map" | "profile";
   /** The page that shows what a badge counts, and so clears it: the badge isn't drawn here. */
   counted?: "invites" | "depositors";
   children: ReactNode;
