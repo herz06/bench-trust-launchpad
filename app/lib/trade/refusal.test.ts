@@ -318,7 +318,6 @@ describe("why the trade box won't send a trade", () => {
       "account_handed_away",
       "account_delegated",
       "not_traded_here",
-      "nothing_held",
       "nobody_can_sell",
       "nobody_can_buy",
       "not_an_amount",
@@ -330,6 +329,15 @@ describe("why the trade box won't send a trade", () => {
     for (const code of others)
       for (const side of ["buy", "sell"] as const)
         expect(saysRefusal(code, side)).toBe(true);
+  });
+
+  test("a sale with nothing held isn't written: the Sell box is as tall as the Buy box (the user, 2026-12-03)", () => {
+    // "this shouldnt be written in the sell box, because it makes it bigger
+    // than the buy box when switching": the button is only off, as the
+    // shares and Max beside it are. The reason is still the one given.
+    expect(code(sell({ holding: 0n }))).toBe("nothing_held");
+    for (const side of ["buy", "sell"] as const)
+      expect(saysRefusal("nothing_held", side)).toBe(false);
   });
 
   test("the first reason is the one given", () => {
