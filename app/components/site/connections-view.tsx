@@ -301,6 +301,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const [typedByMember, setTypedByMember] = useState(false);
   const [suggestions, setSuggestions] = useState<XSuggestion[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [inviteTarget, setInviteTarget] = useState<ConnectConfirmTarget | null>(
     null
   );
@@ -422,7 +423,17 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
           Enter X handles below to connect with others.
         </p>
         <form className="colo-invite" autoComplete="off" onSubmit={askToInvite}>
-          <div className="colo-field" style={{ position: "relative" }}>
+          <div
+            className="colo-field"
+            style={{ position: "relative" }}
+            // The list closes when the focus leaves the field and its list,
+            // not on a timer after the field's blur: a click held down longer
+            // than the timer lost its pick, and the field kept what was typed.
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget))
+                setMenuOpen(false);
+            }}
+          >
             <svg
               className="ico text-brand-text"
               viewBox="0 0 24 24"
@@ -438,6 +449,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
               <path d="m20 20-3.5-3.5" />
             </svg>
             <input
+              ref={inputRef}
               type="text"
               placeholder="X handle"
               aria-label="X handle"
@@ -448,10 +460,14 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
                 setTypedByMember(true);
                 setMenuOpen(true);
               }}
-              onBlur={() => window.setTimeout(() => setMenuOpen(false), 150)}
             />
             {shownSuggestions.length > 0 && (
-              <div className="colo-sugg" role="listbox">
+              <div
+                className="colo-sugg"
+                role="listbox"
+                // Keeps the field focused, so the list stays open for the click.
+                onMouseDown={(event) => event.preventDefault()}
+              >
                 {shownSuggestions.map((account) => (
                   <button
                     key={account.handle}
@@ -460,7 +476,11 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
                     aria-selected={false}
                     onClick={() => {
                       setQuery(account.handle);
+                      // The pick is the handle: nothing more to search for
+                      // until the member types again.
+                      setTypedByMember(false);
                       setMenuOpen(false);
+                      inputRef.current?.focus();
                     }}
                   >
                     <Avatar
