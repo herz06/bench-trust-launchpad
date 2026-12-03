@@ -410,7 +410,7 @@ function MyTokenSection({
     live ? { mint: live.mint, pool: live.pool, dlmm: live.dlmm } : null
   );
   const [asking, setAsking] = useState<
-    "close" | "publish" | "publish_again" | "pull" | "closing_soon" | null
+    "close" | "publish" | "pull" | "closing_soon" | null
   >(null);
   const [publishing, setPublishing] = useState(false);
   const [announcing, setAnnouncing] = useState(false);
@@ -890,39 +890,16 @@ function MyTokenSection({
           >
             Cancel
           </button>
-          <button
-            type="button"
-            className="btn primary rd"
-            onClick={() => setAsking("publish_again")}
-          >
-            Continue
-          </button>
-        </div>
-      </Modal>
-      <Modal
-        open={asking === "publish_again"}
-        onClose={() => setAsking(null)}
-        title="Publish for good?"
-      >
-        <p>
-          Once published, your profile stays public. There is no way back to
-          private.
-        </p>
-        <div className="modal-acts">
-          <button
-            type="button"
-            className="btn rd"
-            onClick={() => setAsking(null)}
-          >
-            Keep it private
-          </button>
+          {/* One pop-up, not two (the user, 2026-12-03: "the publish
+              profile has two pop ups now, only the first one needs to
+              stay"): it says publishing can't be undone. */}
           <button
             type="button"
             className="btn primary rd"
             disabled={publishing}
             onClick={() => void runPublish()}
           >
-            Publish for good
+            Publish
           </button>
         </div>
       </Modal>

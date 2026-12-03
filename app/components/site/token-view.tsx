@@ -14,9 +14,10 @@ import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeAmountLabel, tradeUsdRate } from "@/app/lib/market/hour-rates";
-import { tradeKey } from "@/app/lib/market/trades-list";
+import { pullTakenOut, rowsWithPulls } from "@/app/lib/market/trades-list";
 import type {
   MarketLiveTokenPayload,
+  MarketPull,
   SolUsdRate,
 } from "@/app/lib/market/types";
 import {
@@ -167,12 +168,17 @@ const units = (text: string): bigint =>
  * dollars at SOL's price in the trade's hour, the SOL in brackets (decided
  * 2026-11-18; app/lib/market/hour-rates.ts); in SOL alone where that hour's
  * price isn't known.
+ *
+ * The owner's pulls are rows of it too, each where its time puts it (the
+ * user, 2026-12-03: "yes a pull row in trades"; app/lib/market/trades-list.ts):
+ * "Pull", what it took out of the pool, and the owner as the trader.
  */
 function TradesList({
   number,
   readAt,
   solUsd,
   people,
+  pulls,
 }: {
   number: number;
   /** Unix time, in seconds, of the page's newest numbers: what "ago" counts from. */
@@ -180,10 +186,13 @@ function TradesList({
   /** Today's rate: for a trade of the last two hours whose hour has no price yet. */
   solUsd: SolUsdRate | null;
   people: People;
+  /** The token's pulls, as its own route gives them; null where they can't be read. */
+  pulls: readonly MarketPull[] | null;
 }) {
   const { trades, more, loadMore, loadingMore, error } =
     useMarketTrades(number);
-  const { rates } = useSolUsdHours(trades);
+  const rows = rowsWithPulls(trades, pulls, more);
+  const { rates } = useSolUsdHours(rows);
   return (
     <>
       <div className="tablewrap">
@@ -199,42 +208,85 @@ function TradesList({
             </tr>
           </thead>
           <tbody>
-            {trades?.map((trade) => (
-              <tr key={tradeKey(trade)}>
-                <td
-                  title={
-                    trade.at === null
-                      ? undefined
-                      : new Date(trade.at * 1_000).toUTCString()
-                  }
-                >
-                  {trade.at === null ? "—" : agoLabel(trade.at, readAt)}
-                </td>
-                <td className={trade.side === "buy" ? "up" : "down"}>
-                  {trade.side === "buy" ? "Buy" : "Sell"}
-                </td>
-                <td className="num">
-                  {tradeAmountLabel(
-                    trade.amount,
-                    tradeUsdRate(trade.at, rates, solUsd, readAt)
-                  )}
-                </td>
-                <td className="num">{formatTokens(units(trade.tokens))}</td>
-                <td>
-                  {"tt" in trade.trader ? (
-                    <span className="num">
-                      {tokenLabel(trade.trader.tt, people.get(trade.trader.tt))}
-                    </span>
-                  ) : (
-                    <CopyAddress address={trade.trader.wallet} label="Wallet" />
-                  )}
-                </td>
-                <td>
-                  <CopyAddress address={trade.signature} label="Transaction" />
-                </td>
-              </tr>
-            ))}
-            {(trades === null || trades.length === 0) && (
+            {rows?.map((row) => {
+              if (row.kind === "pull") {
+                const takenOut = pullTakenOut(row.pull);
+                return (
+                  <tr key={row.key}>
+                    <td title={new Date(row.at * 1_000).toUTCString()}>
+                      {agoLabel(row.at, readAt)}
+                    </td>
+                    <td className="down">Pull</td>
+                    <td className="num">
+                      {takenOut === null
+                        ? "—"
+                        : tradeAmountLabel(
+                            takenOut,
+                            tradeUsdRate(row.at, rates, solUsd, readAt)
+                          )}
+                    </td>
+                    <td className="num">—</td>
+                    <td>
+                      <span className="num">
+                        {tokenLabel(number, people.get(number))}
+                      </span>
+                    </td>
+                    <td>
+                      <CopyAddress
+                        address={row.pull.signature}
+                        label="Transaction"
+                      />
+                    </td>
+                  </tr>
+                );
+              }
+              const { trade } = row;
+              return (
+                <tr key={row.key}>
+                  <td
+                    title={
+                      trade.at === null
+                        ? undefined
+                        : new Date(trade.at * 1_000).toUTCString()
+                    }
+                  >
+                    {trade.at === null ? "—" : agoLabel(trade.at, readAt)}
+                  </td>
+                  <td className={trade.side === "buy" ? "up" : "down"}>
+                    {trade.side === "buy" ? "Buy" : "Sell"}
+                  </td>
+                  <td className="num">
+                    {tradeAmountLabel(
+                      trade.amount,
+                      tradeUsdRate(trade.at, rates, solUsd, readAt)
+                    )}
+                  </td>
+                  <td className="num">{formatTokens(units(trade.tokens))}</td>
+                  <td>
+                    {"tt" in trade.trader ? (
+                      <span className="num">
+                        {tokenLabel(
+                          trade.trader.tt,
+                          people.get(trade.trader.tt)
+                        )}
+                      </span>
+                    ) : (
+                      <CopyAddress
+                        address={trade.trader.wallet}
+                        label="Wallet"
+                      />
+                    )}
+                  </td>
+                  <td>
+                    <CopyAddress
+                      address={trade.signature}
+                      label="Transaction"
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+            {(rows === null || rows.length === 0) && (
               <tr>
                 <td
                   colSpan={6}
@@ -285,11 +337,13 @@ function TokenActivity({
   readAt,
   solUsd,
   people,
+  pulls,
 }: {
   number: number;
   readAt: number;
   solUsd: SolUsdRate | null;
   people: People;
+  pulls: readonly MarketPull[] | null;
 }) {
   const [tab, setTab] = useState<"trades" | "holders">("trades");
   const [holdersOpened, setHoldersOpened] = useState(false);
@@ -323,6 +377,7 @@ function TokenActivity({
             readAt={readAt}
             solUsd={solUsd}
             people={people}
+            pulls={pulls}
           />
         </div>
         {holdersOpened && (
@@ -472,6 +527,7 @@ function LivePage({
           readAt={market.readAt}
           solUsd={market.solUsd}
           people={people}
+          pulls={market.pullHistory}
         />
       </div>
       {market.solUsd === null && (
