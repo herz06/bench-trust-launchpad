@@ -29,8 +29,6 @@ const production = {
   COINGECKO_API_KEY: "coingecko-secret-key",
   RESEND_API_KEY: "resend-secret-key",
   RESEND_SECURITY_API_KEY: "resend-security-secret-key",
-  TURNSTILE_SITE_KEY: "turnstile-site-key",
-  TURNSTILE_SECRET_KEY: "turnstile-secret-key",
   MAIL_FROM: "Bench <hello@bench.markets>",
   ALERT_EMAILS: "first@example.com,second@example.com",
   TWITTERAPI_IO_KEY: "twitterapi-secret-key",
@@ -601,24 +599,17 @@ describe("server settings", () => {
     expect(parseServerEnv(production).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
   });
 
-  test("the bot check's two keys: empty locally (no check), required in production, never in an error (the verification round's R-H-01)", () => {
-    expect(parseServerEnv(base).TURNSTILE_SITE_KEY).toBe("");
-    expect(parseServerEnv(base).TURNSTILE_SECRET_KEY).toBe("");
-    expect(parseServerEnv(production).TURNSTILE_SECRET_KEY).toBe(
-      "turnstile-secret-key"
-    );
-    for (const name of ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]) {
-      const settings: Record<string, string> = { ...production };
-      delete settings[name];
-      let message = "";
-      try {
-        parseServerEnv(settings);
-      } catch (error) {
-        message = (error as Error).message;
-      }
-      expect(message).toContain(name);
-      expect(message).not.toContain("turnstile-secret-key");
-    }
+  test("the bot check's two keys, read no more since its removal (2026-12-03): production starts without them, and with them left on the host", () => {
+    // The production settings above have neither.
+    expect(() => parseServerEnv(production)).not.toThrow();
+    const left = parseServerEnv({
+      ...production,
+      TURNSTILE_SITE_KEY: "turnstile-site-key",
+      TURNSTILE_SECRET_KEY: "turnstile-secret-key",
+    });
+    expect(Object.keys(left)).not.toContain("TURNSTILE_SITE_KEY");
+    expect(Object.keys(left)).not.toContain("TURNSTILE_SECRET_KEY");
+    expect(Object.values(left)).not.toContain("turnstile-secret-key");
   });
 
   test("the Birdeye key: optional locally (no hours, so older trades in SOL alone), required in production, never in an error", () => {

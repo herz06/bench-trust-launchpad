@@ -6,10 +6,9 @@ export const dynamic = "force-dynamic";
 /**
  * What the browser needs to sign in with X and talk to Turnkey. Public values
  * only: the API URL, Bench's parent organization id, the X app's client ID,
- * where X sends the member back, and Cloudflare Turnstile's site key for the
- * sign-in page's bot check (null where the server checks none: a dev build
- * with dev mocks, or a development server without the settings;
- * passkey-runtime.ts: botCheckOf). No API key, no credential id, no secret.
+ * and where X sends the member back. No API key, no credential id, no
+ * secret. (Cloudflare Turnstile's site key, for the bot check, was here
+ * until it was removed on 2026-12-03.)
  */
 export async function GET() {
   if (!serverEnv.SIGN_IN_CONFIGURED)
@@ -28,8 +27,5 @@ export async function GET() {
     xClientId: serverEnv.TURNKEY_X_CLIENT_ID,
     xAuthorizeUrl: serverEnv.X_AUTHORIZE_URL,
     redirectUri: serverEnv.X_REDIRECT_URI,
-    turnstileSiteKey: serverEnv.DEV_MOCKS
-      ? null
-      : serverEnv.TURNSTILE_SITE_KEY || null,
   });
 }

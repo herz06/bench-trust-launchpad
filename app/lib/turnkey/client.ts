@@ -65,7 +65,6 @@ import {
 import { browserPasskeyNote } from "../passkeys/settings-client";
 import { reportTurnkeyRefusal } from "./refusal-report";
 import { signTurnkeySolanaTransaction } from "./signer";
-import { takeBotCheckToken } from "../passkeys/bot-check-token";
 
 export const TURNKEY_SESSION_KEY = "bench-turnkey";
 
@@ -347,9 +346,6 @@ export async function finishXSignIn(search: string): Promise<SignInStep> {
         code: checked.code,
         codeVerifier: pending.codeVerifier,
         publicKey: pending.publicKey,
-        // Cloudflare's bot check, solved on this page before X's answer is
-        // sent (the verification round's R-H-01; passkey-runtime.ts).
-        turnstileToken: takeBotCheckToken(),
       },
       readSignInStep
     );

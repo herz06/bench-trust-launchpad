@@ -193,9 +193,6 @@ export type ReplacementRequested = {
   activatesAt: string;
 };
 
-/** Cloudflare Turnstile's answer, as its widget hands it to the page (at most 2,048 characters). */
-export const botCheckTokenSchema = z.string().min(1).max(2048);
-
 export const signInPasskeyRequestSchema = z.object({
   assertion: assertionSchema,
   publicKey: sessionPublicKeySchema,
@@ -323,8 +320,6 @@ export const PASSKEY_ERROR_CODES = [
   "mail_unavailable",
   /** Settings, for a member who never had a passkey: it is made at sign-in, after X. */
   "no_passkey",
-  /** X sign-in: the bot check (Cloudflare Turnstile) didn't pass. */
-  "bot_check",
   "wallet_mismatch",
   /** A member Bench barred (scripts/bar-member.ts): no sign-in. */
   "barred",

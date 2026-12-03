@@ -28,10 +28,10 @@ import { TRADE_PATHS } from "./trade-paths";
  *   server's websocket too. Birdeye and CoinGecko aren't among them: their
  *   APIs are asked by Bench's server only, and the page shows Birdeye's
  *   chart in a frame.
- * - **frame-src** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts),
- *   and Cloudflare Turnstile's challenge, the bot check on X's sign-in
- *   (app/lib/passkeys/turnstile-widget.ts; the verification round's R-H-01),
- *   whose script loads through `'strict-dynamic'` from the page's own.
+ * - **frame-src** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts)
+ *   alone. Cloudflare Turnstile's challenge, the bot check on X's sign-in
+ *   (the verification round's R-H-01), was the other until it was removed on
+ *   2026-12-03.
  * - **object-src** `'none'`, **base-uri** `'none'`, **form-action**
  *   `'self'`, **frame-ancestors** `'none'` (no site may frame Bench; the
  *   framing headers of next.config.ts say it for everything else).
@@ -43,15 +43,8 @@ import { TRADE_PATHS } from "./trade-paths";
 /** X's picture hosts: the avatars (app/lib/avatar.ts). */
 export const IMAGE_ORIGINS = ["https://pbs.twimg.com", "https://abs.twimg.com"];
 
-/**
- * Birdeye's embedded chart (app/lib/market/birdeye-chart.ts:
- * BIRDEYE_CHART_BASE_URL), and Cloudflare Turnstile's challenge
- * (turnstile-widget.ts).
- */
-export const FRAME_ORIGINS = [
-  "https://embed.birdeye.so",
-  "https://challenges.cloudflare.com",
-];
+/** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts: BIRDEYE_CHART_BASE_URL). */
+export const FRAME_ORIGINS = ["https://embed.birdeye.so"];
 
 /** A new nonce: 16 random bytes in base64, as Next reads it from the header. */
 export function newNonce(): string {

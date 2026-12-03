@@ -448,14 +448,11 @@ const runtimeEnvSchema = z
      * nothing is mailed.
      */
     ALERT_EMAILS: optionalString,
-    /**
-     * Cloudflare Turnstile, the bot check on X's sign-in (the verification
-     * round's R-H-01; bot-check.ts): the site key the page shows the widget
-     * with, and the secret the server checks its token with. Required in
-     * production; left empty in development, there is no check.
-     */
-    TURNSTILE_SITE_KEY: optionalString,
-    TURNSTILE_SECRET_KEY: optionalString,
+    // TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, the keys of the bot check
+    // on X's sign-in (Cloudflare Turnstile, the verification round's
+    // R-H-01), are read no more since it was removed on 2026-12-03. A host
+    // that still has them starts as before: a setting this schema doesn't
+    // name is dropped.
     /**
      * What Bench's payer may pay for members in a day, by kind
      * (payer-kinds.ts): `deposit=50/0.05`, the day's total and a member's
@@ -757,8 +754,6 @@ const runtimeEnvSchema = z
           alertAddresses === null || alertAddresses.length > 0
             ? env.ALERT_EMAILS
             : "",
-        TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
-        TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
         TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
         // Every visitor's RPC: Bench's provider, named (N-05).
         PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL,
@@ -891,9 +886,6 @@ const runtimeEnvSchema = z
       MAIL_DAILY_CAPS: mailCaps ?? { ...DEFAULT_MAIL_DAILY_CAPS },
       /** Empty without the setting: nothing is mailed then (alerts.ts). */
       ALERT_EMAILS: alertAddresses ?? [],
-      /** Empty without them: no bot check (development only; production requires both). */
-      TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY ?? "",
-      TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY ?? "",
       PAYER_BUDGET: budget ?? { ...DEFAULT_PAYER_BUDGET },
       /** Null outside production unless SETTLE_SALES_DAILY_MAX_SOL is set: no ceiling then. */
       SETTLE_SALES_DAILY_MAX_LAMPORTS:

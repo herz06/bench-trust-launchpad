@@ -392,8 +392,6 @@ describe("what a refusal leaves of the step", () => {
       mail_unavailable: "stay",
       // Settings' own: no sign-in step answers it.
       no_passkey: "restart",
-      // The bot check at X: the X step is over.
-      bot_check: "restart",
       wallet_mismatch: "restart",
       barred: "restart",
       // The sign-up's form, refused: put right on the step, the passkey kept.
@@ -1472,6 +1470,5 @@ describe("Replace my passkey, from Settings: the same path as a lost passkey's (
       error: "Refused: address_new.",
     });
     expect(refusalOutcome("address_new")).toBe("stay");
-    expect(refusalOutcome("bot_check")).toBe("restart");
   });
 });

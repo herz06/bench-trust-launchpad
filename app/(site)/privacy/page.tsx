@@ -15,6 +15,8 @@ export const metadata: Metadata = { title: "Privacy Policy" };
  * 2026-12-01: "update the terms and privacy policy that both match our
  * build"). It was phase 1's text until then, which spoke of a wallet "not in
  * use yet" and of services this build doesn't use (Sentry, Google Fonts).
+ * Updated 2026-12-03: Cloudflare no longer runs a check at sign-in (the bot
+ * check, Turnstile, was removed that day).
  *
  * What it says is what the build does: what the database holds
  * (docs/connections-and-approvals.md, Storage), who sees what
@@ -32,7 +34,7 @@ export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
-      updated="1 December 2026"
+      updated="3 December 2026"
       intro={
         <>
           This policy explains how Opportunity Markets Inc. (&ldquo;we&rdquo;,
@@ -213,7 +215,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             <Strong>Cloudflare</Strong>, which carries the traffic to the
-            Service and runs the check at sign-in that tells people from bots;
+            Service;
           </li>
           <li>
             <Strong>Our Solana RPC providers</Strong>, such as Helius and

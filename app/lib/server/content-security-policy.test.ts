@@ -15,7 +15,6 @@ import {
   pagePolicySources,
 } from "./content-security-policy";
 import { parseServerEnv } from "./env";
-import { TURNSTILE_SCRIPT } from "../passkeys/turnstile-widget";
 
 /**
  * The pages' Content Security Policy (content-security-policy.ts, proxy.ts;
@@ -42,7 +41,7 @@ describe("the policy", () => {
         "img-src 'self' https://pbs.twimg.com https://abs.twimg.com",
         "font-src 'self'",
         "connect-src 'self' https://api.turnkey.com https://rpc.example.org",
-        "frame-src https://embed.birdeye.so https://challenges.cloudflare.com",
+        "frame-src https://embed.birdeye.so",
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'self'",
@@ -80,11 +79,8 @@ describe("the policy", () => {
     }
   });
 
-  test("its hosts are the app's own: X's pictures, Birdeye's chart and Turnstile's challenge", () => {
-    expect(FRAME_ORIGINS).toEqual([
-      new URL(BIRDEYE_CHART_BASE_URL).origin,
-      new URL(TURNSTILE_SCRIPT).origin,
-    ]);
+  test("its hosts are the app's own: X's pictures and Birdeye's chart (Turnstile's challenge no more since 2026-12-03)", () => {
+    expect(FRAME_ORIGINS).toEqual([new URL(BIRDEYE_CHART_BASE_URL).origin]);
     for (const host of IMAGE_ORIGINS) {
       const picture = `${host}/profile_images/1/a_normal.jpg`;
       // avatar.ts knows the host as X's: it asks for the larger picture.
