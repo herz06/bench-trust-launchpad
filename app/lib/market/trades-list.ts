@@ -1,4 +1,4 @@
-import type { MarketTrade, MarketTradesPayload } from "./types";
+import type { MarketPull, MarketTrade, MarketTradesPayload } from "./types";
 
 /**
  * A token's trades as its page lists them, put together from the pages the
@@ -68,4 +68,62 @@ export function withOlder(
     ],
     older: page.older,
   };
+}
+
+/**
+ * One row of a token's Trades tab: a trade, or a pull by the token's owner
+ * (the user, 2026-12-03: "yes a pull row in trades"). A pull isn't a
+ * trade, so the trades route doesn't give it (app/lib/server/pool-trades.ts:
+ * Bench's own swaps are none); the token's own route does, in
+ * `pullHistory`.
+ */
+export type TradesRow =
+  | { kind: "trade"; key: string; at: number | null; trade: MarketTrade }
+  | { kind: "pull"; key: string; at: number; pull: MarketPull };
+
+/**
+ * The trades with the token's pulls among them, the newest first. A pull
+ * goes above the first trade it is newer than, or as new as. One older than
+ * every trade listed waits while older trades can still be loaded, and
+ * comes at the end once there are none left to load: a pull is never shown
+ * out of its place. A trade whose time isn't known stays where the route
+ * put it. Null while the trades are being read.
+ */
+export function rowsWithPulls(
+  trades: readonly MarketTrade[] | null,
+  pulls: readonly MarketPull[] | null | undefined,
+  more: boolean
+): TradesRow[] | null {
+  if (trades === null) return null;
+  const waiting = [...(pulls ?? [])].sort((a, b) => b.at - a.at);
+  const pullRow = (pull: MarketPull): TradesRow => ({
+    kind: "pull",
+    key: `pull:${pull.signature}`,
+    at: pull.at,
+    pull,
+  });
+  const rows: TradesRow[] = [];
+  let next = 0;
+  for (const trade of trades) {
+    if (trade.at !== null)
+      while (next < waiting.length && waiting[next].at >= trade.at)
+        rows.push(pullRow(waiting[next++]));
+    rows.push({ kind: "trade", key: tradeKey(trade), at: trade.at, trade });
+  }
+  if (!more) while (next < waiting.length) rows.push(pullRow(waiting[next++]));
+  return rows;
+}
+
+/**
+ * What a pull took out of the pool for its owner: what it paid into their
+ * wallet and what it left them in the token's SOL vault, in lamports; null
+ * where neither was read.
+ */
+export function pullTakenOut(pull: MarketPull): { lamports: string } | null {
+  if (pull.paid === null && pull.kept === null) return null;
+  const lamports = (amount: MarketPull["paid"]) =>
+    amount !== null && /^[0-9]+$/.test(amount.lamports)
+      ? BigInt(amount.lamports)
+      : 0n;
+  return { lamports: (lamports(pull.paid) + lamports(pull.kept)).toString() };
 }

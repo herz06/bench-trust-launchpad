@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  pullTakenOut,
+  rowsWithPulls,
   tradeKey,
   withNewest,
   withOlder,
   type TradesList,
+  type TradesRow,
 } from "./trades-list";
-import type { MarketTrade } from "./types";
+import type { MarketPull, MarketTrade } from "./types";
 
 /** Trade number `n`: the higher, the newer. */
 const trade = (n: number, ordinal = 0): MarketTrade => ({
@@ -128,5 +131,95 @@ describe("a token's trades, put together from the route's pages", () => {
       "sig5:0",
       "sig4:0",
     ]);
+  });
+});
+
+/** A pull at the time of trade `n` plus `seconds`. */
+const pull = (n: number, seconds = 0, paid = "101720363"): MarketPull => ({
+  number: 1,
+  at: 1_762_800_000 + n + seconds,
+  signature: `pull${n}:${seconds}`,
+  paid: { sol: "0.101720363", lamports: paid },
+  kept: { sol: "0.000000000", lamports: "0" },
+  restartPending: false,
+});
+/** The rows as their names: a trade by its number, a pull as "pull". */
+const named = (rows: TradesRow[] | null) =>
+  rows?.map((row) =>
+    row.kind === "trade"
+      ? Number(row.trade.signature.slice(3))
+      : row.pull.signature
+  ) ?? null;
+
+describe("the token's pulls among its trades (the user, 2026-12-03: a pull row in trades)", () => {
+  test("a pull goes above the first trade it is newer than, or as new as", () => {
+    const { trades } = page(5, 1);
+    expect(
+      named(rowsWithPulls(trades, [pull(9), pull(3, 0), pull(1, 0.5)], false))
+    ).toEqual(["pull9:0", 5, 4, "pull3:0", 3, 2, "pull1:0.5", 1]);
+  });
+
+  test("a pull older than every trade listed waits while older trades can be loaded, and comes last at the list's end", () => {
+    const { trades } = page(5, 3);
+    expect(named(rowsWithPulls(trades, [pull(4), pull(1)], true))).toEqual([
+      5,
+      "pull4:0",
+      4,
+      3,
+    ]);
+    expect(named(rowsWithPulls(trades, [pull(4), pull(1)], false))).toEqual([
+      5,
+      "pull4:0",
+      4,
+      3,
+      "pull1:0",
+    ]);
+    // No trades yet: the pulls only once nothing older is left to load.
+    expect(named(rowsWithPulls([], [pull(1)], true))).toEqual([]);
+    expect(named(rowsWithPulls([], [pull(1)], false))).toEqual(["pull1:0"]);
+  });
+
+  test("pulls in any order are put in time order; no pulls, the trades alone; no trades read yet, nothing", () => {
+    const { trades } = page(3, 1);
+    expect(
+      named(rowsWithPulls(trades, [pull(0), pull(2, 0.5), pull(4)], false))
+    ).toEqual(["pull4:0", 3, "pull2:0.5", 2, 1, "pull0:0"]);
+    expect(named(rowsWithPulls(trades, null, false))).toEqual([3, 2, 1]);
+    expect(named(rowsWithPulls(trades, [], true))).toEqual([3, 2, 1]);
+    expect(rowsWithPulls(null, [pull(1)], false)).toBeNull();
+  });
+
+  test("a trade whose time isn't known stays where the route put it", () => {
+    const unknown = { ...trade(4), at: null };
+    const trades = [trade(5), unknown, trade(3)];
+    expect(named(rowsWithPulls(trades, [pull(3, 0.5)], false))).toEqual([
+      5,
+      4,
+      "pull3:0.5",
+      3,
+    ]);
+  });
+
+  test("each row is named once: a trade by its key, a pull by its transaction", () => {
+    const rows = rowsWithPulls(page(2, 1).trades, [pull(3)], false) ?? [];
+    expect(rows.map((row) => row.key)).toEqual([
+      "pull:pull3:0",
+      "sig2:0",
+      "sig1:0",
+    ]);
+  });
+
+  test("what a pull took out: what it paid into the wallet and what it left in the vault", () => {
+    expect(pullTakenOut(pull(1))).toEqual({ lamports: "101720363" });
+    expect(
+      pullTakenOut({
+        ...pull(1),
+        kept: { sol: "0.000000500", lamports: "500" },
+      })
+    ).toEqual({ lamports: "101720863" });
+    expect(pullTakenOut({ ...pull(1), kept: null })).toEqual({
+      lamports: "101720363",
+    });
+    expect(pullTakenOut({ ...pull(1), paid: null, kept: null })).toBeNull();
   });
 });
