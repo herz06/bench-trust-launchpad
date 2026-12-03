@@ -44,7 +44,7 @@ Open [http://localhost:3002](http://localhost:3002): the home page, with "Sign i
 │   ├── (site)/                 # The real pages, with their root layout
 │   │   ├── layout.tsx          # Fonts, stylesheets, who is signed in
 │   │   ├── bench.css           # The pages' stylesheet (light and dark)
-│   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard
+│   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard, map
 │   ├── dev/                    # The dev pages (`next dev` only)
 │   │   └── layout.dev.tsx      # Their root layout and light/dark switch
 │   ├── api/                    # Route handlers
@@ -264,6 +264,13 @@ What a member holds is read by their own browser through the browser's RPC, neve
   The job needs the server's RPC and the database, and no key; it prints counts only. The jobs' process runs it every 10 minutes (The jobs on a schedule, below).
 
 - `npm run leaderboard:devnet` (read-only) works the ranking out three ways and compares them to the lamport: on demand, from what the job stored (run `npm run index-holders -- --run` first), and its own sum from the chain's token accounts and tickets.
+
+## Map
+
+`/map` draws every token and every connection in 3D (`docs/README__Bench.md`, Map; `docs/docs-index.md`, step 43).
+
+- **The route** `GET /api/market/map` is public and reads no session (`app/lib/server/market-map.ts`, `market-map-handlers.ts`): every listed token by number with its address, `live` and `ownerConfirmed`, and every connection as two token numbers, counted up to the 10-minute mark of the public counts (`connectionGraph` in `connections.ts`; 20,000 pairs at most, and `complete` false beyond). It is read at most once a minute while someone asks, and cached for 60 s.
+- **The page** puts it together in the browser with the live tokens' figures (`GET /api/market/tokens`) and the people lists (`app/lib/map/model.ts`), lays it out with d3-force-3d (`app/lib/map/positions.ts`) and draws it with three.js (`app/components/site/map/scene.ts`), which only this page loads.
 
 ## Pull keys (dev page)
 
