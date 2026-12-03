@@ -56,13 +56,17 @@ export const INSUFFICIENT_LIQUIDITY = "Insufficient liquidity";
  *   button says what is possible there: the wallet needs SOL, for the fee
  *   and for what the trade lends and gets back, and until then a holder
  *   saw a grey button and no reason.
+ * - a sale with nothing held: the button is only off, as the shares and
+ *   Max beside it are (the user, 2026-12-03: "this shouldnt be written in
+ *   the sell box, because it makes it bigger than the buy box when
+ *   switching").
  * Every other refusal is written.
  */
 export function saysRefusal(
   code: TradeRefusalCode,
   side: "buy" | "sell"
 ): boolean {
-  if (code === "no_amount") return false;
+  if (code === "no_amount" || code === "nothing_held") return false;
   if (code === "not_enough_sol") return side === "sell";
   return true;
 }
