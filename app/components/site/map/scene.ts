@@ -15,7 +15,11 @@ import {
   WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { sphereOf, type Position } from "@/app/lib/map/positions";
+import {
+  frameOf,
+  SMALLEST_RADIUS,
+  type Position,
+} from "@/app/lib/map/positions";
 
 /**
  * The Map tab's 3D scene (three.js), drawn into a panel of the page
@@ -494,23 +498,20 @@ export function createMapScene(
     set.geometry = geometry;
   }
 
-  /** Puts the view in front of the whole network, all of it in sight. */
+  /** Puts the view in front of the whole network, every circle in sight, turning around the network's middle (positions.ts: frameOf). */
   function fit(points: readonly ScenePoint[]) {
-    const { center, radius } = sphereOf(points);
-    const halfAngle = ((camera.fov / 2) * Math.PI) / 180;
-    // The narrower of the two angles of view decides.
-    const narrower = Math.min(
-      halfAngle,
-      Math.atan(Math.tan(halfAngle) * camera.aspect)
-    );
-    const distance = (radius / Math.sin(narrower)) * 1.05;
+    const { center, distance } = frameOf(points, {
+      fov: camera.fov,
+      aspect: camera.aspect,
+    });
     controls.target.set(center.x, center.y, center.z);
     camera.position.set(center.x, center.y, center.z + distance);
     camera.near = Math.max(0.1, distance / 200);
     camera.far = distance * 20;
     camera.updateProjectionMatrix();
-    // Close enough to read a few circles, far enough to see it all small.
-    controls.minDistance = Math.max(distance / 30, 2);
+    // Close enough for a circle to fill much of the panel, far enough to
+    // see the whole network small.
+    controls.minDistance = 2 * SMALLEST_RADIUS;
     controls.maxDistance = distance * 3;
     controls.update();
   }

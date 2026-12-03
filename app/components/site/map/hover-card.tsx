@@ -13,9 +13,11 @@ const MARGIN = 8;
 /**
  * A point's card on the Map tab (app/lib/map/model.ts: mapCard): next to
  * its circle, on the right where it fits and else on the left, always
- * inside the map. It stays open while the pointer is on it, so its
- * address can be copied (`onEnter`, `onLeave`: map-canvas.tsx closes it a
- * moment after the pointer has left both).
+ * inside the map. It stays open while the mouse is on it, so its address
+ * can be copied (`onEnter`, `onLeave`: map-canvas.tsx closes it a moment
+ * after the mouse has left both). A finger's touch counts for neither: on
+ * a touch screen the card stays until a tap elsewhere on the map, a tap on
+ * its Copy button included.
  */
 export function HoverCard({
   card,
@@ -53,8 +55,12 @@ export function HoverCard({
     <div
       ref={ref}
       className="map-card"
-      onPointerEnter={onEnter}
-      onPointerLeave={onLeave}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") onEnter();
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") onLeave();
+      }}
     >
       <b className="map-card-head">{card.heading}</b>
       {card.figures ? (

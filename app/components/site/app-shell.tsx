@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BadgeCount } from "@/app/lib/badges/seen";
 import { useHeaderBadges } from "@/app/lib/hooks/use-badges";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
@@ -217,6 +217,19 @@ export function AppShell({
     invites: counted !== "invites",
     depositors: counted !== "depositors",
   });
+  // On a phone the tabs scroll sideways (bench.css, max-width 640px), and
+  // the fourth, Map, stands past the screen's edge: the current tab is
+  // brought into sight, also once the header has the member's buttons.
+  const tabs = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = tabs.current;
+    const tab = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !tab) return;
+    const strip = nav.getBoundingClientRect();
+    const own = tab.getBoundingClientRect();
+    if (own.right > strip.right) nav.scrollLeft += own.right - strip.right;
+    else if (own.left < strip.left) nav.scrollLeft -= strip.left - own.left;
+  }, [selected, me]);
   // Connections is a member's page, and opens with their first invite:
   // until then its tab is locked, for a visitor who isn't signed in too
   // (the user, 2026-12-01: "the Connections are locked when signed out- same
@@ -234,7 +247,7 @@ export function AppShell({
       <header className="top">
         <div className="wrap">
           <Logo />
-          <nav className="tabs" aria-label="Main navigation">
+          <nav className="tabs" aria-label="Main navigation" ref={tabs}>
             {TABS.map((item) => {
               const tip = lockedTip(item.key);
               return tip !== null ? (

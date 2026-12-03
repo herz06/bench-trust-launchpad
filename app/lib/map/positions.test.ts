@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  frameOf,
   layoutMap,
   radiusOf,
   SMALLEST_RADIUS,
-  sphereOf,
   type Position,
 } from "./positions";
 
@@ -29,6 +29,29 @@ const LINES = [
 
 const distance = (a: Position, b: Position) =>
   Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+/** The view the first-view tests use: 50 degrees high, twice as wide as high. */
+const VIEW = { fov: 50, aspect: 2 };
+const tanUp = Math.tan((25 * Math.PI) / 180);
+
+/**
+ * How much of the view each circle reaches from where `frameOf` puts the
+ * camera, its margin included: 1 at an edge.
+ */
+function reachOf(
+  points: readonly { position: Position; radius: number }[],
+  frame: { center: Position; distance: number }
+): number[] {
+  const { center, distance: away } = frame;
+  return points.map(({ position, radius }) => {
+    const depth = away - (position.z - center.z);
+    return Math.max(
+      ((Math.abs(position.x - center.x) + radius) * 1.08) /
+        (depth * tanUp * VIEW.aspect),
+      ((Math.abs(position.y - center.y) + radius) * 1.08) / (depth * tanUp)
+    );
+  });
+}
 
 describe("the map's layout", () => {
   test("the same network, in any order, always lands in the same places", () => {
@@ -91,15 +114,13 @@ describe("the map's layout", () => {
 
   test("a point without lines stays close by", () => {
     const placed = layoutMap({ points: POINTS, lines: LINES });
-    const { radius } = sphereOf(
-      POINTS.filter((point) => point.number !== 13).map((point) => ({
-        position: placed.get(point.number)!,
-        radius: radiusOf(point.size),
-      }))
+    const middle = { x: 0, y: 0, z: 0 };
+    const farthest = Math.max(
+      ...POINTS.filter((point) => point.number !== 13).map((point) =>
+        distance(placed.get(point.number)!, middle)
+      )
     );
-    expect(distance(placed.get(13)!, { x: 0, y: 0, z: 0 })).toBeLessThan(
-      radius * 3
-    );
+    expect(distance(placed.get(13)!, middle)).toBeLessThan(farthest * 3);
   });
 
   test("on a refresh, every point that had a place keeps it; a new one settles next to the point it is connected with", () => {
@@ -144,14 +165,63 @@ describe("the circles' sizes", () => {
     expect(radiusOf(7)).toBe(3 * SMALLEST_RADIUS);
     expect(radiusOf(Number.NaN)).toBe(SMALLEST_RADIUS);
   });
+});
 
-  test("the sphere around the network holds every circle whole", () => {
-    const sphere = sphereOf([
-      { position: { x: -10, y: 0, z: 0 }, radius: 4 },
-      { position: { x: 10, y: 0, z: 0 }, radius: 12 },
-    ]);
-    expect(sphere.center).toEqual({ x: 0, y: 0, z: 0 });
-    expect(sphere.radius).toBe(22);
-    expect(sphereOf([]).radius).toBe(SMALLEST_RADIUS);
+describe("the first view", () => {
+  test("at the network's middle, every circle whole and the view filled, a nearer circle counted larger", () => {
+    const points = [
+      { position: { x: -120, y: 0, z: 0 }, radius: 4 },
+      { position: { x: 200, y: 40, z: 0 }, radius: 12 },
+      { position: { x: 0, y: -80, z: 60 }, radius: 4 },
+    ];
+    const frame = frameOf(points, VIEW);
+    // The mean of the three points.
+    expect(frame.center.x).toBeCloseTo(80 / 3, 12);
+    expect(frame.center.y).toBeCloseTo(-40 / 3, 12);
+    expect(frame.center.z).toBeCloseTo(20, 12);
+    const reach = reachOf(points, frame);
+    for (const one of reach) expect(one).toBeLessThanOrEqual(1 + 1e-12);
+    // The nearest circle, the third, touches the view's bottom edge.
+    expect(reach[2]).toBeCloseTo(1, 12);
+    expect(Math.max(reach[0], reach[1])).toBeLessThan(1);
+  });
+
+  test("it turns around the network's middle: a long arm doesn't pull it out of the core", () => {
+    // A core of eight circles, and an arm of two reaching far out.
+    const core = [-10, 10].flatMap((x) =>
+      [-10, 10].flatMap((y) =>
+        [-10, 10].map((z) => ({ position: { x, y, z }, radius: 4 }))
+      )
+    );
+    const points = [
+      ...core,
+      { position: { x: 150, y: 0, z: 0 }, radius: 4 },
+      { position: { x: 300, y: 0, z: 0 }, radius: 4 },
+    ];
+    const frame = frameOf(points, VIEW);
+    // The middle of the box would stand halfway out along the arm, at 145.
+    expect(frame.center.x).toBeCloseTo(45, 12);
+    expect(frame.center.y).toBeCloseTo(0, 12);
+    expect(frame.center.z).toBeCloseTo(0, 12);
+    // The arm's end is still in sight, at the view's edge.
+    const reach = reachOf(points, frame);
+    for (const one of reach) expect(one).toBeLessThanOrEqual(1 + 1e-12);
+    expect(reach[9]).toBeCloseTo(1, 12);
+  });
+
+  test("a small network isn't drawn as large as the panel; nothing to show: the middle", () => {
+    const one = frameOf(
+      [{ position: { x: 5, y: 6, z: 7 }, radius: SMALLEST_RADIUS }],
+      VIEW
+    );
+    expect(one.center).toEqual({ x: 5, y: 6, z: 7 });
+    // A lone small circle is a twelfth of the panel's height across.
+    expect((2 * SMALLEST_RADIUS) / (2 * one.distance * tanUp)).toBeCloseTo(
+      1 / 12,
+      12
+    );
+    const none = frameOf([], VIEW);
+    expect(none.center).toEqual({ x: 0, y: 0, z: 0 });
+    expect(none.distance).toBe(one.distance);
   });
 });

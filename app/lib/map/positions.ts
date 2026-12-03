@@ -40,6 +40,9 @@ export function radiusOf(size: number): number {
 export const LAYOUT_STEPS = 300;
 export const REFRESH_STEPS = 120;
 
+/** The room a line leaves between the two circles it joins, in the map's units: a little more than one small circle's width. */
+const LINE_GAP = 10;
+
 /** The golden angle: new points' offsets around their anchor, spread by their number. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
@@ -123,16 +126,18 @@ export function layoutMap(input: {
       "link",
       forceLink<Node, Link>(links)
         .id((node) => node.id)
-        .distance((link) => 22 + radius(link.source) + radius(link.target))
+        .distance(
+          (link) => LINE_GAP + radius(link.source) + radius(link.target)
+        )
     )
-    .force("charge", forceManyBody<Node>().strength(-60).distanceMax(260))
+    .force("charge", forceManyBody<Node>().strength(-40).distanceMax(200))
     .force(
       "collide",
-      forceCollide<Node>((node) => node.radius + 1.5)
+      forceCollide<Node>((node) => node.radius + 2)
     )
-    .force("x", forceX<Node>(0).strength(0.04))
-    .force("y", forceY<Node>(0).strength(0.04))
-    .force("z", forceZ<Node>(0).strength(0.04));
+    .force("x", forceX<Node>(0).strength(0.05))
+    .force("y", forceY<Node>(0).strength(0.05))
+    .force("z", forceZ<Node>(0).strength(0.05));
   simulation.tick(fresh ? LAYOUT_STEPS : REFRESH_STEPS);
 
   // From scratch the network is put in the middle; after a refresh nothing
@@ -162,29 +167,50 @@ export function layoutMap(input: {
 }
 
 /**
- * The smallest sphere around the middle of `points` that holds every circle
- * whole: where the camera looks, and how far back it stands to show the
- * whole network.
+ * The least half-height of the first view, in the map's units: a network of
+ * a few points isn't drawn as large as the panel.
  */
-export function sphereOf(
-  points: readonly { position: Position; radius: number }[]
-): { center: Position; radius: number } {
-  if (points.length === 0)
-    return { center: { x: 0, y: 0, z: 0 }, radius: SMALLEST_RADIUS };
+const LEAST_HALF_VIEW = 12 * SMALLEST_RADIUS;
+
+/**
+ * Where the camera first stands: in front of the network, looking along −z
+ * as the scene starts, at the network's middle, and just far enough back
+ * that every circle is whole in a view of this angle (`fov`, the vertical
+ * one, in degrees) and shape (`aspect`, its width over its height), with a
+ * margin around it. A circle nearer the camera is drawn larger, and counts
+ * as such.
+ *
+ * The middle is the mean of the points, where `layoutMap` puts a network
+ * laid out from scratch, and the view turns around it (scene.ts): the bulk
+ * of the network stays in place while it turns, and its long arms swing
+ * around it. The middle of the box around the circles would stand out
+ * along an arm, and the core would swing instead (the user, 2026-12-03:
+ * "it feels weird moving the model, like it is weirdly centered").
+ */
+export function frameOf(
+  points: readonly { position: Position; radius: number }[],
+  view: { fov: number; aspect: number },
+  margin = 1.08
+): { center: Position; distance: number } {
+  const tanUp = Math.tan((view.fov * Math.PI) / 360);
+  const tanAcross = tanUp * view.aspect;
   const center: Position = { x: 0, y: 0, z: 0 };
-  for (const { position } of points) {
-    center.x += position.x / points.length;
-    center.y += position.y / points.length;
-    center.z += position.z / points.length;
-  }
-  let radius = SMALLEST_RADIUS;
-  for (const { position, radius: own } of points) {
-    const distance = Math.hypot(
-      position.x - center.x,
-      position.y - center.y,
-      position.z - center.z
+  let distance = LEAST_HALF_VIEW / tanUp;
+  if (points.length === 0) return { center, distance };
+  for (const { position } of points)
+    for (const axis of ["x", "y", "z"] as const)
+      center[axis] += position[axis] / points.length;
+  for (const { position, radius } of points) {
+    const across = (Math.abs(position.x - center.x) + radius) * margin;
+    const up = (Math.abs(position.y - center.y) + radius) * margin;
+    // How much nearer the camera the circle stands than the middle.
+    const nearer = position.z - center.z;
+    distance = Math.max(
+      distance,
+      across / tanAcross + nearer,
+      up / tanUp + nearer,
+      nearer + 2 * radius
     );
-    radius = Math.max(radius, distance + own);
   }
-  return { center, radius };
+  return { center, distance };
 }

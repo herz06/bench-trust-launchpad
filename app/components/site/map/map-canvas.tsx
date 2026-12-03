@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { avatarSources } from "@/app/lib/avatar";
+import { createCardTiming } from "@/app/lib/map/card-timing";
 import { layoutMap, radiusOf, type Position } from "@/app/lib/map/positions";
 import { mapCard, type MapModel } from "@/app/lib/map/model";
 import { HoverCard } from "./hover-card";
@@ -17,16 +18,15 @@ import { createMapScene, type MapScene, type ScreenSpot } from "./scene";
  *   the network changes (another point or line), and the points that had a
  *   place keep it. The figures that change every five seconds only change
  *   the circles' sizes.
- * - **A card** opens while the pointer is over a point, or at a tap on a
- *   touch screen, and closes a moment after the pointer has left both the
- *   point and the card, at a tap elsewhere, or when the view is turned or
- *   zoomed.
+ * - **A card** opens while the mouse is over a point, and stays while the
+ *   mouse is on the card, so its address can be copied. It closes a moment
+ *   after the mouse has left both, or when the view is turned or zoomed.
+ *   On a touch screen a tap on a point opens it, and it stays until a tap
+ *   elsewhere on the map. When it opens, stays and closes:
+ *   app/lib/map/card-timing.ts.
  * - **The scene follows** the panel's size, the page's zoom on a wide
  *   window (bench.css: --page-zoom) and the light/dark switch.
  */
-
-/** How long a card stays after the pointer has left its point and the card. */
-const CLOSE_MS = 300;
 
 const MIDDLE: Position = { x: 0, y: 0, z: 0 };
 
@@ -73,22 +73,18 @@ export default function MapCanvas({ model }: { model: MapModel }) {
   const layout = useRef<Layout | null>(null);
   /** The model last drawn: a scene made after it (a remount) draws it at once. */
   const latest = useRef<MapModel | null>(null);
-  const closing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState<{
     number: number;
     spot: ScreenSpot;
   } | null>(null);
   const [failed, setFailed] = useState(false);
-
-  const keepOpen = useCallback(() => clearTimeout(closing.current), []);
-  const closeSoon = useCallback(() => {
-    clearTimeout(closing.current);
-    closing.current = setTimeout(() => setOpen(null), CLOSE_MS);
-  }, []);
-  const closeNow = useCallback(() => {
-    clearTimeout(closing.current);
-    setOpen(null);
-  }, []);
+  const [card] = useState(() =>
+    createCardTiming<ScreenSpot>({
+      show: (number, spot) => setOpen({ number, spot }),
+      hide: () => setOpen(null),
+    })
+  );
+  useEffect(() => () => card.dispose(), [card]);
 
   // The scene lives as long as its panel: made when the panel is there,
   // and everything of it let go when the panel goes.
@@ -97,16 +93,7 @@ export default function MapCanvas({ model }: { model: MapModel }) {
       if (!host) return;
       let made: MapScene;
       try {
-        made = createMapScene(host, {
-          point(number, spot, how) {
-            if (number !== null && spot) {
-              clearTimeout(closing.current);
-              setOpen({ number, spot });
-            } else if (how === "tap") closeNow();
-            else closeSoon();
-          },
-          moved: closeNow,
-        });
+        made = createMapScene(host, { point: card.point, moved: card.moved });
       } catch {
         // No WebGL here: the page says so.
         setFailed(true);
@@ -132,13 +119,14 @@ export default function MapCanvas({ model }: { model: MapModel }) {
         resized.disconnect();
         window.removeEventListener("resize", onWindow);
         themed.disconnect();
-        clearTimeout(closing.current);
+        // Its point is gone with the scene.
+        card.moved();
         made.dispose();
         scene.current = null;
         layout.current = null;
       };
     },
-    [closeNow, closeSoon]
+    [card]
   );
 
   useEffect(() => {
@@ -164,8 +152,8 @@ export default function MapCanvas({ model }: { model: MapModel }) {
         <HoverCard
           card={mapCard(point)}
           spot={open.spot}
-          onEnter={keepOpen}
-          onLeave={closeSoon}
+          onEnter={card.enterCard}
+          onLeave={card.leaveCard}
         />
       )}
     </div>
