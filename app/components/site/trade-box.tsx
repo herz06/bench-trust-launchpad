@@ -653,7 +653,8 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         <SignInButton />
       )}
       {member !== null && member.holding > 0n && (
-        <div className="note num">
+        // tb-hold: the token page's chart is taller by this line (bench.css).
+        <div className="note num tb-hold">
           You hold {formatTokens(member.holding)} tokens.
         </div>
       )}

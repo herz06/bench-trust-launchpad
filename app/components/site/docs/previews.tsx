@@ -1187,7 +1187,9 @@ function TradeBoxPreview() {
           {said}
         </div>
       )}
-      <div className="note num">You hold {tokensLabel(HELD_TOKENS)} tokens.</div>
+      <div className="note num tb-hold">
+        You hold {tokensLabel(HELD_TOKENS)} tokens.
+      </div>
     </div>
   );
 }
