@@ -114,8 +114,6 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   mail_unavailable:
     "The mail couldn't be sent, so nothing changed. Try again later.",
   no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
-  bot_check:
-    "Bench couldn't confirm that a person is signing in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
   barred: "This account is barred from signing in. Please contact Bench.",
   sign_up_refused: "Bench couldn't save that. Check the form and try again.",

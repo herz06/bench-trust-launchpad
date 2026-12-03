@@ -24,7 +24,6 @@ import {
   subscribeTermsNote,
   termsAcceptedHere,
 } from "@/app/lib/onboarding/visitor-terms";
-import { setBotCheckToken } from "@/app/lib/passkeys/bot-check-token";
 import {
   passkeysAvailable,
   type CreatedPasskey,
@@ -47,7 +46,6 @@ import {
   signInPart,
 } from "@/app/lib/passkeys/settings-panel";
 import {
-  fromX,
   RECOVERY_CODE_HINT,
   recoveryCodeOf,
   refusalOf,
@@ -62,10 +60,6 @@ import {
   type SignInParagraph,
   type SignInView,
 } from "@/app/lib/passkeys/sign-in-steps";
-import {
-  turnstileSiteKey,
-  turnstileToken,
-} from "@/app/lib/passkeys/turnstile-widget";
 import { createPullChainReader, readPullKeysState } from "@/app/lib/pull/chain";
 import {
   fetchPasskeyConfig,
@@ -217,14 +211,13 @@ async function lookAtPullKey(): Promise<PullKeyOffer | null> {
  * each shows): the passkey, a first passkey, a new passkey's code and its
  * replacement, a waiting replacement after signing in, and, after a sign-in
  * with a new passkey, its pull key's replacement. X sends the member to the
- * callback page, which draws this.
+ * callback page, which draws this. X's answer goes to Bench as soon as the
+ * page loads: the bot check that ran first (Cloudflare Turnstile, the
+ * verification round's R-H-01) was removed on 2026-12-03, because it
+ * turned real people away.
  *
- * - **The bot check** (Cloudflare Turnstile; the verification round's
- *   R-H-01): where the address carries X's answer, the widget runs first,
- *   in the box under the card, and its token goes with X's answer to Bench
- *   (bot-check-token.ts).
- * - **"Replace my passkey"** from Settings comes here after X, and the
- *   passkey's step opens on the replacement (replace-intent.ts).
+ * **"Replace my passkey"** from Settings comes here after X, and the
+ * passkey's step opens on the replacement (replace-intent.ts).
  *
  * A passkey prompt opens straight from the press, with nothing awaited
  * before it: Safari opens one only while the press counts as the
@@ -235,7 +228,6 @@ async function lookAtPullKey(): Promise<PullKeyOffer | null> {
 export function SignInStepsView() {
   const [page, dispatch] = useReducer(signInAfter, SIGN_IN_START);
   const popup = useTransactionPopup();
-  const botBox = useRef<HTMLDivElement | null>(null);
   const pullKeyOffer = useRef<PullKeyOffer | null>(null);
   const [code, setCode] = useState("");
   // The sign-up's form (a first passkey's step for a member who hasn't
@@ -279,15 +271,7 @@ export function SignInStepsView() {
     }
     const search = window.location.search;
     const replace = takeReplaceIntent();
-    (async () => {
-      // X's answer goes to Bench with the bot check's token (R-H-01).
-      if (fromX(search)) {
-        const siteKey = await turnstileSiteKey();
-        if (siteKey && botBox.current)
-          setBotCheckToken(await turnstileToken(botBox.current, siteKey));
-      }
-      return openSignIn(search);
-    })()
+    openSignIn(search)
       .then((opening) => {
         if (opening.kind === "step") {
           // The sign-up's form starts with what this tab kept of it (a
@@ -699,25 +683,21 @@ export function SignInStepsView() {
   }
 
   return (
-    <>
-      <SignInCard
-        view={view}
-        code={code}
-        codeDisabled={page.screen.at === "step" && page.screen.busy !== null}
-        onCode={setCode}
-        form={{
-          handle,
-          name,
-          email,
-          onHandle: setHandle,
-          onName: setName,
-          onEmail: setEmail,
-        }}
-        onPress={press}
-      />
-      {/* Cloudflare Turnstile's widget: it shows itself only when it needs the member. */}
-      <div ref={botBox} className="mt-4 flex justify-center" />
-    </>
+    <SignInCard
+      view={view}
+      code={code}
+      codeDisabled={page.screen.at === "step" && page.screen.busy !== null}
+      onCode={setCode}
+      form={{
+        handle,
+        name,
+        email,
+        onHandle: setHandle,
+        onName: setName,
+        onEmail: setEmail,
+      }}
+      onPress={press}
+    />
   );
 }
 

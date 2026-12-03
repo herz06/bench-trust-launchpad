@@ -1802,8 +1802,6 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
     configured: true,
     allow: () => true,
     clientOf: () => "203.0.113.7",
-    // The bot check passes here: its own tests are bot-check.test.ts and passkey-handlers.test.ts.
-    botCheck: async () => true,
     stepToken: async () => "step-token",
     setStepToken: async () => {},
     clearStepToken: async () => {},
@@ -1931,6 +1929,8 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
         code: fc.string({ minLength: 1, maxLength: 40 }),
         codeVerifier: fc.string({ minLength: 40, maxLength: 130 }),
         publicKey,
+        // What a page loaded before the bot check's removal (2026-12-03)
+        // still sends: of any kind, it is dropped, so it decides nothing.
         turnstileToken: fc.oneof(
           fc.string({ minLength: 1, maxLength: 60 }),
           fc.string({ maxLength: 0 }),
@@ -1943,9 +1943,7 @@ describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () 
         typeof body.codeVerifier === "string" &&
         /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
         typeof body.publicKey === "string" &&
-        /^0[23][0-9a-f]{64}$/.test(body.publicKey) &&
-        (body.turnstileToken === undefined ||
-          isText(body.turnstileToken, 1, 2048)),
+        /^0[23][0-9a-f]{64}$/.test(body.publicKey),
     },
     {
       path: "/api/auth/passkey",

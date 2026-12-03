@@ -1,7 +1,6 @@
 import "server-only";
 import { z } from "zod";
 import {
-  botCheckTokenSchema,
   passkeyOptionsRequestSchema,
   recoveryConfirmRequestSchema,
   recoveryPasskeyRequestSchema,
@@ -37,7 +36,7 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  * passkey-flows.ts; here: who may ask, what a body must be, and what the
  * answer says.
  *
- *   POST /api/auth/x                 { code, codeVerifier, publicKey, turnstileToken }: X, then the step
+ *   POST /api/auth/x                 { code, codeVerifier, publicKey }: X, then the step
  *   GET  /api/auth/pending           the step again (a reload)
  *   POST /api/auth/passkey           { assertion, publicKey }: sign in with a passkey
  *   POST /api/auth/passkey/create    { attestation, publicKey }: a first passkey
@@ -61,10 +60,12 @@ import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
  *   member must be able to stop a hostile replacement whatever else waits.
  * - **Each route has its limit,** per browser address for the steps and the
  *   stop page, per member in Settings, and in all for X sign-ins (Turnkey's
- *   requests are few), counted only for a request whose body is one and
- *   whose bot check passed (Cloudflare Turnstile, bot-check.ts; the
- *   verification round's R-H-01), so junk can't fill it. A refused request
- *   has counted. The count of everyone's sign-ins logs each refusal. The stop page has no limit shared by
+ *   requests are few), counted for every request whose body is one. A
+ *   refused request has counted. Junk with a body of the right shape counts
+ *   in all too, so a flood of it can hold real sign-ins up while it lasts:
+ *   accepted on 2026-12-03, when the bot check that kept it out (Cloudflare
+ *   Turnstile, the verification round's R-H-01) was removed because it
+ *   turned real people away (docs/connections-and-approvals.md, Limits). The count of everyone's sign-ins logs each refusal. The stop page has no limit shared by
  *   everyone (the second review's H-01): its challenge is made without a row
  *   (passkey-flows.ts: stopPageOptions), and a stop counts per passkey once
  *   its answer verified, which only the passkey's holder can make happen.
@@ -99,12 +100,6 @@ export type PasskeyRouteDependencies = {
   allow(key: string, route: PasskeyRoute): boolean;
   /** The browser's address as a limit's key (passkey-runtime.ts: clientOf); never "all". */
   clientOf(request: Request): string;
-  /**
-   * Whether the X step's bot-check token is good (bot-check.ts), for this
-   * request's client address. A dev build with dev mocks lets every one
-   * through. Never throws.
-   */
-  botCheck(token: string | undefined, request: Request): Promise<boolean>;
   stepToken(): Promise<string | undefined>;
   setStepToken(token: string, expires: Date): Promise<void>;
   clearStepToken(): Promise<void>;
@@ -276,12 +271,15 @@ function failure(route: string, error: unknown): Response {
 
 // ---------------------------------------------------------------- sign-in
 
+/**
+ * X's answer. A page loaded before 2026-12-03 still sends the bot check's
+ * `turnstileToken`: like any other key the schema doesn't name, it is
+ * dropped, so that sign-in goes on.
+ */
 const signInXSchema = z.object({
   code: z.string().min(1).max(2048),
   codeVerifier: codeVerifierSchema,
   publicKey: sessionPublicKeySchema,
-  /** Cloudflare Turnstile's token from the sign-in page's widget (bot-check.ts). */
-  turnstileToken: botCheckTokenSchema.optional(),
 });
 
 /** POST /api/auth/x: X's code; answers the passkey's step and sets its cookie. No session yet. */
@@ -299,13 +297,6 @@ export async function handleSignInX(
   if (!deps.allow(deps.clientOf(request), "signInX")) return rateLimited();
   const body = await bodyOf(request, signInXSchema);
   if (!body.ok) return body.refusal;
-  // The bot check, before everyone's count: junk that passes no check counts nowhere.
-  if (!(await deps.botCheck(body.data.turnstileToken, request)))
-    return refusal(
-      "bot_check",
-      "Bench couldn't confirm that a person is signing in. Reload the page and sign in with X again.",
-      403
-    );
   // Everyone's X sign-ins, for Turnkey's sake: only those whose body is one count.
   if (!deps.allow("all", "signInX")) {
     console.error("[passkeys] sign-in refused: everyone's count is full");

@@ -80,10 +80,6 @@ function fakes(overrides: Partial<PasskeyRouteDependencies> = {}) {
     configured: true,
     allow: () => true,
     clientOf: () => "203.0.113.7",
-    botCheck: async (token) => {
-      calls.push(`botCheck ${token ?? "none"}`);
-      return token === "turnstile-ok";
-    },
     stepToken: async () => "step-token",
     setStepToken: record("setStepToken", undefined),
     clearStepToken: record("clearStepToken", undefined),
@@ -159,7 +155,6 @@ const POSTS: Array<
       code: "c",
       codeVerifier: "v".repeat(43),
       publicKey: KEY,
-      turnstileToken: "turnstile-ok",
     },
   ],
   [
@@ -564,7 +559,7 @@ describe("X sign-in's count of everyone's", () => {
     ]);
   });
 
-  test("full, it refuses before X is asked, and says so in the log (the verification round's R-H-01)", async () => {
+  test("full, it refuses before X is asked, and says so in the log", async () => {
     const logged = spyOn(console, "error").mockImplementation(() => {});
     logged.mockClear();
     const { deps, calls } = fakes({ allow: (key) => key !== "all" });
@@ -573,39 +568,30 @@ describe("X sign-in's count of everyone's", () => {
       deps
     );
     expect(response.status).toBe(429);
-    expect(calls).toEqual(["botCheck turnstile-ok"]);
+    expect(calls).toEqual([]);
     expect(logged.mock.calls.map((call) => call.join(" "))).toEqual([
       "[passkeys] sign-in refused: everyone's count is full",
     ]);
   });
 });
 
-describe("X sign-in's bot check (Cloudflare Turnstile; the verification round's R-H-01)", () => {
-  test("after the browser's limit and the body, before everyone's count: junk that passes no check counts nowhere", async () => {
-    const asked: string[] = [];
-    const { deps, calls } = fakes({
-      allow: (key, route) => {
-        asked.push(`${route} ${key}`);
-        return true;
-      },
-    });
-    for (const token of [undefined, "turnstile-bad"]) {
-      asked.length = 0;
-      calls.length = 0;
-      const body = { ...(POSTS[0][2] as Record<string, unknown>) };
-      if (token) body.turnstileToken = token;
-      else delete body.turnstileToken;
-      const response = await handleSignInX(post("/api/auth/x", body), deps);
-      expect(response.status).toBe(403);
-      const answer = await response.json();
-      expect(answer.error.code).toBe("bot_check");
-      expect(response.headers.get("cache-control")).toBe("private, no-store");
-      expect(asked).toEqual(["signInX 203.0.113.7"]);
-      expect(calls).toEqual([`botCheck ${token ?? "none"}`]);
-    }
+describe("X sign-in", () => {
+  test("a page loaded before the bot check's removal (2026-12-03) still signs in: its token is dropped, never sent to X", async () => {
+    const { deps, calls } = fakes();
+    const response = await handleSignInX(
+      post("/api/auth/x", {
+        ...(POSTS[0][2] as Record<string, unknown>),
+        turnstileToken: "turnstile-token",
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const asked = calls.find((call) => call.startsWith("beginXSignIn"));
+    expect(asked).toBeDefined();
+    expect(asked).not.toContain("turnstile");
   });
 
-  test("a body that isn't one is refused before the check is asked; over the browser's limit, neither", async () => {
+  test("a body that isn't one is refused before X is asked; over the browser's limit, too", async () => {
     const { deps, calls } = fakes();
     expect(
       (await handleSignInX(post("/api/auth/x", { junk: true }), deps)).status
@@ -616,18 +602,6 @@ describe("X sign-in's bot check (Cloudflare Turnstile; the verification round's 
         .status
     ).toBe(429);
     expect([...calls, ...limited.calls]).toEqual([]);
-  });
-
-  test("its token goes to the check, never to X", async () => {
-    const { deps, calls } = fakes();
-    const response = await handleSignInX(
-      post("/api/auth/x", POSTS[0][2]),
-      deps
-    );
-    expect(response.status).toBe(200);
-    const asked = calls.find((call) => call.startsWith("beginXSignIn"));
-    expect(asked).toBeDefined();
-    expect(asked).not.toContain("turnstile");
   });
 
   test("the new step replaces the one this browser's cookie named", async () => {
