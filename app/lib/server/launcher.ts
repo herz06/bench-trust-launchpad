@@ -4372,7 +4372,7 @@ token, closes the empty tickets whose approval has expired, and pays the
 refunds and the tokens that wait where their depositor can take them now. Then
 the fees: it collects Bench's half from every live token where that half has
 reached 0.01 SOL (dlmm_collect_fees), and forwards Bench's share to the
-treasury once 0.05 SOL has collected.
+treasury once 1 SOL has collected.
 
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>

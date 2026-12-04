@@ -594,7 +594,7 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
 
    The treasury has to be set before launches are opened (see Close and launch). Where launches were opened before that rule, as on devnet, pulls work without a treasury and only the forwarding waits.
 
-2. **The settle job** (`npm run settle-sales`, as in Close and launch) forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected. Before that it collects Bench's half from the live tokens' positions (Claiming fees, below). No restart is ever owed, so since step 12's second release it has none to finish.
+2. **The settle job** (`npm run settle-sales`, as in Close and launch) forwards Bench's share to the treasury (`sweep_treasury`) once 1 SOL has collected (0.05 SOL until 2026-12-04). Before that it collects Bench's half from the live tokens' positions (Claiming fees, below). No restart is ever owed, so since step 12's second release it has none to finish.
 
 3. **The dev page.** `/dev/pull` pulls the signed-in member's own token with a real passkey, through the same code. It needs a live token and a registered pull key (`/dev/pull-keys`) for that member, and exists only in dev builds. Open it at the origin the program's settings name.
 
