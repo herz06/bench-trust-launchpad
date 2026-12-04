@@ -140,8 +140,13 @@ function asSection(markdown: string): string {
 }
 
 /**
- * `/docs.md`: one document. What it is, then its two sections: the README
- * as it is written (`readme`: the repository's README.md), then the paper.
+ * `/docs.md`: one document. What it is, then what Bench trades and what the
+ * pull is for (the user, 2026-12-04: "Make it more clear that the network and
+ * reputation of the person is traded and that's the way to make money. The
+ * pull is just there to create connection between the trust in that person
+ * and the token price. It only exists for that reason and is likely never
+ * getting used"), then its two sections: the README as it is written
+ * (`readme`: the repository's README.md), then the paper.
  */
 export function agentDocs(readme: string): string {
   return [
@@ -153,6 +158,8 @@ export function agentDocs(readme: string): string {
     "2. **The Bench Concept Paper:** the paper the Docs page shows, word for word. Where the page has a graphic or a preview, a note in square brackets says so.",
     "",
     "For how the product works today, go by the first section.",
+    "",
+    "**What is traded, and how money is made.** Bench trades a person's network and reputation, measured as the amount of money others trust them with. That is how money is made on Bench, in two ways: traders buy the tokens of people they expect others to trust with more, and owners earn a share of every trade's fee for as long as their token lives. The pull, an owner taking all the money in their token's pool at once, is not a third way to make money. It exists only to connect the trust in a person with their token's price, and it is likely never used. It is still possible at any time, without warning: the first section's Risks say what that means for holders.",
     "",
     `Bench itself is at ${SITE_ADDRESS}. Its other pages are an app that needs a browser, and some of them a sign-in.`,
     "",
@@ -176,7 +183,7 @@ export function llmsIndex(): string {
   return [
     "# Bench",
     "",
-    "> A capital market for people. Bench trades the amount of money a person is trusted with: every SOL used to buy a person's token goes into the token's pool, and the person can take all of it.",
+    "> A capital market for people. Bench trades a person's network and reputation, measured as the amount of money they are trusted with: every SOL used to buy a person's token goes into the token's pool, and the person could take all of it. That pull exists only to connect the trust in the person with the token's price, and it is likely never used.",
     "",
     `Bench is at ${SITE_ADDRESS} and runs on Solana. Its pages are an app that needs a browser, so read the plain text below instead.`,
     "",
