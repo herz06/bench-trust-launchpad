@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import "./test-env";
-import { mePayloadOf, readMe, type MeUser } from "./me";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { meDependencies, mePayloadOf, readMe, type MeUser } from "./me";
 import { isFounder } from "./network";
 import { TEST_FOUNDER_X_USER_ID } from "./test-env";
 
@@ -254,5 +256,24 @@ describe("what a member's browser is told about them", () => {
     expect(JSON.stringify(founder)).not.toContain(TEST_FOUNDER_X_USER_ID);
     // In the network, as every founder is, but not on the list: no founder.
     expect((await readMe(deps(row)))?.founder).toBe(false);
+  });
+
+  test("the server's own wiring: whether a member is a founder is the server's list, for GET /api/me and the layout alike", () => {
+    // The Map's page and its tab are drawn from what these say.
+    const codeOf = (file: string) =>
+      readFileSync(path.join(import.meta.dir, "../../..", file), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "")
+        .replace(/\s+/g, " ");
+    expect(meDependencies.isFounder(TEST_FOUNDER_X_USER_ID)).toBe(true);
+    expect(meDependencies.isFounder("1234567890123456789")).toBe(false);
+    expect(meDependencies.isFounder("")).toBe(false);
+    expect(codeOf("app/api/me/route.ts")).toContain(
+      "return handleMe(meDependencies);"
+    );
+    // The layout's read takes the same, its session alone from the request's cookie.
+    expect(codeOf("app/lib/server/me.ts")).toContain(
+      "return await readMe({ ...meDependencies, sessionUser: () => findSessionUser(token), });"
+    );
   });
 });

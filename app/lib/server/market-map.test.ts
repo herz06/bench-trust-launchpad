@@ -1,5 +1,5 @@
 import "./test-env";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
@@ -675,6 +675,28 @@ const codeOf = (file: string) =>
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "");
 
+/**
+ * Every source the server or a browser could run, tests aside, as paths
+ * from the repo's root: the app, the scripts, the packages, the deploy
+ * folder, and the root's proxy and instrumentation.
+ */
+function sourceFiles(): string[] {
+  const found: string[] = [];
+  const walk = (directory: string) => {
+    for (const name of readdirSync(path.join(ROOT, directory))) {
+      if (["node_modules", ".next", "dist", ".wrangler"].includes(name))
+        continue;
+      const file = `${directory}/${name}`;
+      if (statSync(path.join(ROOT, file)).isDirectory()) walk(file);
+      else if (/\.(tsx?|m?js)$/.test(name) && !/\.test\.tsx?$/.test(name))
+        found.push(file);
+    }
+  };
+  for (const directory of ["app", "scripts", "packages", "deploy"])
+    walk(directory);
+  return [...found, "proxy.ts", "instrumentation.ts"].sort();
+}
+
 describe("the route on this server", () => {
   test("one route serves the map, a member's own: none under /api/market/, which everyone may ask and anyone may keep", () => {
     expect(existsSync(path.join(ROOT, "app/api/me/map/route.ts"))).toBe(true);
@@ -722,6 +744,65 @@ describe("the route on this server", () => {
     expect(source).toContain(
       "listSales: async () => serverTrialFilter().sales(await listSales(rpcUrl)),"
     );
+  });
+
+  test("the map is read in one place and served from one place: no other source names a part of it", () => {
+    // A second reader of the server's map, or a second page drawing it,
+    // would hand it out past the founders' check.
+    const sources = sourceFiles().map((file) => [file, codeOf(file)] as const);
+    expect(sources.length).toBeGreaterThan(100);
+    const namedBy = (name: string) =>
+      sources
+        .filter(([, code]) => new RegExp(`\\b${name}\\b`).test(code))
+        .map(([file]) => file);
+    expect({
+      connectionGraph: namedBy("connectionGraph"),
+      assembleMap: namedBy("assembleMap"),
+      createMarketMap: namedBy("createMarketMap"),
+      marketMapDependencies: namedBy("marketMapDependencies"),
+      foundersMapDependencies: namedBy("foundersMapDependencies"),
+      handleFoundersMap: namedBy("handleFoundersMap"),
+      fetchMarketMap: namedBy("fetchMarketMap"),
+      useMarketMap: namedBy("useMarketMap"),
+      MapView: namedBy("MapView"),
+    }).toEqual({
+      connectionGraph: [
+        "app/lib/server/connections.ts",
+        "app/lib/server/market-map.ts",
+        "app/lib/server/market-runtime.ts",
+      ],
+      assembleMap: ["app/lib/server/market-map.ts"],
+      createMarketMap: [
+        "app/lib/server/market-map.ts",
+        "app/lib/server/market-runtime.ts",
+      ],
+      marketMapDependencies: [
+        "app/lib/server/founders-map-runtime.ts",
+        "app/lib/server/market-runtime.ts",
+      ],
+      foundersMapDependencies: [
+        "app/api/me/map/route.ts",
+        "app/lib/server/founders-map-runtime.ts",
+      ],
+      handleFoundersMap: [
+        "app/api/me/map/route.ts",
+        "app/lib/server/market-map-handlers.ts",
+      ],
+      fetchMarketMap: [
+        "app/lib/hooks/use-market.ts",
+        "app/lib/market/client.ts",
+      ],
+      useMarketMap: [
+        "app/components/site/map-view.tsx",
+        "app/lib/hooks/use-market.ts",
+      ],
+      MapView: ["app/(site)/map/page.tsx", "app/components/site/map-view.tsx"],
+    });
+    // The server's one map is kept in one variable, handed out by
+    // marketMapDependencies alone (above).
+    expect(
+      codeOf("app/lib/server/market-runtime.ts").match(/\bmarketMap\b/g)
+    ).toHaveLength(2);
   });
 });
 

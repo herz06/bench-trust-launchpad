@@ -6,8 +6,9 @@ import { mapShownTo } from "./access";
 
 /**
  * Who sees the Map until it opens to everyone: founders only (access.ts).
- * The page and the header are held to it here, by their sources; the data
- * route by its handler's tests (app/lib/server/market-map.test.ts).
+ * The page, the header and the map's view are held to it here, by their
+ * sources; the data route by its handler's tests, and nothing else reaching
+ * the map by a walk of every source (app/lib/server/market-map.test.ts).
  */
 
 const member = (founder: boolean): MePayload => ({
@@ -47,11 +48,11 @@ describe("who sees the Map", () => {
   });
 
   test("the page: anyone else gets the site's page that doesn't exist, before the map is rendered", () => {
-    const source = codeOf("app/(site)/map/page.tsx");
-    const gate = source.indexOf("if (!mapShownTo(await loadMe())) notFound();");
-    expect(gate).toBeGreaterThan(-1);
-    expect(source.indexOf("return <MapView />;")).toBeGreaterThan(gate);
-    expect(source.match(/<MapView\b/g)).toHaveLength(1);
+    // Word for word: a `try` around the check, say, would catch Next's
+    // not-found signal and render the map for everyone.
+    expect(codeOf("app/(site)/map/page.tsx").trim()).toBe(
+      'import { notFound } from "next/navigation"; import { MapView } from "@/app/components/site/map-view"; import { mapShownTo } from "@/app/lib/map/access"; import { loadMe } from "@/app/lib/server/me"; export const metadata = { title: "Map" }; export default async function Page() { if (!mapShownTo(await loadMe())) notFound(); return <MapView />; }'
+    );
   });
 
   test("the header: the Map tab is drawn for whoever sees the Map, and only from the filtered list", () => {
@@ -61,5 +62,20 @@ describe("who sees the Map", () => {
     );
     expect(source).toContain("{shown.map((item) => {");
     expect(source.match(/\bTABS\b/g)).toHaveLength(2);
+  });
+
+  test("the map's view asks for the map only while the session says founder, and shows nothing of it otherwise", () => {
+    // A founder taken off the list while the page is open loses the map at
+    // the browser's next read of who they are.
+    const view = codeOf("app/components/site/map-view.tsx");
+    expect(view).toContain("const shown = mapShownTo(me);");
+    expect(view.match(/\buseMarketMap\([^)]*\)/g)).toEqual([
+      "useMarketMap(shown)",
+    ]);
+    expect(view).toContain("if (!shown) body = null;");
+    expect(view).toContain("{shown && <MapLegend model={model} />}");
+    const hook = codeOf("app/lib/hooks/use-market.ts");
+    expect(hook).toContain('shown ? (["market", "map"] as const) : null,');
+    expect(hook).toContain("map: shown ? (data ?? null) : null,");
   });
 });

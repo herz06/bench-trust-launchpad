@@ -293,21 +293,23 @@ function retryWithNextMapPoll(
 
 /**
  * The connection map's tokens and connections, kept up to date
- * (GET /api/me/map, for founders only until the Map opens to everyone; the
- * page asks only for a founder): every listed token by number with its address,
- * whether it is live, and every connection as a pair of token numbers,
- * counted up to the same mark as the site's other public figures. Numbers
- * only, never a name: who is behind a number is for the lists of people to
- * say (app/lib/people/join.ts). Asked every minute and when the tab comes
- * back into view.
+ * (GET /api/me/map, for founders only until the Map opens to everyone):
+ * every listed token by number with its address, whether it is live, and
+ * every connection as a pair of token numbers, counted up to the same mark
+ * as the site's other public figures. Numbers only, never a name: who is
+ * behind a number is for the lists of people to say
+ * (app/lib/people/join.ts). Asked every minute and when the tab comes back
+ * into view, while `shown` (app/lib/map/access.ts: mapShownTo) says the
+ * viewer may see it; otherwise never, and nothing is returned.
  *
  * `map` is null until the first answer. While Bench can't be asked it keeps
  * the last answer, and `error` says why: a `MarketRequestError` with the
  * server's code.
  */
-export function useMarketMap() {
+export function useMarketMap(shown: boolean) {
   const { data, error } = useSWR(
-    ["market", "map"] as const,
+    // Asked only while the viewer may see the map (app/lib/map/access.ts).
+    shown ? (["market", "map"] as const) : null,
     () => fetchMarketMap(),
     {
       refreshInterval: MARKET_MAP_POLL_MS,
@@ -316,7 +318,7 @@ export function useMarketMap() {
     }
   );
   return {
-    map: data ?? null,
-    error: error as MarketRequestError | undefined,
+    map: shown ? (data ?? null) : null,
+    error: shown ? (error as MarketRequestError | undefined) : undefined,
   };
 }
