@@ -8,8 +8,10 @@ import page2 from "./assets/guide/page2.png";
 import page3 from "./assets/guide/page3.png";
 
 /**
- * "How it works", from the Connections page: the prototype's three pages,
- * in the user's words of 2026-11-30 (UI round 10). The first page says
+ * "How it works": the prototype's three pages, in the user's words of
+ * 2026-11-30 (UI round 10). It opens from the header on every page since
+ * 2026-12-06 (how-it-works-button.tsx); until then from a button on the
+ * Connections page. The first page says
  * that connections put money into each other's Trusted Sale, and that a
  * live token's owner can take the money at any time
  * (docs/creator-withdrawal-model.md). The second says no more than that

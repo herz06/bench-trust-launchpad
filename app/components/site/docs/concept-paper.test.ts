@@ -707,6 +707,27 @@ describe("the paper's text after the user's list of 2026-12-02", () => {
   });
 });
 
+describe("Venture Investing after the user's two edits of 2026-12-06", () => {
+  // "do these changes at venture investing section of the docs": "into a
+  // unicorn.", and the direct bet's sentence ends at "the person": what
+  // followed its colon is gone.
+  const EDITED: [was: string, is: string][] = [
+    ["next company to a unicorn", "grow their next company into a unicorn."],
+    [
+      "investing in their trust token would drive their trust level up",
+      "Bench lets investors take a direct bet on the person. Especially in a world",
+    ],
+  ];
+
+  test("both read as the user wrote them, once, and the old wording is gone", () => {
+    for (const [was, is] of EDITED) {
+      expect(TEXT).not.toContain(was);
+      expect([is, TEXT.split(is).length - 1]).toEqual([is, 1]);
+    }
+    expect(TEXT).not.toContain("borrow more money against it");
+  });
+});
+
 describe("the previews after the user's third list of 2026-12-01", () => {
   const source = read("docs/previews.tsx");
   /** The previews' code without its comments. */

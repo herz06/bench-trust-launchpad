@@ -50,7 +50,6 @@ import {
   ConnectConfirmDialog,
   type ConnectConfirmTarget,
 } from "./connect-confirm-dialog";
-import { HowItWorksDialog } from "./how-it-works-dialog";
 import { Mark } from "./shared";
 import { TokenAvatar } from "./token-avatar";
 
@@ -308,7 +307,6 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const [inviting, setInviting] = useState(false);
   const [accepting, setAccepting] = useState<Received | null>(null);
   const [acceptBusy, setAcceptBusy] = useState(false);
-  const [howOpen, setHowOpen] = useState(false);
   const [chosenTab, setChosenTab] = useState<ConnectionsTab | undefined>();
   if (overview && chosenTab === undefined)
     setChosenTab(defaultTab(overview.totals));
@@ -523,26 +521,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
             </svg>
           </button>
         </form>
-        <button
-          className="colo-how"
-          type="button"
-          onClick={() => setHowOpen(true)}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 11v5M12 8h.01" />
-          </svg>
-          How it works
-        </button>
+        {/* "How it works" stood here until 2026-12-06: it opens from the header now (how-it-works-button.tsx), and the band keeps the room it took (bench.css: .colo-hero). */}
       </div>
 
       <div className="cx">
@@ -659,7 +638,6 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
         onCancel={() => setInviteTarget(null)}
         onConfirm={() => void confirmInvite()}
       />
-      <HowItWorksDialog open={howOpen} onOpenChange={setHowOpen} />
     </div>
   );
 }

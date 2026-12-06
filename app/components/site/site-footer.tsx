@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { XLogoIcon } from "./bench-ui";
+import { FooterHowItWorks } from "./how-it-works-button";
 import { FooterThemeSwitch } from "./theme-switch";
 
 const link = "inline-flex items-center gap-2 transition hover:text-brand-text";
@@ -27,7 +28,8 @@ function TelegramLogo() {
  * in a new tab. It stands at the end of the page, after everything else,
  * and doesn't stay in place while the page scrolls (app-shell.tsx). Where
  * the header has no room for the light/dark switch and the visitor isn't
- * signed in, the switch is here (theme-switch.tsx).
+ * signed in, the switch is here (theme-switch.tsx), and so is How it works,
+ * before Docs (how-it-works-button.tsx).
  */
 export function SiteFooter() {
   return (
@@ -61,6 +63,7 @@ export function SiteFooter() {
           aria-label="Docs and legal"
           className="flex flex-wrap items-center gap-4 sm:gap-6"
         >
+          <FooterHowItWorks />
           {/* In the same tab, as from the account menu (the user, 2026-12-02; a new tab since UI round 6, 2026-11-23). */}
           <Link prefetch={false} href="/docs" className={link}>
             Docs
