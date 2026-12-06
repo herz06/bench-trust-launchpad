@@ -7,7 +7,7 @@ import type {
   MarketTokensPayload,
 } from "../market/types";
 import { joinPeople } from "../people/join";
-import { mapCard, mapModel, type MapPoint } from "./model";
+import { mapCard, mapModel, STATUS_LABEL, type MapPoint } from "./model";
 
 /**
  * The Map tab's points, lines, sizes and cards (model.ts) from the three
@@ -138,6 +138,22 @@ describe("the map's points and lines", () => {
     expect(tokens).toBe(4);
   });
 
+  test("the key's counts: the points of each kind, and the largest trusted-with on the map as the figures give it", () => {
+    const { counts, largest } = modelFor(null, []);
+    expect(counts).toEqual({ live: 3, sale: 1, none: 2 });
+    // TT 6, trusted with 400 SOL: the largest circle.
+    expect(largest).toEqual(MARKET.tokens[0].trustedWith);
+    // Before the figures have come, and where no token is trusted with
+    // anything, there is no largest to name.
+    expect(modelFor(null, [], null).largest).toBeNull();
+    expect(
+      modelFor(null, [], {
+        ...MARKET,
+        tokens: [token(6, 0), token(12, 0)],
+      }).largest
+    ).toBeNull();
+  });
+
   test("signed out: only the public profiles are drawn by picture, and never on a token whose owner isn't confirmed", () => {
     const { points } = modelFor(null, []);
     // Otto published his profile, but TT 13's owner isn't confirmed: no
@@ -232,10 +248,13 @@ describe("a point's card", () => {
     const { points } = modelFor(12, LENAS);
     expect(mapCard(pointOf(points, 6))).toEqual({
       heading: "TT 6 (@mira)",
+      status: "live",
       figures: [
         { label: "Price", value: "$0.000200" },
         { label: "Market cap", value: "$6,000" },
         { label: "24h", value: "+12.3%", tone: "up" },
+        // What its circle's size shows.
+        { label: "Trusted with", value: "$40.0K" },
       ],
       note: null,
       mint: "mint6",
@@ -257,6 +276,7 @@ describe("a point's card", () => {
           token(6, 400, {
             price: { usd: null, sol: "0.000002" },
             marketCap: amount(60, null),
+            trustedWith: amount(400, null),
           }),
         ],
       },
@@ -266,21 +286,29 @@ describe("a point's card", () => {
     const figures = mapCard(pointOf(points, 6)).figures!;
     expect(figures[0].value).not.toContain("$");
     expect(figures[1].value).toContain("SOL");
+    expect(figures[3]).toEqual({ label: "Trusted with", value: "400 SOL" });
   });
 
-  test('a token in its sale: "Trusted Sale" in place of the figures; a member without a token: "No token yet" and no address', () => {
+  test('a token in its sale: no figures, its pill says "Trusted Sale"; a member without a token: "No token yet" and no address', () => {
     const { points } = modelFor(12, LENAS);
     expect(mapCard(pointOf(points, 31))).toEqual({
       heading: "TT 31 (@olga)",
+      status: "sale",
       figures: null,
-      note: "Trusted Sale",
+      note: null,
       mint: "mint31",
     });
     expect(mapCard(pointOf(points, 41))).toEqual({
       heading: "TT 41",
+      status: "none",
       figures: null,
-      note: "No token yet",
+      note: null,
       mint: null,
+    });
+    expect(STATUS_LABEL).toEqual({
+      live: "Live",
+      sale: "Trusted Sale",
+      none: "No token yet",
     });
   });
 
@@ -288,6 +316,7 @@ describe("a point's card", () => {
     const { points } = modelFor(null, [], null);
     expect(mapCard(pointOf(points, 6))).toEqual({
       heading: "TT 6 (@mira)",
+      status: "live",
       figures: null,
       note: "…",
       mint: "mint6",

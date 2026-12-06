@@ -103,6 +103,14 @@
   --fee-bench:#008B7F;
   --life-public:#D24545; /* the Docs page's token lifecycle (docs/token-lifecycle.tsx): the line of a launch with a public profile and of one with a private profile, the site's fall and rise here, checked as a pair for colour blindness */
   --life-private:#00897D;
+  --map-glow:#F0F6F5;    /* the Map tab (map-view.tsx, map/scene.ts): the middle of the map's background, and what far circles and lines fade into: a soft mint-grey, so the white circles, the key and the buttons stand on it as cards do on a page */
+  --map-edge:#DCE8E6;    /* its edges: the glow deepens towards them, in the hue of the Connections page's band (--wb-1) */
+  --map-disc:#FFFFFF;    /* a circle's disc, under its number */
+  --map-shadow:rgba(0,43,47,.16); /* the soft shadow under a circle */
+  --map-line:rgba(0,43,47,.26);   /* a connection */
+  --map-tint-1:rgba(0,139,127,.16); /* the map's background: a soft light of brand teal from its top left, behind the key */
+  --map-tint-2:rgba(42,120,214,.1); /* and a cool blue one from its bottom right: a hue no circle wears, so it reads as light, not as a status */
+  --map-dot:rgba(0,43,47,.12);    /* the background's dot grid: well under a line, so it never reads as one */
   --scrim:rgba(0,0,0,.55);
   --scrim-soft:rgba(0,43,47,.35);
   --scrim-ink:#002B2F;
@@ -200,6 +208,14 @@
   --fee-bench:#1A9E8F;
   --life-public:#E5605F;
   --life-private:#1A9E8F;
+  --map-glow:#12292C;
+  --map-edge:#071315;
+  --map-disc:#1D3D40;
+  --map-shadow:rgba(0,0,0,.5);
+  --map-line:rgba(228,239,238,.2);
+  --map-tint-1:rgba(61,201,185,.13);
+  --map-tint-2:rgba(57,135,229,.1);
+  --map-dot:rgba(228,239,238,.09);
   --scrim:rgba(0,0,0,.65);
   --scrim-soft:rgba(0,0,0,.55);
   --scrim-ink:#000;
@@ -231,7 +247,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size
 @media (min-width:1920px){:root{--page-zoom:1.3}}
 @media (min-width:2300px){:root{--page-zoom:1.45}}
 .top>.wrap,.site-footer>div,.modal,.how,.pmenu,.bstack-tip,.toast,.step-card{zoom:var(--page-zoom)}
-main.wrap:not(:has(.docs)){zoom:var(--page-zoom)}
+main.wrap:not(:has(.docs,.map)){zoom:var(--page-zoom)}
 /* Scrollbars (UI round 7, 2026-11-24; the user: "the scroll bar should be more modern"). The page's own and every scrolling part's (the Docs page's contents, a table that scrolls sideways, a long dialog) are a slim rounded thumb in the theme's ink, with no arrows and no track: 6 px wide at rest, 8 px under the pointer or while dragged, in a 10 px gutter. Chromium and Safari draw them from the ::-webkit-scrollbar parts, and ignore those parts on an element that sets scrollbar-width or scrollbar-color, so the standard properties go only to a browser without the parts (Firefox: its thin scrollbar, in the same ink). Touch screens keep their own, which show only while scrolling. The tab rows and How it works still hide theirs (scrollbar-width:none). */
 @media (pointer:fine){
   ::-webkit-scrollbar{width:10px;height:10px;background:transparent}
@@ -844,23 +860,79 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .lb-empty{text-align:center;color:var(--muted);padding:28px!important}
 .lb-more{display:flex;justify-content:center}
 
-/* The Map tab (map-view.tsx, map/): a panel most of the window tall, the 3D map in it on the page's own background (the canvas is transparent, and scene.ts reads its colors from these variables, in both themes), a point's card floating over it. The panel's height is the window's, so it is divided by the page's zoom (as .tvchart). The cursor stays an arrow: nothing in the map is clicked. */
-.map-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 24px;margin-bottom:14px}
-.map-legend{color:var(--muted);font-size:13px;max-width:64ch}
-.map-count{color:var(--ink60);font-size:13px;white-space:nowrap}
-.map-stage,.map-note{position:relative;height:clamp(360px,calc(70vh / var(--page-zoom)),760px);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
-.map-note{display:grid;place-items:center;margin:0;padding:24px;text-align:center;color:var(--muted)}
-.map-gl{position:absolute;inset:0}
+/* The Map tab (map-view.tsx, map/). The map fills the window between the header and the footer, edge to edge (the user, 2026-12-05: "it should be the full screen, with only header and footer"): the shell is a column at least the window tall (.shell), so main takes what the header and the footer leave, and with less than 360 px of room the page scrolls instead. The map itself isn't drawn larger on a wide window (its main has no --page-zoom: the 3D view fills whatever room it has, in the screen's own pixels); what floats over it is, as the rest of the page. Over the map float the key with the counts at the top left (the user: "in the top left corner"), the view's buttons at the bottom right and a point's card, all three in the look of the site's menus: see-through over a blur, a hairline edge, a soft shadow. The canvas is transparent over the map's glow, and scene.ts reads its colors from these variables, in both themes. The cursor is a hand (OrbitControls: grab, grabbing): the map is dragged, nothing in it is clicked. */
+.v-map main.wrap{max-width:none;width:100%;padding:0;position:relative;min-height:360px;overflow:clip}
+.v-map .site-footer{margin-top:0}
+/* The map's background (the user, 2026-12-06: "the background looks pretty bland, especially on the light setting. make it look better and more modern without losing clarity"): a canvas of its own between the white header and footer (in the light theme a soft mint-grey, so the white circles stand on it), brightest where the network stands (right of the key), with a soft teal light from the top left, behind the key's glass, and a cool blue one from the bottom right; over them a fine dot grid, fading out towards the edges, and left out when the system asks for more contrast. The dots are weaker than any line or ring, and the lines stand out from the canvas as much as they did from white. */
+.v-map .map{position:absolute;inset:0;display:block;overflow:hidden;background:radial-gradient(60% 75% at 0% 0%,var(--map-tint-1),transparent 72%),radial-gradient(55% 70% at 100% 100%,var(--map-tint-2),transparent 72%),radial-gradient(ellipse 70% 70% at 58% 52%,var(--map-glow) 0%,color-mix(in srgb,var(--map-glow) 45%,var(--map-edge)) 58%,var(--map-edge) 100%)}
+.v-map .map::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle,var(--map-dot) 0 1px,transparent 1.5px) center/22px 22px;-webkit-mask-image:radial-gradient(ellipse 85% 80% at 55% 50%,currentColor 25%,transparent 100%);mask-image:radial-gradient(ellipse 85% 80% at 55% 50%,currentColor 25%,transparent 100%)}
+@media (prefers-contrast:more){.v-map .map::before{display:none}}
+.map-stage,.map-gl{position:absolute;inset:0}
+.map-gl{opacity:0;transition:opacity .6s ease}
+.map-gl[data-drawn]{opacity:1}
 .map-canvas{display:block;width:100%;height:100%}
-.map-card{position:absolute;left:0;top:0;z-index:2;display:flex;flex-direction:column;gap:8px;width:max-content;max-width:min(260px,calc(100% - 16px));padding:10px 12px;background:var(--raised);border:1px solid var(--line);border-radius:10px;box-shadow:var(--sh-sugg);font-size:13px}
-.map-card-head{font-weight:600;color:var(--ink)}
-.map-card-figures{display:grid;gap:4px;margin:0}
-.map-card-figures div{display:flex;justify-content:space-between;gap:20px}
-.map-card-figures dt{color:var(--muted)}
-.map-card-figures dd{margin:0;font-weight:500;font-variant-numeric:tabular-nums}
-.map-card-note{margin:0;color:var(--muted)}
-.map-card-addr{color:var(--ink60)}
-@media (max-width:640px){.map-stage,.map-note{height:clamp(320px,62vh,640px)}}
+.map-note{position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:24px;text-align:center;color:var(--ink60)}
+.map-note .ldr{width:22px;height:22px;border-width:3px}
+.map-glass{background:color-mix(in srgb,var(--raised) 80%,transparent);-webkit-backdrop-filter:blur(16px) saturate(1.3);backdrop-filter:blur(16px) saturate(1.3);border:1px solid var(--ink10);box-shadow:var(--sh-menu)}
+/* The key: the counts in the Trade page's figures (.stat), then a row for each thing drawn, its sample drawn as the map draws it. */
+.map-legend,.map-controls,.map-card-box{zoom:var(--page-zoom)}
+.map-legend{position:absolute;left:max(20px,env(safe-area-inset-left,0px));top:20px;z-index:3;width:252px;border-radius:16px;overflow:hidden}
+.map-legend-counts{display:grid;grid-template-columns:1fr 1fr}
+.map-legend-counts>div{display:flex;flex-direction:column;gap:2px;padding:14px 16px 13px;min-width:0}
+.map-legend-counts>div+div{border-left:1px solid var(--ink10)}
+.map-legend-counts small{font-size:12px;color:var(--ink60)}
+.map-legend-counts b{font-family:var(--font-display);font-size:26px;font-weight:400;letter-spacing:-.04em;line-height:1.15;color:var(--ink)}
+.map-legend-toggle{display:none}
+.map-key{border-top:1px solid var(--ink10);padding:12px 16px 14px}
+.map-key ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.map-key li{display:flex;align-items:center;gap:10px;font-size:13px;line-height:1.3;color:var(--ink)}
+.map-key li em{margin-left:auto;padding-left:8px;font-style:normal;color:var(--ink60);white-space:nowrap}
+.map-swatch{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:2px;width:38px}
+.map-key-two{display:flex;flex-direction:column}
+.map-key-two small{font-size:12px;color:var(--ink60)}
+.map-ring{flex:none;box-sizing:border-box;width:17px;height:17px;border-radius:50%;border:1.5px solid var(--teal-text);padding:2px;background:var(--map-disc) content-box}
+.map-ring.sale{border-color:var(--warn)}
+.map-ring.none{border-style:dashed;border-color:var(--faint);background-color:var(--surface-2)}
+.map-ring.you{box-shadow:0 0 0 4px color-mix(in srgb,var(--teal-text) 24%,transparent)}
+.map-ring.s1{width:7px;height:7px;border-width:1px;padding:1px}
+.map-ring.s2{width:11px;height:11px;border-width:1.5px;padding:1.5px}
+.map-ring.s3{width:16px;height:16px}
+.map-line{display:block;width:26px;height:2px;border-radius:2px;background:var(--map-line)}
+.map-line.mine{background:var(--teal-text)}
+.map-hint{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--ink10);font-size:12px;color:var(--ink60)}
+.map-hint .coarse{display:none}
+@media (pointer:coarse){.map-hint .fine{display:none}.map-hint .coarse{display:inline}}
+/* The view's buttons: zoom in, zoom out, back to the whole map. */
+.map-controls{position:absolute;right:max(20px,env(safe-area-inset-right,0px));bottom:max(20px,env(safe-area-inset-bottom,0px));z-index:3;display:flex;flex-direction:column;border-radius:14px;overflow:hidden}
+.map-controls button{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;background:none;color:var(--ink);transition:background .15s}
+.map-controls button+button{border-top:1px solid var(--ink10)}
+.map-controls button:hover{background:var(--menu-hl)}
+.map-controls svg{width:18px;height:18px}
+/* A point's card, beside its circle (hover-card.tsx). */
+.map-card{position:absolute;left:0;top:0;z-index:4;max-width:calc(100% - 16px)}
+.map-card-box{display:flex;flex-direction:column;width:max-content;min-width:196px;max-width:280px;border-radius:14px;font-size:13px;overflow:hidden}
+.map-card-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px}
+.map-card-head b{font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap}
+.map-card-figures{display:grid;gap:6px;margin:0;padding:0 14px 12px}
+.map-card-figures div{display:flex;justify-content:space-between;gap:24px}
+.map-card-figures dt{color:var(--ink60)}
+.map-card-figures dd{margin:0;font-weight:500;font-variant-numeric:tabular-nums;color:var(--ink)}
+.map-card-figures dd.up{color:var(--up)}
+.map-card-figures dd.down{color:var(--down)}
+.map-card-note{margin:0;padding:0 14px 12px}
+.map-card-addr{padding:9px 14px 10px;border-top:1px solid var(--ink10);color:var(--ink60)}
+/* A phone: the key folds into the two counts and a button that opens it. */
+@media (max-width:640px){
+  .map-legend{left:12px;top:12px;width:min(236px,calc(100% - 24px))}
+  .map-legend-counts>div{padding:10px 12px 9px}
+  .map-legend-counts b{font-size:21px}
+  .map-legend-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:9px 12px;border:0;border-top:1px solid var(--ink10);background:none;font-size:13px;font-weight:500;color:var(--ink)}
+  .map-legend-toggle svg{width:14px;height:14px;transition:transform .2s}
+  .map-legend[data-open] .map-legend-toggle svg{transform:rotate(180deg)}
+  .map-key{display:none;padding:10px 12px 12px}
+  .map-legend[data-open] .map-key{display:block}
+  .map-controls{right:12px;bottom:12px}
+}
 
 /* ---- Added for Bench (docs/docs-index.md, step 9). Everything above is the prototype's. ---- */
 

@@ -10,8 +10,9 @@ import {
 /**
  * The map's layout (positions.ts): the same network always in the same
  * places, every coordinate a number, connected points nearer than the
- * rest, points that had a place keeping it on a refresh, and the circles'
- * radii.
+ * rest, busy points apart with what they share between them, the map's
+ * shape, upright on a tall map, small groups close, points that had a
+ * place keeping it on a refresh, and the circles' radii.
  */
 
 /** Two groups of six, each a ring with a spoke, joined by one line; and one point alone. */
@@ -27,8 +28,43 @@ const LINES = [
   { from: 3, to: 9 },
 ];
 
+/**
+ * Three busy points connected to each other (1, 2, 3) and ten that are
+ * connected to all three (4 to 13), as on devnet; eight of 1's own (14 to
+ * 21) and six of 2's (22 to 27); an arm of three from 3 (28 to 30); and a
+ * pair connected only to each other (31, 32).
+ */
+const HUB_POINTS = Array.from({ length: 32 }, (_, i) => ({
+  number: i + 1,
+  size: i === 0 ? 1 : 0,
+}));
+const SHARED = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const OWN = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
+const HUB_LINES = [
+  { from: 1, to: 2 },
+  { from: 1, to: 3 },
+  { from: 2, to: 3 },
+  ...SHARED.flatMap((number) =>
+    [1, 2, 3].map((hub) => ({ from: number, to: hub }))
+  ),
+  ...OWN.map((number) => ({ from: number, to: number < 22 ? 1 : 2 })),
+  { from: 28, to: 3 },
+  { from: 29, to: 28 },
+  { from: 30, to: 29 },
+  { from: 31, to: 32 },
+];
+
 const distance = (a: Position, b: Position) =>
   Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+const mean = (values: readonly number[]) =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
+/** How far the points spread along one axis. */
+const spread = (placed: Map<number, Position>, axis: "x" | "y" | "z") => {
+  const values = [...placed.values()].map((at) => at[axis]);
+  return Math.max(...values) - Math.min(...values);
+};
 
 /** The view the first-view tests use: 50 degrees high, twice as wide as high. */
 const VIEW = { fov: 50, aspect: 2 };
@@ -110,6 +146,64 @@ describe("the map's layout", () => {
           expect(
             distance(placed.get(a.number)!, placed.get(b.number)!)
           ).toBeGreaterThan((radiusOf(a.size) + radiusOf(b.size)) * 0.8);
+  });
+
+  test("what busy points share stands between them, and each one's own connections around it, farther out", () => {
+    const placed = layoutMap({ points: HUB_POINTS, lines: HUB_LINES });
+    const hubs = [1, 2, 3].map((number) => placed.get(number)!);
+    const middle = {
+      x: mean(hubs.map((at) => at.x)),
+      y: mean(hubs.map((at) => at.y)),
+      z: mean(hubs.map((at) => at.z)),
+    };
+    const shared = mean(
+      SHARED.map((number) => distance(placed.get(number)!, middle))
+    );
+    const own = mean(
+      OWN.map((number) => distance(placed.get(number)!, middle))
+    );
+    expect(shared * 1.5).toBeLessThan(own);
+  });
+
+  test("it lies in the map's shape: wider than tall, and less deep than tall", () => {
+    const placed = layoutMap({ points: HUB_POINTS, lines: HUB_LINES });
+    expect(spread(placed, "x")).toBeGreaterThan(1.4 * spread(placed, "y"));
+    expect(spread(placed, "y")).toBeGreaterThan(spread(placed, "z"));
+  });
+
+  test("on a tall map it stands upright: the same places, turned a quarter round, and kept on a refresh", () => {
+    const lying = layoutMap({ points: HUB_POINTS, lines: HUB_LINES });
+    const upright = layoutMap({
+      points: HUB_POINTS,
+      lines: HUB_LINES,
+      upright: true,
+    });
+    for (const [number, at] of lying) {
+      const stood = upright.get(number)!;
+      expect(stood.x).toBeCloseTo(-at.y, 9);
+      expect(stood.y).toBeCloseTo(at.x, 9);
+      expect(stood.z).toBeCloseTo(at.z, 9);
+    }
+    expect(spread(upright, "y")).toBeGreaterThan(spread(upright, "x"));
+    const after = layoutMap({
+      points: [...HUB_POINTS, { number: 40, size: 0 }],
+      lines: [...HUB_LINES, { from: 40, to: 30 }],
+      previous: upright,
+      upright: true,
+    });
+    for (const [number, at] of upright) expect(after.get(number)).toEqual(at);
+  });
+
+  test("a small group of its own stays within the network's reach", () => {
+    const placed = layoutMap({ points: HUB_POINTS, lines: HUB_LINES });
+    const middle = { x: 0, y: 0, z: 0 };
+    const farthest = Math.max(
+      ...[...placed]
+        .filter(([number]) => number < 31)
+        .map(([, at]) => distance(at, middle))
+    );
+    for (const number of [31, 32])
+      expect(distance(placed.get(number)!, middle)).toBeLessThan(farthest);
   });
 
   test("a point without lines stays close by", () => {

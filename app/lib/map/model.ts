@@ -1,6 +1,7 @@
 import type { KnownPerson } from "../identity/types";
 import { formatPct, money, priceLabel } from "../money";
 import type {
+  MarketAmount,
   MarketMapPayload,
   MarketToken,
   MarketTokensPayload,
@@ -66,6 +67,14 @@ export type MapModel = {
   lines: MapLine[];
   /** How many of the points are tokens, live or in their sale. */
   tokens: number;
+  /** How many points there are of each kind: the map's key counts them. */
+  counts: Record<MapPointKind, number>;
+  /**
+   * What the token trusted with the most is trusted with: the largest
+   * circle, as the key says. Null where no token on the map is trusted with
+   * anything yet, and until the live tokens' figures have come.
+   */
+  largest: MarketAmount | null;
   /** False where the server had more connections than one answer carries. */
   complete: boolean;
 };
@@ -106,10 +115,14 @@ export function mapModel(input: {
 
   // The largest trusted-with on the map sets the scale.
   let largest = 0;
+  let largestAmount: MarketAmount | null = null;
   for (const number of numbers) {
     const token = figuresOf(number);
-    if (token)
-      largest = Math.max(largest, amountOf(token.trustedWith.lamports));
+    const trusted = token ? amountOf(token.trustedWith.lamports) : 0;
+    if (token && trusted > largest) {
+      largest = trusted;
+      largestAmount = token.trustedWith;
+    }
   }
 
   const points: MapPoint[] = [...numbers]
@@ -149,10 +162,15 @@ export function mapModel(input: {
     mine: viewer !== null && (from === viewer || to === viewer),
   }));
 
+  const counts: Record<MapPointKind, number> = { live: 0, sale: 0, none: 0 };
+  for (const point of points) counts[point.kind] += 1;
+
   return {
     points,
     lines,
-    tokens: points.filter((point) => point.kind !== "none").length,
+    tokens: counts.live + counts.sale,
+    counts,
+    largest: largestAmount,
     complete: map.complete,
   };
 }
@@ -168,21 +186,35 @@ export type MapFigure = {
 /** What a point's card says (hover-card.tsx). */
 export type MapCard = {
   heading: string;
-  /** A live token's price, market cap and 24h change; null for the others. */
+  /** What the point stands for, as the card's pill says it (STATUS_LABEL). */
+  status: MapPointKind;
+  /** A live token's price, market cap, 24h change and what it is trusted with; null for the others. */
   figures: MapFigure[] | null;
-  /** In place of the figures: "Trusted Sale", "No token yet", or "…" while a live token's figures haven't come. */
+  /** "…" in place of the figures while a live token's haven't come; null otherwise. */
   note: string | null;
   /** The token's address, to copy; null without a token. */
   mint: string | null;
 };
 
-/** A point's card, in the Trade page's formats: dollars, SOL where there's no rate, "—" without a 24h figure. */
+/** A point's status in the words of the site's pills (the Connections page's Live and Trusted Sale). */
+export const STATUS_LABEL: Record<MapPointKind, string> = {
+  live: "Live",
+  sale: "Trusted Sale",
+  none: "No token yet",
+};
+
+/**
+ * A point's card, in the Trade page's formats: dollars, SOL where there's
+ * no rate, "—" without a 24h figure. A live token's card says what it is
+ * trusted with too: the figure its circle's size shows.
+ */
 export function mapCard(point: MapPoint): MapCard {
   const { token } = point;
   if (point.kind === "live" && token) {
     const change = token.trend?.change24hPct ?? null;
     return {
       heading: point.label,
+      status: "live",
       figures: [
         { label: "Price", value: priceLabel(token.price) },
         { label: "Market cap", value: money(token.marketCap) },
@@ -193,6 +225,7 @@ export function mapCard(point: MapPoint): MapCard {
               value: formatPct(change),
               tone: change >= 0 ? "up" : "down",
             },
+        { label: "Trusted with", value: money(token.trustedWith) },
       ],
       note: null,
       mint: point.mint,
@@ -200,13 +233,11 @@ export function mapCard(point: MapPoint): MapCard {
   }
   return {
     heading: point.label,
+    status: point.kind,
     figures: null,
-    note:
-      point.kind === "sale"
-        ? "Trusted Sale"
-        : point.kind === "none"
-          ? "No token yet"
-          : "…",
+    // The pill says what a token in its sale or a member without a token
+    // is; a live token's figures are still on their way.
+    note: point.kind === "live" ? "…" : null,
     mint: point.mint,
   };
 }

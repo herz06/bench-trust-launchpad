@@ -7,28 +7,32 @@ import { usePeople } from "@/app/lib/hooks/use-people";
 import { mapModel } from "@/app/lib/map/model";
 import { useSession } from "@/app/lib/session/session";
 import { AppShell } from "./app-shell";
+import { LoadingSign } from "./bench-ui";
+import { MapLegend } from "./map/map-legend";
+
+/** The map's middle while it loads: the site's small turning ring. */
+function Loading() {
+  return (
+    <div className="map-note">
+      <LoadingSign label="Loading the map" />
+    </div>
+  );
+}
 
 /** three.js is large: it comes only with this page, and only in the browser. */
 const MapCanvas = dynamic(() => import("./map/map-canvas"), {
   ssr: false,
-  loading: () => (
-    <p className="map-note" role="status">
-      Loading…
-    </p>
-  ),
+  loading: Loading,
 });
-
-/** "1 token", "12 tokens", "20,000+ connections". */
-function count(n: number, one: string, more: string, cut = false): string {
-  return `${n.toLocaleString("en-US")}${cut ? "+" : ""} ${n === 1 && !cut ? one : more}`;
-}
 
 /**
  * The Map tab (docs/README__Bench.md, Map): every token and every member
  * with a connection as a circle, by TT number, and every connection as a
- * line, in three dimensions. A circle's size follows what its owner is
- * trusted with; who is behind a number is drawn by picture where the viewer
- * may see them, as on the Trade page (app/lib/map/model.ts). Open to
+ * line, in three dimensions, over the whole window between the header and
+ * the footer (bench.css: .v-map). A circle's size follows what its owner
+ * is trusted with; who is behind a number is drawn by picture where the
+ * viewer may see them, as on the Trade page (app/lib/map/model.ts). The
+ * counts and the key float at the top left (map/map-legend.tsx). Open to
  * everyone, signed in or not.
  */
 export function MapView() {
@@ -49,13 +53,14 @@ export function MapView() {
 
   let body;
   if (model === null)
-    body = (
-      <p className="map-note" role="status">
-        {map === null && error
-          ? "The map can’t be read right now. Trying again."
-          : "Loading…"}
-      </p>
-    );
+    body =
+      map === null && error ? (
+        <p className="map-note" role="status">
+          The map can&rsquo;t be read right now. Trying again.
+        </p>
+      ) : (
+        <Loading />
+      );
   else if (model.points.length === 0)
     body = <p className="map-note">No tokens on the map yet.</p>;
   else body = <MapCanvas model={model} />;
@@ -63,23 +68,8 @@ export function MapView() {
   return (
     <AppShell view="map">
       <section role="tabpanel" aria-label="Map" className="map">
-        <div className="map-head">
-          <p className="map-legend">
-            Each circle is a token, sized by what its owner is trusted with.
-            Lines are connections. Drag to turn, scroll or pinch to zoom.
-          </p>
-          <p className="map-count num">
-            {model
-              ? `${count(model.tokens, "token", "tokens")} · ${count(
-                  model.lines.length,
-                  "connection",
-                  "connections",
-                  !model.complete
-                )}`
-              : "…"}
-          </p>
-        </div>
         {body}
+        <MapLegend model={model} />
       </section>
     </AppShell>
   );

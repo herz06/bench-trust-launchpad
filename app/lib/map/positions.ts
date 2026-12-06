@@ -16,6 +16,21 @@ import {
  * apart, circles keep from overlapping, and a gentle pull to the middle
  * keeps points without lines close by. Nothing flies around on the page.
  *
+ * - **Hubs stand apart** (the user, 2026-12-06: "order the connections in
+ *   a way that makes the network clearer"): a point pushes the others away
+ *   the harder the more connections it has (`PUSH`), so the busiest points
+ *   don't crowd into one knot: each stands with its own connections around
+ *   it, and the points they share stand between them.
+ * - **The network lies in the map's shape:** pulled to the middle harder up
+ *   and down than across, and harder still in depth (`PULL`), it spreads
+ *   wider than tall, as the map on a wide screen, and about a third as deep
+ *   as wide, so fewer circles stand in front of others in the first view;
+ *   it is still three-dimensional when turned. On a tall map it stands
+ *   upright, the same arrangement turned a quarter round (`upright`).
+ * - **A small group stays close:** a point or a few points not connected
+ *   to the largest group are pulled to the middle harder (`APART`), so they
+ *   don't drift off and make the rest small.
+ *
  * - **The same network always looks the same:** the points start from
  *   fixed places, in the order of their numbers, and the simulation's
  *   random source is d3's own seeded one.
@@ -43,19 +58,80 @@ export const REFRESH_STEPS = 120;
 /** The room a line leaves between the two circles it joins, in the map's units: a little more than one small circle's width. */
 const LINE_GAP = 10;
 
+/**
+ * How hard a point pushes the others away: this times the square root of
+ * its connections and one (d3's charge), as far as PUSH_REACH. A point
+ * with 24 connections pushes five times as hard as one without.
+ */
+const PUSH = -45;
+const PUSH_REACH = 400;
+
+/** How hard each point is pulled to the middle, across, up and down, and in depth. */
+const PULL = { x: 0.03, y: 0.08, z: 0.25 };
+
+/** How many times harder a point outside the largest group is pulled across and up and down. */
+const APART = 6;
+
 /** The golden angle: new points' offsets around their anchor, spread by their number. */
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 type Node = SimulationNode & { id: number; radius: number };
 type Link = { source: number | Node; target: number | Node };
 
+/** A place on a wide map, turned a quarter round for a tall one; and back. */
+const standUp = (at: Position): Position => ({ x: -at.y, y: at.x, z: at.z });
+const lieDown = (at: Position): Position => ({ x: at.y, y: -at.x, z: at.z });
+
+/**
+ * The connections each point has, and the points in the largest group of
+ * points connected to each other (all of them, where two groups are as
+ * large).
+ */
+function structureOf(
+  numbers: readonly number[],
+  lines: readonly { from: number; to: number }[]
+) {
+  const degree = new Map<number, number>();
+  const parent = new Map(numbers.map((number) => [number, number]));
+  const rootOf = (number: number): number => {
+    let root = number;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(number, root);
+    return root;
+  };
+  for (const { from, to } of lines) {
+    degree.set(from, (degree.get(from) ?? 0) + 1);
+    degree.set(to, (degree.get(to) ?? 0) + 1);
+    parent.set(rootOf(from), rootOf(to));
+  }
+  const sizes = new Map<number, number>();
+  for (const number of numbers)
+    sizes.set(rootOf(number), (sizes.get(rootOf(number)) ?? 0) + 1);
+  const largest = Math.max(...sizes.values());
+  const main = new Set(
+    numbers.filter((number) => sizes.get(rootOf(number)) === largest)
+  );
+  return { degree, main };
+}
+
 export function layoutMap(input: {
   points: readonly { number: number; size: number }[];
   lines: readonly { from: number; to: number }[];
   /** Where points stood before: they stay there. */
   previous?: ReadonlyMap<number, Position>;
+  /**
+   * The map is taller than wide: the network stands upright. `previous`
+   * is then where points stood upright, as this returned them.
+   */
+  upright?: boolean;
 }): Map<number, Position> {
-  const previous = input.previous ?? new Map<number, Position>();
+  const upright = input.upright ?? false;
+  // Worked out lying down, as on a wide map, and stood up at the end.
+  const previous = new Map(
+    [...(input.previous ?? new Map<number, Position>())].map(
+      ([number, at]) => [number, upright ? lieDown(at) : at] as const
+    )
+  );
   const points = [...input.points].sort((a, b) => a.number - b.number);
   const placed = new Map<number, Position>();
   if (points.length === 0) return placed;
@@ -74,6 +150,10 @@ export function layoutMap(input: {
   );
   const kept = points.filter((point) => previous.has(point.number));
   const fresh = kept.length === 0;
+  const { degree, main } = structureOf(
+    points.map((point) => point.number),
+    lines
+  );
 
   // Where a new point starts on a refresh: next to the first point it is
   // connected with that already has a place, or else in their middle.
@@ -130,14 +210,29 @@ export function layoutMap(input: {
           (link) => LINE_GAP + radius(link.source) + radius(link.target)
         )
     )
-    .force("charge", forceManyBody<Node>().strength(-40).distanceMax(200))
+    .force(
+      "charge",
+      forceManyBody<Node>()
+        .strength((node) => PUSH * Math.sqrt((degree.get(node.id) ?? 0) + 1))
+        .distanceMax(PUSH_REACH)
+    )
     .force(
       "collide",
       forceCollide<Node>((node) => node.radius + 2)
     )
-    .force("x", forceX<Node>(0).strength(0.05))
-    .force("y", forceY<Node>(0).strength(0.05))
-    .force("z", forceZ<Node>(0).strength(0.05));
+    .force(
+      "x",
+      forceX<Node>(0).strength(
+        (node) => PULL.x * (main.has(node.id) ? 1 : APART)
+      )
+    )
+    .force(
+      "y",
+      forceY<Node>(0).strength(
+        (node) => PULL.y * (main.has(node.id) ? 1 : APART)
+      )
+    )
+    .force("z", forceZ<Node>(0).strength(PULL.z));
   simulation.tick(fresh ? LAYOUT_STEPS : REFRESH_STEPS);
 
   // From scratch the network is put in the middle; after a refresh nothing
@@ -156,12 +251,10 @@ export function layoutMap(input: {
       z: (node.z ?? 0) - shift.z,
     };
     // A step that went wrong leaves no point out of reach.
-    placed.set(
-      node.id,
-      [position.x, position.y, position.z].every(Number.isFinite)
-        ? position
-        : { ...middle }
-    );
+    const at = [position.x, position.y, position.z].every(Number.isFinite)
+      ? position
+      : { ...middle };
+    placed.set(node.id, upright ? standUp(at) : at);
   }
   return placed;
 }
