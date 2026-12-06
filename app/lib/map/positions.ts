@@ -270,8 +270,9 @@ const LEAST_HALF_VIEW = 12 * SMALLEST_RADIUS;
  * as the scene starts, at the network's middle, and just far enough back
  * that every circle is whole in a view of this angle (`fov`, the vertical
  * one, in degrees) and shape (`aspect`, its width over its height), with a
- * margin around it. A circle nearer the camera is drawn larger, and counts
- * as such.
+ * margin around it. Every circle is drawn the size it would be at the
+ * middle, however near or far it stands (scene.ts), and counts as such:
+ * only where it is drawn spreads out the nearer it stands.
  *
  * The middle is the mean of the points, where `layoutMap` puts a network
  * laid out from scratch, and the view turns around it (scene.ts): the bulk
@@ -294,16 +295,29 @@ export function frameOf(
     for (const axis of ["x", "y", "z"] as const)
       center[axis] += position[axis] / points.length;
   for (const { position, radius } of points) {
-    const across = (Math.abs(position.x - center.x) + radius) * margin;
-    const up = (Math.abs(position.y - center.y) + radius) * margin;
+    const across = Math.abs(position.x - center.x) * margin;
+    const up = Math.abs(position.y - center.y) * margin;
     // How much nearer the camera the circle stands than the middle.
     const nearer = position.z - center.z;
     distance = Math.max(
       distance,
-      across / tanAcross + nearer,
-      up / tanUp + nearer,
+      whole(across, radius * margin, nearer, tanAcross),
+      whole(up, radius * margin, nearer, tanUp),
       nearer + 2 * radius
     );
   }
   return { center, distance };
+}
+
+/**
+ * The least distance d from the camera to the middle at which a circle is
+ * whole within half the view, whose half-angle has the tangent `tan`: the
+ * circle's middle `off` the view's middle that way and `nearer` the camera
+ * than it, the circle drawn the size it would be at the middle. Its far
+ * edge, at off / (d − nearer) + radius / d, meets the view's edge at the
+ * larger root of tan·d² − (tan·nearer + off + radius)·d + radius·nearer.
+ */
+function whole(off: number, radius: number, nearer: number, tan: number) {
+  const sum = tan * nearer + off + radius;
+  return (sum + Math.sqrt(sum * sum - 4 * tan * radius * nearer)) / (2 * tan);
 }

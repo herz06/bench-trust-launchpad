@@ -72,7 +72,8 @@ const tanUp = Math.tan((25 * Math.PI) / 180);
 
 /**
  * How much of the view each circle reaches from where `frameOf` puts the
- * camera, its margin included: 1 at an edge.
+ * camera, its margin included: 1 at an edge. Its middle is drawn at its
+ * own depth, its radius as at the view's middle (scene.ts).
  */
 function reachOf(
   points: readonly { position: Position; radius: number }[],
@@ -82,9 +83,9 @@ function reachOf(
   return points.map(({ position, radius }) => {
     const depth = away - (position.z - center.z);
     return Math.max(
-      ((Math.abs(position.x - center.x) + radius) * 1.08) /
-        (depth * tanUp * VIEW.aspect),
-      ((Math.abs(position.y - center.y) + radius) * 1.08) / (depth * tanUp)
+      ((Math.abs(position.x - center.x) / depth + radius / away) * 1.08) /
+        (tanUp * VIEW.aspect),
+      ((Math.abs(position.y - center.y) / depth + radius / away) * 1.08) / tanUp
     );
   });
 }
@@ -262,7 +263,7 @@ describe("the circles' sizes", () => {
 });
 
 describe("the first view", () => {
-  test("at the network's middle, every circle whole and the view filled, a nearer circle counted larger", () => {
+  test("at the network's middle, every circle whole and the view filled, a nearer circle's place spread out and its size as at the middle", () => {
     const points = [
       { position: { x: -120, y: 0, z: 0 }, radius: 4 },
       { position: { x: 200, y: 40, z: 0 }, radius: 12 },

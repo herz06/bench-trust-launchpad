@@ -35,13 +35,20 @@ import {
  *   its trusted sale, a grey dashed ring for a member whose token isn't
  *   open yet. A soft shadow lifts it off the map; the viewer's own glows
  *   teal.
+ * - **Sizes** say only what a token is trusted with: every circle is drawn
+ *   the size it would be at the view's middle, however near or far it
+ *   stands, so circles of one size look alike (the user, 2026-12-06: "why
+ *   are circles with no token yet bigger than trusted sale tokens?": they
+ *   were the same size, the nearer drawn larger). A zoom makes them all
+ *   larger or smaller together.
  * - **Lines** are smooth and of one width on any screen (three's
  *   LineMaterial, in CSS pixels), soft ink, drawn behind the circles; the
  *   viewer's own are teal. The point whose card is open (`focus`) has its
  *   lines lit and its neighbours kept, and everything else fades.
  * - **Depth:** what stands farther back fades, the circles into the map's
- *   own background and the lines into its glow (fog), so the network reads
- *   as three-dimensional before it is turned.
+ *   own background and the lines into its glow (fog), and passes behind
+ *   what stands in front, so the network reads as three-dimensional before
+ *   it is turned.
  * - **Every colour is the stylesheet's** (bench.css, both themes: --map-*,
  *   --teal-text, --warn, --faint): read from its variables when the scene
  *   is drawn and again when the theme switches. The canvas itself is
@@ -554,6 +561,9 @@ export function createMapScene(
 
   function render() {
     fade();
+    // A zoom changes the distance every circle is sized by.
+    const distance = middleDistance();
+    for (const entry of drawn.values()) scaleOf(entry, distance);
     renderer.render(scene, camera);
   }
 
@@ -772,13 +782,24 @@ export function createMapScene(
     };
   }
 
-  function scaleOf(entry: Drawn) {
+  /** How far the camera stands from where the view turns about: every circle is drawn the size it would be there. */
+  function middleDistance() {
+    return Math.max(1e-6, camera.position.distanceTo(controls.target));
+  }
+
+  /**
+   * A circle's size: as at the view's middle, wherever it stands. Its
+   * material doesn't shrink it with depth (sizeAttenuation), so its scale
+   * is its size one unit from the camera: three's sprite shader multiplies
+   * it by the circle's depth.
+   */
+  function scaleOf(entry: Drawn, distance = middleDistance()) {
     // The sprite's picture is wider than its circle: the circle has the
     // point's radius.
     const across =
       ((2 * entry.point.radius * UNITS) / 2 / OUTER) *
       (entry.point.number === hovered ? HOVER_SCALE : 1);
-    entry.sprite.scale.set(across, across, 1);
+    entry.sprite.scale.set(across / distance, across / distance, 1);
   }
 
   function place(point: ScenePoint) {
@@ -793,6 +814,9 @@ export function createMapScene(
         // The circles fade by their own strength (fade()), into whatever
         // is behind them.
         fog: false,
+        // Not smaller farther back: scaleOf sizes it as at the view's
+        // middle.
+        sizeAttenuation: false,
       });
       const sprite = new Sprite(material);
       sprite.renderOrder = CIRCLES_AFTER;
@@ -948,7 +972,8 @@ export function createMapScene(
     if (point.z < -1 || point.z > 1) return null;
     const width = host.clientWidth;
     const height = host.clientHeight;
-    const distance = camera.position.distanceTo(entry.sprite.position);
+    // Drawn the size it would be at the view's middle (scaleOf).
+    const distance = middleDistance();
     const halfAngle = ((camera.fov / 2) * Math.PI) / 180;
     const radius =
       (entry.point.radius / (distance * Math.tan(halfAngle))) * (height / 2);
