@@ -67,11 +67,15 @@ export const COLLECT_MIN_LAMPORTS = 10_000_000n;
 export const SWEEP_COMPUTE_UNIT_LIMIT = 20_000;
 export const SWEEP_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 /**
- * The job forwards the fees once this much has collected (0.05 SOL): a sweep
+ * The job forwards the fees once this much has collected (1 SOL): a sweep
  * costs a 5,000-lamport fee, and the treasury is a multisig nobody wants a
- * stream of dust in.
+ * stream of small transfers in. 0.05 SOL until 2026-12-04, when the user
+ * chose fewer, larger forwards ("yes make it 1 SOL"): at 0.05 SOL, a day of
+ * 10 SOL in fees for Bench would have made about 200 of them. What waits
+ * meanwhile stays in the program's fee account, which only `sweep_treasury`
+ * empties, and only into the treasury.
  */
-export const SWEEP_MIN_LAMPORTS = 50_000_000n;
+export const SWEEP_MIN_LAMPORTS = 1_000_000_000n;
 
 export type UpkeepDependencies = {
   /** Reads the chain at "confirmed" (token-chain.ts: createAccountReader). */

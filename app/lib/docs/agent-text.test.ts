@@ -379,6 +379,11 @@ describe("the docs as plain text", () => {
     expect(opening).toContain("one document in two sections");
     expect(opening).toContain("Bench as it is built");
     expect(opening).toContain("The Bench Concept Paper");
+    // Before either section, what is traded and what the pull is for (the
+    // user, 2026-12-04): an agent had told the pull as a way to make money.
+    expect(opening).toContain("Bench trades a person's network and reputation");
+    expect(opening).toContain("The pull, an owner taking all the money in their token's pool at once, is not a third way to make money.");
+    expect(opening).toContain("It exists only to connect the trust in a person with their token's price, and it is likely never used.");
     // The README on GitHub is linked nowhere any more.
     expect(text).not.toContain("github.com/herz06");
   });
@@ -392,6 +397,8 @@ describe("the docs as plain text", () => {
     expect(text).toBe(llmsIndex());
     // The form agents expect: a title, then a summary as a quote.
     expect(text.startsWith("# Bench\n\n> ")).toBe(true);
+    expect(text).toContain("Bench trades a person's network and reputation");
+    expect(text).toContain("That pull exists only to connect the trust in the person with the token's price, and it is likely never used.");
     // Its docs are one document: one line, which names the page too.
     const docs = text.slice(text.indexOf("## Docs"), text.indexOf("## Legal"));
     expect(docs.match(/^- /gm)).toHaveLength(1);

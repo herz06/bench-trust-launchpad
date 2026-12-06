@@ -169,7 +169,12 @@ import {
   createPullRpc,
   createPullSubmitter,
 } from "@/app/lib/server/pull-runtime";
-import { collectFees, readCollectableFees } from "@/app/lib/server/pull-upkeep";
+import {
+  COLLECT_MIN_LAMPORTS,
+  collectFees,
+  readCollectableFees,
+  SWEEP_MIN_LAMPORTS,
+} from "@/app/lib/server/pull-upkeep";
 import { checkPull, pullVerdict } from "@/app/lib/server/pull-watch";
 import { createAccountReader } from "@/app/lib/server/token-chain";
 import { syncTokenEvents } from "@/app/lib/server/token-events";
@@ -596,6 +601,21 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         world.atConfirmed
       )
     ).data.treasury;
+
+  /**
+   * The settle job forwards from SWEEP_MIN_LAMPORTS (1 SOL since
+   * 2026-12-04), more than a test's own trades bring Bench. This sends the
+   * program's fee account what it lacks of that, as fees collected earlier
+   * would have, so a run forwards whatever the test adds: the tests that
+   * forward don't depend on what the files before them left there.
+   */
+  async function feesUpToTheSweep() {
+    const short =
+      SWEEP_MIN_LAMPORTS - ((await world.balance(benchFees)) - LEAST);
+    if (short <= 0n) return;
+    const someone = await world.trader(short / SOL + 1n);
+    await world.send(someone, world.transfer(someone, benchFees, short));
+  }
 
   /**
    * The token's market as the chain holds it: the pool read as Bench's with
@@ -1562,15 +1582,18 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
     "the settle job forwards Bench's share of the fees to the treasury: a dry run reports what waits and sends nothing, a run forwards everything above the fee account's rent, and the next run sends no sweep",
     async () => {
       // A pull pays Bench's half of the fees it claims straight into the
-      // program's account: after a buy this large, more than the 0.05 SOL
-      // the job forwards from waits there.
+      // program's account. The job forwards from 1 SOL, more than this buy
+      // brings in: the account gets the rest beforehand.
       const { owner, mint } = await launchedToken("sweep", [SOL]);
       await world.buy(await world.trader(20n), mint, 10n * SOL);
       await fundForPull(owner);
+      const beforePull = await world.balance(benchFees);
       await pull(owner);
+      expect((await world.balance(benchFees)) > beforePull).toBe(true);
+      await feesUpToTheSweep();
       const treasury = await treasuryNow();
       const collected = (await world.balance(benchFees)) - LEAST;
-      expect(collected > SOL / 20n).toBe(true);
+      expect(collected >= SWEEP_MIN_LAMPORTS).toBe(true);
       const treasuryBefore = await world.balance(treasury);
 
       // A dry run reports it and sends nothing.
@@ -1614,9 +1637,11 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       await world.buy(holder, mint, 10n * SOL);
       const shown = await claimable(owner, mint);
       expect(shown.bench).toBe(shown.fees / 2n);
-      // More than the 0.01 SOL the job collects for, and than the 0.05 SOL
-      // it forwards from.
-      expect(shown.bench > SOL / 20n).toBe(true);
+      // At least the 0.01 SOL the job collects for. It forwards from 1 SOL,
+      // more than this buy brings in: the program's account gets the rest
+      // beforehand, so the same run forwards what it collects.
+      expect(shown.bench >= COLLECT_MIN_LAMPORTS).toBe(true);
+      await feesUpToTheSweep();
       const before = await market(owner, mint);
       const walletBefore = await world.balance(wallet);
       const inAccount = (await world.balance(benchFees)) - LEAST;

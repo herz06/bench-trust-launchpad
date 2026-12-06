@@ -4,11 +4,13 @@
 
 Tokens tied to people draw a lot of trading interest. Most of them trade one thing: **attention**. Attention starts at zero, has to be fed all the time, and fades. It is an incomplete picture of a person, so these tokens tend to go to zero.
 
-Bench trades a different measure: **the amount of money a person is trusted with.** Many things shape it: popularity, reputation, network, responsibility, morality and access to money. And it is backed by capital at risk: to move it, someone has to put real money where the person could take it. That makes it hard to fake.
+Bench trades a different measure: **the amount of money a person is trusted with.** It stands for the person's network and reputation, and many things shape it: popularity, responsibility, morality and access to money. And it is backed by capital at risk: to move it, someone has to put real money where the person could take it. That makes it hard to fake.
 
 The link between that measure and a price is simple. Every SOL used to buy a person's token goes into the token's pool, and the person can take all of it. More buying means a higher price and more money the person is trusted with. Selling lowers both.
 
-This also changes what owning a personal token is like:
+**How money is made.** What is traded is a person's network and reputation, and that is how money is made on Bench, in two ways: traders buy the tokens of people they expect others to trust with more, and owners earn a share of every trade's fee for as long as their token lives. The pull, the owner taking all the money in their token's pool at once, is not a third way to make money. It exists only to connect the trust in a person with their token's price, and it is likely never used.
+
+Bench also changes what owning a personal token is like:
 
 - **No pressure to promote.** Launching a personal token in public usually comes with pressure to keep producing attention, and with spam and harassment. On Bench your identity is hidden by default. Traders decide on context instead: who you are connected to, and how much those people are trusted with.
 - **Launch once, then leave it.** The intended way to own a token: connect with people you trust, let them set your first price in your trusted sale, earn your share of trading fees, and never touch the money.
@@ -51,7 +53,7 @@ Bench started in January 2026 as a protocol for opportunity markets. Its people-
 5. **The trusted sale.** Your connections deposit SOL as orders, each with a hidden trust level. They can withdraw in full until you close the sale. You can't touch their money. There is no time limit.
 6. **Close and launch.** When you choose, you close the sale with one signature. Within seconds the orders fill, your token's pool is created and the sale's money buys the first tokens. Depositors' tokens, and any SOL their orders didn't use, are paid out right after.
 7. **Live trading.** Anyone can buy and sell your token. Every trade pays a fee, and your share builds up in SOL for you to claim.
-8. **The pull.** From launch on, you can take all the SOL in your token's pool at once, at any time. A pull betrays the trust placed in you: the price falls back to where it started, and your profile becomes public for good.
+8. **The pull.** From launch on, you can take all the SOL in your token's pool at once, at any time. It exists only to connect the trust placed in you with your token's price, and it is likely never used: a pull betrays that trust, the price falls back to where it started, and your profile becomes public for good.
 
 ## Connections
 
@@ -162,6 +164,8 @@ Every fee is split the same way at every step:
 
 The owner of a live token can take out its liquidity, but only all of it at once.
 
+**Why it exists.** The pull is not a way to make money. It is there for one reason: to connect the trust in the owner with the token's price. Because the owner could take every SOL in the pool at any moment, buying the token means trusting them with that money, so the price shows how much they are trusted with. It is likely never used: owners earn from fees for as long as their token lives, and a pull costs them the trust that gave their token its price.
+
 **What a pull does:**
 
 - The owner gets all the SOL in the pool (what "trusted with" shows), plus their unclaimed share of fees.
@@ -178,7 +182,7 @@ The owner of a live token can take out its liquidity, but only all of it at once
 
 **Why all or nothing.** If an owner could take out part of the money, they could set their own trust level, and the price would stop meaning anything. A pull takes the token to where its owner's trust now stands: zero. People who betrayed their peers are unlikely to be trusted again soon, though in theory a token can be rebuilt.
 
-**Incentives.** Owners earn 40% of every fee for as long as their token lives. Bench takes no share of a pull, and its interest is aligned with owners and holders in keeping tokens alive. The pull has to be possible to give the price its meaning, but it is meant to be rare.
+**Incentives.** Owners earn 40% of every fee for as long as their token lives. Bench takes no share of a pull, and its interest is aligned with owners and holders in keeping tokens alive.
 
 ## Privacy
 

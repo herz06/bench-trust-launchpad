@@ -6850,8 +6850,8 @@ describe("collectFees on DLMM Pro: Bench's half of a token's fees", () => {
 });
 
 describe("settleSales: collections on DLMM Pro", () => {
-  /** Bench's half of what the tests below put into a position that is worth collecting from. */
-  const HALF = 300_000_000n;
+  /** Bench's half of what the tests below put into a position that is worth collecting from: above the sweep's 1 SOL (SWEEP_MIN_LAMPORTS) on its own. */
+  const HALF = 1_300_000_000n;
   const COLLECT_COST =
     LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.maxLamports;
   /** What a collection that lands at once really costs. */
@@ -6936,10 +6936,10 @@ describe("settleSales: collections on DLMM Pro", () => {
     expect(report.collectionFailures).toEqual({});
     expect(report.stopped).toBeUndefined();
     expect(j.lines.slice(-6)).toEqual([
-      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
-      "[settle-sales] collections: done 2 (0.31 SOL), failed 0",
-      "[settle-sales] fees collected: 0.31 SOL (due to be forwarded)",
-      "[settle-sales] fees forwarded: 0.31 SOL",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (1.31 SOL)",
+      "[settle-sales] collections: done 2 (1.31 SOL), failed 0",
+      "[settle-sales] fees collected: 1.31 SOL (due to be forwarded)",
+      "[settle-sales] fees forwarded: 1.31 SOL",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
       // The collections' and the sweep's fees, counted as they were signed.
       `[settle-sales] counted against --max-sol: ${formatSol(spent)} of 1 SOL`,
@@ -6993,7 +6993,7 @@ describe("settleSales: collections on DLMM Pro", () => {
     });
     expect(report.collectionFailures).toEqual({});
     expect(j.lines.slice(-3)).toEqual([
-      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (1.31 SOL)",
       "[settle-sales] fees collected: 0 SOL (due to be forwarded with what a run collects)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
     ]);
@@ -7016,7 +7016,7 @@ describe("settleSales: collections on DLMM Pro", () => {
       estimatedLamports: COLLECT_COST,
     });
     expect(k.lines).toContain(
-      "[settle-sales] fees collected: 0 SOL (forwarded from 0.05 SOL)"
+      "[settle-sales] fees collected: 0 SOL (forwarded from 1 SOL)"
     );
   });
 
@@ -7099,7 +7099,7 @@ describe("settleSales: collections on DLMM Pro", () => {
     });
     expect(kindsOf(f.landed())).toEqual(["dlmm-collect-fees"]);
     expect(k.lines).toContain(
-      "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
+      "[settle-sales] collections: done 1 (1.3 SOL), failed 0"
     );
     // What it brought waits in the program's account for the next run's sweep.
     expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + HALF);
@@ -7134,7 +7134,7 @@ describe("settleSales: collections on DLMM Pro", () => {
       "sweep-treasury",
     ]);
     expect(j.lines).toContain(
-      "[settle-sales] collections: done 1 (0.3 SOL), failed 1"
+      "[settle-sales] collections: done 1 (1.3 SOL), failed 1"
     );
     expect(j.lines).toContain(
       "[settle-sales] collection failed: simulation-failed 1"
@@ -7225,7 +7225,7 @@ describe("settleSales: collections on DLMM Pro", () => {
       "sweep-treasury",
     ]);
     expect(j.lines).toContain(
-      "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
+      "[settle-sales] collections: done 1 (1.3 SOL), failed 0"
     );
     // Whoever collected them, Bench's halves are in the treasury.
     expect(lamportsAt(w, f.treasury)).toBe(SOL + 3n * HALF);

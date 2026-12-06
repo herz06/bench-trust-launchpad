@@ -6,9 +6,10 @@ const MINT = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy";
 const POOL = "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu";
 
 describe("birdeyeChartUrl", () => {
-  test("the token's own pair as 15-minute candles in UTC, dark, without the drawing toolbar", () => {
+  test("the token's own pair as 15-minute candles in UTC, dark, without the drawing toolbar, on the cards' colour", () => {
     expect(birdeyeChartUrl({ mint: MINT, pool: POOL })).toBe(
-      `https://embed.birdeye.so/tv-widget/${MINT}?chain=solana&viewMode=pair&pairAddress=${POOL}&chartInterval=15&chartType=CANDLE&chartTimezone=UTC&chartLeftToolbar=hide&theme=dark`
+      `https://embed.birdeye.so/tv-widget/${MINT}?chain=solana&viewMode=pair&pairAddress=${POOL}&chartInterval=15&chartType=CANDLE&chartTimezone=UTC&chartLeftToolbar=hide&theme=dark` +
+        "&chartOverrides=paneProperties.backgroundType%3Asolid&chartOverrides=paneProperties.background%3A%230A1A1C&cssCustomProperties=--tv-color-pane-background%3A%230A1A1C"
     );
   });
 
@@ -32,6 +33,10 @@ describe("birdeyeChartUrl", () => {
       ["chartTimezone", "UTC"],
       ["chartLeftToolbar", "hide"],
       ["theme", "light"],
+      // The light cards' colour, one key:value to a parameter.
+      ["chartOverrides", "paneProperties.backgroundType:solid"],
+      ["chartOverrides", "paneProperties.background:#FFFFFF"],
+      ["cssCustomProperties", "--tv-color-pane-background:#FFFFFF"],
     ]);
     for (const interval of ["1", "3", "5", "30", "60", "120", "240", "1W"])
       expect(
@@ -110,7 +115,8 @@ describe("birdeyeChartUrl", () => {
       expect(url.pathname).toBe(`/tv-widget/${address}`);
       expect(url.searchParams.get("pairAddress")).toBe(address);
       expect(url.hash).toBe("");
-      expect([...url.searchParams]).toHaveLength(8);
+      // Eight settings, and the three of the cards' colour.
+      expect([...url.searchParams]).toHaveLength(11);
     }
   });
 });

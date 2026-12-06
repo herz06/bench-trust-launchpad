@@ -84,7 +84,6 @@ const STANDING: readonly TradeRefusalCode[] = [
   "account_handed_away",
   "account_delegated",
   "not_traded_here",
-  "nothing_held",
   "nobody_can_buy",
 ];
 
@@ -381,7 +380,8 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   // A refusal stops the button, and its words show; but for a buy the
   // wallet can't pay for, where the button is only off and Max says what
   // is possible (refusal.ts: saysRefusal). A sale the wallet can't pay for
-  // says why (decided 2026-12-02).
+  // says why (decided 2026-12-02). A sale with nothing held is only off,
+  // as its shares and Max are (2026-12-03).
   const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
   const saidRefusal =
     shownRefusal &&
