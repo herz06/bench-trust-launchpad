@@ -256,6 +256,7 @@ function world() {
     liveTokens,
     numbers,
     owners: snapshots.owners,
+    listedTokens: snapshots.listedTokens,
     sale: snapshots.sale,
     saleFigures: snapshots.saleFigures,
   };
@@ -2110,6 +2111,40 @@ describe("every token's owner with its number, for the leaderboard", () => {
       ])
     ).toEqual(new Map([[b, 2]]));
     expect(ownersOf([])).toEqual(new Map());
+  });
+});
+
+describe("every listed token, for the map's read", () => {
+  test("from the same list the snapshot reads: each token's number, mint, owner's wallet and whether it is live, nothing else", async () => {
+    const w = world();
+    const live = await writeToken(w.chain, { number: 7 });
+    w.state.live = [live];
+    w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
+    expect(await w.listedTokens()).toEqual([
+      { number: 7, mint: live.mint, owner: addressOf(5, 7), live: true },
+      { number: 31, mint: saleMint(31), owner: saleOwner(31), live: false },
+      { number: 32, mint: saleMint(32), owner: saleOwner(32), live: false },
+    ]);
+    await w.snapshot();
+    await w.owners();
+    expect(w.state.lists).toBe(1);
+  });
+
+  test("as the chain lists them: a number listed twice is there twice, for the map's read to refuse", async () => {
+    const w = world();
+    w.state.selling = [selling(31), { ...selling(31), mint: saleMint(131) }];
+    expect((await w.listedTokens())?.map(({ number }) => number)).toEqual([
+      31, 31,
+    ]);
+    // The sale's page names no token for a number listed twice.
+    expect(await w.sale("31")).toBeNull();
+  });
+
+  test("without any list: null", async () => {
+    const w = world();
+    w.state.listFails = true;
+    expect(await w.listedTokens()).toBeNull();
+    errors.length = 0;
   });
 });
 

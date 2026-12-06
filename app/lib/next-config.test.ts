@@ -29,6 +29,7 @@ const PATHS = [
   "/profile",
   "/settings",
   "/leaderboard",
+  "/map",
   "/t/31",
   "/api/pull/config",
   "/api/close-sale/relay",

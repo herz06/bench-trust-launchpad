@@ -6,6 +6,17 @@ import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 
 /**
+ * Whether an X account is a founder's: listed in FOUNDER_X_USER_IDS, by X
+ * account id, never by handle, which can change owners
+ * (docs/connections-and-approvals.md §1). Founders start the network, and
+ * they alone see the Map until it opens to everyone (docs/docs-index.md,
+ * step 49).
+ */
+export function isFounder(xUserId: string): boolean {
+  return serverEnv.FOUNDER_X_USER_IDS.includes(xUserId);
+}
+
+/**
  * Network members (docs/connections-and-approvals.md §1): founders, listed by
  * X account id, everyone who has received at least one invitation, in any
  * state (the first one unlocks the network for good), and Bench's own test
@@ -20,7 +31,7 @@ export async function isNetworkMember(
   member: { xUserId: string },
   database: Database = db
 ): Promise<boolean> {
-  if (serverEnv.FOUNDER_X_USER_IDS.includes(member.xUserId)) return true;
+  if (isFounder(member.xUserId)) return true;
   const [invitation] = await database
     .select({ id: connectionRequests.id })
     .from(connectionRequests)

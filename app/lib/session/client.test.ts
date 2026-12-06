@@ -11,6 +11,7 @@ const lena: MePayload = {
   avatarUrl: null,
   tokenNumber: 7,
   network: true,
+  founder: false,
   onboarded: true,
   terms: true,
   emailToConfirm: false,

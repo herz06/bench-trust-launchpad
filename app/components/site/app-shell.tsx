@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BadgeCount } from "@/app/lib/badges/seen";
 import { useHeaderBadges } from "@/app/lib/hooks/use-badges";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
+import { mapShownTo } from "@/app/lib/map/access";
 import { balanceLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
@@ -24,13 +25,17 @@ import { SiteFooter } from "./site-footer";
 import { ThemeSwitch } from "./theme-switch";
 
 export type AppView =
-  "connect" | "trade" | "leaderboard" | "profile" | "token" | "terms";
+  "connect" | "trade" | "leaderboard" | "map" | "profile" | "token" | "terms";
 
-/** The header's tabs, named as docs/README__Bench.md names them. */
+/**
+ * The header's tabs, named as docs/README__Bench.md names them. Map is
+ * drawn for founders only until it opens to everyone (app/lib/map/access.ts).
+ */
 const TABS = [
   { key: "connect", label: "Connections", href: "/" },
   { key: "trade", label: "Trade", href: "/trade" },
   { key: "leaderboard", label: "Leaderboard", href: "/leaderboard" },
+  { key: "map", label: "Map", href: "/map" },
 ] as const;
 
 function TopRight({
@@ -203,7 +208,7 @@ export function AppShell({
 }: {
   view: AppView;
   /** Which tab stays highlighted on the token page. */
-  tab?: "connect" | "trade" | "leaderboard" | "profile";
+  tab?: "connect" | "trade" | "leaderboard" | "map" | "profile";
   /** The page that shows what a badge counts, and so clears it: the badge isn't drawn here. */
   counted?: "invites" | "depositors";
   children: ReactNode;
@@ -216,6 +221,22 @@ export function AppShell({
     invites: counted !== "invites",
     depositors: counted !== "depositors",
   });
+  // Founders only, until the Map opens to everyone: anyone else has the
+  // three tabs of before, from the first paint (the layout's member).
+  const shown = TABS.filter((item) => item.key !== "map" || mapShownTo(me));
+  // On a phone the tabs scroll sideways (bench.css, max-width 640px), and
+  // a fourth, Map, stands past the screen's edge: the current tab is
+  // brought into sight, also once the header has the member's buttons.
+  const tabs = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = tabs.current;
+    const tab = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !tab) return;
+    const strip = nav.getBoundingClientRect();
+    const own = tab.getBoundingClientRect();
+    if (own.right > strip.right) nav.scrollLeft += own.right - strip.right;
+    else if (own.left < strip.left) nav.scrollLeft -= strip.left - own.left;
+  }, [selected, me]);
   // Connections is a member's page, and opens with their first invite:
   // until then its tab is locked, for a visitor who isn't signed in too
   // (the user, 2026-12-01: "the Connections are locked when signed out- same
@@ -233,8 +254,8 @@ export function AppShell({
       <header className="top">
         <div className="wrap">
           <Logo />
-          <nav className="tabs" aria-label="Main navigation">
-            {TABS.map((item) => {
+          <nav className="tabs" aria-label="Main navigation" ref={tabs}>
+            {shown.map((item) => {
               const tip = lockedTip(item.key);
               return tip !== null ? (
                 <LockedTab

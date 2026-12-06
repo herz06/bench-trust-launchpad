@@ -18,6 +18,12 @@ export type MePayload = {
   tokenNumber: number;
   /** In the network: a founder, or invited at least once. */
   network: boolean;
+  /**
+   * A founder (FOUNDER_X_USER_IDS on the server): until the Map opens to
+   * everyone, only founders have its tab, its page and its data
+   * (docs/docs-index.md, step 49). Whether, never the X account id.
+   */
+  founder: boolean;
   /** Finished signing up: a Bench handle and a confirmed email. */
   onboarded: boolean;
   /** Accepted the terms as they stand now (app/lib/onboarding/terms.ts). */

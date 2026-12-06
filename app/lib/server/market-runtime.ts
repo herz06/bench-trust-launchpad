@@ -13,6 +13,7 @@ import {
 } from "./chain-history";
 import {
   connectionCounts,
+  connectionGraph,
   connectionNumbers,
   publicConnections,
 } from "./connections";
@@ -31,6 +32,7 @@ import {
   type LeaderboardDeps,
 } from "./leaderboard-runtime";
 import { readMarketSnapshot, type TokenMarket } from "./market-chain";
+import { createMarketMap, type MapListedToken } from "./market-map";
 import { createMarketTrends, type MarketTrends } from "./market-trends";
 import type {
   ConnectionsRead,
@@ -42,6 +44,7 @@ import type {
   ReadSnapshot,
 } from "./market-handlers";
 import type { MarketHoldersDependencies } from "./market-holders-handlers";
+import type { MarketMapDependencies } from "./market-map-handlers";
 import type { MarketParticipantsDependencies } from "./market-participants-handlers";
 import {
   readPublicConnections,
@@ -75,6 +78,7 @@ import {
 } from "./token-directory";
 import { syncLiveToken } from "./token-events-runtime";
 import { createTraderNumbers, type TraderNumbers } from "./trader-numbers";
+import { isTrialTokenNumber } from "../trial-tokens";
 import { serverTrialFilter } from "./trial-filter";
 import { createTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent } from "./token-events-types";
@@ -215,6 +219,19 @@ export type MarketSnapshots = {
    * Hidden wallets).
    */
   owners(): Promise<ReadonlyMap<Address, number> | null>;
+  /**
+   * Every listed token, live or in its sale, with the wallet its token state
+   * names as its owner, from the same list as `liveTokens`; null without any
+   * list. Never rejects. As the chain lists them: a number or a wallet that
+   * is listed more than once is so here too, for the reader to refuse
+   * (token-directory.ts: confirmOwners). `live` is the list's phase, up to a
+   * minute old: a token that launched since is listed as not live yet.
+   *
+   * For the server alone, like `liveTokens`: for the map's read
+   * (market-map.ts), which sends nothing of an owner but whether Bench has
+   * confirmed them.
+   */
+  listedTokens(): Promise<readonly MapListedToken[] | null>;
 };
 
 /** Each owner with its number, where neither is listed more than once (see `owners`). */
@@ -235,10 +252,11 @@ export function ownersOf(
   return owners;
 }
 
-/** The list as it is kept: the live tokens, and the others by their number as text. */
+/** The list as it is kept: the live tokens, the others by their number as text, and all of them as listed. */
 type Listed = {
   live: LiveToken[];
   sales: ReadonlyMap<string, ListedSale>;
+  all: readonly MapListedToken[];
 };
 
 /** One read of the list, as it is kept. */
@@ -259,7 +277,15 @@ function listed(sales: readonly SaleOnChain[]): Listed {
         owner: sale.owner,
       });
   }
-  return { live, sales: others };
+  // Written out too: nothing of the list but what never changes, and the
+  // phase as whether the token is live.
+  const all = sales.map(({ number, mint, owner, phase }) => ({
+    number,
+    mint,
+    owner,
+    live: phase === SalePhase.Live,
+  }));
+  return { live, sales: others, all };
 }
 
 /**
@@ -402,6 +428,9 @@ export function createMarketSnapshots(deps: {
     },
     async liveTokens() {
       return (await list.get())?.value.live ?? null;
+    },
+    async listedTokens() {
+      return (await list.get())?.value.all ?? null;
     },
     sale,
     async saleFigures(number) {
@@ -648,6 +677,32 @@ export const publicPeopleDependencies: PublicPeopleDependencies = {
   people: () => keptPublicProfiles().people(),
   connected: () => keptPublicProfiles().connected(),
 };
+
+// ---------------------------------------------------------------- the map
+
+/** This server's map: made on first use. */
+let marketMap: ReturnType<typeof createMarketMap> | undefined;
+
+/**
+ * The map's dependencies for this server (market-map.ts): every token on
+ * the same list as the market's routes, which leaves out a hidden trial
+ * token; its owner confirmed by the token directory's rule, from the same
+ * lookup of wallets; and every connection by token number up to the public
+ * mark, without a hidden trial number's. They read no session: the one
+ * route that serves the map, for founders only until the Map opens to
+ * everyone (docs/docs-index.md, step 49), reads it in
+ * founders-map-runtime.ts.
+ */
+export function marketMapDependencies(): MarketMapDependencies {
+  const map = (marketMap ??= createMarketMap({
+    listedTokens: () => serverMarket().listedTokens(),
+    membersForWallets: (wallets) => membersForWallets(wallets),
+    connectionGraph: () => connectionGraph(),
+    hidden: (number) =>
+      serverTrialFilter().hidden && isTrialTokenNumber(number),
+  }));
+  return { map: () => map.map() };
+}
 
 // ---------------------------------------------------------------- a token's pulls
 

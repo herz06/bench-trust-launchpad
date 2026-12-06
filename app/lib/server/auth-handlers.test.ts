@@ -37,6 +37,7 @@ describe("POST /api/auth/logout and GET /api/me", () => {
       sessionUser: async () => null,
       memberWallet: async () => "So1Address",
       isNetworkMember: async () => true,
+      isFounder: () => true,
       acceptedTerms: async () => true,
       emailToConfirm: async () => false,
     });
@@ -59,6 +60,7 @@ describe("POST /api/auth/logout and GET /api/me", () => {
       memberWallet: async (userId) =>
         userId === "user-1" ? "So1Address" : null,
       isNetworkMember: async (member) => member.xUserId === "x-1",
+      isFounder: () => false,
       acceptedTerms: async (userId) => userId === "user-1",
       emailToConfirm: async () => false,
     });

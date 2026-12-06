@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import "./test-env";
-import { mePayloadOf, readMe, type MeUser } from "./me";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { meDependencies, mePayloadOf, readMe, type MeUser } from "./me";
+import { isFounder } from "./network";
+import { TEST_FOUNDER_X_USER_ID } from "./test-env";
 
 /** A member's row as the session gives it: the fields `me.ts` reads, and more. */
 const row = {
@@ -27,6 +31,7 @@ describe("what a member's browser is told about them", () => {
     const payload = mePayloadOf(row, {
       wallet: "So1Address",
       network: true,
+      founder: false,
       terms: true,
       emailToConfirm: false,
     });
@@ -39,6 +44,7 @@ describe("what a member's browser is told about them", () => {
       avatarUrl: "https://pbs.twimg.com/profile_images/1/lena_normal.jpg",
       tokenNumber: 7,
       network: true,
+      founder: false,
       onboarded: true,
       terms: true,
       emailToConfirm: false,
@@ -64,6 +70,7 @@ describe("what a member's browser is told about them", () => {
       {
         wallet: "So1Address",
         network: true,
+        founder: false,
         terms: true,
         emailToConfirm: false,
       }
@@ -74,6 +81,7 @@ describe("what a member's browser is told about them", () => {
       mePayloadOf(row, {
         wallet: "So1Address",
         network: true,
+        founder: false,
         terms: true,
         emailToConfirm: false,
       })
@@ -90,10 +98,17 @@ describe("what a member's browser is told about them", () => {
 
   test("a profile is private until it is published, whatever else is true of the member", () => {
     for (const extras of [
-      { wallet: null, network: false, terms: false, emailToConfirm: false },
+      {
+        wallet: null,
+        network: false,
+        founder: false,
+        terms: false,
+        emailToConfirm: false,
+      },
       {
         wallet: "So1Address",
         network: true,
+        founder: true,
         terms: true,
         emailToConfirm: false,
       },
@@ -114,6 +129,7 @@ describe("what a member's browser is told about them", () => {
       mePayloadOf(fresh, {
         wallet: null,
         network: false,
+        founder: false,
         terms: false,
         emailToConfirm: false,
       })
@@ -123,6 +139,7 @@ describe("what a member's browser is told about them", () => {
       name: "Lena on X",
       wallet: null,
       network: false,
+      founder: false,
       onboarded: false,
       terms: false,
       emailToConfirm: false,
@@ -138,6 +155,10 @@ describe("what a member's browser is told about them", () => {
         return "So1Address";
       },
       isNetworkMember: async () => {
+        asked += 1;
+        return true;
+      },
+      isFounder: () => {
         asked += 1;
         return true;
       },
@@ -157,12 +178,14 @@ describe("what a member's browser is told about them", () => {
       memberWallet: async (userId) =>
         userId === row.id ? "So1Address" : "SomeoneElses",
       isNetworkMember: async (member) => member.xUserId === row.xUserId,
+      isFounder: (xUserId) => xUserId === row.xUserId,
       acceptedTerms: async (userId) => userId === row.id,
       emailToConfirm: async () => false,
     });
     expect(me).toMatchObject({
       wallet: "So1Address",
       network: true,
+      founder: true,
       terms: true,
       emailToConfirm: false,
     });
@@ -173,6 +196,7 @@ describe("what a member's browser is told about them", () => {
       sessionUser: async () => row,
       memberWallet: async () => "So1Address",
       isNetworkMember: async () => true,
+      isFounder: () => false,
       acceptedTerms: async () => false,
       emailToConfirm: async () => false,
     });
@@ -191,6 +215,7 @@ describe("what a member's browser is told about them", () => {
         asked.push(`network ${member.xUserId}`);
         return true;
       },
+      isFounder: () => false,
       acceptedTerms: async (userId: string) => {
         asked.push(`terms ${userId}`);
         return true;
@@ -211,6 +236,44 @@ describe("what a member's browser is told about them", () => {
         `wallet ${row.id}`,
         `wallet ${row.id}`,
       ].sort()
+    );
+  });
+
+  test("a founder is told so, by the server's list of X account ids; the id itself is never sent", async () => {
+    // The server's own check (network.ts), with the test server's founder.
+    const deps = (user: MeUser) => ({
+      sessionUser: async () => user,
+      memberWallet: async () => "So1Address",
+      isNetworkMember: async () => true,
+      isFounder: (xUserId: string) => isFounder(xUserId),
+      acceptedTerms: async () => true,
+      emailToConfirm: async () => false,
+    });
+    const founder = await readMe(
+      deps({ ...row, xUserId: TEST_FOUNDER_X_USER_ID })
+    );
+    expect(founder?.founder).toBe(true);
+    expect(JSON.stringify(founder)).not.toContain(TEST_FOUNDER_X_USER_ID);
+    // In the network, as every founder is, but not on the list: no founder.
+    expect((await readMe(deps(row)))?.founder).toBe(false);
+  });
+
+  test("the server's own wiring: whether a member is a founder is the server's list, for GET /api/me and the layout alike", () => {
+    // The Map's page and its tab are drawn from what these say.
+    const codeOf = (file: string) =>
+      readFileSync(path.join(import.meta.dir, "../../..", file), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "")
+        .replace(/\s+/g, " ");
+    expect(meDependencies.isFounder(TEST_FOUNDER_X_USER_ID)).toBe(true);
+    expect(meDependencies.isFounder("1234567890123456789")).toBe(false);
+    expect(meDependencies.isFounder("")).toBe(false);
+    expect(codeOf("app/api/me/route.ts")).toContain(
+      "return handleMe(meDependencies);"
+    );
+    // The layout's read takes the same, its session alone from the request's cookie.
+    expect(codeOf("app/lib/server/me.ts")).toContain(
+      "return await readMe({ ...meDependencies, sessionUser: () => findSessionUser(token), });"
     );
   });
 });

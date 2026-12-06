@@ -44,7 +44,7 @@ Open [http://localhost:3002](http://localhost:3002): the home page, with "Sign i
 │   ├── (site)/                 # The real pages, with their root layout
 │   │   ├── layout.tsx          # Fonts, stylesheets, who is signed in
 │   │   ├── bench.css           # The pages' stylesheet (light and dark)
-│   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard
+│   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard, map
 │   ├── dev/                    # The dev pages (`next dev` only)
 │   │   └── layout.dev.tsx      # Their root layout and light/dark switch
 │   ├── api/                    # Route handlers
@@ -264,6 +264,14 @@ What a member holds is read by their own browser through the browser's RPC, neve
   The job needs the server's RPC and the database, and no key; it prints counts only. The jobs' process runs it every 10 minutes (The jobs on a schedule, below).
 
 - `npm run leaderboard:devnet` (read-only) works the ranking out three ways and compares them to the lamport: on demand, from what the job stored (run `npm run index-holders -- --run` first), and its own sum from the chain's token accounts and tickets.
+
+## Map
+
+`/map` draws every token and every connection in 3D (`docs/README__Bench.md`, Map; `docs/docs-index.md`, step 49).
+
+- **Founders only until it opens to everyone** (`app/lib/map/access.ts`): the tab shows, and `/map` renders, only for a member whose `/api/me` says `founder` (the X account id is in `FOUNDER_X_USER_IDS`); anyone else gets the site's not-found page. Locally `.env.local` names `fake_herz0g`, so sign in as herz0g to see the map; any other dev member gets 404.
+- **The route** `GET /api/me/map` (`app/lib/server/market-map-handlers.ts`, dependencies in `founders-map-runtime.ts`) reads the session first: nobody signed in gets 401, a member who isn't a founder 404, both before the map is read; every answer is `private, no-store`. A founder gets every listed token by number with its address, `live` and `ownerConfirmed`, and every connection as two token numbers, counted up to the 10-minute mark of the public counts (`connectionGraph` in `connections.ts`; 20,000 pairs at most, and `complete` false beyond), from `app/lib/server/market-map.ts`, which reads it at most once a minute while someone asks and holds nothing of any viewer. Nothing under `/api/market/` serves the map: those routes may be kept by anyone.
+- **The page** puts it together in the browser with the live tokens' figures (`GET /api/market/tokens`) and the people lists (`app/lib/map/model.ts`), lays it out with d3-force-3d (`app/lib/map/positions.ts`) and draws it with three.js (`app/components/site/map/scene.ts`; the lines with three's `LineSegments2` add-on), which only this page loads. Over the map float the key (`map-legend.tsx`), the view's buttons (`map-controls.tsx`) and a point's card (`hover-card.tsx`), all in `app/components/site/map/`.
 
 ## Pull keys (dev page)
 

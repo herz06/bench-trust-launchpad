@@ -8,6 +8,7 @@ import {
   handleClosingSoon,
   type ClosingSoonHandlerDependencies,
 } from "./closing-soon-handlers";
+import { handleFoundersMap } from "./market-map-handlers";
 import { handleMyTokenHolders } from "./my-token-handlers";
 import { handleMyPeople } from "./people-handlers";
 import { handlePublishProfile } from "./profile-handlers";
@@ -249,8 +250,20 @@ describe("the routes under /api/me/", () => {
           sessionUser: async () => null,
           memberWallet: async () => null,
           isNetworkMember: async () => false,
+          isFounder: () => false,
           acceptedTerms: async () => false,
           emailToConfirm: async () => false,
+        }),
+    },
+    "app/api/me/map/route.ts": {
+      handler: "handleFoundersMap",
+      signedOut: () =>
+        handleFoundersMap({
+          member: async () => null,
+          isFounder: () => true,
+          map: async () => {
+            throw new Error("the map was read for nobody");
+          },
         }),
     },
     "app/api/me/people/route.ts": {

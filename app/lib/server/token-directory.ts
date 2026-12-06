@@ -78,6 +78,40 @@ export const CONNECTION_COUNTS_RETRY_MS = 15_000;
  */
 export const DIRECTORY_READ_TIMEOUT_MS = 3_000;
 
+/**
+ * Bench's one rule for who owns a listed token (see above), for the
+ * directory and the map (market-map.ts): by mint, the token's number as
+ * listed and its owner as a member's internal id where the owner is
+ * confirmed, else null. Confirmed means that the wallet the token's state
+ * names is the wallet of a member (`members`, by wallet) whose token number
+ * is this token's.
+ *
+ * The program gives each number and each wallet one token. A list that says
+ * otherwise is no ground to name anyone on: a number or a wallet listed
+ * more than once confirms nobody.
+ */
+export function confirmOwners(
+  listed: readonly ListedToken[],
+  members: ReadonlyMap<string, { id: string; tokenNumber: number }>
+): Map<string, { number: number; memberId: string | null }> {
+  const timesListed = new Map<string, number>();
+  for (const { number, owner } of listed) {
+    for (const key of [`number:${number}`, `owner:${owner}`])
+      timesListed.set(key, (timesListed.get(key) ?? 0) + 1);
+  }
+  const byMint = new Map<string, { number: number; memberId: string | null }>();
+  for (const { number, mint, owner } of listed) {
+    const member = members.get(owner);
+    const confirmed =
+      member !== undefined &&
+      member.tokenNumber === number &&
+      timesListed.get(`number:${number}`) === 1 &&
+      timesListed.get(`owner:${owner}`) === 1;
+    byMint.set(mint, { number, memberId: confirmed ? member.id : null });
+  }
+  return byMint;
+}
+
 export function createTokenDirectory(deps: {
   /** The server's snapshot of the live tokens; null without one (market-runtime.ts). */
   snapshot(): Promise<{ tokens: readonly SeenToken[] } | null>;
@@ -118,27 +152,7 @@ export function createTokenDirectory(deps: {
         console.error("[market] owners: unreadable");
         throw error;
       }
-      // The program gives each number and each wallet one token. A list that
-      // says otherwise is no ground to name anyone on.
-      const timesListed = new Map<string, number>();
-      for (const { number, owner } of listed) {
-        for (const key of [`number:${number}`, `owner:${owner}`])
-          timesListed.set(key, (timesListed.get(key) ?? 0) + 1);
-      }
-      const byMint = new Map<
-        string,
-        { number: number; memberId: string | null }
-      >();
-      for (const { number, mint, owner } of listed) {
-        const member = members.get(owner);
-        const confirmed =
-          member !== undefined &&
-          member.tokenNumber === number &&
-          timesListed.get(`number:${number}`) === 1 &&
-          timesListed.get(`owner:${owner}`) === 1;
-        byMint.set(mint, { number, memberId: confirmed ? member.id : null });
-      }
-      return byMint;
+      return confirmOwners(listed, members);
     },
     refreshMs: OWNERS_REFRESH_MS,
     // An owner never changes: what was found stands, however old.
