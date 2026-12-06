@@ -19,6 +19,7 @@ import {
   XLogoIcon,
 } from "./bench-ui";
 import { DepositDialog } from "./deposit-dialog";
+import { HowItWorksButton, HowItWorksProvider } from "./how-it-works-button";
 import { ProfileMenu } from "./profile-menu";
 import { Logo } from "./shared";
 import { SiteFooter } from "./site-footer";
@@ -56,6 +57,7 @@ function TopRight({
             {error}
           </span>
         )}
+        <HowItWorksButton />
         <ThemeSwitch />
         <button
           type="button"
@@ -84,6 +86,7 @@ function TopRight({
   if (!me.wallet)
     return (
       <div className="top-right">
+        <HowItWorksButton />
         <ThemeSwitch />
         <ProfileMenu
           handle={`@${me.handle}`}
@@ -104,15 +107,16 @@ function TopRight({
 }
 
 /**
- * The header's right side for a member with a wallet: the light/dark
- * switch, the Deposit button, the balance and the portfolio
- * (docs/README__Bench.md, Header), in
+ * The header's right side for a member with a wallet: the How it works
+ * button, the light/dark switch, the Deposit button, the balance and the
+ * portfolio (docs/README__Bench.md, Header), in
  * dollars, read by the member's own browser from the chain
  * (app/lib/hooks/use-portfolio.ts), then the account menu. **On a phone**
- * (bench.css) the switch, the button and the two figures are left out, and
- * Deposit is in the account menu instead, with the balance beside it
- * (decided 2026-11-12), and the switch under it (2026-11-23): the tabs keep
- * their room. One deposit dialog serves both.
+ * (bench.css) the two round buttons, Deposit and the two figures are left
+ * out, and Deposit is in the account menu instead, with the balance beside
+ * it (decided 2026-11-12), the switch under it (2026-11-23) and How it
+ * works above Docs (2026-12-06): the tabs keep their room. One deposit
+ * dialog serves both.
  */
 function WalletTopRight({
   me,
@@ -149,6 +153,7 @@ function WalletTopRight({
   const portfolio = figure(worth);
   return (
     <div className="top-right">
+      <HowItWorksButton withWallet />
       <ThemeSwitch withWallet />
       <button
         type="button"
@@ -249,47 +254,50 @@ export function AppShell({
   return (
     // At least as tall as the window, so the footer stands at the end of
     // the page, after everything else, and doesn't stay in place while
-    // the page scrolls (bench.css: .shell).
-    <div className={`v-${view} shell`}>
-      <header className="top">
-        <div className="wrap">
-          <Logo />
-          <nav className="tabs" aria-label="Main navigation" ref={tabs}>
-            {shown.map((item) => {
-              const tip = lockedTip(item.key);
-              return tip !== null ? (
-                <LockedTab
-                  key={item.key}
-                  label={item.label}
-                  className="tab"
-                  tip={tip}
-                />
-              ) : (
-                <Link
-                  prefetch={false}
-                  key={item.key}
-                  href={item.href}
-                  className="tab"
-                  aria-current={selected === item.key ? "page" : undefined}
-                  style={{ textDecoration: "none" }}
-                >
-                  {item.label}
-                  {item.key === "connect" && (
-                    <CountBadge kind="invites" badge={badges.invites} />
-                  )}
-                </Link>
-              );
-            })}
-          </nav>
-          {/* Profile lives in the account menu, which lights up on the profile and its token pages. */}
-          <TopRight
-            profileActive={selected === "profile"}
-            depositors={badges.depositors}
-          />
-        </div>
-      </header>
-      <main className="wrap">{children}</main>
-      <SiteFooter />
-    </div>
+    // the page scrolls (bench.css: .shell). "How it works" opens from the
+    // header, the account menu or the footer: the one guide is held here.
+    <HowItWorksProvider>
+      <div className={`v-${view} shell`}>
+        <header className="top">
+          <div className="wrap">
+            <Logo />
+            <nav className="tabs" aria-label="Main navigation" ref={tabs}>
+              {shown.map((item) => {
+                const tip = lockedTip(item.key);
+                return tip !== null ? (
+                  <LockedTab
+                    key={item.key}
+                    label={item.label}
+                    className="tab"
+                    tip={tip}
+                  />
+                ) : (
+                  <Link
+                    prefetch={false}
+                    key={item.key}
+                    href={item.href}
+                    className="tab"
+                    aria-current={selected === item.key ? "page" : undefined}
+                    style={{ textDecoration: "none" }}
+                  >
+                    {item.label}
+                    {item.key === "connect" && (
+                      <CountBadge kind="invites" badge={badges.invites} />
+                    )}
+                  </Link>
+                );
+              })}
+            </nav>
+            {/* Profile lives in the account menu, which lights up on the profile and its token pages. */}
+            <TopRight
+              profileActive={selected === "profile"}
+              depositors={badges.depositors}
+            />
+          </div>
+        </header>
+        <main className="wrap">{children}</main>
+        <SiteFooter />
+      </div>
+    </HowItWorksProvider>
   );
 }

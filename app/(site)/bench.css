@@ -571,6 +571,9 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .colo{gap:0;padding-top:0}
 .colo-hero{max-width:none;width:100%;margin:0;padding:32px 16px;background:var(--mint);border-top:1px solid var(--ink08);border-bottom:1px solid var(--ink08);gap:0}
 @media (min-width:640px){.colo-hero{padding:48px 32px}}
+/* "How it works" stood under the invite field until 2026-12-06, 36 px tall with 16 px above it; it opens from the header now (how-it-works-button.tsx). The band keeps those 52 px as room under the field, so it is as tall as it was and nothing on the page moved (the user: "the sizes and proportions on the connections page should remain the same, just remove the button there"). The Docs page's preview never had the button, and keeps its own padding (.dp-stage .colo-hero). */
+.colo-hero{padding-bottom:84px}
+@media (min-width:640px){.colo-hero{padding-bottom:100px}}
 .colo-mark{display:block;width:36px;height:36px;margin:0 auto 24px}
 .colo-hero h1{max-width:760px;font-size:30px;font-weight:400;letter-spacing:-.04em;line-height:1.2;color:var(--ink)}
 @media (min-width:640px){.colo-hero h1{font-size:42px}}
@@ -1126,8 +1129,8 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* Dark mode (2026-11-23). The logo in both themes: shared.tsx renders each picture twice, the dark one and the white one, and only the one for the theme shows (without JavaScript the light one; !important because .logo img and .colo-mark set display). */
 :root[data-theme="dark"] .on-light,:root:not([data-theme="dark"]) .on-dark{display:none!important}
 /* The light/dark switch (theme-switch.tsx): in the header left of Deposit, round and as soft as the Deposit button, the same on every page; its icon is a moon in light mode and a sun in dark mode. Where the header has no room for it, it moves into the account menu by Deposit, or into the footer when signed out (no menu then): up to 740 px wide, and up to 1024 px when the header holds Deposit, the balance and the portfolio (.with-wallet), which need more room. Measured: below those widths the switch would squeeze the logo. */
-.top-right .btn.theme-btn{width:40px;height:40px;min-height:40px;padding:0;justify-content:center;flex:none;background:var(--soft);border-color:var(--soft);color:var(--ink)}
-.top-right .btn.theme-btn:hover{background:var(--soft2);border-color:var(--soft2);color:var(--ink)}
+.top-right .btn.theme-btn,.top-right .btn.how-btn{width:40px;height:40px;min-height:40px;padding:0;justify-content:center;flex:none;background:var(--soft);border-color:var(--soft);color:var(--ink)}
+.top-right .btn.theme-btn:hover,.top-right .btn.how-btn:hover{background:var(--soft2);border-color:var(--soft2);color:var(--ink)}
 .theme-ic{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .theme-ic-sun,:root[data-theme="dark"] .theme-ic-moon{display:none}
 :root[data-theme="dark"] .theme-ic-sun{display:block}
@@ -1140,6 +1143,12 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .foot-theme{display:none;align-items:center;gap:10px;border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer}
 @media (max-width:740px){.top-right .btn.theme-btn{display:none}.pmenu-row.pmenu-theme{display:flex}.foot-theme{display:inline-flex}}
 @media (max-width:1024px){.top-right .btn.theme-btn.with-wallet{display:none}.pmenu-row.pmenu-theme.with-wallet{display:flex}}
+/* "How it works" in the header (how-it-works-button.tsx; the user, 2026-12-06: "moved into the header, next to the light/dark button and in the same shape it should keep the i circle and doesn't need the how it works"): a round button left of the switch, in the switch's shape (the two rules above name both) and with the switch's icon size and line (.theme-ic), drawn as the "i" in a circle that the button on Connections had. Where the header has no room for both it goes first, into the account menu above Docs, or to the end of the page before Docs when signed out (no menu then): up to 800 px wide, and up to 1120 px when the header holds Deposit, the balance and the portfolio (.with-wallet). The switch stays in the header as far down as before. Measured in Edge with three tabs: signed out, the two buttons leave the logo whole from 795 px; with the wallet from 1010 px for a short handle and small figures, and from 1118 px for a handle of 15 letters and six-figure sums. A fourth tab (Map, a founder's until it opens to everyone) takes 68 px more, for the switch as well: these widths, and the switch's, move up by that when everyone has it. */
+.pmenu-row.pmenu-how{display:none}
+.foot-how{display:none;align-items:center;border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer;transition:color .15s}
+.foot-how:hover{color:var(--brand-text)}
+@media (max-width:800px){.top-right .btn.how-btn{display:none}.pmenu-row.pmenu-how{display:flex}.foot-how{display:inline-flex}}
+@media (max-width:1120px){.top-right .btn.how-btn.with-wallet{display:none}.pmenu-row.pmenu-how.with-wallet{display:flex}}
 /* A dialog's other buttons (Cancel, Close) take the dialog's own surface: dialogs open outside the pages' containers, where the soft style of .btn doesn't reach, and the page's color would look like a hole in a dark dialog. In light both are white. */
 .modal .btn:not(.primary){background:var(--raised)}
 /* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of Birdeye's page, so the browser paints no white backdrop behind it while it loads in dark. */

@@ -212,7 +212,7 @@ Who is behind a token is hidden by default.
 
 ## The app's pages
 
-- **Connections** (the home page when signed in): invite people by X handle, and three tabs: Invites received, Invites sent, Connections. Each connection shows their Bench and X handles, whether their token is live or in its trusted sale, what each of you holds of the other's token, and a button to Deposit or Trade. A "How it works" guide is one click away. People outside the network see that it is invite-only.
+- **Connections** (the home page when signed in): invite people by X handle, and three tabs: Invites received, Invites sent, Connections. Each connection shows their Bench and X handles, whether their token is live or in its trusted sale, what each of you holds of the other's token, and a button to Deposit or Trade. People outside the network see that it is invite-only.
 - **Trade:** every live token, with totals for the number of live tokens, their combined market cap, the total they are trusted with, and 24-hour volume. Filters: Trending (by 24-hour volume, the default), Top market cap, New, Public profiles and Anonymous; search by @handle or TT number. Each row shows the token (and its owner, where you may see them), its connections (yours by name), a 7-day price line, price, 24-hour change, market cap, "trusted with" and 24-hour volume.
 - **Token page:** one page per token for its whole life. During the trusted sale it shows your deposit, the total committed, depositors, the opening market cap and share of the supply at most, the participants, and the box to deposit or withdraw with your trust level. Once live: price, 24-hour change, market cap, "trusted with", holders, volume, a chart, the trade box, the owner's connections (by picture where you may see them, otherwise by token number), and tabs for trades and top holders.
 - **Leaderboard:** ranks wallets by portfolio value in dollars: live tokens at the market price, and open trusted-sale deposits at what was deposited. Rows show the person where you may see them, otherwise the wallet address, plus its own token number and "trusted with". Your own row is pinned on top. It shows no profit and loss, on purpose: it shows who is most invested in people.
@@ -220,7 +220,7 @@ Who is behind a token is hidden by default.
   - **My Token:** your token's address and figures (during the sale: what is committed and the opening figures at most; once live: claimable fees, market cap, "trusted with", holders). Its controls: Close Trusted Sale, which becomes Claim fees; Publish profile; Announce Close, which becomes Pull liquidity. Below them, your depositors or your holders, split into connections and market buyers.
   - **My Portfolio:** open positions, what you invested, current value and profit or loss, each with a 7-day price line and a link to the token.
 - **Settings:** your passkey ("Activate passkey", "Replace my passkey"), your email, your display name, and how signing in works.
-- **Everywhere:** Deposit (your wallet's address; send only SOL on Solana), your balance, Withdraw (send SOL to another wallet), a light and dark theme, and the Docs: Bench's concept paper, with previews of the pages and an interactive fee chart.
+- **Everywhere:** Deposit (your wallet's address; send only SOL on Solana), your balance, Withdraw (send SOL to another wallet), a light and dark theme, a short "How it works" guide behind the round "i" button, and the Docs: Bench's concept paper, with previews of the pages and an interactive fee chart.
 
 Amounts are shown in dollars by default, converted from SOL.
 

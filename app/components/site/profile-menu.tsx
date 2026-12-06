@@ -6,6 +6,7 @@ import { DropdownMenu } from "radix-ui";
 import { badgeLabel, badgeWords, type BadgeCount } from "@/app/lib/badges/seen";
 import { useSession } from "@/app/lib/session/session";
 import { Avatar, CountBadge } from "./bench-ui";
+import { HowItWorksMenuItem } from "./how-it-works-button";
 import { ThemeMenuItem } from "./theme-switch";
 import { WithdrawDialog } from "./withdraw-dialog";
 
@@ -219,6 +220,9 @@ export function ProfileMenu({
                 </svg>
               </Link>
             </DropdownMenu.Item>
+
+            {/* Where the header has no room for its button (bench.css: .pmenu-how). */}
+            <HowItWorksMenuItem withWallet={deposit !== undefined} />
 
             {/* Bench's docs, in the same tab (the user, 2026-12-02: "Docs should not be opening in a new tab, staying in the same one"; a new tab since UI round 6, 2026-11-23); the footer links there too. */}
             <DropdownMenu.Item asChild className="pmenu-row">
