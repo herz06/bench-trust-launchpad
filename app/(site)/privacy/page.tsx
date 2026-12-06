@@ -145,9 +145,7 @@ export default function PrivacyPage() {
             <Strong>Everyone</Strong> sees every live token by its number, with
             its price, its market cap and what its owner is trusted with; how
             many connections its owner has, and their token numbers; and its
-            holders and trades, by wallet address or token number. On the Map,
-            everyone also sees every connection between members by their two
-            token numbers, also of tokens still in their trusted sale.
+            holders and trades, by wallet address or token number.
           </li>
           <li>
             <Strong>Your connections</Strong> see your Bench handle, X handle,
