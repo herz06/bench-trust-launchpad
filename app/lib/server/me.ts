@@ -4,7 +4,7 @@ import { cache } from "react";
 import { TERMS_VERSION } from "../onboarding/terms";
 import { emailToConfirm } from "./account-settings";
 import type { MePayload } from "../session/types";
-import { isNetworkMember } from "./network";
+import { isFounder, isNetworkMember } from "./network";
 import { hasAcceptedTerms } from "./onboarding";
 import { findSessionUser, getSessionUser, sessionCookieName } from "./session";
 import { memberWallet } from "./wallets";
@@ -28,6 +28,8 @@ export type MeDependencies = {
   sessionUser(): Promise<MeUser | null>;
   memberWallet(userId: string): Promise<string | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
+  /** Whether the X account is a founder's (network.ts): only founders see the Map until it opens. */
+  isFounder(xUserId: string): boolean;
   /** Whether the member accepted the terms as they stand now. */
   acceptedTerms(userId: string): Promise<boolean>;
   /** Whether the member has finished signing up with no address Bench proved (account-settings.ts). */
@@ -46,6 +48,7 @@ export function mePayloadOf(
   extras: {
     wallet: string | null;
     network: boolean;
+    founder: boolean;
     terms: boolean;
     emailToConfirm: boolean;
   }
@@ -59,6 +62,7 @@ export function mePayloadOf(
     avatarUrl: user.xAvatarUrl,
     tokenNumber: user.tokenNumber,
     network: extras.network,
+    founder: extras.founder,
     onboarded: user.onboardedAt !== null,
     terms: extras.terms,
     emailToConfirm: extras.emailToConfirm,
@@ -80,6 +84,7 @@ export async function readMe(deps: MeDependencies): Promise<MePayload | null> {
   return mePayloadOf(user, {
     wallet,
     network,
+    founder: deps.isFounder(user.xUserId),
     terms,
     emailToConfirm: toConfirm,
   });
@@ -89,6 +94,7 @@ export const meDependencies: MeDependencies = {
   sessionUser: getSessionUser,
   memberWallet: (userId) => memberWallet(userId),
   isNetworkMember: (member) => isNetworkMember(member),
+  isFounder: (xUserId) => isFounder(xUserId),
   acceptedTerms: (userId) => hasAcceptedTerms(userId, TERMS_VERSION),
   emailToConfirm: (userId) => emailToConfirm(userId),
 };

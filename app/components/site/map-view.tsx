@@ -32,8 +32,9 @@ const MapCanvas = dynamic(() => import("./map/map-canvas"), {
  * the footer (bench.css: .v-map). A circle's size follows what its owner
  * is trusted with; who is behind a number is drawn by picture where the
  * viewer may see them, as on the Trade page (app/lib/map/model.ts). The
- * counts and the key float at the top left (map/map-legend.tsx). Open to
- * everyone, signed in or not.
+ * counts and the key float at the top left (map/map-legend.tsx). For
+ * founders only until it opens to everyone: the page renders it for nobody
+ * else (app/lib/map/access.ts).
  */
 export function MapView() {
   const { me } = useSession();

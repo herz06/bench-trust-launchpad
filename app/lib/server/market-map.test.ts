@@ -1,5 +1,5 @@
 import "./test-env";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
@@ -20,20 +20,23 @@ import {
   type MapRead,
 } from "./market-map";
 import {
-  handleMarketMap,
-  MAP_MAX_AGE_SECONDS,
+  handleFoundersMap,
+  type FoundersMapDependencies,
   type MarketMapDependencies,
 } from "./market-map-handlers";
+import { isFounder } from "./network";
+import { TEST_FOUNDER_X_USER_ID } from "./test-env";
 import { addressOf } from "./test-market";
 import { DIRECTORY_READ_TIMEOUT_MS } from "./token-directory";
 
 /**
- * The map (GET /api/market/map): what the server keeps (market-map.ts:
- * which tokens, which lines, what is left out and why), how often it reads
- * it and what it serves while reads fail; the handler's answer, that
- * nothing of a member but a token number is ever answered, and what a
- * failure answers and logs; how the server wires it; and the browser's
- * helper against the handler.
+ * The map (GET /api/me/map): what the server keeps (market-map.ts: which
+ * tokens, which lines, what is left out and why), how often it reads it and
+ * what it serves while reads fail; who may have it (founders only, until
+ * the Map opens to everyone) and that nobody else is answered anything of
+ * it; the handler's answer, that nothing of a member but a token number is
+ * ever answered, and what a failure answers and logs; how the server wires
+ * it; and the browser's helper against the handler.
  *
  * The statement that reads the connections is held against Postgres in
  * connections.test.ts (connectionGraph), and the list the tokens come from
@@ -109,10 +112,21 @@ const TOKENS = [
   { number: 31, mint: mintOf(31), live: false, ownerConfirmed: true },
 ];
 
+/** What else a member's row and their people's lists hold: never to be answered either. */
+const PERSON = {
+  xUserId: "1234567890123456789",
+  xHandle: "lena_on_x",
+  benchHandle: "lena_bench",
+  name: "Lena Example",
+  avatarUrl: "https://pbs.twimg.com/profile_images/1/lena_normal.jpg",
+  walletLookupHash: "lookup-hash-of-lenas-wallet",
+};
+
 /** That `value` names no member and no wallet, however it is written. */
 function namesNobody(value: unknown) {
   const text = JSON.stringify(value);
-  for (const secret of [...IDS, ...WALLETS]) expect(text).not.toContain(secret);
+  for (const secret of [...IDS, ...WALLETS, ...Object.values(PERSON)])
+    expect(text).not.toContain(secret);
 }
 
 let errors: string[];
@@ -413,16 +427,129 @@ const READ: MapRead = {
   complete: true,
 };
 
-const deps = (map: () => Promise<unknown>): MarketMapDependencies => ({
+/** Asked by the test server's founder (test-env.ts). */
+const FOUNDER = { xUserId: TEST_FOUNDER_X_USER_ID };
+
+/**
+ * The route's dependencies over a map, asked by `member` (the founder
+ * unless a test says otherwise), with the server's own list of founders.
+ */
+const deps = (
+  map: () => Promise<unknown>,
+  member: () => Promise<{ xUserId: string } | null> = async () => FOUNDER
+): FoundersMapDependencies => ({
+  member,
+  isFounder: (xUserId) => isFounder(xUserId),
   map: map as MarketMapDependencies["map"],
 });
 
-const CACHED = `public, max-age=${MAP_MAX_AGE_SECONDS}, s-maxage=${MAP_MAX_AGE_SECONDS}`;
+/** Every answer of the route, the map's and every refusal: one viewer's, kept by nobody. */
+const PRIVATE = "private, no-store";
 
-describe("GET /api/market/map", () => {
-  test("the map as the server keeps it: the tokens by number, the lines by their numbers, kept for a minute", async () => {
-    expect(MAP_MAX_AGE_SECONDS).toBe(60);
-    const response = await handleMarketMap(
+describe("who may have the map: founders only, until it opens to everyone", () => {
+  /** A map that may not be read: a refusal must come first. */
+  const unread = async () => {
+    throw new Error("The map was read for someone who may not have it");
+  };
+
+  test("founders by X account id, as the server lists them, and nobody else", () => {
+    expect(isFounder(TEST_FOUNDER_X_USER_ID)).toBe(true);
+    for (const xUserId of [
+      "",
+      PERSON.xUserId,
+      ` ${TEST_FOUNDER_X_USER_ID}`,
+      `${TEST_FOUNDER_X_USER_ID},`,
+      TEST_FOUNDER_X_USER_ID.toUpperCase(),
+      TEST_FOUNDER_X_USER_ID.slice(0, -1),
+    ])
+      expect({ xUserId, founder: isFounder(xUserId) }).toEqual({
+        xUserId,
+        founder: false,
+      });
+  });
+
+  test("nobody signed in: 401, kept by nobody, nothing of the map asked or said, nothing logged", async () => {
+    const response = await handleFoundersMap(deps(unread, async () => null));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe(PRIVATE);
+    expect(await response.json()).toEqual({
+      error: { code: "signed_out", message: "Not signed in" },
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test("a member who isn't a founder: 404, as if there were no map; kept by nobody, nothing of the map asked or said, nothing logged", async () => {
+    for (const member of [
+      { xUserId: PERSON.xUserId },
+      { xUserId: "" },
+      // A handle is no X account id, whatever it says.
+      { xUserId: "founder" },
+    ]) {
+      let asked = 0;
+      const response = await handleFoundersMap(
+        deps(
+          async () => {
+            asked += 1;
+            return READ;
+          },
+          async () => member
+        )
+      );
+      expect({ member, status: response.status }).toEqual({
+        member,
+        status: 404,
+      });
+      expect(response.headers.get("cache-control")).toBe(PRIVATE);
+      expect(await response.json()).toEqual({
+        error: { code: "not_found", message: "Not found" },
+      });
+      expect(asked).toBe(0);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("in that order: the session, then whether it is a founder's, then the map; the check is given the X account id alone", async () => {
+    const asked: string[] = [];
+    const response = await handleFoundersMap({
+      member: async () => {
+        asked.push("session");
+        return FOUNDER;
+      },
+      isFounder: (...given: unknown[]) => {
+        asked.push(`founder ${JSON.stringify(given)}`);
+        return isFounder(TEST_FOUNDER_X_USER_ID);
+      },
+      map: async () => {
+        asked.push("map");
+        return READ;
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(asked).toEqual([
+      "session",
+      `founder ${JSON.stringify([TEST_FOUNDER_X_USER_ID])}`,
+      "map",
+    ]);
+  });
+
+  test("a session that can't be read: 503, kept by nobody, the map not asked; one fixed line, nothing of the failure", async () => {
+    const response = await handleFoundersMap(
+      deps(unread, async () => {
+        throw new Error(`Failed query: params: ${PERSON.xUserId} ${LENA}`);
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe(PRIVATE);
+    const text = await response.text();
+    expect(text).not.toContain(LENA);
+    expect(text).not.toContain(PERSON.xUserId);
+    expect(errors).toEqual(["[market] map failed"]);
+  });
+});
+
+describe("GET /api/me/map, asked by a founder", () => {
+  test("the map as the server keeps it: the tokens by number, the lines by their numbers, kept by nobody", async () => {
+    const response = await handleFoundersMap(
       deps(async () => ({
         ...READ,
         tokens: [...READ.tokens].reverse(),
@@ -430,7 +557,7 @@ describe("GET /api/market/map", () => {
       }))
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe(CACHED);
+    expect(response.headers.get("cache-control")).toBe(PRIVATE);
     expect(await response.json()).toEqual({
       readAt: READ.readAt,
       tokens: TOKENS,
@@ -440,18 +567,23 @@ describe("GET /api/market/map", () => {
   });
 
   test("numbers, never names: nothing else of the read is answered, whatever it carries besides", async () => {
-    const response = await handleMarketMap(
+    const response = await handleFoundersMap(
       deps(async () => ({
         ...READ,
         tokens: READ.tokens.map((token) => ({
           ...token,
           owner: walletOf(token.number),
           memberId: LENA,
+          ...PERSON,
         })),
+        links: READ.links.map((link) => Object.assign([...link], PERSON)),
         owners: MEMBERS,
         members: IDS,
+        people: [{ tokenNumber: 12, ...PERSON }],
+        ...PERSON,
       }))
     );
+    expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual([
       "complete",
@@ -466,13 +598,14 @@ describe("GET /api/market/map", () => {
         "number",
         "ownerConfirmed",
       ]);
+    expect(body.links).toEqual(DRAWN);
     namesNobody(body);
   });
 
   test("no map to serve: 503 unavailable, kept by nobody, and nothing logged", async () => {
-    const response = await handleMarketMap(deps(async () => null));
+    const response = await handleFoundersMap(deps(async () => null));
     expect(response.status).toBe(503);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe(PRIVATE);
     expect(await response.json()).toEqual({
       error: {
         code: "unavailable",
@@ -503,13 +636,13 @@ describe("GET /api/market/map", () => {
     ];
     for (const read of odd) {
       errors.length = 0;
-      const response = await handleMarketMap(deps(async () => read));
+      const response = await handleFoundersMap(deps(async () => read));
       expect({ read, status: response.status }).toEqual({ read, status: 503 });
-      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("cache-control")).toBe(PRIVATE);
       expect(errors).toEqual(["[market] map failed"]);
     }
     errors.length = 0;
-    const thrown = await handleMarketMap(
+    const thrown = await handleFoundersMap(
       deps(async () => {
         throw new Error(`Failed query: params: ${LENA}`);
       })
@@ -522,7 +655,7 @@ describe("GET /api/market/map", () => {
 
   test("over the server's map: what the read keeps is what the route answers", async () => {
     const w = world();
-    const response = await handleMarketMap({ map: w.map });
+    const response = await handleFoundersMap(deps(w.map));
     expect(await response.json()).toEqual({
       readAt: START / 1000,
       tokens: TOKENS,
@@ -543,13 +676,18 @@ const codeOf = (file: string) =>
     .replace(/^\s*\/\/.*$/gm, "");
 
 describe("the route on this server", () => {
+  test("one route serves the map, a member's own: none under /api/market/, which everyone may ask and anyone may keep", () => {
+    expect(existsSync(path.join(ROOT, "app/api/me/map/route.ts"))).toBe(true);
+    expect(existsSync(path.join(ROOT, "app/api/market/map"))).toBe(false);
+  });
+
   test("the route returns what the handler returns, with this server's dependencies, and nothing of its own", () => {
-    const source = codeOf("app/api/market/map/route.ts");
+    const source = codeOf("app/api/me/map/route.ts");
     expect(
       [...source.matchAll(/\breturn\b[^;]*;/g)].map(([statement]) =>
         statement.replace(/\s+/g, " ")
       )
-    ).toEqual(["return handleMarketMap(marketMapDependencies());"]);
+    ).toEqual(["return handleFoundersMap(foundersMapDependencies());"]);
     expect(
       [...source.matchAll(/export (?:async )?function ([A-Z]+)\b/g)].map(
         ([, name]) => name
@@ -557,6 +695,16 @@ describe("the route on this server", () => {
     ).toEqual(["GET"]);
     expect(/\bResponse\b/.test(source)).toBe(false);
     expect(source).toContain('export const dynamic = "force-dynamic";');
+  });
+
+  test("its dependencies: the session's X account id alone, the server's list of founders, and the server's one map", () => {
+    const source = codeOf("app/lib/server/founders-map-runtime.ts").replace(
+      /\s+/g,
+      " "
+    );
+    expect(source).toContain(
+      "export function foundersMapDependencies(): FoundersMapDependencies { return { member: async () => { const user = await getSessionUser(); return user === null ? null : { xUserId: user.xUserId }; }, isFounder: (xUserId) => isFounder(xUserId), map: marketMapDependencies().map, }; }"
+    );
   });
 
   test("its tokens are the market's own list, its owners confirmed from the same lookup of wallets, its lines read by connectionGraph, a hidden trial number left out", () => {
@@ -581,12 +729,13 @@ describe("the route on this server", () => {
 
 describe("the browser's helper against this handler", () => {
   const through =
-    (dependencies: MarketMapDependencies): FetchLike =>
+    (dependencies: FoundersMapDependencies): FetchLike =>
     async (input, init) => {
-      // A plain GET of the one path: nothing else goes to the server.
-      expect(init).toEqual({ method: "GET" });
-      expect(String(input)).toBe("/api/market/map");
-      return handleMarketMap(dependencies);
+      // A GET of the one path, which the browser keeps no copy of: nothing
+      // else goes to the server.
+      expect(init).toEqual({ method: "GET", cache: "no-store" });
+      expect(String(input)).toBe("/api/me/map");
+      return handleFoundersMap(dependencies);
     };
 
   test("the map, as the page's types say", async () => {
@@ -626,6 +775,24 @@ describe("the browser's helper against this handler", () => {
     }).catch((caught: unknown) => caught)) as MarketRequestError;
     expect(refused).toBeInstanceOf(MarketRequestError);
     expect([refused.code, refused.status]).toEqual(["unavailable", 503]);
+  });
+
+  test("anyone but a founder is refused with the server's code, and given nothing of the map", async () => {
+    for (const [member, code, status] of [
+      [null, "signed_out", 401],
+      [{ xUserId: PERSON.xUserId }, "not_found", 404],
+    ] as const) {
+      const refused = (await fetchMarketMap({
+        fetch: through(
+          deps(
+            async () => READ,
+            async () => member
+          )
+        ),
+      }).catch((caught: unknown) => caught)) as MarketRequestError;
+      expect(refused).toBeInstanceOf(MarketRequestError);
+      expect([refused.code, refused.status]).toEqual([code, status]);
+    }
   });
 
   test("nothing else of an answer reaches the page", async () => {

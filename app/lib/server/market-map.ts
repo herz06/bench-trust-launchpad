@@ -8,12 +8,14 @@ import {
 import { within } from "./within";
 
 /**
- * The map as the server keeps it, for GET /api/market/map
+ * The map as the server keeps it, for GET /api/me/map
  * (market-map-handlers.ts; docs/README__Bench.md, Map): every token on
  * Bench's list, live or in its trusted sale, and every connection between
- * members, by token number. Since 2026-12-03 every connection is public by
- * number, also between two tokens still in their sale
- * (docs/connections-and-approvals.md §1, item 2); names stay private.
+ * members, by token number, also between two tokens still in their sale
+ * (decided 2026-12-03, docs/connections-and-approvals.md §1, item 2); names
+ * stay private. Until the Map opens to everyone, only founders are given
+ * it (decided 2026-12-06): the route checks, not this read, which is the
+ * same for all of them and holds nothing of any viewer.
  *
  * - **The tokens** are the market's own list (market-runtime.ts:
  *   listedTokens), which leaves out Bench's hidden trial tokens. Each

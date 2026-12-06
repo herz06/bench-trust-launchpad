@@ -12,9 +12,10 @@ import { tokenLabel, type People } from "../people/join";
  * The Map tab's points and lines for one viewer (docs/README__Bench.md,
  * Map; decided 2026-12-03). Three sources, joined here in the browser:
  *
- * - **the map** (GET /api/market/map): every token on Bench's list, live or
- *   in its trusted sale, and every connection that may be drawn, by token
- *   number. The same for everyone, and numbers only;
+ * - **the map** (GET /api/me/map, for founders only until the Map opens to
+ *   everyone): every token on Bench's list, live or in its trusted sale,
+ *   and every connection that may be drawn, by token number. The same for
+ *   every founder, and numbers only;
  * - **the live tokens' figures** (GET /api/market/tokens, the Trade page's
  *   5-second data): price, market cap, 24h change and what each owner is
  *   trusted with;

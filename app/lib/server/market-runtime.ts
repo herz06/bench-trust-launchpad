@@ -684,12 +684,14 @@ export const publicPeopleDependencies: PublicPeopleDependencies = {
 let marketMap: ReturnType<typeof createMarketMap> | undefined;
 
 /**
- * The map route's dependencies for this server (market-map.ts): every token
- * on the same list as the market's routes, which leaves out a hidden trial
+ * The map's dependencies for this server (market-map.ts): every token on
+ * the same list as the market's routes, which leaves out a hidden trial
  * token; its owner confirmed by the token directory's rule, from the same
  * lookup of wallets; and every connection by token number up to the public
- * mark, without a hidden trial number's. Like every market route's, they
- * read no session.
+ * mark, without a hidden trial number's. They read no session: the one
+ * route that serves the map, for founders only until the Map opens to
+ * everyone (docs/docs-index.md, step 49), reads it in
+ * founders-map-runtime.ts.
  */
 export function marketMapDependencies(): MarketMapDependencies {
   const map = (marketMap ??= createMarketMap({

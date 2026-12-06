@@ -293,7 +293,8 @@ function retryWithNextMapPoll(
 
 /**
  * The connection map's tokens and connections, kept up to date
- * (GET /api/market/map): every listed token by number with its address,
+ * (GET /api/me/map, for founders only until the Map opens to everyone; the
+ * page asks only for a founder): every listed token by number with its address,
  * whether it is live, and every connection as a pair of token numbers,
  * counted up to the same mark as the site's other public figures. Numbers
  * only, never a name: who is behind a number is for the lists of people to

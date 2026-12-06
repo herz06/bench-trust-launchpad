@@ -191,10 +191,11 @@ export const CONNECTION_GRAPH_LIMIT = 20_000;
 
 /**
  * Every connection, as the two members' token numbers, for the map
- * (GET /api/market/map). Since 2026-12-03 every connection is public by
- * token number, also between two tokens still in their trusted sale
- * (docs/connections-and-approvals.md §1, item 2); names stay private. So
- * the statement reads two numbers per pair and nothing else of anyone: no
+ * (GET /api/me/map). The map shows every connection by token number, also
+ * between two tokens still in their trusted sale (decided 2026-12-03,
+ * docs/connections-and-approvals.md §1, item 2); names stay private. Until
+ * it opens to everyone only founders see it (decided 2026-12-06). So the
+ * statement reads two numbers per pair and nothing else of anyone: no
  * name, handle, wallet or id comes out of it.
  *
  * **Counted up to the same mark as `connectionCounts`** (`markOf`): a pair

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BadgeCount } from "@/app/lib/badges/seen";
 import { useHeaderBadges } from "@/app/lib/hooks/use-badges";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
+import { mapShownTo } from "@/app/lib/map/access";
 import { balanceLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
@@ -26,7 +27,10 @@ import { ThemeSwitch } from "./theme-switch";
 export type AppView =
   "connect" | "trade" | "leaderboard" | "map" | "profile" | "token" | "terms";
 
-/** The header's tabs, named as docs/README__Bench.md names them. */
+/**
+ * The header's tabs, named as docs/README__Bench.md names them. Map is
+ * drawn for founders only until it opens to everyone (app/lib/map/access.ts).
+ */
 const TABS = [
   { key: "connect", label: "Connections", href: "/" },
   { key: "trade", label: "Trade", href: "/trade" },
@@ -217,8 +221,11 @@ export function AppShell({
     invites: counted !== "invites",
     depositors: counted !== "depositors",
   });
+  // Founders only, until the Map opens to everyone: anyone else has the
+  // three tabs of before, from the first paint (the layout's member).
+  const shown = TABS.filter((item) => item.key !== "map" || mapShownTo(me));
   // On a phone the tabs scroll sideways (bench.css, max-width 640px), and
-  // the fourth, Map, stands past the screen's edge: the current tab is
+  // a fourth, Map, stands past the screen's edge: the current tab is
   // brought into sight, also once the header has the member's buttons.
   const tabs = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -248,7 +255,7 @@ export function AppShell({
         <div className="wrap">
           <Logo />
           <nav className="tabs" aria-label="Main navigation" ref={tabs}>
-            {TABS.map((item) => {
+            {shown.map((item) => {
               const tip = lockedTip(item.key);
               return tip !== null ? (
                 <LockedTab

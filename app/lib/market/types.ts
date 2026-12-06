@@ -7,8 +7,12 @@
  *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
  *   GET /api/market/tokens/<number>/holders      → MarketHoldersPayload
  *   GET /api/market/tokens/<number>/connections  → MarketConnectionsPayload
- *   GET /api/market/map                          → MarketMapPayload
  *   GET /api/market/sol-usd/hours?at=<hours>     → SolUsdHoursPayload
+ *
+ * and the Map's route, a member's own while only founders may have it
+ * (app/lib/server/market-map-handlers.ts):
+ *
+ *   GET /api/me/map                              → MarketMapPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -442,10 +446,11 @@ export type MarketConnectionsPayload = {
 };
 
 /**
- * What `GET /api/market/map` answers: every token on Bench's list, live or
- * in its trusted sale, and every connection between members that may be
- * drawn, by token number (decided 2026-12-03: every connection, also
- * between two tokens still in their sale). Only numbers, the tokens'
+ * What `GET /api/me/map` answers a founder, the only ones who may have it
+ * until the Map opens to everyone (docs/docs-index.md, step 49): every
+ * token on Bench's list, live or in its trusted sale, and every connection
+ * between members that may be drawn, by token number (decided 2026-12-03:
+ * every connection, also between two tokens still in their sale). Only numbers, the tokens'
  * addresses and two flags: never a name, a handle, a wallet or anything
  * else of a member. Who is behind a number is for the lists of people to
  * say, to whoever may see it (app/lib/people/join.ts), and the live

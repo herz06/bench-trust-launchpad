@@ -11,7 +11,8 @@
  *   fetchSaleParticipants(number) → { readAt, total, participants }
  *   fetchTokenHolders(number)     → { readAt, stale, total, holders }
  *   fetchTokenConnections(number) → { readAt, total, numbers }
- *   fetchMarketMap()              → { readAt, tokens, links, complete }
+ *   fetchMarketMap()              → { readAt, tokens, links, complete },
+ *                                   for founders only until the Map opens
  *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
  *                                     total, rows }
  *   fetchLeaderboardValues()      → { readAt, values }
@@ -69,12 +70,16 @@ const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 const unreadable = () =>
   new MarketRequestError("request_failed", "Bench's answer can't be read", 0);
 
-async function get(fetchImpl: FetchLike, path: string): Promise<unknown> {
+async function get(
+  fetchImpl: FetchLike,
+  path: string,
+  init: RequestInit = { method: "GET" }
+): Promise<unknown> {
   let response;
   try {
     // A plain GET: the browser may answer it from its own copy for the five
     // seconds the server lets an answer be kept (its Cache-Control).
-    response = await fetchImpl(path, { method: "GET" });
+    response = await fetchImpl(path, init);
   } catch {
     throw new MarketRequestError("request_failed", "Bench didn't answer", 0);
   }
@@ -301,12 +306,17 @@ function mapTokenOf(value: unknown): MarketMapToken | null {
  * The map: every token on Bench's list, live or in its trusted sale, and
  * every connection that may be drawn, as pairs of token numbers
  * (app/lib/server/market-map-handlers.ts). Numbers, never names: who is
- * behind a number is for the lists of people to say.
+ * behind a number is for the lists of people to say. For founders only
+ * until the Map opens to everyone: anyone else is refused ("signed_out",
+ * "not_found"), and no answer is kept, in the browser either.
  */
 export async function fetchMarketMap(
   deps: MarketClientDeps = {}
 ): Promise<MarketMapPayload> {
-  const answer = (await get(deps.fetch ?? defaultFetch, "/api/market/map")) as {
+  const answer = (await get(deps.fetch ?? defaultFetch, "/api/me/map", {
+    method: "GET",
+    cache: "no-store",
+  })) as {
     [field in keyof MarketMapPayload]?: unknown;
   };
   const { readAt, tokens, links, complete } = answer;

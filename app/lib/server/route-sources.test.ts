@@ -8,6 +8,7 @@ import {
   handleClosingSoon,
   type ClosingSoonHandlerDependencies,
 } from "./closing-soon-handlers";
+import { handleFoundersMap } from "./market-map-handlers";
 import { handleMyTokenHolders } from "./my-token-handlers";
 import { handleMyPeople } from "./people-handlers";
 import { handlePublishProfile } from "./profile-handlers";
@@ -160,11 +161,10 @@ describe("how this test reads sources", () => {
 describe("the routes under /api/market/", () => {
   const routes = routeFiles("app/api/market");
 
-  test("there are the eleven", () => {
+  test("there are the ten", () => {
     expect(routes).toEqual([
       "app/api/market/leaderboard/route.ts",
       "app/api/market/leaderboard/values/route.ts",
-      "app/api/market/map/route.ts",
       "app/api/market/people/route.ts",
       "app/api/market/sol-usd/hours/route.ts",
       "app/api/market/tokens/[number]/connections/route.ts",
@@ -250,8 +250,20 @@ describe("the routes under /api/me/", () => {
           sessionUser: async () => null,
           memberWallet: async () => null,
           isNetworkMember: async () => false,
+          isFounder: () => false,
           acceptedTerms: async () => false,
           emailToConfirm: async () => false,
+        }),
+    },
+    "app/api/me/map/route.ts": {
+      handler: "handleFoundersMap",
+      signedOut: () =>
+        handleFoundersMap({
+          member: async () => null,
+          isFounder: () => true,
+          map: async () => {
+            throw new Error("the map was read for nobody");
+          },
         }),
     },
     "app/api/me/people/route.ts": {
