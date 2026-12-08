@@ -111,7 +111,8 @@ function TopRight({
  * button, the light/dark switch, the Deposit button, the balance and the
  * portfolio (docs/README__Bench.md, Header), in
  * dollars, read by the member's own browser from the chain
- * (app/lib/hooks/use-portfolio.ts), then the account menu. **On a phone**
+ * (app/lib/hooks/use-portfolio.ts), then the account menu. The portfolio
+ * is a link to My Portfolio (since 2026-12-08). **On a phone**
  * (bench.css) the two round buttons, Deposit and the two figures are left
  * out, and Deposit is in the account menu instead, with the balance beside
  * it (decided 2026-11-12), the switch under it (2026-11-23) and How it
@@ -180,13 +181,15 @@ function WalletTopRight({
         <small>Balance</small>
         <b className="num">{balance}</b>
       </span>
-      <span
+      {/* Opens My Portfolio, the profile's second tab (the user, 2026-12-08). */}
+      <Link
         className="bal"
+        href="/profile?tab=portfolio"
         title="What your tokens and Trusted Sale deposits are worth"
       >
         <small>Portfolio</small>
         <b className="num">{portfolio}</b>
-      </span>
+      </Link>
       <ProfileMenu
         handle={`@${me.handle}`}
         image={me.avatarUrl}
