@@ -68,6 +68,7 @@ import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
 import { AMOUNT_CHIPS } from "./trade-box";
 import { useTransactionPopup } from "./transaction-popup-provider";
+import { TrustedSaleInfo } from "./trusted-sale-info";
 
 /** An amount as a route writes it, a whole number in full; 0 for anything else. */
 const units = (text: string): bigint =>
@@ -978,8 +979,6 @@ export function SalePage({
     nowSeconds - market.readAt >= 10;
   const deposit = own.position?.deposit ?? null;
   const closed = sale.phase === "closed";
-  const who = owner ? `@${handleOf(owner)}` : "the owner";
-  const whose = owner ? `${who}'s` : "the owner's";
 
   function readAgain() {
     void own.refresh();
@@ -1057,6 +1056,21 @@ export function SalePage({
           />
         </div>
         <aside className="tp-side">
+          {/* Above the deposit box since 2026-12-09 (under it from 2026-11-14), the participants first on the left. Its "i" opens how the sale works. */}
+          <div className="panel ts-panel">
+            <h3 className="ts-head">
+              <TrustedSaleInfo />
+              Trusted Sale
+            </h3>
+            {/* An open sale's three sentences are gone since 2026-12-09 (the user: "remove this small text"); a closed or launched sale's state stays. */}
+            {(launched || closed) && (
+              <p className="note ts-info" style={{ margin: 0 }}>
+                {launched
+                  ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
+                  : `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`}
+              </p>
+            )}
+          </div>
           <DepositBox
             // A box per token and member: nothing typed for one stays for another.
             key={`${sale.number}-${me?.tokenNumber ?? "visitor"}`}
@@ -1068,33 +1082,6 @@ export function SalePage({
             level={ownLevel.state}
             onMoved={readAgain}
           />
-          {/* Under the deposit box (decided 2026-11-14), the participants first on the left. */}
-          <div className="panel ts-panel">
-            <h3 className="ts-head">
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9.5" />
-                <path d="M12 11v5.5M12 7.6h.01" />
-              </svg>
-              Trusted Sale
-            </h3>
-            <p className="note ts-info" style={{ margin: 0 }}>
-              {launched
-                ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
-                : closed
-                  ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
-                  : // The user's words, 2026-11-30 (UI round 10). How an order's trust level buys is said under the level's choice, and the figures above say "Max".
-                    `Only ${whose} connections can deposit. When ${who} closes the sale, the token launches. Deposits can be withdrawn in full until the owner closes the sale.`}
-            </p>
-          </div>
         </aside>
       </div>
       {market.solUsd === null && (
