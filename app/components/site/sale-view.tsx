@@ -42,7 +42,6 @@ import {
   orderSentence,
   saleViewerOf,
   shareLabel,
-  tokenAccountNote,
   tokenAccountRentDue,
   typedLevelLabel,
   type DepositBox as DepositBoxState,
@@ -100,15 +99,12 @@ function useNowSeconds(): number | null {
 function DepositConfirmation({
   label,
   sentence,
-  opening,
   onCancel,
   onConfirm,
 }: {
   label: string;
   /** What this deposit does, its SOL and its order's level, as the member reads it; null while none is asked for. */
   sentence: string | null;
-  /** That the deposit opens the member's token account, and what that takes; null where it is open already. */
-  opening: string | null;
   onCancel: () => void;
   /** `dontShowAgain`: the box above the buttons was ticked. */
   onConfirm: (dontShowAgain: boolean) => void;
@@ -121,7 +117,6 @@ function DepositConfirmation({
       title={`Deposit into ${label}'s Trusted Sale?`}
     >
       <p>{sentence ?? ""}</p>
-      {opening && <p className="note">{opening}</p>}
       <p className="note">{DEPOSIT_DISCLOSURE}</p>
       <label className="tb-dont-show">
         <input
@@ -370,9 +365,11 @@ function DepositBox({
   const deposit = position.deposit;
   const depositsPaused = box.kind === "stale";
   // What a deposit takes to open the member's token account, where it
-  // isn't open yet (H-11), and all that can go beside it (Max).
+  // isn't open yet (H-11), and all that can go beside it (Max). Not said
+  // in the box or the pop-up since 2026-12-08 (the user: "remove this
+  // text"); a wallet that can't pay it is still told why (depositRefusal).
   const opensFor = tokenAccountRentDue(position.tokenAccount, tokenAccountRent);
-  const opening = tokenAccountNote(opensFor, solUsd);
+  const opens = opensFor > 0n;
   const most = depositMost(position.walletLamports, opensFor);
 
   const words = depositWords(solUsd);
@@ -714,18 +711,11 @@ function DepositBox({
               )}
             </div>
             <div className="note num" aria-live="polite">
-              {plan.action
-                ? orderSentence(plan.action, moved, opening !== null)
-                : ""}
+              {plan.action ? orderSentence(plan.action, moved, opens) : ""}
             </div>
             {plan.note && (
               <div className="note" role="status">
                 {plan.note}
-              </div>
-            )}
-            {opening && (
-              <div className="note" role="status">
-                {opening}
               </div>
             )}
             {market.solUsd?.stale && (
@@ -781,10 +771,7 @@ function DepositBox({
       )}
       <DepositConfirmation
         label={label}
-        sentence={
-          asking ? orderSentence(asking, moved, opening !== null) : null
-        }
-        opening={opening}
+        sentence={asking ? orderSentence(asking, moved, opens) : null}
         onCancel={() => setAsking(null)}
         onConfirm={confirmDeposit}
       />

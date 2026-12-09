@@ -8,13 +8,7 @@
  * (app/lib/server/trusted-sale-access.ts). No server-only code.
  */
 import type { KnownPerson } from "../identity/types";
-import {
-  formatSol,
-  formatSolPrecise,
-  lamportsLabel,
-  lamportsMostTypeable,
-  lamportsRounded,
-} from "../money";
+import { formatSol, lamportsMostTypeable, lamportsRounded } from "../money";
 import {
   commaInAmount,
   typedLamports,
@@ -126,25 +120,6 @@ export function tokenAccountRentDue(
 ): bigint {
   if (tokenAccount.open) return 0n;
   return rent > tokenAccount.lamports ? rent - tokenAccount.lamports : 0n;
-}
-
-/**
- * What the deposit box says where a deposit opens the member's token
- * account (`tokenAccountRentDue` above 0): plainly, that it does, what that
- * takes from the wallet, and that it comes back. Null where nothing needs
- * saying. In dollars where Bench has a rate, with the SOL beside them to
- * the millionth, as the amount is small.
- */
-export function tokenAccountNote(
-  rentDue: bigint,
-  solUsd: number | null
-): string | null {
-  if (rentDue <= 0n) return null;
-  const sol = formatSolPrecise(rentDue);
-  const amount =
-    solUsd === null ? sol : `${lamportsLabel(rentDue, solUsd)} (${sol})`;
-  // Short, as the user asked (2026-12-02: "this is too long").
-  return `Also opens your token account: ${amount}, which you get back if you close it.`;
 }
 
 /**
@@ -733,8 +708,9 @@ export function orderPlan(input: {
  * new, kept or changed (the user's words, 2026-11-30, UI round 10). The
  * level as the member set it, with no SOL beside its dollars
  * (`typedLevelLabel`). `opens`: the deposit opens the member's token
- * account too (`tokenAccountNote` says what that takes), so a level change
- * moves SOL into that account, if none into the sale.
+ * account too (`tokenAccountRentDue` above 0), so a level change moves SOL
+ * into that account, if none into the sale. What that takes isn't said
+ * since 2026-12-08 (the user: "remove this text").
  */
 export function orderSentence(
   action: OrderAction,
