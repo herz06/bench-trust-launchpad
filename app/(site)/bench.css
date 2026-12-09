@@ -637,6 +637,10 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .how-body{padding:24px 24px 0;text-align:center}
 .how-body h2{font-size:20px;font-weight:500;letter-spacing:-.025em;line-height:1.4}
 .how-body p{margin:8px auto 0;max-width:384px;font-size:14px;line-height:24px;color:var(--ink60)}
+/* Every page's words lie under the shown one, unseen, so a guide keeps one height from page to page (how-it-works-dialog.tsx: GuideDialog, since 2026-12-09). */
+.how-stack{display:grid}
+.how-stack>p{grid-area:1/1}
+.how-stack>.how-sizer{visibility:hidden}
 .how-dots{margin-top:24px;display:flex;justify-content:center;gap:8px}
 .how-dots button{height:8px;width:8px;border:0;border-radius:999px;padding:0;background:var(--ink15);transition:width .2s,background .2s}
 .how-dots button:hover{background:var(--ink30)}
@@ -753,6 +757,11 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .ts-head{display:flex;align-items:center;gap:8px}
 .ts-head svg{flex:none;color:var(--teal-text)}
 .ts-info{line-height:1.5}
+/* The "i" before the panel's heading opens how the sale works (trusted-sale-info.tsx, since 2026-12-09): a round button of 28 px in the soft fill of the header's round buttons, the heading's height kept. */
+.ts-info-btn{flex:none;display:grid;place-items:center;width:28px;height:28px;margin:-5px 0;padding:0;border:0;border-radius:50%;background:var(--soft);color:var(--teal-text);cursor:pointer}
+.ts-info-btn:hover{background:var(--soft2)}
+/* An open sale's panel holds only its heading (since 2026-12-09). */
+.ts-panel h3:last-child{margin-bottom:0}
 .ts-parts{display:flex;flex-direction:column;gap:12px}
 /* connections box on token pages */
 .cn-list{display:flex;flex-direction:column}
