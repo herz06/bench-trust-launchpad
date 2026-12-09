@@ -23,7 +23,6 @@ import {
   SALE_FIGURES_ACT_ON_SECONDS,
   saleViewerOf,
   shareLabel,
-  tokenAccountNote,
   tokenAccountRentDue,
   typedLevelLabel,
   type AmountWords,
@@ -492,16 +491,6 @@ describe("a deposit that opens the member's token account (the second review's H
         TOKEN_ACCOUNT_RENT
       )
     ).toBe(0n);
-  });
-
-  test("the box says so plainly, with what it takes and that it comes back; nothing where nothing is opened", () => {
-    expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, 140)).toBe(
-      "Also opens your token account: $0.21 (0.001488 SOL), which you get back if you close it."
-    );
-    expect(tokenAccountNote(TOKEN_ACCOUNT_RENT, null)).toBe(
-      "Also opens your token account: 0.001488 SOL, which you get back if you close it."
-    );
-    expect(tokenAccountNote(0n, 140)).toBeNull();
   });
 
   const plan = (

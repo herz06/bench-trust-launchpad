@@ -2,12 +2,7 @@ import { ProfileView } from "@/app/components/site/profile-view";
 
 export const metadata = { title: "Profile" };
 
-/** The member's profile; `?tab=portfolio` opens it on My Portfolio, where a token page's way back leads. */
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ tab?: string | string[] }>;
-}) {
-  const { tab } = await searchParams;
-  return <ProfileView tab={tab === "portfolio" ? "portfolio" : undefined} />;
+/** The member's profile; `?tab=portfolio` opens it on My Portfolio (profile-view.tsx), where the header's Portfolio and a token page's way back lead. */
+export default function Page() {
+  return <ProfileView />;
 }

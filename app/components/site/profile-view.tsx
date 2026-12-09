@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { address } from "@solana/kit";
@@ -111,12 +112,7 @@ import { useTransactionPopup } from "./transaction-popup-provider";
  * again from the pop-up. What the controls offer is worked out in
  * app/lib/my-token/screen.ts, what a failure says in errors.ts.
  */
-export function ProfileView({
-  tab,
-}: {
-  /** The tab to open on; by default My Token for a member in the network. */
-  tab?: "portfolio";
-} = {}) {
+export function ProfileView() {
   const { me } = useSession();
   const { login, pending } = useLogin();
   return (
@@ -150,7 +146,7 @@ export function ProfileView({
             </div>
           </>
         ) : (
-          <SignedInProfile me={me} startTab={tab} />
+          <SignedInProfile me={me} />
         )}
       </section>
     </AppShell>
@@ -200,18 +196,23 @@ function ProfileFigure({
   );
 }
 
-function SignedInProfile({
-  me,
-  startTab,
-}: {
-  me: MePayload;
-  startTab?: "portfolio";
-}) {
-  // Someone without a token yet starts on what they hold, and so does a
-  // visit back from a token opened in My Portfolio.
-  const [tab, setTab] = useState<"token" | "portfolio">(
-    startTab ?? (me.network ? "token" : "portfolio")
-  );
+function SignedInProfile({ me }: { me: MePayload }) {
+  // The tab is in the address, `?tab=portfolio` for My Portfolio, so a link
+  // there opens it from this page too: the header's Portfolio (since
+  // 2026-12-08) and the way back from a token opened in My Portfolio.
+  // Someone without a token yet is always on what they hold.
+  const tab: "token" | "portfolio" =
+    useSearchParams().get("tab") === "portfolio" || !me.network
+      ? "portfolio"
+      : "token";
+  // A tab rewrites the address in place (Next's router follows it): no
+  // load, and no step in the history.
+  const setTab = (next: "token" | "portfolio") =>
+    window.history.replaceState(
+      null,
+      "",
+      next === "portfolio" ? "/profile?tab=portfolio" : "/profile"
+    );
   const { read, config, failed, refresh } = useMyToken(me.wallet);
   const { holdings, worth, solUsd, rateRead } = usePortfolio(me.wallet);
   const now = useNow();
