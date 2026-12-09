@@ -428,6 +428,10 @@ tbody tr:last-child td{border-bottom:0}
 .colo-sugg b{display:block;font-weight:600}
 .colo-sugg small{color:var(--muted);font-size:12px}
 .colo-sugg .pill{flex:none}
+/* While a search is on its way: a row under the suggestions, its loading sign where their pictures stand (connections-view.tsx, since 2026-12-09). */
+.colo-sugg-wait{display:flex;align-items:center;gap:10px;margin:0;padding:11px 12px;font-size:13px;color:var(--muted)}
+.colo-sugg-wait .ldr{flex:none;margin:0 10px}
+.colo-sugg [role=listbox]+.colo-sugg-wait{border-top:1px solid var(--line)}
 .colo-how{background:none;border:0;color:var(--muted);text-decoration:underline;text-underline-offset:3px;font-size:13.5px}
 .colo-howtext{max-width:52ch;color:var(--muted);font-size:13.5px;margin:0}
 .colo-gate{display:flex;gap:6px;align-items:center;color:var(--faint);font-size:12.5px;margin:0}

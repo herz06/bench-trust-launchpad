@@ -342,11 +342,12 @@ describe("the rest is passed through", () => {
 describe("this server's own dependencies: what the route files pass", () => {
   const MINUTE = 60_000;
 
-  test("each route's limit per member and ten minutes: 300 lists, 120 searches, 20 invites, 120 accepts", () => {
+  test("each route's limit per member and ten minutes: 300 lists, 240 searches, 20 invites, 120 accepts", () => {
     const deps = connectionsDependencies(() => {});
     const limits: Record<ConnectionsAction, number> = {
       list: 300,
-      search: 120,
+      // Two a pause in typing since 2026-12-09: the search and the typed handle's account.
+      search: 240,
       invite: 20,
       // Accepting has no limit of its own (decided 2026-11-23): only a guard against scripts.
       accept: 120,

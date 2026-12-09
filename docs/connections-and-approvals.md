@@ -17,7 +17,7 @@
     - A member can send 20 invites in 24 hours (decided 2026-11-23; 50 until then). Accepting has no limit.
     - Someone who has already been invited by the other person is pointed to that invite instead of sending a second one.
     - Only the invited X account can accept an invite.
-    - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from twitterapi.io too. They say nothing about Bench: not whether an account is a member.
+    - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from twitterapi.io too: a search for what is typed, and, if it is a handle, the account that holds it, looked up as an invite looks it up and shown first (since 2026-12-09). They say nothing about Bench: not whether an account is a member.
     - A handle is looked up for every invite and the answer is never kept, since a handle can change owners.
 
 A connection is a mutual statement of trust, made when one person accepts the other's invite. It's permanent, and it gives both people the same three things about each other:

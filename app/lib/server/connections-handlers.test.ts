@@ -393,6 +393,53 @@ describe("GET /api/connections/search", () => {
       )
     ).toEqual([503, "x_unavailable"]);
   });
+
+  test("with exact=1: the account that holds the typed handle, by a lookup and not a search, and no id", async () => {
+    const response = await handleConnectionsSearch(
+      get("/api/connections/search?q=%40Mira&exact=1"),
+      deps()
+    );
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({
+      accounts: [
+        {
+          handle: "mira",
+          name: "Mira",
+          avatarUrl: "https://pbs.twimg.com/mira_200x200.jpg",
+          followers: 12,
+        },
+      ],
+    });
+    expect(asked).toEqual(["allow search", "lookUp mira"]);
+  });
+
+  test("with exact=1: nothing where nobody holds the handle, and nothing asked for what isn't one", async () => {
+    const none = await handleConnectionsSearch(
+      get("/api/connections/search?q=mira&exact=1"),
+      deps({ lookUp: async () => ({ kind: "none" }) })
+    );
+    expect(await none.json()).toEqual({ accounts: [] });
+    for (const q of ["m", "mi%20ra", "mira.k", "a_handle_of_16ch"]) {
+      const response = await handleConnectionsSearch(
+        get(`/api/connections/search?q=${q}&exact=1`),
+        deps()
+      );
+      expect(await response.json()).toEqual({ accounts: [] });
+    }
+    expect(asked.some((line) => line.startsWith("lookUp"))).toBe(false);
+  });
+
+  test("with exact=1: a lookup that failed or was told to wait says so", async () => {
+    for (const kind of ["busy", "unavailable"] as const)
+      expect(
+        await refused(
+          await handleConnectionsSearch(
+            get("/api/connections/search?q=mira&exact=1"),
+            deps({ lookUp: async () => ({ kind }) })
+          )
+        )
+      ).toEqual([503, "x_unavailable"]);
+  });
 });
 
 describe("POST /api/connections/invites", () => {

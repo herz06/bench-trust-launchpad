@@ -49,8 +49,9 @@ import {
  *   (scripts/open-tokens.ts). A server that isn't set up to open tokens
  *   (no uploader key, say) says that, as `not_configured`.
  * - **Limits per member**, per server instance: what a page asks by itself
- *   (the lists every ten seconds, a search per pause in typing) has room
- *   for a few tabs; invites and accepts are few.
+ *   (the lists every ten seconds, a search and a lookup of the typed handle
+ *   per pause in typing) has room for a few tabs; invites and accepts are
+ *   few.
  *
  * Logs carry fixed words only: never a member, a handle, an address or an
  * error's own text.
@@ -202,7 +203,9 @@ const TEN_MINUTES = 10 * 60_000;
  */
 const limiters: Record<ConnectionsAction, (memberId: string) => boolean> = {
   list: createRateLimiter(300, TEN_MINUTES),
-  search: createRateLimiter(120, TEN_MINUTES),
+  // Two a pause in typing since 2026-12-09: the search, and the account that
+  // holds the typed handle (it was 120, for the search alone).
+  search: createRateLimiter(240, TEN_MINUTES),
   invite: createRateLimiter(20, TEN_MINUTES),
   accept: createRateLimiter(120, TEN_MINUTES),
 };

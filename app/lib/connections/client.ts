@@ -1,9 +1,10 @@
 /**
- * The Connections page's four requests, from the member's browser
+ * The Connections page's requests, from the member's browser
  * (app/lib/server/connections-handlers.ts):
  *
  *   fetchConnections(limits)  → the member's invites and connections
  *   searchXAccounts(typed)    → X accounts for what they typed
+ *   findXAccount(typed)       → the X account that holds it as a handle
  *   sendInvite(handle)        → invites the X account that holds the handle
  *   acceptInvite(requestId)   → accepts an invite: a connection, for good
  *
@@ -16,6 +17,7 @@
  * Fetch is a parameter, so tests pass their own. No server-only code.
  */
 import type { FetchLike } from "../trusted-sale/client";
+import { inviteHandleOf } from "./screen";
 import type {
   ConnectionsErrorCode,
   ConnectionsLimits,
@@ -99,6 +101,25 @@ export async function fetchConnections(
     deps,
     `/api/connections?${query}`
   )) as ConnectionsOverviewPayload;
+}
+
+/**
+ * The X account that holds what was typed as a handle, for the top of the
+ * suggestions; null if nobody holds it, or if it isn't a handle of two
+ * characters or more (nobody is asked then).
+ */
+export async function findXAccount(
+  typed: string,
+  deps: ConnectionsClientDeps = {}
+): Promise<XSuggestion | null> {
+  const handle = inviteHandleOf(typed);
+  if (handle === null || handle.length < 2) return null;
+  const query = new URLSearchParams({ q: handle, exact: "1" });
+  const found = (await ask(
+    deps,
+    `/api/connections/search?${query}`
+  )) as ConnectionsSearchPayload;
+  return Array.isArray(found.accounts) ? (found.accounts[0] ?? null) : null;
 }
 
 /** X accounts that match what was typed, for suggestions. Fewer than two characters ask nobody. */
