@@ -13,6 +13,7 @@ import {
 import {
   acceptInvite,
   ConnectionsRequestError,
+  findXAccount,
   searchXAccounts,
   sendInvite,
 } from "@/app/lib/connections/client";
@@ -32,6 +33,13 @@ import {
   type ConnectionsTab,
   type TokenStage,
 } from "@/app/lib/connections/screen";
+import {
+  createSuggestionsKeeper,
+  exactKey,
+  searchKey,
+  stillFits,
+  withExactFirst,
+} from "@/app/lib/connections/suggestions";
 import type {
   ConnectionsOverviewPayload,
   XSuggestion,
@@ -53,8 +61,11 @@ import {
 import { Mark } from "./shared";
 import { TokenAvatar } from "./token-avatar";
 
-/** How long after the last keystroke the suggestions are asked for. */
-const SEARCH_DEBOUNCE_MS = 350;
+/** How long after the last keystroke the suggestions are asked for (350 ms until 2026-12-09). */
+const SEARCH_DEBOUNCE_MS = 250;
+
+/** This page's searches' answers (suggestions.ts): typing back to an earlier text shows its answer at once. */
+const keptSuggestions = createSuggestionsKeeper();
 
 type Received = ConnectionsOverviewPayload["received"][number];
 type Sent = ConnectionsOverviewPayload["sent"][number];
@@ -298,7 +309,18 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   // nothing is searched for until the member types.
   const [query, setQuery] = useState(invite);
   const [typedByMember, setTypedByMember] = useState(false);
-  const [suggestions, setSuggestions] = useState<XSuggestion[]>([]);
+  // The last answer that came, and what it was asked for: shown while it
+  // is the answer to what is typed, and in part while the next is asked.
+  const [answered, setAnswered] = useState<{
+    key: string;
+    accounts: XSuggestion[];
+  } | null>(null);
+  // The account that holds what was typed as a handle, and what was typed:
+  // first in the list as soon as it comes, before the search's answer.
+  const [exact, setExact] = useState<{
+    key: string;
+    account: XSuggestion | null;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [inviteTarget, setInviteTarget] = useState<ConnectConfirmTarget | null>(
@@ -314,16 +336,50 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const typed = query.trim().replace(/^@/, "");
   useEffect(() => {
     if (!typedByMember || typed.length < 2) return;
+    const key = searchKey(typed);
+    // What is typed as a handle: the account that holds it is asked for
+    // beside the search, a lookup of one profile against a page of them.
+    const handle = inviteHandleOf(typed);
+    // Answers this page has already had are shown at once.
+    const kept = keptSuggestions.get(key);
+    const keptExact =
+      handle === null ? null : keptSuggestions.get(exactKey(handle));
     let active = true;
-    const timer = window.setTimeout(async () => {
-      try {
-        const found = await searchXAccounts(typed);
-        if (active) setSuggestions(found);
-      } catch {
-        // No suggestions: the handle can still be typed whole.
-        if (active) setSuggestions([]);
-      }
-    }, SEARCH_DEBOUNCE_MS);
+    const timer = window.setTimeout(
+      () => {
+        if (handle !== null) {
+          if (keptExact) setExact({ key, account: keptExact[0] ?? null });
+          else
+            findXAccount(handle).then(
+              (account) => {
+                keptSuggestions.keep(
+                  exactKey(handle),
+                  account ? [account] : []
+                );
+                if (active) setExact({ key, account });
+              },
+              // Nothing first then: the search's answer still comes.
+              () => {}
+            );
+        }
+        if (kept) {
+          setAnswered({ key, accounts: kept });
+          return;
+        }
+        searchXAccounts(typed).then(
+          (found) => {
+            // Kept even if the member has typed on: they may take it back.
+            keptSuggestions.keep(key, found);
+            if (active) setAnswered({ key, accounts: found });
+          },
+          // No suggestions: the handle can still be typed whole.
+          () => {
+            if (active) setAnswered({ key, accounts: [] });
+          }
+        );
+      },
+      kept && (handle === null || keptExact) ? 0 : SEARCH_DEBOUNCE_MS
+    );
     return () => {
       active = false;
       window.clearTimeout(timer);
@@ -339,7 +395,9 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
       toast(refusal ?? "Enter an X handle");
       return;
     }
-    const picked = suggestions.find((account) => account.handle === handle);
+    const picked = [exact?.account, ...(answered?.accounts ?? [])].find(
+      (account) => account?.handle === handle
+    );
     setInviteTarget({
       ...inviteConfirm(handle),
       handle,
@@ -353,7 +411,8 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
     try {
       const sent = await sendInvite(inviteTarget.handle);
       setQuery("");
-      setSuggestions([]);
+      setAnswered(null);
+      setExact(null);
       setMenuOpen(false);
       setChosenTab("sent");
       await refresh();
@@ -410,7 +469,24 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const shown = overview ? overview[tab].length : 0;
   const remaining = rowsLeftToLoad(totals[tab], shown);
   const now = overview?.readAt ?? 0;
-  const shownSuggestions = menuOpen && typed.length >= 2 ? suggestions : [];
+  // The list, while the member types: first the account that holds what
+  // is typed as a handle, once its lookup has come; then the search's
+  // answer, or until it comes the accounts of the last answer that still
+  // fit, above a row that says the search is on its way (the user,
+  // 2026-12-09: "It could also show the suggestion field as loading, rn
+  // there is nothing", and "it should show accounts faster").
+  const key = searchKey(typed);
+  const asking = menuOpen && typedByMember && typed.length >= 2;
+  const answer = answered?.key === key ? answered.accounts : null;
+  const shownSuggestions = asking
+    ? withExactFirst(
+        exact?.key === key ? exact.account : null,
+        answer ??
+          answered?.accounts.filter((account) => stillFits(account, key)) ??
+          []
+      )
+    : [];
+  const searching = asking && answer === null;
 
   return (
     <div className="colo">
@@ -459,44 +535,53 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
                 setMenuOpen(true);
               }}
             />
-            {shownSuggestions.length > 0 && (
+            {(shownSuggestions.length > 0 || searching) && (
               <div
                 className="colo-sugg"
-                role="listbox"
                 // Keeps the field focused, so the list stays open for the click.
                 onMouseDown={(event) => event.preventDefault()}
               >
-                {shownSuggestions.map((account) => (
-                  <button
-                    key={account.handle}
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    onClick={() => {
-                      setQuery(account.handle);
-                      // The pick is the handle: nothing more to search for
-                      // until the member types again.
-                      setTypedByMember(false);
-                      setMenuOpen(false);
-                      inputRef.current?.focus();
-                    }}
-                  >
-                    <Avatar
-                      handle={account.handle}
-                      url={account.avatarUrl}
-                      size="sm"
-                    />
-                    <span>
-                      <b>@{account.handle}</b>
-                      <small>
-                        {account.name}
-                        {account.followers !== null
-                          ? ` · ${Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(account.followers)} followers on X`
-                          : ""}
-                      </small>
-                    </span>
-                  </button>
-                ))}
+                {shownSuggestions.length > 0 && (
+                  <div role="listbox" aria-label="X accounts">
+                    {shownSuggestions.map((account) => (
+                      <button
+                        key={account.handle}
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => {
+                          setQuery(account.handle);
+                          // The pick is the handle: nothing more to search for
+                          // until the member types again.
+                          setTypedByMember(false);
+                          setMenuOpen(false);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <Avatar
+                          handle={account.handle}
+                          url={account.avatarUrl}
+                          size="sm"
+                        />
+                        <span>
+                          <b>@{account.handle}</b>
+                          <small>
+                            {account.name}
+                            {account.followers !== null
+                              ? ` · ${Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(account.followers)} followers on X`
+                              : ""}
+                          </small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {searching && (
+                  <p className="colo-sugg-wait" role="status">
+                    <span className="ldr" aria-hidden="true" />
+                    Searching X accounts…
+                  </p>
+                )}
               </div>
             )}
           </div>

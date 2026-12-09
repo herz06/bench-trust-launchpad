@@ -4,6 +4,7 @@ import {
   acceptInvite,
   ConnectionsRequestError,
   fetchConnections,
+  findXAccount,
   searchXAccounts,
   sendInvite,
 } from "./client";
@@ -175,6 +176,45 @@ describe("suggestions while a handle is typed", () => {
       )
     );
     expect([refused.code, refused.status]).toEqual(["x_unavailable", 503]);
+  });
+});
+
+describe("the account that holds the typed handle", () => {
+  test("the handle as X writes it, asked for with exact=1; the first account is the one", async () => {
+    const lena = {
+      handle: "lena",
+      name: "Lena",
+      avatarUrl: null,
+      followers: 3,
+    };
+    const server = bench(() => json({ accounts: [lena] }));
+    expect(await findXAccount(" @Lena ", server)).toEqual(lena);
+    expect(server.calls.map((call) => call.path)).toEqual([
+      "/api/connections/search?q=lena&exact=1",
+    ]);
+    expect(server.calls[0].init.method).toBe("GET");
+  });
+
+  test("nobody, or no list: null", async () => {
+    expect(
+      await findXAccount(
+        "lena",
+        bench(() => json({ accounts: [] }))
+      )
+    ).toBeNull();
+    expect(
+      await findXAccount(
+        "lena",
+        bench(() => json({}))
+      )
+    ).toBeNull();
+  });
+
+  test("what isn't a handle of two characters or more asks nobody", async () => {
+    const server = bench(() => json({ accounts: [] }));
+    for (const typed of ["", "l", "@l", "lena k", "lena.k", "a_handle_of_16ch"])
+      expect(await findXAccount(typed, server)).toBeNull();
+    expect(server.calls).toEqual([]);
   });
 });
 

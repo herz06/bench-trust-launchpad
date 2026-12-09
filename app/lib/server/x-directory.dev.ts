@@ -47,9 +47,19 @@ const fakeAccount = (handle: string): XAccount => ({
   followers: null,
 });
 
+/**
+ * How long the dev server's searches wait before they answer:
+ * twitterapi.io's average answer (its documentation, read 2026-12-09:
+ * "Average response time of 700ms"). The Connections page then shows its
+ * "Searching X accounts…" row as members see it on the live site.
+ */
+export const FAKE_SEARCH_WAIT_MS = 700;
+
 export function createFakeXDirectory(deps: {
   /** The X handles of the members who signed up with the fake login (their x_user_id starts with "fake_"), lowercase. */
   memberHandles(): Promise<string[]>;
+  /** How long a search waits before it answers; none by default. */
+  searchWaitMs?: number;
 }): XDirectory {
   assertFake();
   return {
@@ -67,6 +77,8 @@ export function createFakeXDirectory(deps: {
     async search(query) {
       const text = xSearchText(query);
       if (text === null) return [];
+      const wait = deps.searchWaitMs ?? 0;
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       let members: string[];
       try {
         members = await deps.memberHandles();
@@ -106,9 +118,17 @@ export async function fakeLoginHandles(
   return rows.map((row) => row.xHandle.toLowerCase());
 }
 
-/** The fake X login's accounts for this server: its members come from the database. */
-export function fakeXDirectory(database: Database = db): XDirectory {
+/**
+ * The fake X login's accounts for this server: its members come from the
+ * database. `searchWaitMs`: how long a search waits before it answers (the
+ * dev server's: FAKE_SEARCH_WAIT_MS).
+ */
+export function fakeXDirectory(
+  database: Database = db,
+  searchWaitMs = 0
+): XDirectory {
   return createFakeXDirectory({
     memberHandles: () => fakeLoginHandles(database),
+    searchWaitMs,
   });
 }

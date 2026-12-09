@@ -83,6 +83,19 @@ afterEach(() => {
 });
 
 describe("the fake X login's accounts", () => {
+  test("a search waits as long as it is told to, as the real one takes its time; a handle's lookup doesn't wait", async () => {
+    const directory = createFakeXDirectory({
+      ...members(["dn3"]),
+      searchWaitMs: 60,
+    });
+    let started = performance.now();
+    expect(await directory.search("dn")).toEqual(["dn3", "dn"].map(fake));
+    expect(performance.now() - started).toBeGreaterThanOrEqual(55);
+    started = performance.now();
+    expect(await directory.byHandle("dn3")).toEqual(fake("dn3"));
+    expect(performance.now() - started).toBeLessThan(55);
+  });
+
   test("every handle is an account, with the id the fake login signs it in under", async () => {
     const m = members(["herz0g"]);
     const directory = createFakeXDirectory(m);

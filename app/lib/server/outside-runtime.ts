@@ -79,8 +79,10 @@ export async function createServerXDirectory(
     settings.TURNKEY_FAKE
   ) {
     // Whatever key there is: X's real accounts never sign in with the fake login.
-    const { fakeXDirectory } = await import("./x-directory.dev");
-    return fakeXDirectory();
+    const { fakeXDirectory, FAKE_SEARCH_WAIT_MS } =
+      await import("./x-directory.dev");
+    // Its searches wait as long as the real one answers on average.
+    return fakeXDirectory(undefined, FAKE_SEARCH_WAIT_MS);
   }
   return createXDirectory({ apiKey: settings.TWITTERAPI_IO_KEY });
 }

@@ -18,7 +18,8 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  * dependencies; tests pass their own):
  *
  *   GET  /api/connections          the member's invites and connections
- *   GET  /api/connections/search   X accounts for what they typed
+ *   GET  /api/connections/search   X accounts for what they typed, or
+ *                                  (`&exact=1`) the one that holds it as a handle
  *   POST /api/connections/invites  { handle }: invite that X account
  *   POST /api/connections/accept   { requestId }: accept an invite
  *
@@ -203,18 +204,43 @@ export function handleConnectionsOverview(
   });
 }
 
-/** GET /api/connections/search?q= (see above). Fewer than two characters find nothing. */
+/**
+ * The account that holds `handle` now, as a suggestion: [] if nobody holds
+ * it, null if the lookup failed. Nobody is invited from it: the invite
+ * looks its handle up again.
+ */
+async function accountHolding(
+  deps: ConnectionsHandlerDependencies,
+  handle: string
+): Promise<ConnectionsSearchPayload["accounts"] | null> {
+  const found = await deps.lookUp(handle);
+  if (found.kind === "none") return [];
+  return found.kind === "found" ? [found.account] : null;
+}
+
+/**
+ * GET /api/connections/search?q= (see above). Fewer than two characters
+ * find nothing. With `&exact=1` the answer is the account that holds what
+ * was typed as a handle, if anyone does, and nothing for what isn't a
+ * handle: the page asks for it beside the search and shows it first, as
+ * soon as it comes (the user, 2026-12-09: "it should show accounts
+ * faster"). A lookup by handle is one profile; a search, a page of them.
+ */
 export function handleConnectionsSearch(
   request: Request,
   deps: ConnectionsHandlerDependencies
 ): Promise<Response> {
   return handle(request, deps, "search", async () => {
-    const typed = (new URL(request.url).searchParams.get("q") ?? "")
-      .trim()
-      .replace(/^@/, "");
+    const asked = new URL(request.url).searchParams;
+    const typed = (asked.get("q") ?? "").trim().replace(/^@/, "");
     if (typed.length > SEARCH_MAX)
       return errorResponse(400, "bad_request", "That is too long for a handle");
-    const accounts = typed.length < 2 ? [] : await deps.search(typed);
+    let accounts: ConnectionsSearchPayload["accounts"] | null = [];
+    if (asked.get("exact") === "1") {
+      const handleText = typed.length < 2 ? null : deps.normalizeHandle(typed);
+      if (handleText !== null)
+        accounts = await accountHolding(deps, handleText);
+    } else if (typed.length >= 2) accounts = await deps.search(typed);
     if (accounts === null)
       return errorResponse(
         503,
