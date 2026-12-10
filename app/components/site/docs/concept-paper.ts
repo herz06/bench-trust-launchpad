@@ -184,7 +184,7 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "subsection", id: "fees", text: "Fees" },
   { kind: "p", text: "Bench has the following fee tiers, dependent on the market cap of the token:" },
   { kind: "fees" },
-  { kind: "p", text: "It starts at 1.5% on buys and sells and gradually gets lower. 20% of the fee goes to Meteora, the rest is divided 50/50 between the token owner and Bench. Since other wallets are locked from providing liquidity to the pool, this ensures that every fee generated goes partially to the token owner. This further lowers the temptation of pulling the liquidity, through creation of a strong incentive to keep the token alive." },
+  { kind: "p", text: "It starts at 1.5% on buys and sells and gradually gets lower. 10% of the fee goes to Meteora, the rest is divided 50/50 between the token owner and Bench. Since other wallets are locked from providing liquidity to the pool, this ensures that every fee generated goes partially to the token owner. This further lowers the temptation of pulling the liquidity, through creation of a strong incentive to keep the token alive." },
   { kind: "p", text: "On average, token owners should be able to make the same amount they would get from pulling the liquidity every 30-60 days through trading fees." },
   { kind: "subsection", id: "tt-sol", text: "TT/SOL" },
   { kind: "p", text: "Every trust token is paired with SOL. We choose SOL over the US-dollar since we expect SOL to significantly outperform the USD over the next few years. While the US-dollar is without a doubt the much stronger and less volatile currency, we expect the Solana ecosystem to have a higher growth rate than the US economy, which the performance of the underlying currency ultimately depends on." },

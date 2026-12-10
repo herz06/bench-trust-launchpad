@@ -463,7 +463,7 @@ CI's "Program" job runs it after the pull-key and token-creation tests, on the s
 
 ## Close and launch
 
-Once Bench has opened launches, an owner closes their trusted sale with one signature. The launch follows in two permissionless instructions: `dlmm_create_pool` creates the token's launch pool on Meteora DLMM Pro, closed to everyone but the program, and `dlmm_launch` puts the whole supply into the program's position and buys with the presale. The depositors' tokens are then paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/dlmm-pro.md`, section 2, item 2).
+Once Bench has opened launches, an owner closes their trusted sale with one signature. The launch follows in two permissionless instructions: `dlmm_create_pool` creates the token's pool on Meteora DLMM Pro through Bench's own config (since 2026-12-10; a launch pool before), closed to everyone but the program, and `dlmm_launch` puts the whole supply into the program's position and buys with the presale. The depositors' tokens are then paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/dlmm-pro.md`, section 2, item 2).
 
 In the app, the close is two endpoints and a browser helper, like a deposit: `POST /api/close-sale/prepare` builds the owner's close on a recent blockhash, the browser signs it (`app/lib/close-sale/client.ts`), and `POST /api/close-sale/relay` checks it again, adds `bench_payer`'s signature and sends it until it lands or its blockhash runs out. If the blockhash runs out first, the browser prepares a fresh close and signs it by itself, three closes at most; after a lost answer it asks again with the same signed close. Nothing about a close is kept (until 2026-11-15 it ran on one of Bench's durable nonce accounts and waited in a table). The relay then launches the token and pays its depositors (`app/lib/server/launcher.ts`); the settle job below finishes whatever that left.
 
@@ -471,6 +471,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
 
    ```bash
    bun scripts/set-dlmm-template.ts <rpc-url> <admin-keypair.json> <M0 in SOL> <tick spacing> [order lamports]   # the template, e.g. 100 32
+   bun scripts/set-dlmm-config.ts   <rpc-url> <admin-keypair.json> <config address>     # Bench's DLMM Pro config: DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2 on devnet and mainnet
    bun scripts/set-treasury.ts      <rpc-url> <admin-keypair.json> <treasury address>   # where Bench's share of the fees is forwarded to
    bun scripts/freeze-template.ts   <rpc-url> <admin-keypair.json> --irreversible       # the template can't change anymore
    bun scripts/open-launches.ts     <rpc-url> <admin-keypair.json> --irreversible       # from now on owners can close
@@ -479,6 +480,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    - Freezing the template and opening launches can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
    - Launches open only on a frozen template, with the treasury set (the program's rule since 2026-11-27, `TemplateNotFrozen`; `open-launches.ts` says so before it sends anything, since 2026-11-30). Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live. Until 2026-11-30 this list had the last two the other way round, which the program refuses.
    - `set-dlmm-template.ts` sets the whole template, the starting market cap included (Tokens on Meteora DLMM Pro, below), and sends that market cap's exact starting price. Before it sends anything it refuses what the program would refuse: a starting market cap above 97,867.749250274 SOL, or one without a fee step of its own. `set-damm-config.ts`, `set-template.ts` and `set-launch-amm.ts` went with DAMM v2 in step 12's second release.
+   - `set-dlmm-config.ts` (since 2026-12-10) names the config every new pool is created through; it is kept in the template's account, so it comes after the template. Before it sends anything it refuses what the program would refuse (`InvalidDlmmConfig`): an account that isn't a dynamic config of DLMM Pro's, one whose pool creator authority isn't the program's PDA, one with a permission or a partner share. It runs after the freeze too, and again for a new config: a pool keeps the config it was created through. Until a config is set, no launch starts (`DlmmConfigNotSet`) and the launcher waits.
 
    **Where the admin is a Squads multisig** (mainnet: `docs/docs-index.md`, step 23), no key file can sign: its vault signs only through the Squads program. Every admin script takes `--squads <vault address>` in the key file's place (`scripts/lib/squads-export.ts`). It then makes the same reads and refusals with the vault as the admin, simulates the instruction, and prints it as a transaction for the Squads app instead of sending anything: Developers, Transaction Builder, Add instruction, "Import base58 encoded tx", where `transaction.base58` is pasted. The printed JSON also lists each instruction's program, accounts and data (in hex and in base64), to compare with what Squads shows before signing. What is printed is a legacy transaction with the vault as its fee payer and only signer, a signature and a blockhash of zeros: the form `solana-verify export-pda-tx` prints for Squads, which can't be sent as it stands. Beside it stands the transaction's message alone (`message.base58`): what Squads' backup app imports, for when the Squads app can't be reached (Going to mainnet, below).
 
@@ -489,6 +491,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    bun scripts/set-approval-signer.ts <rpc-url> --squads <vault> <address>
    bun scripts/set-treasury.ts        <rpc-url> --squads <vault> <treasury address>
    bun scripts/set-dlmm-template.ts   <rpc-url> --squads <vault> <M0 in SOL> <tick spacing> [order lamports] --freeze --irreversible   # the template and its freeze as ONE transaction (the audit's F-10 and F-13); without the two flags, the template alone
+   bun scripts/set-dlmm-config.ts     <rpc-url> --squads <vault> <config address>    # set_dlmm_config; nothing printed where the settings name that config already
    bun scripts/freeze-template.ts     <rpc-url> --squads <vault> --irreversible
    bun scripts/open-launches.ts       <rpc-url> --squads <vault> --irreversible
    ```
@@ -500,12 +503,13 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
 
    ```bash
    bun scripts/checks/settings.ts [--mainnet | --local] --admin <address> --payer <address> --approval <address> \
-     --treasury <address> --origin <site address> --launches open|closed --frozen yes|no --template "<M0 in SOL> <tick spacing> [order lamports]"
+     --treasury <address> --origin <site address> --launches open|closed --frozen yes|no --template "<M0 in SOL> <tick spacing> [order lamports]" \
+     --config <address>
    ```
 
    - The RPC is `SOLANA_RPC_URL` (devnet), or with `--mainnet` `MAINNET_RPC_URL`, from the environment and never an argument; the chain's genesis hash must be the cluster's. `--local` is for a chain on this machine.
    - Neither devnet's form nor mainnet's takes an RPC on this machine (since 2026-12-01). A local copy of a cluster answers with that cluster's genesis hash, so the hash can't tell the copy from the cluster: in the rehearsal of 2026-11-30 the mainnet form passed on a copy of mainnet. A copy is read with `--local`, which prints the genesis hash it answers with and holds the treasury to no pin.
-   - Each flag says what a setting should be; one that isn't given isn't compared, and its line says so. Always checked: nobody waiting to confirm as admin or payer, the approval key not the payer, no published test key in any role, the stored treasury the one the app pins for the cluster (`app/lib/server/treasury-pins.ts`), the fee account at its rent minimum, and the treasury's wrapped-SOL account in place. `--template` takes what `set-dlmm-template.ts` takes, and all eleven stored values are compared with what that script works out.
+   - Each flag says what a setting should be; one that isn't given isn't compared, and its line says so. Always checked: nobody waiting to confirm as admin or payer, the approval key not the payer, no published test key in any role, the stored treasury the one the app pins for the cluster (`app/lib/server/treasury-pins.ts`), the fee account at its rent minimum, and the treasury's wrapped-SOL account in place. `--template` takes what `set-dlmm-template.ts` takes, and all eleven stored values are compared with what that script works out. `--config` compares the stored DLMM Pro config (since 2026-12-10), and whenever one is stored it is also checked to be one the program takes: DLMM Pro's, a dynamic config of the program's PDA, no permission, no partner share.
    - Exit code 0 only when every check made passed.
 
 2. **A local surfnet** that doesn't fork a cluster has no DLMM Pro. Load mainnet's build from the test fixtures (Tokens on Meteora DLMM Pro, below), then set the template as above.
@@ -547,20 +551,21 @@ Opening launches can't be undone, so on a surfnet where an earlier run opened th
 
 ## Tokens on Meteora DLMM Pro
 
-Bench launches on Meteora DLMM Pro, in launch pools, and only there (decided 2026-11-24; `docs/dlmm-pro.md`): step 12's second release took Meteora DAMM v2, Bench's first AMM, out of the program and the app (`docs/docs-index.md`, step 12). Each launch record says which AMM its token is on, and the app reads it in one place (`app/lib/amm/venue.ts`). A token launched on DAMM v2 (devnet has 25, mainnet none) is retired: Bench's lists, pages and jobs leave it out, and its owner's page says so in one sentence.
+Bench launches on Meteora DLMM Pro, through Bench's own config since 2026-12-10 (in launch pools from 2026-11-24), and only there (decided 2026-11-24; `docs/dlmm-pro.md`): step 12's second release took Meteora DAMM v2, Bench's first AMM, out of the program and the app (`docs/docs-index.md`, step 12). Each launch record says which AMM its token is on, and the app reads it in one place (`app/lib/amm/venue.ts`). A token launched on DAMM v2 (devnet has 25, mainnet none) is retired: Bench's lists, pages and jobs leave it out, and its owner's page says so in one sentence.
 
 1. **The template** (`set-dlmm-template.ts`, under Close and launch): tick spacing 32 gives the start at 100.017 SOL for `M0` = 100 SOL. The script checks what it can before it sends, and prints the settings before and after.
 
    - The template holds the starting market cap `M0` itself since step 12's second release, so nothing else has to be kept in step with it.
-   - There is no config to set: a token's pool is the launch pool of the token and wrapped SOL, which DLMM Pro creates only for someone who holds some of both, and before a launch only Bench's program does.
+   - **Bench's config** comes after the template (`set-dlmm-config.ts`, under Close and launch): `DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2`, at the same address on devnet and mainnet, whose only pool creator authority is the program's PDA. A token's pool is the pool of the token and wrapped SOL through it, which only Bench's program can create (`docs/dlmm-pro.md`, section 2, item 2). From 2026-11-24 to 2026-12-10 there was no config: a token's pool was its pair's launch pool.
 
-2. **A local surfnet** gets mainnet's DLMM Pro build from the fixtures:
+2. **A local surfnet** gets mainnet's DLMM Pro build from the fixtures, and Bench's config at its real address, created as Meteora created it (DLMM Pro's own `create_dynamic_config`, signed by a stand-in for Meteora's operator); then the admin sets it as on devnet:
 
    ```bash
    bun scripts/surfnet-load-dlmm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
+   bun scripts/set-dlmm-config.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2
    ```
 
-3. **The launcher and the settle job** launch on DLMM Pro. A launch is two instructions: both in one transaction where they fit, one after the other where they don't (SOL sent beforehand to the pool's future addresses), and the second alone where anyone's first step landed. The settle job's dry run says how many launches take two transactions. Bench's payer must hold 0.085 SOL before it takes a close. Two outcomes end a launch with an alarm instead of another try, and make the settle job's run fail: `pool-taken` (the token's one pool address holds a pool that isn't Bench's, which Meteora's rule rules out today) and `too-many-calls` (the pool's creation alone no longer fits a transaction, which it does with today's builds).
+3. **The launcher and the settle job** launch on DLMM Pro. A launch is two instructions: both in one transaction where they fit, one after the other where they don't (SOL sent beforehand to the pool's future addresses), and the second alone where anyone's first step landed. The settle job's dry run says how many launches take two transactions. Bench's payer must hold 0.085 SOL before it takes a close. Two outcomes end a launch with an alarm instead of another try, and make the settle job's run fail: `pool-taken` (the token's one pool address holds a pool that isn't Bench's, which only the program's PDA can create through Bench's config) and `too-many-calls` (the pool's creation alone no longer fits a transaction, which it does with today's builds). While no config is set, a launch that falls due waits.
 
 ### End-to-end tests
 
@@ -574,9 +579,9 @@ DLMM_E2E_RPC=http://127.0.0.1:8899 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/benc
 
 From WSL, run the script's own command (`bun test --conditions=react-server ./tests/dlmm-e2e`) with the variables in front: WSL's `npm` may be Windows' and not pass them on, and then every test skips.
 
-Five files, 59 tests. Since step 12's second release they also hold the cases of the DAMM v2 suites of `tests/e2e` that guard code DLMM Pro uses too:
+Five files, 62 tests. Since step 12's second release they also hold the cases of the DAMM v2 suites of `tests/e2e` that guard code DLMM Pro uses too:
 
-- `close-and-launch.e2e.test.ts`: one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; payouts; nobody else can create a token's pool (a stranger's attempts with an empty token account, the program's vault and another token, then the address in use); the devnet script's own read-back, held to three of these launches; and the close's own cases (Close and launch, above).
+- `close-and-launch.e2e.test.ts`: one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; payouts; nobody else can create a token's pool (a stranger who signs as the config's authority, one who names Bench's PDA unsigned, a newcomer's and a poor wallet's attempts in simulation, and with the stranger written into the config as its authority their attempt would land; then the address in use); the devnet script's own read-back, held to three of these launches; and the close's own cases (Close and launch, above).
 - `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; after a pull, the largest sale exactly onto the floor; the settle job's collection and the token's history read back with each event's amounts; a pool DLMM Pro opened; the treasury, an approval sent twice, a stranger's position refused, the claim refusals, collections, the sweep, the pull watch, the index job, and one transaction that collects for two tokens. With `DLMM_E2E_RECORD=app/lib/server/test-fixtures/program-actions/dlmm-e2e.json` it writes the collection, the claim and the pull as the node keeps them, which the event reader's unit tests run on.
 - `trade.e2e.test.ts`: buys and sales through the trade box's code, fills exactly as quoted across the floor's tick array's boundary, each held to DLMM Pro's own swap event, the fee's parts, the pool and the wallet, to the lamport; the race that settled which tick arrays a buy names; slippage; a trade made the page's way while someone else's buy lands.
 - `market.e2e.test.ts`: a sale's projection against what its launch then does, the snapshot against the pool, the trades list's mark, the holders.
@@ -854,6 +859,21 @@ Rehearsed on a local copy of mainnet with the real Squads program, Bench's real 
    - The vault paid 0.00451612 SOL for all of them: the rent of the settings, the template and the fee account. The member who creates and executes a Squads transaction pays about 0.0045 SOL for it, most of it the rent of the transaction's and the proposal's accounts, so each signer needs a little SOL.
    - The largest was the template with its freeze: 582 bytes to create and 68,676 compute units to execute.
    - `set-dlmm-template.ts` prints its template's values first and its Squads document second: the transaction to import is in the second.
+   - Since 2026-12-10 the settings also need Bench's config: `set-dlmm-config.ts <config address>` after the template, and `--config` in the read-backs.
+
+4. **A later upgrade of the program, through Squads** (first for step 57's build, `docs/docs-index.md`; rehearsed on the copy of step 25 only, `spike/scripts/25-squads-rehearsal.ts`):
+
+   ```bash
+   solana program write-buffer <bench.so> --keypair <deployer.json> --url <rpc-url> --use-rpc
+   solana program set-buffer-authority <buffer> --new-buffer-authority <vault> --keypair <deployer.json> --url <rpc-url>
+   solana program dump <buffer> <file> --url <rpc-url> && sha256sum <file>
+   ```
+
+   - Before: the build is the one tested and reviewed (its SHA-256), and no sale is halfway through its launch.
+   - The app goes live at the merge (Railway deploys `main`); the program only at this upgrade. Step 57's app sends no launch while the settings name no config, and the program before it has none to name, so from the merge until `set-dlmm-config` every launch that falls due waits, and runs at the launcher's next try after (a close stands for 7 days). So the merge comes right before the upgrade, and `set-dlmm-config` right after it.
+   - The buffer holds the build until the upgrade, and its rent comes back then, to the account the upgrade names: about 5.9 SOL for step 57's build of 1,152,488 bytes, at mainnet's rent of 5,080 lamports a byte. The program's data account needs no more room for a build no larger than the deployed one.
+   - The upgrade is the loader's `upgrade` instruction (the program's data account, the program, the buffer, the account that gets the buffer's rent, the rent and clock sysvars, and the vault as the upgrade authority), as a vault transaction. On the copy it executed through Squads. **[VERIFY]** how the Squads app takes it.
+   - After: the program dumped and compared with the build, then whatever the new build needs set (step 57: `set-dlmm-config.ts --squads`), and the read-back.
 
 The Squads app's own import screen isn't part of that rehearsal, and devnet can't show it: the Squads app (app.squads.so) runs on mainnet only. The user tried it there on 2026-12-01 with a transaction that changes nothing, a memo the vault signs, printed as the scripts print (`docs/docs-index.md`, step 27): the app took `transaction.base58`, and its simulation of the memo, with the vault as its signer, passed. It wasn't initiated, so nothing went to the chain and no signer signed.
 

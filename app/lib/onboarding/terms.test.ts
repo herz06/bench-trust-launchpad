@@ -36,11 +36,11 @@ function sectionText(heading: string): string {
 describe("Bench's terms, as a member accepts them", () => {
   test("are Bench's own terms, with the company named, and no draft", () => {
     expect(TERMS_ARE_A_DRAFT).toBe(false);
-    expect(TERMS_VERSION).toBe("terms-2026-12-01");
+    expect(TERMS_VERSION).toBe("terms-2026-12-10");
     // Compared to the letter: its upper-case form is another version, which
     // the route's own test relies on (onboarding-handlers.test.ts).
     expect(TERMS_VERSION.toUpperCase()).not.toBe(TERMS_VERSION);
-    expect(TERMS_UPDATED).toBe("1 December 2026");
+    expect(TERMS_UPDATED).toBe("10 December 2026");
     expect(TERMS_INTRO).toContain(
       "an agreement between you and Opportunity Markets Inc."
     );
@@ -197,8 +197,8 @@ describe("Bench's terms, as a member accepts them", () => {
       .update(JSON.stringify([TERMS_INTRO, TERMS]))
       .digest("hex");
     expect({ version: TERMS_VERSION, text }).toEqual({
-      version: "terms-2026-12-01",
-      text: "ca478e5e9b9445fbbfd4e21c4d9afa0757bde922c0cc6030f4f1be87850f6aca",
+      version: "terms-2026-12-10",
+      text: "932ed710b41f3d8c2e9be295d130c9e845f2141a26e48f02ab2abcffdcccf8af",
     });
   });
 });

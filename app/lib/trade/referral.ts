@@ -7,7 +7,8 @@ import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
  * (docs/fee-schedule.md, section 4; docs/creator-withdrawal-model.md, Fees):
  * the treasury's associated wrapped-SOL account. DLMM Pro pays a fifth of
  * its own share of each trading fee into the referral account a swap
- * names, in wrapped SOL (docs/dlmm-pro.md).
+ * names, in wrapped SOL (docs/dlmm-pro.md): 2% of the fee in a pool through
+ * Bench's config, 4% in a launch pool from before it.
  *
  * A swap that names a referral account which isn't there fails, so a trade
  * names it only after the page has read it and found it to be what it

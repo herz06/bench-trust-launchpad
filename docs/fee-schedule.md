@@ -2,7 +2,7 @@
 
 > **Status: DECIDED.** Items marked **[VERIFY]** must be confirmed on devnet.
 >
-> **Goal:** a fee on buys and sells that starts at **1.5%** and falls with market cap to **0.36%**. It's pump.fun's schedule scaled by 1.2, so every tier is above pump.fun's. Of every fee, 20% goes to Meteora and the rest is split half to the token owner, half to Bench (0.3% / 0.6% / 0.6% at 1.5%).
+> **Goal:** a fee on buys and sells that starts at **1.5%** and falls with market cap to **0.36%**. It's pump.fun's schedule scaled by 1.2, so every tier is above pump.fun's. Of every fee, 10% goes to Meteora and the rest is split half to the token owner, half to Bench (0.15% / 0.675% / 0.675% at 1.5%; since 2026-12-10, section 6).
 >
 > **Implementation:** DLMM Pro's own **market-cap scheduler**, in its linear mode (section 1; what is DLMM Pro's own in it: section 6). No custom fee code. DAMM v2's native Fee Market Cap Scheduler ran the same schedule until step 12's second release: `decisions/damm-v2-history.md`.
 
@@ -79,20 +79,20 @@ In terms of the SOL in the owner's position: a token holding 1,000 SOL (market c
 ## 3. Where the fee goes
 
 DLMM Pro splits every trading fee:
-- **Meteora protocol fee: 20% of the trading fee** in a launch pool, as every Bench pool is (section 6). If a referral account is present, 20% of that protocol fee goes to the referrer.
+- **Meteora protocol fee: 10% of the trading fee** in a pool through a config, as every Bench pool is since 2026-12-10 (20% in a launch pool, as Bench's pools were from 2026-11-24; section 6). If a referral account is present, 20% of that protocol fee goes to the referrer.
 - **LP fee (the rest):** accrues to the program-owned position and is paid out by `dlmm_claim_fees` and `dlmm_collect_fees`, **50% to the owner and 50% to Bench**.
 
 ## 4. Rules
 
 1. **Fee basis: market cap**, through DLMM Pro's own scheduler: no custom fee code, and no bypass through aggregators. "Trusted with" stays SOL-based.
-2. **Traders pay 1.5% at the top tier.** Meteora's 20% protocol fee comes out of that; the owner and Bench split the rest 50/50. The same 20 / 40 / 40 split applies at every tier:
+2. **Traders pay 1.5% at the top tier.** Meteora's 10% protocol fee comes out of that; the owner and Bench split the rest 50/50. The same 10 / 45 / 45 split applies at every tier:
 
-| Tier fee (traders pay) | Meteora (20%) | Owner (40%) | Bench (40%) |
+| Tier fee (traders pay) | Meteora (10%) | Owner (45%) | Bench (45%) |
 |---|---|---|---|
-| 1.50% (start) | 0.30% | 0.60% | 0.60% |
-| 0.36% (floor) | 0.072% | 0.144% | 0.144% |
+| 1.50% (start) | 0.15% | 0.675% | 0.675% |
+| 0.36% (floor) | 0.036% | 0.162% | 0.162% |
 
-Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades: a fifth of it, 4% of each fee (section 6) **[VERIFIED on devnet 2026-11-24 on DLMM Pro: 4% of each fee to the lamport, on buys and sells made through the trade page's code (`docs-index.md`, step 12)]**. The referral account is the treasury's associated wrapped-SOL account (decided 2026-11-11; `creator-withdrawal-model.md`, Fees).
+Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades: a fifth of it, 2% of each fee (section 6; 4% in a launch pool) **[VERIFIED on devnet 2026-11-24 on DLMM Pro, in launch pools: 4% of each fee to the lamport, on buys and sells made through the trade page's code (`docs-index.md`, step 12)]**. The referral account is the treasury's associated wrapped-SOL account (decided 2026-11-11; `creator-withdrawal-model.md`, Fees).
 
 ## 5. Verify on devnet
 
@@ -103,18 +103,12 @@ DAMM v2's checklist, every item verified on devnet from 2026-11-08 on, is in `de
 Every token's pool is on DLMM Pro (`dlmm-pro.md`); section 1 has its scheduler's parameters. Three things to know:
 
 - **The start.** The schedule counts from the pool's starting price, which on DLMM Pro is the grid price nearest `M0`: 100.017 SOL of market cap at tick spacing 32. The step follows section 1's formula from that start: **15,968**, which brings the 0.36% floor from 98,232 SOL of market cap. The tier boundaries are within 0.02% of those of a start at exactly 100 SOL, and within 0.07% of the table's figures, which are rounded down to whole SOL.
-- **Where the fee goes (since 2026-11-24).** Bench uses no dedicated config (decided 2026-11-24, the user: "change the fee to 20% for meteora, we dont use the custom config. 40% each for the token owner and bench"), so its pools on DLMM Pro are launch pools, where Meteora's protocol fee is 20% of the trading fee and a referral gets 20% of that: 4% of each fee. The position's 80% is split 50/50 as always, so the split is section 4's:
-
-| Tier fee (traders pay) | Meteora (20%) | Owner (40%) | Bench (40%) |
-|---|---|---|---|
-| 1.50% (start) | 0.30% | 0.60% | 0.60% |
-| 0.36% (floor) | 0.072% | 0.144% | 0.144% |
-
-  In a pool from a config of Bench's, Meteora's fee would have been 10% (the owner and Bench 45% each, the referral 2% of each fee), as decided on 2026-11-20 while a config was planned.
+- **Where the fee goes (since 2026-12-10).** Bench's pools are created through Bench's own config on DLMM Pro (`dlmm-pro.md`, section 2, item 1; `docs-index.md`, step 57), where Meteora's protocol fee is 10% of the trading fee and a referral gets 20% of that: 2% of each fee. The position's 90% is split 50/50 as always, so the split is section 4's: 10 / 45 / 45.
+  - **From 2026-11-24 to 2026-12-10** Bench used no dedicated config (the user: "change the fee to 20% for meteora, we dont use the custom config. 40% each for the token owner and bench"), so its pools were launch pools, where Meteora's protocol fee is 20% and the referral's 4% of each fee: 20 / 40 / 40 (0.30% / 0.60% / 0.60% at 1.5%, 0.072% / 0.144% / 0.144% at 0.36%). A token launched then keeps that split (the three trial tokens on mainnet).
 
 - **A pull's own sale** into its temporary order pays the fee too, and Meteora takes half of the fee on a limit order's fill (`dlmm-pro.md`, section 2, item 4).
 
-**Verified 2026-11-19 and 20 with test pools** at tick spacing 64 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`): the schedule's values are accepted and stored with the expiry 2^32 - 1; a buy at the start pays 1.5%; Meteora's cut is 10% through a config created by Meteora's own instruction (20% in a launch pool); the referral account received exactly a fifth of it. **Verified in LiteSVM 2026-11-24 with Bench's own program, in launch pools at tick spacing 32** (`tests/dlmm_launch.rs`, `dlmm_fees.rs`, `dlmm_pull.rs`): Meteora's part of a trade's fee is a fifth, and half of the fee on the fill of a pull's own order. **[VERIFY]** on devnet with Bench's own program at tick spacing 32: the stored step, and the fee at each step's edge against the app's quote.
+**Verified 2026-11-19 and 20 with test pools** at tick spacing 64 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`): the schedule's values are accepted and stored with the expiry 2^32 - 1; a buy at the start pays 1.5%; Meteora's cut is 10% through a config created by Meteora's own instruction (20% in a launch pool); the referral account received exactly a fifth of it. **Verified in LiteSVM 2026-11-24 with Bench's own program, in launch pools at tick spacing 32** (`tests/dlmm_launch.rs`, `dlmm_fees.rs`, `dlmm_pull.rs`): Meteora's part of a trade's fee is a fifth, and half of the fee on the fill of a pull's own order. **Verified in LiteSVM 2026-12-10, through Bench's config** (the same tests): a tenth, and still half on the pull's own order. **[VERIFY]** on devnet with Bench's own program at tick spacing 32: the stored step, and the fee at each step's edge against the app's quote.
 
 ---
 

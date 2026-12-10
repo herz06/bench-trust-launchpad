@@ -36,13 +36,13 @@
  * is compared to the letter, so it holds letters: the same in other case is
  * another version, and refused (onboarding-handlers.test.ts).
  */
-export const TERMS_VERSION = "terms-2026-12-01";
+export const TERMS_VERSION = "terms-2026-12-10";
 
 /** True while the text is a draft that Bench's terms are still to replace: the page then says so. */
 export const TERMS_ARE_A_DRAFT = false;
 
 /** When the text was last changed, as the page says it. */
-export const TERMS_UPDATED = "1 December 2026";
+export const TERMS_UPDATED = "10 December 2026";
 
 /** A paragraph, or a list of points under the paragraph before it. */
 export type TermsBlock = string | { list: readonly string[] };
@@ -122,7 +122,7 @@ export const TERMS: readonly TermsSection[] = [
     heading: "Trading and fees",
     blocks: [
       "Anyone can buy and sell a live token, on Bench or elsewhere on Solana. The market sets every price: we don't set, guarantee or support the price of any token.",
-      "Every buy and sell pays a trading fee, which is part of the token's pool. It starts at 1.5% of the trade and falls in steps to 0.36% as the token's market cap grows. Of every fee, 40% goes to the token's owner, 40% to us and 20% to Meteora, whose protocol the pools run on. The trade box shows the fee before you trade.",
+      "Every buy and sell pays a trading fee, which is part of the token's pool. It starts at 1.5% of the trade and falls in steps to 0.36% as the token's market cap grows. Of every fee, 45% goes to the token's owner, 45% to us and 10% to Meteora, whose protocol the pools run on. The trade box shows the fee before you trade.",
       "A trade carries the slippage limit you set. You pay Solana's network fees for your trades, for sending SOL out of your wallet and, as an owner, for a pull. We pay them for some other actions, within limits, and may change that.",
     ],
   },

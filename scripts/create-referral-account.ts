@@ -3,7 +3,7 @@
  * Bench: the treasury's associated wrapped-SOL account
  * (app/lib/trade/referral.ts; docs/fee-schedule.md, section 4). DLMM Pro
  * pays a fifth of its own share of each trading fee into the referral
- * account a swap names. Until the account exists, Bench's pages name none,
+ * account a swap names (2% of the fee in a pool through Bench's config). Until the account exists, Bench's pages name none,
  * and that share stays with Meteora.
  *
  *   bun scripts/create-referral-account.ts <rpc-url> <payer-keypair.json>

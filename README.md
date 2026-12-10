@@ -149,11 +149,11 @@ Every buy and sell pays a fee. It starts at 1.5% and falls as the token's market
 
 Every fee is split the same way at every step:
 
-| Who         | Share of each fee | At a 1.50% fee     | At a 0.36% fee |
-| ----------- | ----------------- | ------------------ | -------------- |
-| Token owner | 40%               | 0.60% of the trade | 0.144%         |
-| Bench       | 40%               | 0.60%              | 0.144%         |
-| Meteora     | 20%               | 0.30%              | 0.072%         |
+| Who         | Share of each fee | At a 1.50% fee      | At a 0.36% fee |
+| ----------- | ----------------- | ------------------- | -------------- |
+| Token owner | 45%               | 0.675% of the trade | 0.162%         |
+| Bench       | 45%               | 0.675%              | 0.162%         |
+| Meteora     | 10%               | 0.15%               | 0.036%         |
 
 - The fee is part of the pool itself, so it applies to every trade, whether it is made on Bench or elsewhere. It is paid in SOL.
 - The fee depends only on the price compared with the starting price. After a pull, it is back at 1.5%.
@@ -182,7 +182,7 @@ The owner of a live token can take out its liquidity, but only all of it at once
 
 **Why all or nothing.** If an owner could take out part of the money, they could set their own trust level, and the price would stop meaning anything. A pull takes the token to where its owner's trust now stands: zero. People who betrayed their peers are unlikely to be trusted again soon, though in theory a token can be rebuilt.
 
-**Incentives.** Owners earn 40% of every fee for as long as their token lives. Bench takes no share of a pull, and its interest is aligned with owners and holders in keeping tokens alive.
+**Incentives.** Owners earn 45% of every fee for as long as their token lives. Bench takes no share of a pull, and its interest is aligned with owners and holders in keeping tokens alive.
 
 ## Privacy
 

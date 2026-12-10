@@ -33,7 +33,7 @@ The token has a few restrictions:
 
 - The owner cannot buy or hold his own token.
 - The owner must have access to every dollar that goes into buying the token while it is live, meaning he has the option to take every dollar in the token's liquidity at all times. Money from the trusted sale is included: it buys the token at launch and becomes part of the liquidity. The owner cannot withdraw it before the token is live. This creates the connection between the token price and the amount of money the person is trusted with. The more a person is trusted with, the higher the token price.
-- A fee is applied to every buy and sell order, on Bench and through outside aggregators alike. It starts at 1.5% and decreases as the token's market cap grows, down to 0.36%. Of every fee, 40% goes to the token owner, 40% to Bench as protocol revenue and 20% to Meteora, the liquidity protocol the pools run on (at 1.5%: 0.6% / 0.6% / 0.3%). After a pull, the market cap falls back to the start and the fee returns to 1.5%. The owner's share is paid in SOL and shows up as claimable fees.
+- A fee is applied to every buy and sell order, on Bench and through outside aggregators alike. It starts at 1.5% and decreases as the token's market cap grows, down to 0.36%. Of every fee, 45% goes to the token owner, 45% to Bench as protocol revenue and 10% to Meteora, the liquidity protocol the pools run on (at 1.5%: 0.675% / 0.675% / 0.15%). After a pull, the market cap falls back to the start and the fee returns to 1.5%. The owner's share is paid in SOL and shows up as claimable fees.
 
 ---
 
