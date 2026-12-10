@@ -108,9 +108,7 @@ import {
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
-  estimateAndSetResourceLimitsFactory,
   estimateResourceLimitsFactory,
-  fillTransactionMessageProvisoryResourceLimits,
   generateKeyPairSigner,
   getBase58Encoder,
   getBase64EncodedWireTransaction,
@@ -176,6 +174,10 @@ import {
   SECP256R1_PROGRAM_ADDRESS,
 } from "../app/lib/pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
+import {
+  computeUnitBudget,
+  loadedDataBudget,
+} from "../app/lib/pull-keys/transactions";
 import { findPullAccounts } from "../app/lib/pull/accounts";
 import {
   PULL_FEE_LAMPORTS,
@@ -237,6 +239,7 @@ import {
   newTradeWsolSeed,
   type PoolRef,
 } from "../app/lib/trade/instructions";
+import { createTrustedSaleChain } from "../app/lib/trusted-sale/client";
 import {
   dlmmEventInTransaction,
   dlmmInstructionKindOf,
@@ -524,22 +527,34 @@ function transferSol(
   };
 }
 
-/** Instructions in one version 1 transaction paid and signed by `signer`, its budget measured by simulation. */
+/**
+ * Instructions in one version 1 transaction paid and signed by `signer`, its
+ * budget measured by simulation, with the headroom the page's own trades
+ * send with (app/lib/trade/send.ts). The measure alone is too tight for a
+ * swap: DLMM Pro's costs a little more some seconds later, and a buy sent
+ * with exactly what its simulation used ran out of compute units on
+ * 2026-12-10 (ProgramFailedToComplete).
+ */
 async function sendAs(
   signer: TransactionSigner,
   instructions: readonly Instruction[]
 ): Promise<Signature> {
   const { value: lifetime } = await rpc.getLatestBlockhash(confirmed).send();
-  const message = await estimateAndSetResourceLimitsFactory(
-    estimateResourceLimitsFactory({ rpc })
-  )(
-    pipe(
-      createTransactionMessage({ version: 1 }),
-      (m) => setTransactionMessageFeePayerSigner(signer, m),
-      (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
-      (m) => appendTransactionMessageInstructions(instructions, m),
-      (m) => fillTransactionMessageProvisoryResourceLimits(m)
-    )
+  const unmeasured = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(signer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+    (m) => appendTransactionMessageInstructions(instructions, m)
+  );
+  const measured = await estimateResourceLimitsFactory({ rpc })(unmeasured);
+  const message = setTransactionMessageConfig(
+    {
+      computeUnitLimit: computeUnitBudget(measured.computeUnitLimit),
+      loadedAccountsDataSizeLimit: loadedDataBudget(
+        measured.loadedAccountsDataSizeLimit
+      ),
+    },
+    unmeasured
   );
   const transaction = await signTransactionMessageWithSigners(message);
   const signature = getSignatureFromTransaction(transaction);
@@ -931,6 +946,7 @@ async function claimAs(
     dependencies: () => createClaimFeesDependencies(allow),
   });
   return claimFees(askedClaimOf(token), {
+    chain: pageChain(),
     signTransaction: (wire) => signAsMember(owner, wire),
     fetch: (path, init) => {
       const request = new Request(new URL(String(path), origin), init);
@@ -940,6 +956,19 @@ async function claimAs(
     },
   });
 }
+
+/**
+ * Where the page's claim reads Bench's payer: the program's global settings,
+ * through the browser's RPC. The page finds that RPC by asking Bench's own
+ * `/api/trade/config` (app/lib/trusted-sale/client.ts: browserChain), which
+ * no server answers here, so without this every claim of this script ended
+ * in `settings_unread`, since the claim is held to the payer the chain names
+ * (the second review's H-37, 2026-11-28).
+ */
+const pageChain = () =>
+  createTrustedSaleChain(
+    createPullChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL)
+  );
 
 /** What the owner's page has read for a claim: their wallet, their token and its pool, and the pool's accounts its DLMM Pro record names. */
 const askedClaimOf = (token: LiveToken) => ({
@@ -1650,6 +1679,7 @@ async function expectClaimRefusalOnDlmm(
   let code = "accepted";
   try {
     await claimFees(askedClaimOf(token), {
+      chain: pageChain(),
       signTransaction: (wire) => {
         signed += 1;
         return signAsMember(owner, wire);

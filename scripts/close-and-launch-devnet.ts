@@ -232,13 +232,17 @@ import {
 import {
   launchToken,
   payOutToken,
+  unclaimableReason,
   type LauncherDependencies,
 } from "../app/lib/server/launcher";
 import { createLauncherDependencies } from "../app/lib/server/launcher-runtime";
-import { chainClock } from "../app/lib/server/pull-key-approval";
 import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
-import { createRelayRpc } from "../app/lib/server/relay-rpc";
+import {
+  createRelayRpc,
+  RELAY_READ_TIMEOUT_MS,
+} from "../app/lib/server/relay-rpc";
 import { saleRoundThrough } from "../app/lib/chain/sale-round";
+import { tokensWaitingIn } from "../app/lib/chain/ticket-seal";
 import {
   createAccountReader,
   type ChainAccount,
@@ -311,6 +315,21 @@ const USAGE =
  */
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
 const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+
+/**
+ * The chain's clock for the pull-key relay, read as the routes read it
+ * (app/lib/server/pull-key-approval.ts: chainClock). The script can't take
+ * that module's own: it reaches the session's cookies (`next/headers`, by
+ * way of passkey-store.ts), which Node can't load outside Next, and since
+ * 2026-11-28 that stopped this script before its first line.
+ */
+function chainClock(rpcUrl: string): () => Promise<bigint> {
+  const reader = createAccountReader(rpcUrl, {
+    timeoutMs: RELAY_READ_TIMEOUT_MS,
+  });
+  return () =>
+    readChainTime({ account: (address) => reader.getAccount(address) });
+}
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -1068,6 +1087,13 @@ async function associatedAccount(owner: Address, mint: Address) {
  * token). Each order's tokens are its share of the fill's weights
  * (`floor(weight * bought / total weight)`; an order nobody revealed has
  * none) and its refund what the fill didn't take, back in its wallet.
+ *
+ * A share the depositor's token account can't take safely isn't paid into
+ * it: it waits in the payout vault, counted in the ticket, which stays open
+ * until the settle job's claim (payout.rs; the second review's H-04). On
+ * devnet that is every deposit from before a first deposit opened the
+ * depositor's account (H-11, 2026-11-27): the read-back took those for wrong
+ * until 2026-12-10.
  */
 async function readBackPayouts(input: {
   mint: Address;
@@ -1087,6 +1113,9 @@ async function readBackPayouts(input: {
   let paid = 0n;
   let refunded = 0n;
   let wrong = 0;
+  /** The shares that wait in the payout vault, and how many tickets count them. */
+  let waiting = 0n;
+  let waitingTickets = 0;
   for (const ticket of unpaid) {
     const order = input.fill?.orders.find(
       (entry) => entry.ticket === ticket.address
@@ -1099,32 +1128,71 @@ async function readBackPayouts(input: {
     const refund = input.fill ? ticket.amount - (order?.fill ?? 0n) : 0n;
     paid += share;
     refunded += refund;
-    const held = await tokenAccount(
-      await associatedAccount(ticket.depositor, mint)
-    );
-    const closed = (await account(ticket.address)) === null;
-    const tokensRight =
-      share === 0n
-        ? (held?.amount ?? 0n) === 0n
-        : held?.amount === share && held.owner === ticket.depositor;
+    const destination = await associatedAccount(ticket.depositor, mint);
+    const held = await tokenAccount(destination);
     const before = input.walletsBefore.get(ticket.depositor);
     const refundRight =
       before !== undefined &&
       (await balance(ticket.depositor)) - before === refund;
-    if (!tokensRight || !closed || !refundRight) wrong += 1;
+    const left = await fetchMaybeTicket(rpc, ticket.address, confirmed);
+    const waits = left.exists ? tokensWaitingIn(left.data.seal) : null;
+    if (left.exists && waits !== null) {
+      // The whole share waits, no refund beside it in the ticket, and the
+      // account still can't take it: the launcher's own reading of the
+      // program's rule, which the settle job claims by.
+      const reason = unclaimableReason({
+        wallet: await account(ticket.depositor),
+        account: await account(destination),
+        depositor: ticket.depositor,
+        mint,
+      });
+      waiting += waits;
+      waitingTickets += 1;
+      if (
+        share === 0n ||
+        waits !== share ||
+        left.data.amount !== 0n ||
+        reason === null ||
+        !refundRight
+      )
+        wrong += 1;
+      continue;
+    }
+    const tokensRight =
+      share === 0n
+        ? (held?.amount ?? 0n) === 0n
+        : held?.amount === share && held.owner === ticket.depositor;
+    if (!tokensRight || left.exists || !refundRight) wrong += 1;
   }
   check(
-    `each of the ${unpaid.length} depositor(s) holds their share of the fill's tokens, has what the fill didn't take back in SOL, and their ticket is closed`,
+    waitingTickets === 0
+      ? `each of the ${unpaid.length} depositor(s) holds their share of the fill's tokens, has what the fill didn't take back in SOL, and their ticket is closed`
+      : `each of the ${unpaid.length} depositor(s) holds their share of the fill's tokens with their ticket closed, or the share waits for them, counted in their ticket, because their token account can't take it; and each has what the fill didn't take back in SOL`,
     wrong === 0,
     wrong === 0
-      ? `${paid} base units paid, ${formatSol(refunded)} SOL refunded`
+      ? `${paid - waiting} base units paid${waitingTickets > 0 ? `, ${waiting} waiting for ${waitingTickets} depositor(s)` : ""}, ${formatSol(refunded)} SOL refunded`
       : `${wrong} wrong`
   );
   const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
-  const left = record.exists ? record.data.unpaidTickets : -1;
-  check("no ticket is left unpaid", left === 0, `${left} left`);
-  if (left !== 0) return;
-  check("the payout vault is closed", (await account(a.payoutVault)) === null);
+  const unpaidLeft = record.exists ? record.data.unpaidTickets : -1;
+  check("no ticket is left unpaid", unpaidLeft === 0, `${unpaidLeft} left`);
+  if (!record.exists || unpaidLeft !== 0) return;
+  if (waitingTickets === 0)
+    check(
+      "the payout vault is closed",
+      (await account(a.payoutVault)) === null
+    );
+  else {
+    check(
+      "the payout vault stays open with the shares that wait, as the launch record counts them, and nothing else",
+      (await tokenAccount(a.payoutVault))?.amount === waiting &&
+        record.data.parkedTokens === waiting,
+      `${waiting} base units`
+    );
+    say(
+      "left to the settle job, once each of those depositors has a token account of their own that can take their share: npm run settle-sales -- --run --max-sol <SOL>"
+    );
+  }
   if (input.fill)
     check(
       "the fill's book and its orders are closed, their rent back to Bench's payer",
