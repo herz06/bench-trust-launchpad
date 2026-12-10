@@ -34,11 +34,11 @@ fn live(deposits: &[u64]) -> Launchpad {
     Launchpad::live(deposits).0
 }
 
-/// The position's share of a buy's fee: 1.5% of it, less Meteora's fifth
-/// (a launch pool's protocol fee).
+/// The position's share of a buy's fee: 1.5% of it, less Meteora's tenth
+/// (the protocol fee of a pool through a config).
 fn lp_fee(lamports: u64) -> u64 {
     let fee = dlmm_presale_fee(lamports);
-    fee - fee / 5
+    fee - fee / 10
 }
 
 /// The one event of type `T` the program sent to itself.
@@ -74,7 +74,7 @@ fn a_claim_pays_the_owner_and_bench_half_each_and_touches_nothing_else() {
         claimed.meta.compute_units_consumed, claimed.trace
     );
 
-    // The presale paid 1.5%, of which four fifths are the position's. DLMM
+    // The presale paid 1.5%, of which nine tenths are the position's. DLMM
     // Pro paid exactly that out of the pool's SOL account.
     let fees = claimed.pool_paid;
     let expected = lp_fee(SOL);
@@ -289,7 +289,7 @@ fn an_empty_wallet_is_paid_only_once_its_share_reaches_the_rent_minimum() {
 /// stay in the position, and Bench's half with them.
 #[test]
 fn a_claim_an_empty_wallet_can_t_take_leaves_the_fees_in_the_position() {
-    // The smallest launch: the owner's half of the fees is 6,000 lamports.
+    // The smallest launch: the owner's half of the fees is 6,750 lamports.
     let mut pad = live(&[MIN_DEPOSIT]);
     let a = pad.dlmm_addresses();
     let owner = pad.owner.pubkey();
@@ -304,13 +304,13 @@ fn a_claim_an_empty_wallet_can_t_take_leaves_the_fees_in_the_position() {
     assert_eq!(pad.env.balance(&owner), 0);
     assert_eq!(pad.waiting(), 0);
 
-    // A buy pays 1.5%, of which four fifths are the position's and half of
-    // that the owner's: 0.6% of what is bought, as on DAMM v2, because
-    // Meteora's cut of a launch pool's fee is a fifth too. So buys of 150
-    // times the rent minimum bring the owner's half to nine tenths of it:
-    // still refused.
+    // A buy pays 1.5%, of which nine tenths are the position's (Meteora's
+    // cut of a pool through a config is a tenth) and half of that the
+    // owner's: 0.675% of what is bought. So buys of 133 times the rent
+    // minimum bring the owner's half to about nine tenths of it: still
+    // refused.
     let trader = pad.trader();
-    pad.dlmm_buy(&trader, 150 * rent);
+    pad.dlmm_buy(&trader, 133 * rent);
     fails_bench(pad.try_dlmm_claim(), 0, BenchError::OwnerBelowRent);
     assert_eq!(pad.env.balance(&bench_fees_pda()), bench);
     assert_eq!(pad.waiting(), 0);

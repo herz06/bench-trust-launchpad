@@ -16,7 +16,9 @@ use anchor_lang::prelude::*;
 pub struct DlmmPool {
     /// The token's mint.
     pub mint: Pubkey,
-    /// The token's DLMM Pro pool: the launch pool of the token and wrapped SOL.
+    /// The token's DLMM Pro pool: the pool of the token and wrapped SOL made
+    /// through `config`, or, for a token whose pool was created before Bench
+    /// had a config (`config` all zeros), the pair's launch pool.
     pub pool: Pubkey,
     /// The pool's oracle account.
     pub oracle: Pubkey,
@@ -51,13 +53,18 @@ pub struct DlmmPool {
     /// Bump of the mint of the NFT of a pull's temporary buy order,
     /// `["dlmm_order_nft_mint", mint]`.
     pub order_nft_mint_bump: u8,
+    /// The DLMM Pro config the pool was created through (`DlmmSettings`'s
+    /// `pool_config` at the time). All zeros in the record of a launch pool,
+    /// created before Bench had a config. Out of the room the record kept for
+    /// later steps, so the record is as long as before.
+    pub config: Pubkey,
     /// Room for later steps. All zero for now.
-    pub reserved: [u8; 64],
+    pub reserved: [u8; 32],
 }
 
 impl DlmmPool {
     /// 413 bytes.
-    pub const SPACE: usize = 8 + 9 * 32 + 16 + 4 + 4 + 2 + 8 + 8 + 8 + 1 + 1 + 1 + 64;
+    pub const SPACE: usize = 8 + 9 * 32 + 16 + 4 + 4 + 2 + 8 + 8 + 8 + 1 + 1 + 1 + 32 + 32;
 }
 
 const _: () = assert!(DlmmPool::SPACE == 413);

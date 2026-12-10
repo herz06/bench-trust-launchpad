@@ -258,4 +258,9 @@ pub enum BenchError {
     OtherAccountNeedsDepositor,
     #[msg("The depositor's wallet isn't an account of the System Program any more: another program, or a token multisig, could act for it")]
     WalletNotSystemOwned,
+    // Pools through Bench's DLMM Pro config (2026-12-10).
+    #[msg("The account must be a DLMM Pro dynamic config whose pool creator authority is this program's PDA, with no permission and no partner share")]
+    InvalidDlmmConfig,
+    #[msg("Set Bench's DLMM Pro config before creating a pool")]
+    DlmmConfigNotSet,
 }

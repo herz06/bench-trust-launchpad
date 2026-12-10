@@ -12,13 +12,13 @@
     "instructions": 8,
     "calls": 28
   },
-  "passed": 1336,
+  "passed": 1337,
   "failed": 0,
   "groups": [
     {
       "part": "1",
-      "checks": "tokens: every address is the one the SDK derives (the pool is the pair's launch pool)",
-      "passed": 143,
+      "checks": "tokens: every address is the one the SDK derives (the pool is the pair's pool through Bench's config)",
+      "passed": 144,
       "failed": 0
     },
     {
@@ -35,7 +35,7 @@
     },
     {
       "part": "1",
-      "checks": "accounts: the pool is the one Bench creates (a launch pool without a partner; mints, access rule, fee schedule, floor)",
+      "checks": "accounts: the pool is the one Bench creates (through Bench's config, the PDA its partner without a share; mints, access rule, fee schedule, floor)",
       "passed": 61,
       "failed": 0
     },
@@ -59,7 +59,7 @@
     },
     {
       "part": "2",
-      "checks": "trades landed: the fee's parts are the event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a launch pool's fifth",
+      "checks": "trades landed: the fee's parts are the event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a config pool's tenth",
       "passed": 25,
       "failed": 0
     },
@@ -113,7 +113,7 @@
     },
     {
       "part": "4",
-      "checks": "launches: Meteora's part of the buy's fee, as the pool counts it, is the SDK's, and a launch pool's fifth",
+      "checks": "launches: Meteora's part of the buy's fee, as the pool counts it, is the SDK's, and a config pool's tenth",
       "passed": 9,
       "failed": 0
     },
@@ -162,13 +162,13 @@
     {
       "part": "6b",
       "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
-      "passed": 328,
+      "passed": 329,
       "failed": 0
     },
     {
       "part": "6b",
       "checks": "calls: every other account is Bench's own (its seeds) or the record's (mint, token state, payer)",
-      "passed": 95,
+      "passed": 94,
       "failed": 0
     },
     {
@@ -394,7 +394,7 @@
       "instruction": "dlmm_create_pool",
       "calls": [
         {
-          "name": "initialize_launch_pool",
+          "name": "initialize_pool_with_dynamic_config",
           "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
         },
         {

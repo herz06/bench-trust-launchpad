@@ -1,14 +1,14 @@
 //! The launch on Meteora DLMM Pro, against the real program (mainnet's build,
-//! see `tests/fixtures/README.md`): each token's pool is the launch pool of
-//! the token and wrapped SOL, which needs no config of Meteora's
-//! (`docs/dlmm-pro.md`, section 2, item 2;
-//! `docs/creator-withdrawal-model.md`, Presale and launch 3).
+//! see `tests/fixtures/README.md`): each token's pool is the pool of the
+//! token and wrapped SOL through Bench's dynamic config, which only the
+//! program's PDA can create pools through (`docs/dlmm-pro.md`, section 2,
+//! item 2; `docs/creator-withdrawal-model.md`, Presale and launch 3).
 //!
 //! The harness (`common/launchpad.rs`) gets there the way Bench does: the
-//! admin sets the planned template (M0 = 100 SOL at tick spacing 32) and a
-//! treasury and opens launches; connections deposit, and the owner closes the
-//! sale with `close_sale`. The two steps take no global settings: nothing
-//! but the token's own state decides whether they run.
+//! admin sets the planned template (M0 = 100 SOL at tick spacing 32), Bench's
+//! config and a treasury and opens launches; connections deposit, and the
+//! owner closes the sale with `close_sale`. The two steps take no global
+//! settings: nothing but the token's own state decides whether they run.
 
 mod common;
 
@@ -36,22 +36,23 @@ const SIGNATURE_FEE: u64 = 5_000;
 /// beforehand, each step's own instruction included: the first step, the
 /// fill between them (step 15: no calls of its own), the second step (one
 /// more when it moves refunds into the fill book), and all three in one
-/// transaction. Pinned: three calls are all the room one transaction has
-/// left (two with refunds), and a new build of Bench's or of Meteora's that
-/// needs more must be noticed here, not on a launch.
-const FIRST_STEP_CALLS: usize = 42;
+/// transaction. Pinned: a new build of Bench's or of Meteora's that needs
+/// more must be noticed here, not on a launch. Through Bench's config the
+/// first step makes ten calls fewer than a launch pool's did (42), which
+/// leaves one transaction 13 calls of room (12 with refunds).
+const FIRST_STEP_CALLS: usize = 32;
 const FILL_CALLS: usize = 1;
 const SECOND_STEP_CALLS: usize = 18;
 
 /// Positions of the first step's accounts, for the tests that swap one out.
 mod first {
     pub const DLMM_SETTINGS: usize = 1;
-    pub const TOKEN_STATE: usize = 2;
-    pub const MINT: usize = 4;
-    pub const WSOL_MINT: usize = 5;
-    pub const TOKEN_VAULT: usize = 7;
-    pub const LAUNCH_TOKENS: usize = 8;
-    pub const LAUNCH_WSOL: usize = 9;
+    pub const DLMM_CONFIG: usize = 2;
+    pub const TOKEN_STATE: usize = 3;
+    pub const MINT: usize = 5;
+    pub const WSOL_MINT: usize = 6;
+    pub const POOL_CREATOR: usize = 8;
+    pub const TOKEN_VAULT: usize = 9;
     pub const POSITION_NFT_MINT: usize = 10;
     pub const POOL: usize = 13;
     pub const POOL_AUTHORITY: usize = 19;
@@ -251,10 +252,10 @@ fn the_two_steps_launch_in_two_transactions() {
     assert_eq!(pad.state().phase, SalePhase::Closed);
     assert!(pad.record().is_none());
     assert!(!pad.exists(&a.payout_vault));
-    // The one base unit DLMM Pro was shown is back in the vault, and the two
-    // accounts that showed it and a lamport of wrapped SOL are gone.
+    // The whole supply is still in the vault, and the program created no
+    // account of its own but the record: no wrapped SOL yet.
     assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-    assert!(!pad.exists(&a.launch_tokens) && !pad.exists(&a.launch_wsol));
+    assert!(!pad.exists(&a.launch_wsol));
     assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0) + presale);
     assert_eq!(pad.env.balance(&a.launch_payer), 0);
     let (pool, access) = pad.dlmm_pool();
@@ -277,7 +278,9 @@ fn the_two_steps_launch_in_two_transactions() {
     assert_eq!((record.floor_tick, record.top_tick, record.tick_spacing), (FLOOR_TICK, TOP_TICK, TICK_SPACING));
     assert_eq!((record.order_lamports, record.order_sale_tokens), (ORDER_LAMPORTS, ORDER_SALE_TOKENS));
     assert_eq!(record.created_at, NOW);
-    assert_eq!(record.reserved, [0u8; 64]);
+    // The config the pool was made through: Bench's.
+    assert_eq!(record.config, BENCH_CONFIG);
+    assert_eq!(record.reserved, [0u8; 32]);
     // The bump of the address a pull's temporary order will use.
     assert_eq!(
         record.order_nft_mint_bump,
@@ -317,17 +320,20 @@ fn the_pool_carries_the_template_and_is_closed_to_everyone_but_the_program() {
     let planned = planned_pool();
     let (pool, access) = pad.dlmm_pool();
 
-    // This token's launch pool, at the address the two mints give it, the
+    // This token's pool through Bench's config, at the address the config
+    // and the two mints give it (mainnet's config, the harness's too), the
     // token state its creator.
-    assert_eq!(a.pool, launch_pool_pda(&pad.mint, &WSOL));
+    assert_eq!(a.config, BENCH_CONFIG);
+    assert_eq!(a.pool, config_pool_pda(&BENCH_CONFIG, &pad.mint, &WSOL));
     assert_eq!((pool.token_x_mint, pool.token_y_mint), (pad.mint, WSOL));
     assert_eq!((pool.reserve_x, pool.reserve_y), (a.reserve_x, a.reserve_y));
     assert_eq!(pool.creator, token_state);
-    assert_eq!(pool.pool_type, 2, "a launch pool");
+    assert_eq!(pool.pool_type, 1, "a pool through a config");
     assert_eq!(pool.pool_status, 0);
-    // A launch pool has no partner: nobody gets a partner's share of
-    // Meteora's cut.
-    assert_eq!(pool.pool_partner.partner, Pubkey::default());
+    // The config's pool creator authority is the pool's partner: the
+    // program's PDA, which is what every pool of Bench's has in common. Its
+    // share is none: nobody gets a partner's share of Meteora's cut.
+    assert_eq!(pool.pool_partner.partner, dlmm_pool_creator());
     assert_eq!(pool.partner_fee_bps, 0);
     assert_eq!((pool.pool_partner.pending_fee_x, pool.pool_partner.pending_fee_y), (0, 0));
 
@@ -342,7 +348,9 @@ fn the_pool_carries_the_template_and_is_closed_to_everyone_but_the_program() {
     assert_eq!(pool.tick_spacing, TICK_SPACING);
     assert_eq!(pool.init_sqrt_price, FLOOR_SQRT_PRICE);
     assert!(pool.sqrt_price > FLOOR_SQRT_PRICE, "the trusted sale's buy moved the price up");
+    // Opened by timestamp, at the first step: swaps were never held back.
     assert_eq!(pool.activation_type, 1);
+    assert_eq!(pool.activation_point, NOW as u64);
 
     // The access rule, its only extension: nobody is named for swaps and
     // they are open; only the token state may add, withdraw or place orders,
@@ -429,7 +437,7 @@ fn the_launch_is_recorded_by_two_events_the_program_sends_to_itself() {
     assert_eq!(events(&cost.meta.logs), 1);
 
     // DLMM Pro's own account of the buy: the whole presale in, nothing left,
-    // 1.5% in fees of which Meteora keeps a fifth, no referral, no partner.
+    // 1.5% in fees of which Meteora keeps a tenth, no referral, no partner.
     let swaps = cpi_events::<dlmm_pro::events::EvtSwap>(&cost.meta);
     assert_eq!(swaps.len(), 1);
     let swap = &swaps[0];
@@ -440,8 +448,9 @@ fn the_launch_is_recorded_by_two_events_the_program_sends_to_itself() {
     assert_eq!(swap.pre_sqrt_price, FLOOR_SQRT_PRICE);
     let fee = dlmm_presale_fee(presale);
     assert_eq!(swap.mm_fee + swap.protocol_fee, fee);
-    // Meteora's cut in a launch pool: a fifth of the fee.
-    assert_eq!(swap.protocol_fee, fee / 5);
+    // Meteora's cut in a pool through a config: a tenth of the fee (a fifth
+    // in a launch pool).
+    assert_eq!(swap.protocol_fee, fee / 10);
     assert_eq!((swap.host_fee, swap.partner_fee, swap.limit_order_fee), (0, 0, 0));
     assert!(swap.fees_on_input && !swap.fees_on_token_x);
 }
@@ -539,7 +548,8 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
 }
 
 /// A closed sale of `presale` lamports where someone has sent `lamports` to
-/// every address the launch will create, the bitmap extension's included.
+/// every address the launch will create, the bitmap extension's included,
+/// and to the program's PDA that signs for the pool.
 fn closed_with_every_future_address_funded(presale: u64, lamports: u64) -> Launchpad {
     let (mut pad, _) = closed(&[presale]);
     let a = pad.dlmm_addresses();
@@ -548,7 +558,7 @@ fn closed_with_every_future_address_funded(presale: u64, lamports: u64) -> Launc
         .into_iter()
         .chain(a.future_of_the_launch())
         .map(|(_, address)| address)
-        .chain([a.bitmap_extension])
+        .chain([a.bitmap_extension, a.pool_creator])
         .collect();
     // `launch_payer` is in both steps' lists.
     futures.sort();
@@ -579,9 +589,10 @@ fn assert_launched_despite_the_lamports(pad: &Launchpad, presale: u64, sent: u64
     let (pool, _) = pad.dlmm_pool();
     assert_eq!(pool.liquidity, DLMM_LIQUIDITY);
     // What was sent to `launch_payer` and `launch_wsol` went to the fee
-    // payer; the rest stays where it was sent.
+    // payer; the rest stays where it was sent, the PDA's lamports included.
     assert_eq!(pad.env.balance(&a.launch_payer), 0);
     assert!(!pad.exists(&a.launch_wsol));
+    assert_eq!(pad.env.balance(&a.pool_creator), sent);
     // Nobody created the bitmap extension: lamports alone don't.
     assert_eq!(pad.dlmm_pool().0.is_bitmap_extension_initialized, 0);
 }
@@ -590,53 +601,66 @@ fn assert_launched_despite_the_lamports(pad: &Launchpad, presale: u64, sent: u64
 fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
     let presale = 5 * SOL;
 
-    // A clean launch makes 61 of the 64 calls a transaction may make, the fill included
-    // (`the_launch_stays_within_the_transaction_limits`). Lamports on the
+    // A clean launch makes 51 of the 64 calls a transaction may make, the
+    // fill included (`both_steps_launch_in_one_transaction`). Lamports on the
     // addresses DLMM Pro creates cost it a call more each when they are more
     // than the account's rent, and two more when they are less (the least an
-    // address can be sent: the rent of an empty account). Either way both
-    // steps no longer fit one transaction ...
+    // address can be sent: the rent of an empty account). Above, both steps
+    // still fit one transaction; below, they don't ...
     let least = Launchpad::new().env.rent_exempt(0);
-    for (sent, label) in [(SOL / 5, "above"), (least, "below")] {
+    for (sent, label, calls_in_one) in [(SOL / 5, "above", Some(59)), (least, "below", None)] {
+        let mut pad = closed_with_every_future_address_funded(presale, sent);
+        let payer = pad.env.payer.insecure_clone();
+        let in_one = match calls_in_one {
+            Some(calls) => {
+                let cost = send_dlmm_launch(&mut pad, &payer);
+                assert_launched_despite_the_lamports(&pad, presale, sent);
+                assert_eq!(cost.trace, calls, "{label}");
+                format!("{} CU, {} calls", cost.compute_units, cost.trace)
+            }
+            None => {
+                let failed =
+                    try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
+                assert_eq!(
+                    failed.err,
+                    TransactionError::InstructionError(2, InstructionError::MaxInstructionTraceLengthExceeded),
+                    "{}",
+                    failed.meta.logs.join("\n")
+                );
+                assert_eq!(pad.state().phase, SalePhase::Closed);
+                assert!(pad.dlmm_record().is_none());
+                assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+                "more than 64 calls".to_string()
+            }
+        };
+
+        // ... and one after the other they land either way. The first step
+        // alone stays under the limit, and the second makes no more calls
+        // than without the lamports.
         let mut pad = closed_with_every_future_address_funded(presale, sent);
         let a = pad.dlmm_addresses();
         let payer = pad.env.payer.insecure_clone();
-        let failed = try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
-        assert_eq!(
-            failed.err,
-            TransactionError::InstructionError(2, InstructionError::MaxInstructionTraceLengthExceeded),
-            "{}",
-            failed.meta.logs.join("\n")
-        );
-        assert_eq!(pad.state().phase, SalePhase::Closed);
-        assert!(pad.dlmm_record().is_none());
-        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-
-        // ... and one after the other they land. The first step alone stays
-        // under the limit even then, and the second makes no more calls than
-        // without the lamports.
         let first = send_dlmm_create_pool(&mut pad, &payer);
         assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-        assert!(!pad.exists(&a.launch_tokens) && !pad.exists(&a.launch_wsol));
+        // The first step leaves the wrapped-SOL account's address alone.
+        assert_eq!(pad.env.balance(&a.launch_wsol), sent);
         let second = send_dlmm_second_step(&mut pad, &payer);
         assert_launched_despite_the_lamports(&pad, presale, sent);
         println!(
-            "every address funded {label} its rent: first step {} CU, {} calls; second step {} CU, {} calls",
+            "every address funded {label} its rent: both steps {in_one}; first step {} CU, {} calls; second step {} CU, {} calls",
             first.compute_units, first.trace, second.compute_units, second.trace
         );
-        assert!(first.trace <= MAX_TRACE && second.trace <= MAX_TRACE);
-        assert!(first.trace + second.trace > MAX_TRACE);
-        assert_eq!(second.trace, 18);
+        assert!(first.trace <= MAX_TRACE);
+        assert_eq!(second.trace, SECOND_STEP_CALLS);
 
-        // The fee payer got what was sent to the three accounts that only
-        // exist inside the launch (`launch_payer` and the two the first step
-        // shows DLMM Pro), and paid no rent but for the two ticks the
-        // position adds to its tick arrays: DLMM Pro charges for an
-        // account's growth whatever the account already holds.
+        // The fee payer got what was sent to the one account that only
+        // exists inside the first step (`launch_payer`), and paid no rent but
+        // for the two ticks the position adds to its tick arrays: DLMM Pro
+        // charges for an account's growth whatever the account already holds.
         if sent > pad.env.rent_exempt(TICK_ARRAY_HEADER + 2 * TICK_LEN) {
             let ticks =
                 2 * (pad.env.rent_exempt(TICK_ARRAY_HEADER + TICK_LEN) - pad.env.rent_exempt(TICK_ARRAY_HEADER));
-            assert_eq!(first.payer_gained, 3 * sent - SIGNATURE_FEE - ticks);
+            assert_eq!(first.payer_gained, sent - SIGNATURE_FEE - ticks);
         }
     }
 }
@@ -1015,6 +1039,7 @@ fn neither_step_runs_for_a_sale_that_isn_t_closed_even_with_launches_never_opene
     let admin = pad.env.admin.insecure_clone();
     load_dlmm_program(&mut pad.env);
     ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
+    pad.set_dlmm_config();
     pad.deposit(SOL);
     pad.register_pull_key();
     assert!(!pad.env.global().launches_open);
@@ -1059,6 +1084,75 @@ fn the_first_step_needs_its_settings() {
     assert!(pad.dlmm_record().is_none());
 }
 
+#[test]
+fn the_first_step_needs_bench_s_config() {
+    let (mut pad, _) = closed(&[SOL]);
+    let payer = pad.env.payer.insecure_clone();
+    // A deployment whose program was upgraded and whose config isn't set
+    // yet: the settings name none, which is the System Program's address, so
+    // the address check alone would take it. The step refuses before any
+    // call.
+    pad.rewrite::<DlmmSettings>(dlmm_settings_pda(), |settings| settings.pool_config = Pubkey::default());
+    let a = DlmmAddresses::with_config(&pad.mint, &token_state_pda(&pad.owner.pubkey()), Pubkey::default());
+    let ix = pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &a);
+    fails_bench(send_v1(&mut pad, &payer, &[ix]), 0, BenchError::DlmmConfigNotSet);
+    assert!(pad.dlmm_record().is_none());
+    assert!(!pad.exists(&a.pool));
+
+    // Once it is set, the same sale launches.
+    pad.set_dlmm_config();
+    send_dlmm_create_pool(&mut pad, &payer);
+    send_dlmm_second_step(&mut pad, &payer);
+    assert_launched(&pad, SOL, 1);
+}
+
+#[test]
+fn a_config_changed_while_a_sale_is_closed_is_the_one_its_pool_takes() {
+    // Two sales close under Bench's config; the first launches through it.
+    let (mut pad, _) = closed(&[SOL]);
+    let payer = pad.env.payer.insecure_clone();
+    let admin = pad.env.admin.insecure_clone();
+    let (other, _) = pad.other_token(32, &[2 * SOL]);
+    pad.as_token(&other, |pad| {
+        pad.close();
+        pad.prepare_fill();
+    });
+    let first = pad.dlmm_addresses();
+    send_dlmm_launch(&mut pad, &payer);
+    assert_eq!(pad.dlmm_record().unwrap().config, BENCH_CONFIG);
+
+    // Then Meteora issues another config for the program's PDA, and the
+    // admin sets it. The template is frozen; the config can still change.
+    assert!(pad.env.global().template_frozen);
+    let new_config = create_dynamic_config(&mut pad.env, &dlmm_pool_creator(), 7, 0, 0);
+    ok(pad.env.send(&[set_dlmm_config_ix(&admin.pubkey(), &new_config)], &[&admin]));
+    assert_eq!(pad.dlmm_settings().unwrap().pool_config, new_config);
+
+    // The second sale's pool is made through the new config, at the address
+    // that config gives it ...
+    let b = DlmmAddresses::with_config(&other.mint, &token_state_pda(&other.owner.pubkey()), new_config);
+    pad.as_token(&other, |pad| {
+        let ix = pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &b);
+        ok(send_v1(pad, &payer, &[ix]));
+        let record = pad.dlmm_record().unwrap();
+        assert_eq!((record.pool, record.config), (b.pool, new_config));
+        let (pool, _) = read_pool(&pad.env, &b.pool);
+        assert_eq!((pool.pool_type, pool.pool_partner.partner), (1, dlmm_pool_creator()));
+        pad.prepare_fill();
+        pad.fill_all();
+        let ix = pad.dlmm_launch_ix_with(&payer.pubkey(), &b);
+        ok(send_v1(pad, &payer, &[ix]));
+        assert_eq!(pad.state().phase, SalePhase::Live);
+    });
+
+    // ... and the first token keeps its pool: trades and pulls go on there.
+    assert_eq!(pad.dlmm_record().unwrap().pool, first.pool);
+    let trader = pad.trader();
+    pad.dlmm_buy(&trader, 3 * SOL);
+    pad.dlmm_pull();
+    assert_eq!(pad.record().unwrap().pulls, 1);
+}
+
 // ------------------------------------------------------------------ only this token's accounts
 
 #[test]
@@ -1087,11 +1181,13 @@ fn the_first_step_takes_only_this_token_s_and_dlmm_pro_s_own_accounts() {
     let other = Pubkey::new_unique();
     for (position, account) in [
         (first::DLMM_SETTINGS, "dlmm_settings"),
+        // The config is the one the settings name.
+        (first::DLMM_CONFIG, "dlmm_config"),
+        (first::POOL_CREATOR, "pool_creator"),
         (first::TOKEN_VAULT, "token_vault"),
-        (first::LAUNCH_TOKENS, "launch_tokens"),
-        (first::LAUNCH_WSOL, "launch_wsol"),
         (first::POSITION_NFT_MINT, "position_nft_mint"),
-        // The pool is the pair's launch pool, at DLMM Pro's own address for it.
+        // The pool is the pair's pool through the config, at DLMM Pro's own
+        // address for it.
         (first::POOL, "pool"),
     ] {
         let failed = create_pool_with(&mut pad, position, other).expect_err(account);

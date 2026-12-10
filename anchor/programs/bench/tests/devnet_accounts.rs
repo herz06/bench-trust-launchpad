@@ -152,7 +152,11 @@ fn each_account_reads_with_this_build_s_types_as_devnet_has_it() {
     assert_eq!((template.floor_array_index, template.top_array_index), (FLOOR_ARRAY, TOP_ARRAY));
     assert_eq!(template.bump, 254);
     assert_eq!(template.bump, bump(&[bench::DLMM_SETTINGS_SEED]));
-    assert_eq!(template.reserved, [0u8; 64]);
+    // Devnet's settings name no config: this build's `set_dlmm_config` sets
+    // it in what were spare bytes.
+    assert_eq!(template.pool_config, Pubkey::default());
+    assert!(!template.has_config());
+    assert_eq!(template.reserved, [0u8; 32]);
     assert!(template.has_template());
     assert_eq!(encode(&template), TEMPLATE);
 
@@ -186,10 +190,11 @@ fn each_account_reads_with_this_build_s_types_as_devnet_has_it() {
     assert_eq!(record.reserved, [0u8; 34]);
     assert_eq!(encode(&record), TT16_LAUNCH_RECORD);
 
-    // TT 35, launched on DLMM Pro by the previous build: its DLMM Pro record
-    // names the accounts this build derives for its mint.
+    // TT 35, launched on DLMM Pro by a previous build, in the pair's launch
+    // pool: its DLMM Pro record names the accounts of that pool, and no
+    // config (`DlmmPool.config` was spare bytes then).
     let pool: DlmmPool = decode(TT35_DLMM_POOL);
-    let a = DlmmAddresses::of(&TT35_MINT, &Pubkey::default());
+    let a = DlmmAddresses::in_launch_pool(&TT35_MINT, &Pubkey::default());
     assert_eq!(pool.mint, TT35_MINT);
     assert_eq!(pool.pool, pubkey!("G7RqA3yf4eWU1WyaNKMftyBHGJcAqPmquXr52SQTcKPx"));
     assert_eq!(pool.oracle, pubkey!("87yaCqeQdihPHcZHQJTZBvN4unMEcE1W1rmzvXDKMqfi"));
@@ -212,7 +217,8 @@ fn each_account_reads_with_this_build_s_types_as_devnet_has_it() {
     assert_eq!(pool.bump, bump(&[b"dlmm_pool", TT35_MINT.as_ref()]));
     assert_eq!(pool.position_nft_mint_bump, bump(&[b"dlmm_position_nft_mint", TT35_MINT.as_ref()]));
     assert_eq!(pool.order_nft_mint_bump, bump(&[b"dlmm_order_nft_mint", TT35_MINT.as_ref()]));
-    assert_eq!(pool.reserved, [0u8; 64]);
+    assert_eq!(pool.config, Pubkey::default());
+    assert_eq!(pool.reserved, [0u8; 32]);
     assert_eq!(encode(&pool), TT35_DLMM_POOL);
 
     let record: LaunchRecord = decode(TT35_LAUNCH_RECORD);

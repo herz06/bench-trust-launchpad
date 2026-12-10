@@ -280,10 +280,9 @@ pub const PAYOUT_VAULT_SEED: &[u8] = b"payout_vault";
 /// two instructions.
 #[constant]
 pub const LAUNCH_PAYER_SEED: &[u8] = b"launch_payer";
-/// Seed of the wrapped-SOL account of the launch, followed by the mint: it
-/// holds the one lamport `dlmm_create_pool` shows DLMM Pro, and the presale
-/// SOL passes through it in `dlmm_launch`. It exists only inside those two
-/// instructions.
+/// Seed of the wrapped-SOL account of the launch, followed by the mint: the
+/// presale SOL passes through it in `dlmm_launch`. It exists only inside that
+/// instruction.
 #[constant]
 pub const LAUNCH_WSOL_SEED: &[u8] = b"launch_wsol";
 /// A close lapses this long after it if the token hasn't launched: 7 days, in
@@ -332,15 +331,15 @@ pub const DLMM_SETTINGS_SEED: &[u8] = b"dlmm_settings";
 /// accounts, its floor and its ticks, written by `dlmm_create_pool`.
 #[constant]
 pub const DLMM_POOL_SEED: &[u8] = b"dlmm_pool";
-/// Seed of the token account that holds one base unit of the token in
-/// `launch_payer`'s name while `dlmm_create_pool` has DLMM Pro create the
-/// launch pool, followed by the mint. It exists only inside that instruction.
+/// Seed of the PDA that is the pool creator authority of Bench's DLMM Pro
+/// config: it signs every pool's creation, and only it can create a pool
+/// through that config.
 #[constant]
-pub const LAUNCH_TOKENS_SEED: &[u8] = b"launch_tokens";
-/// DLMM Pro's own seed of a launch pool's address, which the larger and then
-/// the smaller of the pair's two mints follow (its SDK's `deriveLaunchPool`).
-/// Not a seed of this program.
-pub const DLMM_LAUNCH_POOL_SEED: &[u8] = b"l_pool";
+pub const DLMM_POOL_CREATOR_SEED: &[u8] = b"dlmm_pool_creator";
+/// DLMM Pro's own seed of the address of a pool made through a config, which
+/// the config, then the larger and the smaller of the pair's two mints follow
+/// (its SDK's `derivePool`). Not a seed of this program.
+pub const DLMM_CONFIG_POOL_SEED: &[u8] = b"pool";
 /// Seed of the mint of the position's NFT (DLMM Pro creates it), followed by
 /// the token's mint. A program address, so the position's address follows
 /// from the token and the launch needs no extra keypair.
@@ -577,18 +576,27 @@ pub mod bench {
         )
     }
 
+    /// Sets Bench's DLMM Pro config: the dynamic config of Meteora's that
+    /// every new token's pool is created through. Admin only; it can be set
+    /// again, also after the template's freeze. The account must be DLMM
+    /// Pro's, a dynamic config that names this program's PDA
+    /// `["dlmm_pool_creator"]` as its pool creator authority, with no
+    /// permission and no partner share. A pool that exists keeps the config
+    /// it was created through.
+    pub fn set_dlmm_config(ctx: Context<SetDlmmConfig>) -> Result<()> {
+        instructions::handle_set_dlmm_config(ctx)
+    }
+
     /// The first step of a launch (`docs/creator-withdrawal-model.md`,
     /// Presale and launch; `docs/dlmm-pro.md`, section 2, item 2). Anyone can
-    /// send it, for a sale its owner has closed. Creates the token's launch
-    /// pool on DLMM Pro, with parameters the program builds itself from the
-    /// template, closed to everyone but the token state, and the program's
-    /// empty position from the floor to the top;
-    /// reads both back and records them. DLMM Pro creates a launch pool only
-    /// for a payer who holds both tokens: one base unit of the supply and one
-    /// lamport of wrapped SOL are shown to it and taken back inside the
-    /// instruction. `rent_budget` is what the fee payer lends for DLMM Pro's
-    /// accounts; the unused part comes back before the instruction ends.
-    /// Runs once per token.
+    /// send it, for a sale its owner has closed. Creates the token's pool on
+    /// DLMM Pro through Bench's config, which the program's PDA
+    /// `["dlmm_pool_creator"]` signs for, with parameters the program builds
+    /// itself from the template, closed to everyone but the token state, and
+    /// the program's empty position from the floor to the top; reads both
+    /// back and records them. `rent_budget` is what the fee payer lends for
+    /// DLMM Pro's accounts; the unused part comes back before the instruction
+    /// ends. Runs once per token.
     pub fn dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -> Result<()> {
         instructions::handle_dlmm_create_pool(ctx, rent_budget)
     }

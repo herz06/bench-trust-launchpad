@@ -639,6 +639,8 @@ fn vectors() -> Value {
             "sha256": hex(&sha256(dlmm_pro_bytes())),
         },
         "benchProgram": PROGRAM_ID.to_string(),
+        // The config every recorded pool was created through: Bench's.
+        "dlmmConfig": dlmm_config().to_string(),
         "template": {
             "tickSpacing": TICK_SPACING,
             "floorTick": FLOOR_TICK,

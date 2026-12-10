@@ -246,7 +246,7 @@ fn the_launch_buys_once_with_the_fill_s_total() {
         cost.trace, cost.compute_units
     );
     // The first step, the fill and the second step with its refund move.
-    assert_eq!(cost.trace, 42 + 1 + 19);
+    assert_eq!(cost.trace, 32 + 1 + 19);
 }
 
 // ------------------------------------------------------------------ the reveal

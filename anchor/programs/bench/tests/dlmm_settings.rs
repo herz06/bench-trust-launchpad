@@ -1,20 +1,25 @@
 //! Bench's template on Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
 //! item 1): `set_dlmm_template`, the one instruction that sets it, on DLMM
-//! Pro's price grid. There is no config to set: Bench's pools are launch
-//! pools. The starting market cap's own checks, with Python's numbers, and
-//! the two switches are in `settings.rs`.
+//! Pro's price grid; and `set_dlmm_config`, which sets Bench's config there,
+//! the one every pool is created through. The starting market cap's own
+//! checks, with Python's numbers, and the two switches are in `settings.rs`.
 //!
 //! The template's expected values are Meteora's SDK's
 //! (`fixtures/dlmm_math.vectors.json`).
 
 mod common;
 
-use bench::{BenchError, DlmmTemplateSet};
+use anchor_lang::error::ErrorCode;
+use bench::{BenchError, DlmmConfigSet, DlmmTemplateSet};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::*;
 use serde_json::Value;
-use solana_sdk::signature::{Keypair, Signer};
+use solana_sdk::{
+    account::Account,
+    pubkey::Pubkey,
+    signature::{Keypair, Signer},
+};
 
 /// The size of the DLMM Pro settings account.
 const SETTINGS_LEN: usize = 143;
@@ -295,4 +300,120 @@ fn an_order_too_small_to_sell_into_is_refused() {
     // The order the tests use is far from that edge here too.
     ok(pad.env.send(&[template(FLOOR, STEP, ORDER_LAMPORTS)], &[&admin]));
     assert_eq!(pad.dlmm_settings().unwrap().order_sale_tokens, 210_072);
+}
+
+// ------------------------------------------------------------------ Bench's config
+
+/// Where a dynamic config keeps its pool creator authority, and its length
+/// (`DynamicConfig` in the interface file, discriminator included).
+const CONFIG_POOL_CREATOR: usize = 24;
+const CONFIG_LEN: usize = 88;
+
+#[test]
+fn the_admin_sets_bench_s_config_after_the_template_and_again_after_the_freeze() {
+    let (mut pad, admin) = world();
+    let a = admin.pubkey();
+    // The harness's config is mainnet's: number 3031 for the program's PDA.
+    let config = dlmm_config();
+    assert_eq!(config, BENCH_CONFIG);
+
+    // The template's account holds the setting: the template comes first.
+    fails_on_account(
+        pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]),
+        0,
+        ErrorCode::AccountNotInitialized,
+        "dlmm_settings",
+    );
+    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
+    let template = pad.env.svm.get_account(&dlmm_settings_pda()).unwrap().data;
+    let settings = pad.dlmm_settings().unwrap();
+    assert_eq!(settings.pool_config, Pubkey::default());
+    assert!(!settings.has_config());
+
+    // Only the admin sets it.
+    let stranger = Keypair::new();
+    pad.env.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    fails_bench(
+        pad.env.send(&[set_dlmm_config_ix(&stranger.pubkey(), &config)], &[&stranger]),
+        0,
+        BenchError::NotAdmin,
+    );
+
+    // It writes the config's address, in what were spare bytes at the
+    // account's end, and nothing else.
+    let meta = ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    logged(&meta.logs, &DlmmConfigSet { dlmm_config: config, previous: Pubkey::default() });
+    let settings = pad.dlmm_settings().unwrap();
+    assert_eq!(settings.pool_config, config);
+    assert!(settings.has_config());
+    let set = pad.env.svm.get_account(&dlmm_settings_pda()).unwrap().data;
+    assert_eq!(set.len(), SETTINGS_LEN);
+    let at = SETTINGS_LEN - 64;
+    assert_eq!(set[..at], template[..at]);
+    assert_eq!(set[at..at + 32], config.to_bytes());
+    assert_eq!(set[at + 32..], [0u8; 32]);
+
+    // The freeze ends the template, not the config: if Meteora issues
+    // another one, the admin sets it, and can set Bench's back.
+    ok(pad.env.send(&[freeze_template_ix(&a)], &[&admin]));
+    let other = create_dynamic_config(&mut pad.env, &dlmm_pool_creator(), 7, 0, 0);
+    let meta = ok(pad.env.send(&[set_dlmm_config_ix(&a, &other)], &[&admin]));
+    logged(&meta.logs, &DlmmConfigSet { dlmm_config: other, previous: config });
+    assert_eq!(pad.dlmm_settings().unwrap().pool_config, other);
+    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    assert_eq!(pad.env.svm.get_account(&dlmm_settings_pda()).unwrap().data, set);
+}
+
+#[test]
+fn only_a_config_bench_can_create_pools_through_is_taken() {
+    let (mut pad, admin) = world();
+    let a = admin.pubkey();
+    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
+    let creator = dlmm_pool_creator();
+    let refused = |pad: &mut Launchpad, what: &str, config: Pubkey| {
+        eprintln!("{what}");
+        fails_bench(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]), 0, BenchError::InvalidDlmmConfig);
+    };
+
+    // Configs DLMM Pro itself created: for another pool creator, whom alone
+    // it lets use them; with a permission; with a partner's share of each
+    // fee, for an address no instruction of Bench's claims from.
+    let config = create_dynamic_config(&mut pad.env, &Pubkey::new_unique(), 3031, 0, 0);
+    refused(&mut pad, "another pool creator's", config);
+    let config = create_dynamic_config(&mut pad.env, &creator, 1, 1, 0);
+    refused(&mut pad, "with a permission", config);
+    let config = create_dynamic_config(&mut pad.env, &creator, 2, 0, 1);
+    refused(&mut pad, "with a partner's share", config);
+
+    // Bench's config's bytes where DLMM Pro didn't put them: under Bench,
+    // under the System program, cut short, as another kind of DLMM Pro's
+    // accounts; and no account at all.
+    let bench = pad.env.svm.get_account(&dlmm_config()).unwrap();
+    assert_eq!(bench.data.len(), CONFIG_LEN);
+    assert_eq!(bench.data[CONFIG_POOL_CREATOR..CONFIG_POOL_CREATOR + 32], creator.to_bytes());
+    let mut under_bench = bench.clone();
+    under_bench.owner = PROGRAM_ID;
+    let mut under_system = bench.clone();
+    under_system.owner = SYSTEM_PROGRAM_ID;
+    let mut short = bench.clone();
+    short.data.truncate(CONFIG_LEN - 1);
+    let mut other_kind = bench.clone();
+    other_kind.data[0] ^= 1;
+    let written: [(&str, Account); 4] = [
+        ("Bench's", under_bench),
+        ("the System program's", under_system),
+        ("cut short", short),
+        ("another kind of DLMM Pro's accounts", other_kind),
+    ];
+    for (what, account) in written {
+        let address = Pubkey::new_unique();
+        pad.env.svm.set_account(address, account).unwrap();
+        refused(&mut pad, what, address);
+    }
+    refused(&mut pad, "no account", Pubkey::new_unique());
+    assert_eq!(pad.dlmm_settings().unwrap().pool_config, Pubkey::default());
+
+    // Bench's own, as Meteora created it, is taken.
+    ok(pad.env.send(&[set_dlmm_config_ix(&a, &dlmm_config())], &[&admin]));
+    assert_eq!(pad.dlmm_settings().unwrap().pool_config, dlmm_config());
 }

@@ -164,8 +164,8 @@ impl Launchpad {
     }
 
     /// DLMM Pro is loaded; the admin sets the planned template (M0 = 100 SOL
-    /// at tick spacing 32) and a treasury, and opens launches: all that
-    /// opening them needs.
+    /// at tick spacing 32), Bench's config and a treasury, and opens
+    /// launches: all that opening them and a launch need.
     pub fn open_launches(&mut self) {
         let admin = self.env.admin.pubkey();
         self.open_launches_with(super::dlmm::planned_dlmm_template_ix(&admin));
@@ -178,6 +178,7 @@ impl Launchpad {
         let admin = self.env.admin.insecure_clone();
         super::dlmm::load_dlmm_program(&mut self.env);
         ok(self.env.send(&[set_dlmm_template], &[&admin]));
+        self.set_dlmm_config();
         self.set_treasury();
         ok(self.env.send(&[freeze_template_ix(&admin.pubkey())], &[&admin]));
         ok(self.env.send(&[open_launches_ix(&admin.pubkey())], &[&admin]));
@@ -204,6 +205,7 @@ impl Launchpad {
         let admin = pad.env.admin.insecure_clone();
         super::dlmm::load_dlmm_program(&mut pad.env);
         ok(pad.env.send(&[super::dlmm::planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
+        pad.set_dlmm_config();
         pad.rewrite::<Global>(global_pda(), |global| global.launches_open = true);
         assert!(!pad.env.global().has_treasury());
         let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
@@ -212,6 +214,15 @@ impl Launchpad {
         super::dlmm::send_dlmm_launch(&mut pad, &payer);
         assert!(!pad.exists(&bench_fees_pda()));
         (pad, wallets)
+    }
+
+    /// The admin sets Bench's config (`set_dlmm_config`), which DLMM Pro
+    /// holds once it is loaded (`load_dlmm_program`). The template comes
+    /// first: its account holds the setting.
+    pub fn set_dlmm_config(&mut self) {
+        let admin = self.env.admin.insecure_clone();
+        let ix = super::dlmm::set_dlmm_config_ix(&admin.pubkey(), &super::dlmm::dlmm_config());
+        ok(self.env.send(&[ix], &[&admin]));
     }
 
     /// Rewrites one of the program's accounts in place, for states no

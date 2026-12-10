@@ -3,9 +3,9 @@ use anchor_lang::prelude::*;
 /// The template (`["dlmm_settings"]`; `docs/creator-withdrawal-model.md`,
 /// Template; `docs/dlmm-pro.md`, section 2, item 1): what every new token's
 /// pool on Meteora DLMM Pro is created with. An account of its own, beside
-/// the global settings, created by `set_dlmm_template`. It names no config
-/// of Meteora's: Bench's pools are launch pools, one per token and wrapped
-/// SOL, which need none (`dlmm_create_pool`).
+/// the global settings, created by `set_dlmm_template`. It also names the
+/// dynamic config of Meteora's that every pool is created through
+/// (`set_dlmm_config`, `dlmm_create_pool`).
 ///
 /// The admin passes the starting market cap, the tick spacing, the size of
 /// the pull's temporary order, and what follows from them (the exact
@@ -49,18 +49,29 @@ pub struct DlmmSettings {
     pub floor_array_index: i32,
     pub top_array_index: i32,
     pub bump: u8,
+    /// Bench's DLMM Pro config (`set_dlmm_config`): a dynamic config of
+    /// Meteora's whose pool creator authority is this program's PDA
+    /// `["dlmm_pool_creator"]`. All zeros until it is set, and no pool can be
+    /// created until then. Out of the room the account kept for later
+    /// settings, so the account is as long as before.
+    pub pool_config: Pubkey,
     /// Room for later settings. All zero for now.
-    pub reserved: [u8; 64],
+    pub reserved: [u8; 32],
 }
 
 impl DlmmSettings {
     /// 143 bytes.
-    pub const SPACE: usize = 8 + 8 + 2 + 4 + 4 + 16 + 8 + 4 + 8 + 8 + 4 + 4 + 1 + 64;
+    pub const SPACE: usize = 8 + 8 + 2 + 4 + 4 + 16 + 8 + 4 + 8 + 8 + 4 + 4 + 1 + 32 + 32;
 
     /// Whether the account holds a template. Always, today: the instruction
     /// that creates the account writes one.
     pub fn has_template(&self) -> bool {
         self.starting_market_cap != 0 && self.floor_sqrt_price != 0
+    }
+
+    /// Whether Bench's DLMM Pro config is set.
+    pub fn has_config(&self) -> bool {
+        self.pool_config != Pubkey::default()
     }
 }
 

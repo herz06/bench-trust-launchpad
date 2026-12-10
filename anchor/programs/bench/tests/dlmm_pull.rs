@@ -145,9 +145,9 @@ fn a_pull_pays_the_owner_everything_lands_on_the_floor_and_puts_the_tokens_back(
     assert_eq!((claims.len(), removals.len(), swaps.len()), (1, 1, 1));
     let fees = claims[0].amount_y;
     assert_eq!(claims[0].amount_x, 0);
-    // 1.5% of everything bought so far, less Meteora's fifth.
+    // 1.5% of everything bought so far, less Meteora's tenth.
     let all_fees = dlmm_presale_fee(3 * SOL) + dlmm_presale_fee(20 * SOL);
-    let expected_fees = all_fees - all_fees / 5;
+    let expected_fees = all_fees - all_fees / 10;
     assert!(fees <= expected_fees && fees + 2 >= expected_fees, "claimed {fees}, expected {expected_fees}");
     // The removal paid exactly what the position held.
     assert_eq!(removals[0].amount_y, held);
@@ -284,8 +284,8 @@ fn every_size_of_launch_pulls_and_lands_on_the_floor() {
 
         let out = pad.dlmm_pull();
         let event = pulled(&out.meta);
-        // A fifth of the fee is Meteora's, and Bench gets half of the rest.
-        let lp_fee = fee - fee / 5;
+        // A tenth of the fee is Meteora's, and Bench gets half of the rest.
+        let lp_fee = fee - fee / 10;
         assert!(event.fees_claimed <= lp_fee && event.fees_claimed + 2 >= lp_fee, "deposit {deposit}: {}", event.fees_claimed);
         assert_eq!(event.bench_fees, event.fees_claimed / 2, "deposit {deposit}");
         assert_eq!(out.bench_gained, event.bench_fees, "deposit {deposit}");

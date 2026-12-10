@@ -1027,6 +1027,8 @@ fn world_accounts(world: &World) -> Vec<Pubkey> {
         global_pda(),
         bench_fees_pda(),
         dlmm_settings_pda(),
+        dlmm_config(),
+        dlmm_pool_creator(),
         bench_event_authority(),
         SYSTEM_PROGRAM_ID,
         TOKEN_PROGRAM_ID,
@@ -1045,7 +1047,7 @@ fn world_accounts(world: &World) -> Vec<Pubkey> {
         let a = DlmmAddresses::of(&side.mint, &token_state);
         accounts.extend([side.owner, side.mint, token_state, pull_keys_pda(&side.owner)]);
         accounts.extend([token_vault_pda(&side.mint), sale_vault_pda(&side.mint), pull_wsol_pda(&side.mint)]);
-        accounts.extend([a.dlmm_pool, a.launch_record, a.payout_vault, a.launch_payer, a.launch_wsol, a.launch_tokens]);
+        accounts.extend([a.dlmm_pool, a.launch_record, a.payout_vault, a.launch_payer, a.launch_wsol]);
         accounts.extend([a.position_nft_mint, a.position_nft_account, a.position, a.pool, a.oracle]);
         accounts.extend([a.reserve_x, a.reserve_y, a.tick_array_lower, a.tick_array_upper, a.bitmap_extension]);
         accounts.extend([a.order_nft_mint, a.order_nft_account, a.limit_order]);

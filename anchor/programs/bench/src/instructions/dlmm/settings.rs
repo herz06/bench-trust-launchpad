@@ -1,8 +1,7 @@
 //! The template (`docs/creator-withdrawal-model.md`, Template;
 //! `docs/dlmm-pro.md`, section 2, item 1): what every new token's pool on
-//! Meteora DLMM Pro is created with. Bench's pools there are launch pools,
-//! which need no config of Meteora's, so the template is all there is to
-//! set.
+//! Meteora DLMM Pro is created with, and Bench's config there, which every
+//! pool is created through (`set_dlmm_config`).
 //!
 //! Its free values are the starting market cap M0, the tick spacing and the
 //! size of the pull's temporary order. The admin also passes what follows
@@ -16,16 +15,72 @@
 //! with (`DlmmPool`). Freezing the template ends the admin's say over it.
 
 use anchor_lang::prelude::*;
+use anchor_lang::Discriminator;
+use core::mem::{offset_of, size_of};
 
 use super::math::{
     in_pool_bitmap, is_floor_tick, market_cap_at, order_capacity, sqrt_price_at_tick,
     target_increase_bps, tick_array_index, top_tick,
 };
+use crate::dlmm_pro::{self, accounts::DynamicConfig};
 use crate::error::BenchError;
-use crate::events::DlmmTemplateSet;
+use crate::events::{DlmmConfigSet, DlmmTemplateSet};
 use crate::fee_schedule::{has_fee_step, is_fee_step, is_starting_sqrt_price};
 use crate::state::{DlmmSettings, Global};
-use crate::{DLMM_SETTINGS_SEED, GLOBAL_SEED};
+use crate::{DLMM_POOL_CREATOR_SEED, DLMM_SETTINGS_SEED, GLOBAL_SEED};
+
+/// Where a DLMM Pro dynamic config keeps its pool creator authority, its
+/// permission (u128) and its partner share (u16, basis points), discriminator
+/// included, and how long the account is: all from the interface file's
+/// `DynamicConfig` (`anchor/idls/dlmm_pro.json`).
+const CONFIG_POOL_CREATOR: usize = 8 + offset_of!(DynamicConfig, pool_creator_authority);
+const CONFIG_PERMISSION: usize = 8 + offset_of!(DynamicConfig, permission);
+const CONFIG_PARTNER_FEE_BPS: usize = 8 + offset_of!(DynamicConfig, partner_fee_bps);
+const CONFIG_LEN: usize = 8 + size_of::<DynamicConfig>();
+const _: () = assert!(CONFIG_POOL_CREATOR == 24);
+const _: () = assert!(CONFIG_PERMISSION == 56);
+const _: () = assert!(CONFIG_PARTNER_FEE_BPS == 72);
+const _: () = assert!(CONFIG_LEN == 88);
+
+/// Whether `data` is a DLMM Pro dynamic config Bench can create its pools
+/// through: its discriminator (static configs are another account type), this
+/// program's PDA `["dlmm_pool_creator"]` as the pool creator authority, which
+/// is then the only one who can use it, no permission (such as creating a
+/// pool without DLMM Pro's checks of the mints), and no partner share (which
+/// would take part of each fee for an address no instruction of Bench's
+/// claims from). The caller checks the owner.
+fn is_benchs_config(data: &[u8], pool_creator: &Pubkey) -> bool {
+    data.len() >= CONFIG_LEN
+        && data.starts_with(DynamicConfig::DISCRIMINATOR)
+        && data[CONFIG_POOL_CREATOR..CONFIG_POOL_CREATOR + 32] == pool_creator.to_bytes()
+        && data[CONFIG_PERMISSION..CONFIG_PERMISSION + 16].iter().all(|byte| *byte == 0)
+        && data[CONFIG_PARTNER_FEE_BPS..CONFIG_PARTNER_FEE_BPS + 2] == [0, 0]
+}
+
+/// Sets Bench's DLMM Pro config: the dynamic config of Meteora's that every
+/// pool created from now on is made through (`dlmm_create_pool`). Anything
+/// but a config Bench can use (`is_benchs_config`), owned by DLMM Pro, is
+/// `InvalidDlmmConfig`, so a config no launch could use is refused here, not
+/// by the first launch. Can be set again, also after the template's freeze:
+/// the config decides no price, only the pool's address and its kind, and a
+/// pool that exists keeps the config it was made through (`DlmmPool`).
+/// Emits `DlmmConfigSet`.
+pub fn handle_set_dlmm_config(ctx: Context<SetDlmmConfig>) -> Result<()> {
+    let dlmm_config = ctx.accounts.dlmm_config.key();
+    let (pool_creator, _) = Pubkey::find_program_address(&[DLMM_POOL_CREATOR_SEED], &crate::ID);
+    {
+        let data = ctx.accounts.dlmm_config.try_borrow_data()?;
+        require!(is_benchs_config(&data, &pool_creator), BenchError::InvalidDlmmConfig);
+    }
+    let settings = &mut ctx.accounts.dlmm_settings;
+    let previous = settings.pool_config;
+    settings.pool_config = dlmm_config;
+    emit!(DlmmConfigSet {
+        dlmm_config,
+        previous
+    });
+    Ok(())
+}
 
 /// The most a pull's temporary buy order may be: 0.01 SOL. A pull leaves a
 /// position that holds less than twice the order as it is (`docs/dlmm-pro.md`,
@@ -128,6 +183,25 @@ pub fn handle_set_dlmm_template(
         order_sale_tokens,
     });
     Ok(())
+}
+
+#[derive(Accounts)]
+pub struct SetDlmmConfig<'info> {
+    pub admin: Signer<'info>,
+    #[account(
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        has_one = admin @ BenchError::NotAdmin
+    )]
+    pub global: Account<'info, Global>,
+    /// The template's account: the template is set first.
+    #[account(mut, seeds = [DLMM_SETTINGS_SEED], bump = dlmm_settings.bump)]
+    pub dlmm_settings: Account<'info, DlmmSettings>,
+    /// CHECK: owned by DLMM Pro (checked here); its kind, its pool creator
+    /// authority, its permission and its partner share are checked by the
+    /// instruction.
+    #[account(owner = dlmm_pro::ID @ BenchError::InvalidDlmmConfig)]
+    pub dlmm_config: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]

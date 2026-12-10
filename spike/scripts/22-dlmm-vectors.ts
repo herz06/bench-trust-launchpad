@@ -75,6 +75,7 @@ import {
   decodePoolExtensionsFromData,
   decodePositionsFromData,
   decodeTicksFromData,
+  deriveDynamicConfig,
   deriveLaunchPool,
   deriveLimitOrder,
   deriveOracle,
@@ -1006,6 +1007,27 @@ async function encode(name: string, account: Decoded): Promise<Buffer> {
 const LAUNCH_POOL_SEED = "l_pool";
 
 /**
+ * Bench's program; the PDA its DLMM Pro config names as the only pool
+ * creator (`["dlmm_pool_creator"]`); and that config, which Meteora issued
+ * for it on 2026-12-10: number 3031, at the same address on mainnet and
+ * devnet (`BENCH_CONFIG_ADDRESS`, which `main` holds the SDK's derivation
+ * to).
+ */
+const BENCH_PROGRAM_ID = new PublicKey(
+  "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t"
+);
+const [BENCH_POOL_CREATOR] = PublicKey.findProgramAddressSync(
+  [Buffer.from("dlmm_pool_creator")],
+  BENCH_PROGRAM_ID
+);
+const BENCH_CONFIG_INDEX = 3031;
+const BENCH_CONFIG = deriveDynamicConfig(
+  BENCH_POOL_CREATOR,
+  BENCH_CONFIG_INDEX
+);
+const BENCH_CONFIG_ADDRESS = "DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2";
+
+/**
  * The launch pool of two mints, by the SDK (`deriveLaunchPool`): a pair has
  * one, whoever creates it and whichever of the two is its token X. Held to
  * the seeds the files name: the program address of `LAUNCH_POOL_SEED`, the
@@ -1486,10 +1508,10 @@ function quoteIntoOrder(t: Template, lamports: bigint, half: bigint) {
 // ------------------------------------------- the pool Bench creates
 
 /**
- * `initialize_launch_pool` as the interface file describes it: its 8-byte
+ * An instruction as the interface file describes it: its 8-byte
  * discriminator and its accounts in order.
  */
-function launchPoolInstruction() {
+function interfaceInstruction(name: string) {
   const found = (
     DlmmProIDL.instructions as unknown as {
       name: string;
@@ -1501,12 +1523,14 @@ function launchPoolInstruction() {
         optional?: boolean;
       }[];
     }[]
-  ).find((entry) => entry.name === "initialize_launch_pool");
-  check(
-    found !== undefined,
-    "the interface file has no initialize_launch_pool"
-  );
+  ).find((entry) => entry.name === name);
+  check(found !== undefined, `the interface file has no ${name}`);
   return found;
+}
+
+/** `initialize_launch_pool`, as the interface file describes it. */
+function launchPoolInstruction() {
+  return interfaceInstruction("initialize_launch_pool");
 }
 
 /**
@@ -1685,6 +1709,109 @@ async function createdPool(t: Template, sample: Generator) {
   });
   // `initialize_launch_pool`: its 8-byte discriminator, then the parameters.
   const instructionData = hex(instruction.data);
+
+  // The same pool through Bench's config, as the SDK's client creates it
+  // (`pool.initializePoolWithDynamicConfig`): the way Bench's program
+  // creates every pool since 2026-12-10. The program's PDA is the config's
+  // pool creator authority and signs; the parameters are the launch pool's,
+  // byte for byte.
+  const viaConfig = await world.client.pool.initializePoolWithDynamicConfig({
+    config: BENCH_CONFIG,
+    poolCreatorAuthority: BENCH_POOL_CREATOR,
+    tokenXMint: mint,
+    tokenYMint: NATIVE_MINT,
+    creator: closedTo,
+    payer,
+    tokenXProgram: TOKEN_PROGRAM_ID,
+    tokenYProgram: TOKEN_PROGRAM_ID,
+    parameters: parameters(t.targetIncreaseBps),
+  });
+  check(
+    viaConfig.tx.instructions.length === 1 &&
+      viaConfig.tx.instructions[0].programId.equals(DLMM_PRO_PROGRAM_ID),
+    "the SDK built something other than DLMM Pro's one instruction for the pool through the config"
+  );
+  const [configInstruction] = viaConfig.tx.instructions;
+  const configPool = derivePool(BENCH_CONFIG, mint, NATIVE_MINT);
+  check(
+    configPool.equals(derivePool(BENCH_CONFIG, NATIVE_MINT, mint)),
+    "the config pool's address depends on the order of the mints"
+  );
+  check(
+    viaConfig.pool.equals(configPool),
+    "the SDK's client names another pool through the config"
+  );
+  const configDescribed = interfaceInstruction(
+    "initialize_pool_with_dynamic_config"
+  );
+  check(
+    hex(configInstruction.data.subarray(0, 8)) ===
+      hex(configDescribed.discriminator),
+    "the SDK's config instruction begins with another discriminator"
+  );
+  check(
+    hex(configInstruction.data.subarray(8)) ===
+      hex(instruction.data.subarray(8)),
+    "the parameters through the config aren't the launch pool's"
+  );
+  check(
+    configInstruction.keys.length === configDescribed.accounts.length,
+    "the SDK names other accounts than the interface file for the config pool"
+  );
+  const configExpected: Record<string, PublicKey> = {
+    pool: configPool,
+    token_x_mint: mint,
+    token_y_mint: NATIVE_MINT,
+    config: BENCH_CONFIG,
+    tick_array_bitmap_extension: DLMM_PRO_PROGRAM_ID,
+    oracle: deriveOracle(configPool),
+    pool_authority: derivePoolAuthority(),
+    reserve_x: deriveReserve(mint, configPool),
+    reserve_y: deriveReserve(NATIVE_MINT, configPool),
+    token_badge_x: DLMM_PRO_PROGRAM_ID,
+    token_badge_y: DLMM_PRO_PROGRAM_ID,
+    creator: closedTo,
+    payer,
+    pool_creator_authority: BENCH_POOL_CREATOR,
+    token_x_program: TOKEN_PROGRAM_ID,
+    token_y_program: TOKEN_PROGRAM_ID,
+    system_program: SystemProgram.programId,
+    event_authority: eventAuthority,
+    program: DLMM_PRO_PROGRAM_ID,
+  };
+  const configInstructionAccounts = configInstruction.keys.map((key, i) => {
+    const { name, optional, signer, writable } = configDescribed.accounts[i];
+    check(
+      configExpected[name] !== undefined &&
+        key.pubkey.equals(configExpected[name]),
+      `the SDK names another account as ${name} in the config pool's instruction`
+    );
+    const leftOut = optional === true && key.pubkey.equals(DLMM_PRO_PROGRAM_ID);
+    check(
+      key.isSigner === (signer ?? false) &&
+        key.isWritable === (leftOut ? false : (writable ?? false)),
+      `the SDK gives ${name} another role than the interface file in the config pool's instruction`
+    );
+    return {
+      name,
+      address: key.pubkey.toBase58(),
+      writable: key.isWritable,
+      signer: key.isSigner,
+    };
+  });
+  // The payer and the config's pool creator authority sign, and nothing is
+  // written but what the launch pool's instruction writes.
+  check(
+    configInstructionAccounts
+      .filter((account) => account.signer)
+      .map((account) => account.name)
+      .join(" ") === "payer pool_creator_authority" &&
+      configInstructionAccounts
+        .filter((account) => account.writable)
+        .map((account) => account.name)
+        .join(" ") === "pool oracle reserve_x reserve_y payer",
+    "the config instruction's signers or the accounts it writes aren't the expected"
+  );
   return {
     template: t,
     mint,
@@ -1720,6 +1847,11 @@ async function createdPool(t: Template, sample: Generator) {
       userTokenY: userTokenY.toBase58(),
       launchPool: launchPool.toBase58(),
       instructionAccounts,
+      config: BENCH_CONFIG.toBase58(),
+      poolCreatorAuthority: BENCH_POOL_CREATOR.toBase58(),
+      configPool: configPool.toBase58(),
+      configInstructionData: hex(configInstruction.data),
+      configInstructionAccounts,
     },
   };
 }
@@ -1775,7 +1907,7 @@ function rustFile(
   ];
   return {
     about:
-      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the pool Bench creates, a launch pool, as the SDK's client creates one (pool.initializeLaunchPool): the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole of initialize_launch_pool for the pool of mint and wrapped SOL whose creator is closedTo, the one address its access rule lets add and remove liquidity: instructionData (8 bytes of discriminator, then the parameters) and instructionAccounts, its accounts in order under the interface file's names. An account the call leaves out is DLMM Pro's own address, read-only. Only payer signs; userTokenX and userTokenY are the payer's two token accounts that prove it holds some of both tokens, named to the SDK so that it builds this one instruction and nothing around it. launchPool is where the pool is (deriveLaunchPool); highestTargetTheSdkTakes is the highest target the SDK's own check lets through. launchPoolAddresses: deriveLaunchPool for a mint and wrapped SOL, for mints that sort before wrapped SOL as bytes, as every Bench mint does, and after it; each is the program address of constants.launchPoolSeed, the larger of the two mints and the smaller, under DLMM Pro, which the script checks. constants.poolTypeLaunchPool is the SDK's PoolType.LaunchPool, its name for the pool_type of a launch pool's account. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the pool Bench creates, as the SDK's client creates one, first as Bench created it before it had a config, a launch pool (pool.initializeLaunchPool): the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole of initialize_launch_pool for the pool of mint and wrapped SOL whose creator is closedTo, the one address its access rule lets add and remove liquidity: instructionData (8 bytes of discriminator, then the parameters) and instructionAccounts, its accounts in order under the interface file's names. An account the call leaves out is DLMM Pro's own address, read-only. Only payer signs; userTokenX and userTokenY are the payer's two token accounts that prove it holds some of both tokens, named to the SDK so that it builds this one instruction and nothing around it. launchPool is where the pool is (deriveLaunchPool); highestTargetTheSdkTakes is the highest target the SDK's own check lets through. Then the same pool through Bench's config, as Bench creates every pool since 2026-12-10 (pool.initializePoolWithDynamicConfig): config is Bench's (deriveDynamicConfig of poolCreatorAuthority, the program's PDA of the seed dlmm_pool_creator, and constants.benchConfigIndex; the script holds it to the address Meteora gave it); configPool is where that pool is (derivePool); configInstructionData and configInstructionAccounts are the whole of initialize_pool_with_dynamic_config, whose parameters are the launch pool's byte for byte; payer and poolCreatorAuthority sign. constants.poolTypeDynamic is the SDK's PoolType.Dynamic, the pool_type of a pool through a dynamic config. launchPoolAddresses: deriveLaunchPool for a mint and wrapped SOL, for mints that sort before wrapped SOL as bytes, as every Bench mint does, and after it; each is the program address of constants.launchPoolSeed, the larger of the two mints and the smaller, under DLMM Pro, which the script checks. constants.poolTypeLaunchPool is the SDK's PoolType.LaunchPool, its name for the pool_type of a launch pool's account. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
     sdk: `@meteora-ag/dlmm-pro-sdk ${SDK_VERSION}`,
     interfaceFileSha256,
     program: DLMM_PRO_PROGRAM_ID.toBase58(),
@@ -1795,6 +1927,8 @@ function rustFile(
       feeFloorMarketCap: FEE_FLOOR_MARKET_CAP.toString(),
       launchPoolSeed: LAUNCH_POOL_SEED,
       poolTypeLaunchPool: PoolType.LaunchPool,
+      poolTypeDynamic: PoolType.Dynamic,
+      benchConfigIndex: BENCH_CONFIG_INDEX,
     },
     tickPrices: tickPrices(ticks),
     tickArrayIndexes: tickArrayIndexes(templates.map((t) => t.template)),
@@ -3664,6 +3798,10 @@ async function main(): Promise<void> {
     "the grid's ends aren't the interface file's"
   );
 
+  check(
+    BENCH_CONFIG.toBase58() === BENCH_CONFIG_ADDRESS,
+    "Bench's config isn't where Meteora created it"
+  );
   const templates = allTemplates();
   const ticks = tickSample(templates.map((t) => t.template));
   const created = await createdPools();

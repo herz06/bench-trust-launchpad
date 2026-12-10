@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 32 instructions a world is built where the
+//! For each of the program's 33 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -951,6 +951,19 @@ fn cases() -> Vec<Case> {
         cases.push(admin_case("set_dlmm_template", env, ix));
     }
 
+    // ---- DLMM Pro: Bench's config
+    {
+        // The template is set, and DLMM Pro holds Bench's config, as Meteora
+        // created it.
+        let mut pad = Launchpad::before_launches(31);
+        load_dlmm_program(&mut pad.env);
+        let admin = pad.env.admin.insecure_clone();
+        ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
+        let env = pad.env;
+        let ix = set_dlmm_config_ix(&env.admin.pubkey(), &dlmm_config());
+        cases.push(admin_case("set_dlmm_config", env, ix));
+    }
+
     // ---- DLMM Pro: the launch's two steps
     // Token A (TT 31) and token B (TT 32), both closed.
     let dlmm_closed_world = || {
@@ -976,9 +989,10 @@ fn cases() -> Vec<Case> {
             ix,
             other: Some(theirs),
             // Anyone may send the first step and pay for it. The pool is the
-            // pair's launch pool, at an address Bench derives too. DLMM Pro
-            // creates the pool's other accounts, at addresses it derives
-            // itself; Bench reads each of them back before it records them.
+            // pair's pool through Bench's config, at an address Bench derives
+            // too. DLMM Pro creates the pool's other accounts, at addresses
+            // it derives itself; Bench reads each of them back before it
+            // records them.
             rules: vec![
                 ("payer", Rule::Free),
                 ("position_nft_account", Rule::Callee),

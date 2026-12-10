@@ -94,7 +94,7 @@ import {
   DlmmProIDL,
   LIMIT_ORDER_PROTOCOL_FEE_BPS,
   MAX_BASIS_POINT,
-  MM_LAUNCH_POOL_PROTOCOL_FEE_BPS,
+  MM_PROTOCOL_FEE_BPS,
   PoolError,
   PoolErrorCode,
   PoolType,
@@ -102,9 +102,10 @@ import {
   decodePoolExtensionsFromData,
   decodePositionsFromData,
   decodeTicksFromData,
-  deriveLaunchPool,
+  deriveDynamicConfig,
   deriveLimitOrder,
   deriveOracle,
+  derivePool,
   derivePoolAuthority,
   derivePosition,
   deriveReserve,
@@ -263,6 +264,7 @@ interface Calls extends Partial<Accounts> {
 interface Record_ {
   dlmmProgram: { address: string; sha256: string };
   benchProgram: string;
+  dlmmConfig: string;
   template: {
     tickSpacing: number;
     floorTick: number;
@@ -298,6 +300,23 @@ function benchAddress(seed: string, ...keys: PublicKey[]): PublicKey {
     BENCH_PROGRAM
   )[0];
 }
+
+/**
+ * Bench's config on DLMM Pro, which every pool of the record was created
+ * through: number 3031 of the program's PDA of the seed `dlmm_pool_creator`,
+ * the config's only pool creator authority. Meteora created it on
+ * 2026-12-10, at the same address on mainnet and devnet; part 1 holds the
+ * SDK's derivation to that address.
+ */
+const BENCH_POOL_CREATOR = benchAddress("dlmm_pool_creator");
+const BENCH_CONFIG_INDEX = 3031;
+const BENCH_CONFIG = deriveDynamicConfig(
+  BENCH_POOL_CREATOR,
+  BENCH_CONFIG_INDEX
+);
+const BENCH_CONFIG_ADDRESS = new PublicKey(
+  "DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2"
+);
 
 /** Every Bench token: 21,000,000 tokens of 6 decimals, all in its vault until its launch. */
 const SUPPLY = 21_000_000_000_000n;
@@ -630,28 +649,28 @@ function pureQuote(
 }
 
 /**
- * Meteora's part of a swap's fee in a launch pool, by the SDK's constant: a
- * fifth of the fee, rounded down (MM_LAUNCH_POOL_PROTOCOL_FEE_BPS; a pool
- * from a config gives a tenth), beside what the fee's own parts say Meteora
- * got. A referral's and a partner's parts come out of Meteora's. Null where
- * that rule doesn't decide: an order was filled (its fee is shared by a
+ * Meteora's part of a swap's fee in a pool from a config, by the SDK's
+ * constant: a tenth of the fee, rounded down (MM_PROTOCOL_FEE_BPS; a launch
+ * pool gives a fifth), beside what the fee's own parts say Meteora got. A
+ * referral's and a partner's parts come out of Meteora's. Null where that
+ * rule doesn't decide: an order was filled (its fee is shared by a
  * rule of its own: part 5), or the positions got nothing (a swap too small
  * to move anything: its whole fee is Meteora's).
  */
-function launchPoolShare(fee: {
+function configPoolShare(fee: {
   mmFee: BN | string;
   protocolFee: BN | string;
   limitOrderFee: BN | string;
   hostFee: BN | string;
   partnerFee: BN | string;
-}): { aFifth: bigint; meteoras: bigint } | null {
+}): { aTenth: bigint; meteoras: bigint } | null {
   const positions = big(fee.mmFee);
   const meteoras =
     big(fee.protocolFee) + big(fee.hostFee) + big(fee.partnerFee);
   if (big(fee.limitOrderFee) !== 0n || positions === 0n) return null;
   return {
-    aFifth:
-      ((positions + meteoras) * BigInt(MM_LAUNCH_POOL_PROTOCOL_FEE_BPS)) /
+    aTenth:
+      ((positions + meteoras) * BigInt(MM_PROTOCOL_FEE_BPS)) /
       BigInt(MAX_BASIS_POINT),
     meteoras,
   };
@@ -747,16 +766,23 @@ const DECIDED_INSIDE = "decided inside the instruction";
 function tokensPart(): void {
   const derived = group(
     "1",
-    "tokens: every address is the one the SDK derives (the pool is the pair's launch pool)"
+    "tokens: every address is the one the SDK derives (the pool is the pair's pool through Bench's config)"
   );
   const own = group(
     "1",
     "tokens: Bench's own addresses are the ones its seeds give"
   );
+  // Bench's config is the one Meteora created for the program's PDA, and
+  // the one the record says its pools were created through.
+  same(derived, "Bench's config", [
+    ["config", BENCH_CONFIG, BENCH_CONFIG_ADDRESS],
+    ["the record's", BENCH_CONFIG, new PublicKey(RECORD.dlmmConfig)],
+  ]);
   for (const token of RECORD.tokens) {
     const k = keysOf(token);
-    // A launch pool: its address follows from the two mints alone.
-    const pool = deriveLaunchPool(k.mint, NATIVE_MINT);
+    // A pool through a config: its address follows from the config and the
+    // two mints.
+    const pool = derivePool(BENCH_CONFIG, k.mint, NATIVE_MINT);
     const tickArray = (tick: number) =>
       deriveTickArray(pool, tickIndexFromId(tick, T.tickSpacing));
     const pairs: [string, PublicKey, PublicKey][] = [
@@ -857,7 +883,7 @@ function accountsPart(): void {
   );
   const benchPool = group(
     "1",
-    "accounts: the pool is the one Bench creates (a launch pool without a partner; mints, access rule, fee schedule, floor)"
+    "accounts: the pool is the one Bench creates (through Bench's config, the PDA its partner without a share; mints, access rule, fee schedule, floor)"
   );
   const oneRange = group(
     "1",
@@ -940,10 +966,11 @@ function accountsPart(): void {
       ["dynamic fee", d.pool.feeConfig.dynamicFee.initialized, 0],
       ["collectFeeMode (SOL only)", d.pool.collectFeeMode, 1],
       ["activationType (seconds)", d.pool.activationType, 1],
-      ["poolType (a launch pool's)", d.pool.poolType, PoolType.LaunchPool],
-      // A launch pool comes from no config, so it has no partner: no
-      // address, no share of Meteora's part, nothing set aside for one.
-      ["partner (none)", d.pool.poolPartner.partner, PublicKey.default],
+      ["poolType (a config's)", d.pool.poolType, PoolType.Dynamic],
+      // The config names its pool creator authority, the program's PDA, as
+      // each pool's partner, and gives it no share of Meteora's part:
+      // nothing is set aside for it.
+      ["partner (the PDA)", d.pool.poolPartner.partner, BENCH_POOL_CREATOR],
       ["partnerFeeBps", d.pool.partnerFeeBps, 0],
       [
         "the partner's fees (none)",
@@ -1061,7 +1088,7 @@ async function tradesPart(): Promise<void> {
   );
   const fees = group(
     "2",
-    "trades landed: the fee's parts are the event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a launch pool's fifth"
+    "trades landed: the fee's parts are the event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a config pool's tenth"
   );
   const after = group(
     "2",
@@ -1198,11 +1225,11 @@ async function tradesPart(): Promise<void> {
       ["feesOnTokenX", quote.feesOnTokenX, event.feesOnTokenX],
     ];
     // By the event's own numbers, whatever the SDK reads from the pool.
-    const share = launchPoolShare(event);
+    const share = configPoolShare(event);
     if (share)
       feeParts.push([
-        "Meteora's part (a fifth of the fee)",
-        share.aFifth,
+        "Meteora's part (a tenth of the fee)",
+        share.aTenth,
         share.meteoras,
       ]);
     same(fees, at, feeParts);
@@ -1262,7 +1289,7 @@ function launchesPart(): void {
   );
   const cut = group(
     "4",
-    "launches: Meteora's part of the buy's fee, as the pool counts it, is the SDK's, and a launch pool's fifth"
+    "launches: Meteora's part of the buy's fee, as the pool counts it, is the SDK's, and a config pool's tenth"
   );
   for (const [i, launch] of RECORD.launches.entries()) {
     const at = `launches[${i}], a sale of ${launch.presaleLamports} lamports`;
@@ -1310,8 +1337,8 @@ function launchesPart(): void {
       ["protocolFee", quote.protocolFee, d.pool.protocolFeeY],
       ["in the token", "0", d.pool.protocolFeeX],
       [
-        "a fifth of the buy's fee",
-        launchPoolShare(quote)?.aFifth,
+        "a tenth of the buy's fee",
+        configPoolShare(quote)?.aTenth,
         d.pool.protocolFeeY,
       ],
     ]);
@@ -1575,14 +1602,14 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
     tokenVault: benchAddress("token_vault", k.mint),
     payoutVault: benchAddress("payout_vault", k.mint),
     launchPayer: benchAddress("launch_payer", k.mint),
-    launchTokens: benchAddress("launch_tokens", k.mint),
     launchWsol: benchAddress("launch_wsol", k.mint),
     pullWsol: benchAddress("pull_wsol", k.mint),
     positionNftMint: benchAddress("dlmm_position_nft_mint", k.mint),
     orderNftMint: benchAddress("dlmm_order_nft_mint", k.mint),
   };
-  // DLMM Pro's, by the SDK: the pair's launch pool and what hangs on it.
-  const pool = deriveLaunchPool(k.mint, NATIVE_MINT);
+  // DLMM Pro's, by the SDK: the pair's pool through Bench's config and what
+  // hangs on it.
+  const pool = derivePool(BENCH_CONFIG, k.mint, NATIVE_MINT);
   const sdk = (address: PublicKey): Expected => ({ address, from: "the SDK" });
   const fixed = (address: PublicKey): Expected => ({
     address,
@@ -1838,10 +1865,11 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
       };
       return [
         {
-          name: "initialize_launch_pool",
+          name: "initialize_pool_with_dynamic_config",
           args: { parameters },
           accounts: {
             ...shared,
+            config: sdk(BENCH_CONFIG),
             // A new pool has no bitmap extension, and Bench's tokens need no badge.
             tick_array_bitmap_extension: none,
             token_badge_x: none,
@@ -1849,26 +1877,22 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
             oracle: sdk(deriveOracle(pool)),
             creator: recorded(k.tokenState),
             payer: seeded(b.launchPayer),
-            // DLMM Pro's proof that the payer holds both tokens: two
-            // accounts of the payer's own, which the step fills with one
-            // base unit and one lamport and empties again.
-            user_token_x: seeded(b.launchTokens),
-            user_token_y: seeded(b.launchWsol),
+            // The config's pool creator authority: the program's PDA, which
+            // only the program signs for.
+            pool_creator_authority: seeded(BENCH_POOL_CREATOR),
           },
           tickArrays: [],
           inside: null,
-          // Both accounts are named: left out, the SDK takes the payer's
-          // associated token accounts and wraps a lamport around the call.
           build: async (world) =>
             only(
               (
-                await world.client.pool.initializeLaunchPool({
+                await world.client.pool.initializePoolWithDynamicConfig({
+                  config: BENCH_CONFIG,
+                  poolCreatorAuthority: BENCH_POOL_CREATOR,
                   tokenXMint: k.mint,
                   tokenYMint: NATIVE_MINT,
                   creator: k.tokenState,
                   payer: b.launchPayer,
-                  userTokenX: b.launchTokens,
-                  userTokenY: b.launchWsol,
                   parameters,
                 })
               ).tx.instructions

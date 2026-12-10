@@ -2,8 +2,10 @@
 //! on Meteora DLMM Pro, and what its floor does (`docs/dlmm-pro.md`, sections
 //! 2 and 4; `docs/creator-withdrawal-model.md`, Access guarantees and
 //! Pull and restart), against mainnet's DLMM Pro build:
-//! - nobody else can create a token's pool: the launch pool of the token and
-//!   wrapped SOL, whose address follows from the two mints alone;
+//! - nobody else can create a token's pool: the pool of the token and
+//!   wrapped SOL through Bench's config, which only the program's PDA can
+//!   create pools through; a launch pool of the pair, which someone holding
+//!   both tokens can create, is another address and blocks nothing;
 //! - nobody else can add liquidity or place an order, on either side;
 //! - nobody else can touch the program's position;
 //! - what anyone can pay for (tick arrays, room in the oracle) changes no
@@ -39,6 +41,7 @@ const PULL_FEE: u64 = 15_000;
 /// DLMM Pro's errors (`anchor/idls/dlmm_pro.json`).
 const NOT_CONSUMING_FULL_AMOUNT_IN: u32 = 6020;
 const INVALID_TOKEN_OWNER_PROOF: u32 = 6007;
+const INVALID_POOL_CREATOR_AUTHORITY: u32 = 6046;
 const INVALID_PARAMETERS: u32 = 6037;
 const AMOUNT_IS_ZERO: u32 = 6039;
 const INVALID_ACTIVATION_ACCESS: u32 = 6040;
@@ -186,22 +189,58 @@ fn bought(lamports: u64) -> (Launchpad, Trader) {
 
 // ------------------------------------------------------------------ the pool's address
 
-/// The planned pool's `initialize_launch_pool` data as Meteora's SDK writes
-/// it (`fixtures/dlmm_math.vectors.json`): Bench's own parameters, closed to
+/// The planned pool's data for `key` as Meteora's SDK writes it
+/// (`fixtures/dlmm_math.vectors.json`): `instructionData` for
+/// `initialize_launch_pool`, `configInstructionData` for
+/// `initialize_pool_with_dynamic_config`. Bench's own parameters, closed to
 /// an address that isn't this token's state. What an outsider would pick
 /// makes no difference to the rule; these are known to be valid.
-fn planned_pool_data() -> Vec<u8> {
+fn planned_pool_data(key: &str) -> Vec<u8> {
     let v: serde_json::Value = serde_json::from_str(include_str!("fixtures/dlmm_math.vectors.json")).unwrap();
     let pools = v["pools"].as_array().unwrap();
     let pool = pools.iter().find(|pool| pool["tickSpacing"] == u64::from(TICK_SPACING)).expect("the planned pool");
-    hex_decode(pool["instructionData"].as_str().unwrap())
+    hex_decode(pool[key].as_str().unwrap())
+}
+
+/// DLMM Pro's `initialize_pool_with_dynamic_config` for the token and
+/// wrapped SOL through Bench's config, as a wallet would send it: `payer`
+/// pays and is the pool's creator, and `authority` stands as the config's
+/// pool creator authority, as a signer if `signs`.
+fn create_config_pool_ix(pad: &Launchpad, payer: &Pubkey, authority: Pubkey, signs: bool) -> Instruction {
+    let a = pad.dlmm_addresses();
+    let mut accounts = dlmm_pro::client::accounts::InitializePoolWithDynamicConfig {
+        pool: a.pool,
+        token_x_mint: pad.mint,
+        token_y_mint: WSOL,
+        config: a.config,
+        tick_array_bitmap_extension: None,
+        oracle: a.oracle,
+        pool_authority: DLMM_POOL_AUTHORITY,
+        reserve_x: a.reserve_x,
+        reserve_y: a.reserve_y,
+        token_badge_x: None,
+        token_badge_y: None,
+        creator: *payer,
+        payer: *payer,
+        pool_creator_authority: authority,
+        token_x_program: TOKEN_PROGRAM_ID,
+        token_y_program: TOKEN_PROGRAM_ID,
+        system_program: SYSTEM_PROGRAM_ID,
+        event_authority: dlmm_event_authority(),
+        program: DLMM_PRO,
+    }
+    .to_account_metas(None);
+    for meta in accounts.iter_mut().filter(|meta| meta.pubkey == authority && !signs) {
+        meta.is_signer = false;
+    }
+    Instruction { program_id: DLMM_PRO, accounts, data: planned_pool_data("configInstructionData") }
 }
 
 /// DLMM Pro's `initialize_launch_pool` for the token and wrapped SOL, as a
 /// wallet would send it: `payer` pays and is the pool's creator, and shows
 /// `proof_x` and `proof_y` as its own holdings of the two tokens.
 fn create_launch_pool_ix(pad: &Launchpad, payer: &Pubkey, proof_x: Pubkey, proof_y: Pubkey) -> Instruction {
-    let a = pad.dlmm_addresses();
+    let a = DlmmAddresses::in_launch_pool(&pad.mint, &token_state_pda(&pad.owner.pubkey()));
     Instruction {
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::InitializeLaunchPool {
@@ -226,17 +265,18 @@ fn create_launch_pool_ix(pad: &Launchpad, payer: &Pubkey, proof_x: Pubkey, proof
             program: DLMM_PRO,
         }
         .to_account_metas(None),
-        data: planned_pool_data(),
+        data: planned_pool_data("instructionData"),
     }
 }
 
 #[test]
-fn nobody_else_can_create_a_token_s_launch_pool() {
-    // A token and wrapped SOL have one launch pool, at an address anyone can
-    // work out, and whoever creates it sets its fees and who may add
-    // liquidity, for good. DLMM Pro lets only someone create it who holds
-    // some of both tokens, and until the launch the program's vault holds
-    // every token there is.
+fn nobody_else_can_create_a_token_s_pool() {
+    // A token's pool is the pool of the token and wrapped SOL through
+    // Bench's config: its address follows from the config and the two
+    // mints, and whoever creates it sets its fees and who may add liquidity,
+    // for good. DLMM Pro lets only the config's pool creator authority
+    // create a pool through it: the program's PDA, which only the program
+    // signs for.
     let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
@@ -244,67 +284,52 @@ fn nobody_else_can_create_a_token_s_launch_pool() {
     let token_state = token_state_pda(&pad.owner.pubkey());
     let vault = token_vault_pda(&pad.mint);
     let payer = pad.env.payer.insecure_clone();
-    assert_eq!(pad.token_amount(&vault), SUPPLY);
-
-    // An outsider with wrapped SOL, which anyone can have, and no token.
-    // Their own token account is empty; the vault holds the supply but isn't
-    // theirs; and no other token stands in for this one.
     let outsider = pad.trader();
     pad.fund_wsol(&outsider, SOL);
     let wallet = outsider.wallet.insecure_clone();
-    for (what, proof_x, error) in [
-        ("their own, empty token account", outsider.tokens, INVALID_TOKEN_OWNER_PROOF),
-        ("the program's vault", vault, anchor_code(ErrorCode::ConstraintTokenOwner)),
-        ("their wrapped SOL once more", outsider.wsol, anchor_code(ErrorCode::ConstraintTokenMint)),
-    ] {
-        let ix = create_launch_pool_ix(&pad, &wallet.pubkey(), proof_x, outsider.wsol);
-        fails_with(send_v1(&mut pad, &wallet, &[ix]), 0, error);
-        assert!(!pad.exists(&a.pool), "{what}");
-    }
 
-    // The token is all that keeps them out. In a copy of the world another
-    // wallet holds one base unit: no instruction can give anyone one before
-    // the launch, so the test writes it.
-    let world = pad.env.svm.clone();
+    // An outsider who signs as the pool creator authority isn't the config's;
+    // one who names the program's PDA can't sign for it.
+    let ix = create_config_pool_ix(&pad, &wallet.pubkey(), wallet.pubkey(), true);
+    fails_with(send_v1(&mut pad, &wallet, &[ix]), 0, INVALID_POOL_CREATOR_AUTHORITY);
+    let ix = create_config_pool_ix(&pad, &wallet.pubkey(), dlmm_pool_creator(), false);
+    fails_with(send_v1(&mut pad, &wallet, &[ix]), 0, anchor_code(ErrorCode::AccountNotSigner));
+    assert!(!pad.exists(&a.pool));
+
+    // The pair's launch pool is another address. DLMM Pro lets someone
+    // create it who holds some of both tokens, which nobody does before the
+    // launch: the program's vault holds every token there is.
+    let launch_pool = DlmmAddresses::in_launch_pool(&pad.mint, &token_state).pool;
+    assert_ne!(launch_pool, a.pool);
+    let ix = create_launch_pool_ix(&pad, &wallet.pubkey(), outsider.tokens, outsider.wsol);
+    fails_with(send_v1(&mut pad, &wallet, &[ix]), 0, INVALID_TOKEN_OWNER_PROOF);
+    assert!(!pad.exists(&launch_pool));
+
+    // Even with a token, which the test writes into a wallet, that pool
+    // takes nothing from Bench's: the first step lands beside it, at its own
+    // address. (Before Bench had a config, its pools were launch pools, and
+    // such a pool took the token's only address for good.)
     let holder = pad.trader();
     let holder_wallet = holder.wallet.insecure_clone();
     let mut tokens = pad.env.svm.get_account(&holder.tokens).unwrap();
     tokens.data[64..72].copy_from_slice(&1u64.to_le_bytes());
     pad.env.svm.set_account(holder.tokens, tokens).unwrap();
-    let ix = create_launch_pool_ix(&pad, &holder_wallet.pubkey(), holder.tokens, holder.wsol);
-    // DLMM Pro wants to see both tokens: without wrapped SOL, no ...
-    fails_with(send_v1(&mut pad, &holder_wallet, std::slice::from_ref(&ix)), 0, INVALID_TOKEN_OWNER_PROOF);
-    assert!(!pad.exists(&a.pool));
-    // ... and with one lamport of it and that one base unit, the call
-    // lands. They are what Bench's program shows in its first step.
     pad.fund_wsol(&holder, 1);
+    let ix = create_launch_pool_ix(&pad, &holder_wallet.pubkey(), holder.tokens, holder.wsol);
     ok(send_v1(&mut pad, &holder_wallet, &[ix]));
-    assert_eq!(pad.dlmm_pool().0.creator, holder_wallet.pubkey());
-    assert_eq!((pad.token_amount(&holder.tokens), pad.token_amount(&holder.wsol)), (1, 1));
-    // That token could then never launch on DLMM Pro: its one pool address
-    // is taken, by a pool that isn't Bench's. The first step stops there,
-    // with nothing of the token's or the sale's touched.
-    fails_in_use(try_dlmm_create_pool(&mut pad, &payer, DLMM_RENT_BUDGET), 0, &a.pool);
-    assert!(pad.dlmm_record().is_none());
-    assert_eq!(pad.token_amount(&vault), SUPPLY);
-    assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0) + SOL);
-    pad.env.svm = world;
-
-    // Bench's first step takes the address, and still nobody holds a token.
+    assert_eq!(read_pool(&pad.env, &launch_pool).0.creator, holder_wallet.pubkey());
     send_dlmm_create_pool(&mut pad, &payer);
     assert_eq!(pad.dlmm_pool().0.creator, token_state);
+    assert_eq!(pad.dlmm_record().unwrap().pool, a.pool);
     assert_eq!(pad.token_amount(&vault), SUPPLY);
-    let ix = create_launch_pool_ix(&pad, &wallet.pubkey(), outsider.tokens, outsider.wsol);
-    fails_in_use(send_v1(&mut pad, &wallet, &[ix]), 0, &a.pool);
 
-    // Once the token is live there are holders, and the address is in use:
-    // by Bench's pool.
+    // Once the token is live, Bench's address is in use, by Bench's pool,
+    // and stays as it is.
     send_dlmm_second_step(&mut pad, &payer);
     pad.dlmm_buy(&outsider, SOL / 10);
-    assert!(pad.token_amount(&outsider.tokens) > 0);
     let before = pool_at(&pad);
-    let ix = create_launch_pool_ix(&pad, &wallet.pubkey(), outsider.tokens, outsider.wsol);
-    fails_in_use(send_v1(&mut pad, &wallet, &[ix]), 0, &a.pool);
+    let ix = create_config_pool_ix(&pad, &wallet.pubkey(), wallet.pubkey(), true);
+    fails_at(send_v1(&mut pad, &wallet, &[ix]), 0);
     assert_eq!(pad.dlmm_pool().0.creator, token_state);
     assert_eq!(pool_at(&pad), before);
 }

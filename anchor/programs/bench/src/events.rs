@@ -316,6 +316,15 @@ pub struct FeesCollected {
     pub kept: u64,
 }
 
+/// The admin set Bench's DLMM Pro config.
+#[event]
+pub struct DlmmConfigSet {
+    /// The config pools are created through from now on.
+    pub dlmm_config: Pubkey,
+    /// The one before: all zeros the first time.
+    pub previous: Pubkey,
+}
+
 /// The admin set the template.
 #[event]
 pub struct DlmmTemplateSet {

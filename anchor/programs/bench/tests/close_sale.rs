@@ -569,11 +569,15 @@ fn the_settings_the_close_and_the_launch_work_together() {
     ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
     assert!(pad.env.global().launches_open);
 
-    // Every launch goes to DLMM Pro.
+    // Every launch goes to DLMM Pro, through Bench's config there, which the
+    // admin sets once Meteora has created it. A closed sale waits for it.
     load_dlmm_program(&mut pad.env);
     ok(close(&mut pad));
     assert_eq!(pad.state().phase, SalePhase::Closed);
     let payer = pad.env.payer.insecure_clone();
+    fails_bench(try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET), 0, BenchError::WrongDlmmAccount);
+    ok(pad.env.send(&[set_dlmm_config_ix(&a, &dlmm_config())], &[&admin]));
+    assert_eq!(pad.dlmm_settings().unwrap().pool_config, dlmm_config());
     send_dlmm_launch(&mut pad, &payer);
     assert_eq!(pad.state().phase, SalePhase::Live);
     // DLMM Pro made the SDK's liquidity of the supply, and the buy is the
