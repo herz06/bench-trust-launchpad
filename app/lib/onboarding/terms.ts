@@ -122,7 +122,7 @@ export const TERMS: readonly TermsSection[] = [
     heading: "Trading and fees",
     blocks: [
       "Anyone can buy and sell a live token, on Bench or elsewhere on Solana. The market sets every price: we don't set, guarantee or support the price of any token.",
-      "Every buy and sell pays a trading fee, which is part of the token's pool. It starts at 1.5% of the trade and falls in steps to 0.36% as the token's market cap grows. Of every fee, 45% goes to the token's owner, 45% to us and 10% to Meteora, whose protocol the pools run on. The trade box shows the fee before you trade.",
+      "Every buy and sell pays a trading fee, which is part of the token's pool. It starts at 1.5% of the trade and falls in steps to 0.36% as the token's market cap grows. Of every fee, 45% goes to the token's owner, 45% to us and 10% to Meteora, whose protocol the pools run on. The first tokens are the exception: launched before this split applied, they keep the one they launched with, 40% to the owner, 40% to us and 20% to Meteora. The trade box shows the fee before you trade.",
       "A trade carries the slippage limit you set. You pay Solana's network fees for your trades, for sending SOL out of your wallet and, as an owner, for a pull. We pay them for some other actions, within limits, and may change that.",
     ],
   },
