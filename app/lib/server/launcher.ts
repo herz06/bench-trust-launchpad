@@ -642,7 +642,12 @@ export async function verifyLaunch(
  *   so nothing more is sent. Bench's program and DLMM Pro, as built, stay
  *   within the limit whatever was sent to the pool's future addresses (50
  *   of 64 calls at the most), so this means one of the two has changed: for
- *   a person to look into as well;
+ *   a person to look into as well.
+ *   A pool that can't be created, for either of these two or for any other
+ *   refusal of the node's (`simulation-failed`), keeps the sale's levels
+ *   hidden for the first 12 hours after the close and no longer
+ *   (REVEAL_ANYWAY_AFTER_SECONDS): from then on the book is opened and
+ *   every order Bench holds revealed, whatever holds the launch;
  * - `levels-unreadable`: the level store can't be trusted (the second
  *   review's H-18): its check value doesn't open with this server's key,
  *   the store couldn't be read, or it has no check value and holds none of
@@ -786,16 +791,35 @@ type DueLaunch =
 type DlmmDueLaunch = Extract<DueLaunch, { amm: "dlmm" }>;
 
 /**
- * A closed sale whose launch is due and waits for nothing but Bench's
- * settings (`readDueLaunch`'s `settings-not-set`, its last check): its
- * orders are revealed all the same (`launchToken`; N-13 (c)).
+ * From this long after a close its orders are revealed whatever holds the
+ * launch: 12 hours, half the program's reveal deadline (the user,
+ * 2026-12-10). Until then a launch whose pool can't be created keeps its
+ * orders' levels hidden (the verification round's N-08), so that a launch
+ * put right within hours never published them for nothing. No longer than
+ * that: 24 hours after a close the program lets anyone fill its book with
+ * the orders revealed by then and refunds the rest in full, so the moment
+ * the pool could be created again, a depositor could create it, reveal
+ * their own order alone and launch with it. The other 12 hours are for the
+ * reveals to land.
  */
-type WaitsForSettings = LaunchFailure & { kind: "settings-not-set" };
+export const REVEAL_ANYWAY_AFTER_SECONDS = REVEAL_DEADLINE_SECONDS / 2n;
 
-const waitsForSettings = (
+/**
+ * A closed sale's launch held by nothing of the sale's own
+ * (`readDueLaunch`'s last two checks): Bench's settings
+ * (`settings-not-set`), or someone else's pool where the token's would go
+ * (`pool-taken`). Its orders are revealed all the same (`launchToken`): at
+ * once where the launch waits for the settings (N-13 (c)), and from
+ * REVEAL_ANYWAY_AFTER_SECONDS after the close where its pool can't be
+ * created.
+ */
+type HeldLaunch = LaunchFailure & { kind: "settings-not-set" | "pool-taken" };
+
+const isHeldLaunch = (
   due: DueLaunch | { status: "already-live" } | LaunchFailure
-): due is WaitsForSettings =>
-  due.status === "failed" && due.kind === "settings-not-set";
+): due is HeldLaunch =>
+  due.status === "failed" &&
+  (due.kind === "settings-not-set" || due.kind === "pool-taken");
 
 /** The launch a sale is due (DueLaunch), or why there's nothing to launch. */
 async function readDueLaunch(
@@ -1788,8 +1812,9 @@ async function sendDlmmLaunch(
  * Launches `token` if its sale is closed and the close hasn't lapsed: checks
  * that bench_payer can pay what the fill still takes, and that the sale fits
  * what is left of the spending cap; simulates the pool's creation before
- * any level goes public; reveals every order (`prepareFill`); once every
- * order is in, checks the launch's own floor, then sends the launch due
+ * any level goes public, in the first 12 hours after the close
+ * (REVEAL_ANYWAY_AFTER_SECONDS); reveals every order (`prepareFill`); once
+ * every order is in, checks the launch's own floor, then sends the launch due
  * (simulated first, resent until it lands, in one or two transactions:
  * `sendDlmmLaunch`), then reads the launch back (`verifyLaunch`). A token
  * that is live already is a success: a second launch, by this call or
@@ -1802,6 +1827,12 @@ async function sendDlmmLaunch(
  * launch's floor does (N-13 (c)). The program lets anyone fill a book 24
  * hours after the close with the orders revealed by then, and refunds the
  * rest in full: with every order in the book, such a fill takes them all.
+ *
+ * So does, from 12 hours after its close, a launch whose pool can't be
+ * created: one whose pool's address someone else took (`pool-taken`) ends
+ * after the reveals as it did before them, and one the node refuses is
+ * tried as any launch whose orders are in, and ends as the node says. In
+ * the first 12 hours both send nothing, their orders' levels hidden (N-08).
  */
 export async function launchToken(
   token: TokenRef,
@@ -1816,11 +1847,12 @@ export async function launchToken(
   let close: { closedAt: bigint; capacity: number };
   let need: bigint;
   let bookReady: boolean;
+  let revealAnyway: boolean;
   try {
     due = await readDueLaunch(token, deps, programAddress);
-    // A launch that waits for Bench's settings goes on as far as the
-    // reveals (step 3); whatever else isn't due ends here.
-    if (due.status !== "due" && !waitsForSettings(due)) return due;
+    // A launch held by Bench's settings or by someone else's pool goes on
+    // towards the reveals (step 3); whatever else isn't due ends here.
+    if (due.status !== "due" && !isHeldLaunch(due)) return due;
     const state = await readTokenState(
       deps.accounts,
       token.owner,
@@ -1834,6 +1866,13 @@ export async function launchToken(
     if (state.phase === SalePhase.Live) return { status: "already-live" };
     if (state.phase !== SalePhase.Closed) return launchFailed("not-closed");
     close = { closedAt: state.closedAt, capacity: state.depositors };
+    revealAnyway =
+      nowSeconds(deps) >= close.closedAt + REVEAL_ANYWAY_AFTER_SECONDS;
+    // Someone else's pool where the token's would go keeps the levels hidden
+    // as a pool's creation the node refuses does (step 2): for the first 12
+    // hours after the close.
+    if (due.status !== "due" && due.kind === "pool-taken" && !revealAnyway)
+      return due;
     const book = await readFillBook(
       deps.accounts,
       token.mint,
@@ -1884,10 +1923,16 @@ export async function launchToken(
   //    anyone sends 24 hours on would otherwise go without every order
   //    Bench holds (N-13 (c)). So does a launch that waits for the
   //    settings: until they name the config, there is no pool to simulate.
+  //    And so does every launch from 12 hours after its close
+  //    (REVEAL_ANYWAY_AFTER_SECONDS): a pool that still can't be created
+  //    then no longer keeps the levels hidden, since the fill anyone sends
+  //    24 hours after the close would be a depositor's to take alone the
+  //    moment it could be.
   if (
     due.status === "due" &&
     due.step === "both" &&
     !bookReady &&
+    !revealAnyway &&
     balance >= DLMM_LAUNCH_MIN_PAYER_LAMPORTS
   ) {
     const refused = await poolCreationRefused(
@@ -1908,8 +1953,8 @@ export async function launchToken(
       return { status: "already-live" };
     return ready;
   }
-  // A launch that waits for Bench's settings ends here, every order in the
-  // book: it goes at the first try after they are set.
+  // A launch held by Bench's settings or by someone else's pool ends here,
+  // every order in the book: it goes at the first try after what held it.
   if (due.status !== "due") return due;
 
   // 4. The launch's own floor, now that every order is in: whoever fills
@@ -1980,9 +2025,11 @@ export async function launchToken(
  * Whether the pool's creation would be refused now, simulated alone and
  * signed, nothing sent (the verification round's N-08): before any reveal,
  * so a launch that can't create its pool hasn't made its orders' levels
- * public first. "Too many calls" in it is `too-many-calls`, as the launch
- * would end; any other refusal `simulation-failed`. Both are the sale's
- * own, and so is an RPC that didn't answer (`fill`).
+ * public first. `launchToken` asks in the first 12 hours after a close
+ * only (REVEAL_ANYWAY_AFTER_SECONDS). "Too many calls" in it is
+ * `too-many-calls`, as the launch would end; any other refusal
+ * `simulation-failed`. Both are the sale's own, and so is an RPC that
+ * didn't answer (`fill`).
  */
 async function poolCreationRefused(
   token: TokenRef,

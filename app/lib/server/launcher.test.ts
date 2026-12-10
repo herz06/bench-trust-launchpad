@@ -218,6 +218,7 @@ import {
   MAX_LOADED_ACCOUNTS_DATA_SIZE,
   parseSettleSalesArguments,
   MAX_TRANSACTION_ACCOUNTS,
+  REVEAL_ANYWAY_AFTER_SECONDS,
   REVEAL_CONCURRENCY,
   PAYOUT_BATCH_COST_LAMPORTS,
   PAYOUT_BATCH_SIZE,
@@ -5338,6 +5339,80 @@ describe("settleSales: run", () => {
     ).toHaveLength(4);
   });
 
+  test("sales whose pool can't be created 12 hours after their close: the job reveals their orders in that run, counts each by its kind as before and goes on to the next sale; the runs after send nothing more for them", async () => {
+    const w = await launchWorld();
+    // Twelve hours ago to the second, and a little longer ago.
+    const taken = await w.addRecordedSale("launch-1", {
+      depositors: 2,
+      closedAt: NOW - REVEAL_ANYWAY_AFTER_SECONDS,
+    });
+    const refused = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+      closedAt: NOW - REVEAL_ANYWAY_AFTER_SECONDS - 100n,
+    });
+    const fine = await w.addRecordedSale("launch-2", { depositors: 3 });
+    takePoolAddress(w, taken);
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions[0].kind === "dlmm-create-pool" &&
+      launchedStateOf(sent) === refused.state
+        ? { InstructionError: [0, { Custom: 3007 }] }
+        : null;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      closedSales: 3,
+      launched: 1,
+      launchFailures: { "pool-taken": 1, "simulation-failed": 1 },
+      payoutsComplete: 1,
+      ticketsPaid: 3,
+    });
+    expect(report.stopped).toBeUndefined();
+    // Every order of both in its close's book: a fill sent by anyone 24
+    // hours after the close takes them all, whenever the pool can be
+    // created. Nothing of their launches was sent.
+    for (const [sale, orders] of [
+      [taken, 2],
+      [refused, 3],
+    ] as const)
+      expect(
+        readBookAt(
+          w.chain.accounts,
+          (
+            await fillAddressesOf(
+              sale.mint,
+              readState(w.chain.accounts, sale.state)!.closedAt
+            )
+          ).book
+        )
+      ).toMatchObject({
+        phase: FillPhase.Revealing,
+        count: orders,
+        capacity: orders,
+      });
+    expect(w.phaseOf(taken)).toBe(SalePhase.Closed);
+    expect(w.phaseOf(refused)).toBe(SalePhase.Closed);
+    expect(w.phaseOf(fine)).toBe(SalePhase.Live);
+    expect(stepsOf(w.rpc.sends.filter((sent) => !isPayout(sent)))).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+    expect(j.lines).toContain(
+      "[settle-sales] launch failed: simulation-failed 1, pool-taken 1"
+    );
+    expectCountsOnly(j.lines);
+
+    // The next run names both again, and sends nothing.
+    const sends = w.rpc.sends.length;
+    const again = job(w);
+    expect(await again.run(RUN)).toMatchObject({
+      ok: false,
+      closedSales: 2,
+      launched: 0,
+      launchFailures: { "pool-taken": 1, "simulation-failed": 1 },
+    });
+    expect(w.rpc.sends).toHaveLength(sends);
+  });
+
   test("a sale's fill that doesn't land in time is that sale's own: the next sale is tried (the verification round's N-14); a payout that doesn't stops the job; the next run goes on", async () => {
     const b = await busyWorld();
     b.w.rpc.options = { landOnSend: 0, blockhashLifetime: 5 };
@@ -8725,6 +8800,136 @@ describe("launchToken on DLMM Pro", () => {
     expect(short.rpc.sends).toHaveLength(sends);
   });
 
+  test("a pool's creation the node refuses keeps the levels hidden for the first 12 hours after the close, and no longer (the verification round's N-08; the user, 2026-12-10): from then on the book is opened and every order in, the launch still ends as the node says, and it goes once the pool can be created, with no reveal sent again", async () => {
+    expect(REVEAL_ANYWAY_AFTER_SECONDS).toBe(12n * 3_600n);
+    // The program lets anyone fill a book with what was revealed by then
+    // from twice as long after the close.
+    expect(REVEAL_ANYWAY_AFTER_SECONDS * 2n).toBe(REVEAL_DEADLINE);
+    for (const scenario of ["refused", "too many calls"] as const) {
+      const w = await launchWorld();
+      const sale = await w.addRecordedSale("launch-3", {
+        deposits: RECORDED_DEPOSITS,
+      });
+      // Bench's config closed by Meteora, say; or a build whose first step
+      // makes more calls than a transaction's 64.
+      if (scenario === "refused")
+        w.rpc.options.simulationError = (sent) =>
+          sent.instructions.some(
+            (instruction) => instruction.kind === "dlmm-create-pool"
+          )
+            ? { InstructionError: [0, { Custom: 3007 }] }
+            : undefined;
+      else w.env.extraFirstStepCalls = 33;
+      const held = {
+        status: "failed",
+        kind: scenario === "refused" ? "simulation-failed" : "too-many-calls",
+      };
+      const book = async () =>
+        readBookAt(
+          w.chain.accounts,
+          (await fillAddressesOf(sale.mint, CLOSED_AT)).book
+        );
+
+      // Right after the close, and a second short of 12 hours after it:
+      // the pool's creation is simulated alone, refused, and nothing is
+      // sent, so no level is public.
+      for (const now of [NOW, CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS - 1n]) {
+        w.env.now = now;
+        expect([scenario, await launchToken(sale, w.deps)]).toMatchObject([
+          scenario,
+          held,
+        ]);
+      }
+      expect(stepsOf(w.rpc.simulations)).toEqual([
+        ["dlmm-create-pool"],
+        ["dlmm-create-pool"],
+      ]);
+      expect(w.rpc.sends).toHaveLength(0);
+      expect(await book()).toBeNull();
+
+      // Twelve hours after the close the reveals no longer wait for the
+      // pool: a fill sent by anyone another 12 hours on, the moment the
+      // pool can be created, fills all three orders, none of them alone.
+      w.env.now = CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS;
+      expect(await launchToken(sale, w.deps)).toMatchObject(held);
+      expect(fillStepsOf(w.rpc.landed)).toEqual([
+        ["open-fill-book"],
+        ["reveal-orders"],
+      ]);
+      expect(await book()).toMatchObject({
+        phase: FillPhase.Revealing,
+        count: 3,
+        capacity: 3,
+      });
+      // The launch was tried as any launch whose orders are in, and
+      // refused before anything of it was sent.
+      expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+      expect(await dlmmRecordOf(w, sale)).toBeNull();
+      expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+
+      // The next try ends the same way, and sends nothing more.
+      const sends = w.rpc.sends.length;
+      expect(await launchToken(sale, w.deps)).toMatchObject(held);
+      expect(w.rpc.sends).toHaveLength(sends);
+
+      // The pool can be created again: the launch, its fill in it.
+      w.rpc.options.simulationError = undefined;
+      w.env.extraFirstStepCalls = 0;
+      expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+      expect(fillStepsOf(w.rpc.landed).slice(2)).toEqual([
+        ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+      ]);
+    }
+  });
+
+  test("someone else's pool where the token's would go keeps the levels hidden for the first 12 hours after the close as well: from then on every order is revealed, the launch pool-taken before the reveals and after them; it goes once the address is free", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    takePoolAddress(w, sale);
+    const taken = { status: "failed", kind: "pool-taken" } as const;
+    w.env.now = CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS - 1n;
+    expect(await launchToken(sale, w.deps)).toEqual(taken);
+    expect(w.rpc.simulations).toHaveLength(0);
+    expect(w.rpc.sends).toHaveLength(0);
+
+    w.env.now = CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS;
+    const before = w.balance();
+    expect(await launchToken(sale, w.deps)).toEqual(taken);
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
+    expect(
+      readBookAt(
+        w.chain.accounts,
+        (await fillAddressesOf(sale.mint, CLOSED_AT)).book
+      )
+    ).toMatchObject({ phase: FillPhase.Revealing, count: 3, capacity: 3 });
+    // No first step can run through that config: none was simulated or sent.
+    expect(launchesIn(w.rpc.simulations)).toHaveLength(0);
+    expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+    expect(w.balance()).toBeLessThan(before);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+
+    // The next try: taken still, and nothing more to send or to pay.
+    const sends = w.rpc.sends.length;
+    const balance = w.balance();
+    expect(await launchToken(sale, w.deps)).toEqual(taken);
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(w.balance()).toBe(balance);
+
+    // The address free (in life a config Bench set anew puts the pool
+    // elsewhere): the launch, its fill in it.
+    w.chain.accounts.delete(address(sale.token.pool));
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(fillStepsOf(w.rpc.landed).slice(2)).toEqual([
+      ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+    ]);
+  });
+
   test("a first step that ran goes on to the launch whatever the settings name now: no config, or another one", async () => {
     for (const poolConfig of [SYSTEM_PROGRAM, STRANGER]) {
       const w = await launchWorld({ revealed: true });
@@ -9983,12 +10188,20 @@ describe("settleSales on DLMM Pro", () => {
     expect(w.phaseOf(funded)).toBe(SalePhase.Closed);
     expect(w.phaseOf(untouched)).toBe(SalePhase.Live);
     // 47 and 18 are 65 as well: the untouched sale's steps went one after
-    // the other. Of the funded sale's only its fill's preparation was sent
-    // (`stepsOf` leaves it out): its launch can't be simulated before.
+    // the other. Of the funded sale's nothing was sent, its fill's
+    // preparation neither (which `stepsOf` would leave out): in the first
+    // 12 hours after a close the pool's creation is simulated before any
+    // reveal (the verification round's N-08).
     expect(stepsOf(w.rpc.sends.filter((sent) => !isPayout(sent)))).toEqual([
       ["dlmm-create-pool"],
       ["dlmm-launch"],
     ]);
+    expect(
+      readBookAt(
+        w.chain.accounts,
+        (await fillAddressesOf(funded.mint, CLOSED_AT - 100n)).book
+      )
+    ).toBeNull();
     expect(j.lines).toContain("[settle-sales] launch failed: too-many-calls 1");
     expectCountsOnly(j.lines);
 
