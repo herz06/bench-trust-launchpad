@@ -4327,6 +4327,33 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     }
   });
 
+  test("a close while the settings name no config: failed for now and logged by kind, with the book opened and every order revealed first", async () => {
+    // Between this app going live and `set_dlmm_config` (step 57) only the
+    // launch waits. A close whose orders stayed hidden would leave the fill
+    // anyone can send 24 hours on with the orders revealed by then alone
+    // (the verification round's N-13 (c)).
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    await w.setDlmmSettings({ poolConfig: SYSTEM_PROGRAM });
+    const f = followUp(w);
+    try {
+      expect(await f.launch(sale)).toBe("failed");
+      await f.kept[0];
+      expect(f.logged).toEqual([
+        "[close-sale] launch failed: settings-not-set",
+      ]);
+      expect(fillStepsOf(w.rpc.landed)).toEqual([
+        ["open-fill-book"],
+        ["reveal-orders"],
+      ]);
+      expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("a reveal that didn't land holds the launch, and is logged as an alert: no wallet, no mint", async () => {
     const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-3", {
@@ -5251,6 +5278,64 @@ describe("settleSales: run", () => {
     expect(j.lines.at(-1)).toBe(
       "[settle-sales] stopped: bench_payer's balance is too low"
     );
+  });
+
+  test("launches that wait for Bench's config don't stop the job: every closed sale's orders are revealed in that run, and the run after the config is set launches them", async () => {
+    const w = await launchWorld();
+    const three = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const one = await w.addRecordedSale("launch-1");
+    await w.setDlmmSettings({ poolConfig: SYSTEM_PROGRAM });
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      closedSales: 2,
+      launched: 0,
+      launchFailures: { "settings-not-set": 2 },
+    });
+    expect(report.stopped).toBeUndefined();
+    // Both sales' books, each with every order in (the verification round's
+    // N-13 (c)): the second sale was tried although the first one waits.
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
+    for (const [sale, orders] of [
+      [three, 3],
+      [one, 1],
+    ] as const)
+      expect(
+        readBookAt(
+          w.chain.accounts,
+          (await fillAddressesOf(sale.mint, CLOSED_AT)).book
+        )
+      ).toMatchObject({
+        phase: FillPhase.Revealing,
+        count: orders,
+        capacity: orders,
+      });
+    expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+    expect(j.lines).toContain(
+      "[settle-sales] launch failed: settings-not-set 2"
+    );
+    expectCountsOnly(j.lines);
+
+    // The config set: the next run launches both, and sends no reveal again.
+    await w.setDlmmSettings();
+    const next = await job(w).run(RUN);
+    expect(next).toMatchObject({ launched: 2, launchFailures: {} });
+    expect(w.phaseOf(three)).toBe(SalePhase.Live);
+    expect(w.phaseOf(one)).toBe(SalePhase.Live);
+    expect(
+      fillStepsOf(w.rpc.landed).filter(
+        (kinds) =>
+          kinds.includes("open-fill-book") || kinds.includes("reveal-orders")
+      )
+    ).toHaveLength(4);
   });
 
   test("a sale's fill that doesn't land in time is that sale's own: the next sale is tried (the verification round's N-14); a payout that doesn't stops the job; the next run goes on", async () => {
@@ -8529,7 +8614,7 @@ describe("launchToken on DLMM Pro", () => {
     expect(v.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(9);
   });
 
-  test("without DLMM Pro settings, a template or Bench's config: settings-not-set, nothing sent", async () => {
+  test("without DLMM Pro settings, a template or Bench's config: settings-not-set, and with every order in the book already, nothing sent", async () => {
     const w = await launchWorld({ revealed: true });
     const sale = await w.addRecordedSale("launch-0");
     const notSet = { status: "failed", kind: "settings-not-set" } as const;
@@ -8544,9 +8629,100 @@ describe("launchToken on DLMM Pro", () => {
       expect(await launchToken(sale, w.deps)).toEqual(notSet);
     }
     expect(w.rpc.simulations).toHaveLength(0);
+    expect(w.rpc.sends).toHaveLength(0);
     // With the template and the config in place, it launches.
     await w.setDlmmSettings();
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+  });
+
+  test("a launch that waits for the settings reveals first (the verification round's N-13 (c)): the book opened and every order in, no pool's creation simulated, no launch sent, nothing more at the next try; with the settings set, the launch goes", async () => {
+    const notSet = { status: "failed", kind: "settings-not-set" } as const;
+    for (const unset of [
+      null,
+      { startingMarketCap: 0n },
+      { floorSqrtPrice: 0n },
+      // Mainnet between this app going live and `set_dlmm_config`.
+      { poolConfig: SYSTEM_PROGRAM },
+    ]) {
+      const w = await launchWorld();
+      const sale = await w.addRecordedSale("launch-3", {
+        deposits: RECORDED_DEPOSITS,
+      });
+      await w.setDlmmSettings(unset);
+      expect(await launchToken(sale, w.deps)).toEqual(notSet);
+      // A fill sent by anyone from here, 24 hours after the close too,
+      // fills all three orders: none is left to the refund of an order the
+      // book doesn't hold.
+      expect(fillStepsOf(w.rpc.landed)).toEqual([
+        ["open-fill-book"],
+        ["reveal-orders"],
+      ]);
+      expect(
+        readBookAt(
+          w.chain.accounts,
+          (await fillAddressesOf(sale.mint, CLOSED_AT)).book
+        )
+      ).toMatchObject({ phase: FillPhase.Revealing, count: 3, capacity: 3 });
+      expect(launchesIn(w.rpc.simulations)).toHaveLength(0);
+      expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+      expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+
+      // The next try: still not set, and nothing more to send or to pay.
+      const sends = w.rpc.sends.length;
+      const balance = w.balance();
+      expect(await launchToken(sale, w.deps)).toEqual(notSet);
+      expect(w.rpc.sends).toHaveLength(sends);
+      expect(w.balance()).toBe(balance);
+
+      // The template and the config in place: the launch, its fill in it.
+      await w.setDlmmSettings();
+      expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+      expect(fillStepsOf(w.rpc.landed).slice(2)).toEqual([
+        ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+      ]);
+    }
+  });
+
+  test("what holds the reveals of a launch that waits for the config is said in its place: a payer short of the fill's needs sends nothing; one short of the launch's floor alone reveals, and is told so once the config is set", async () => {
+    const noConfig = { poolConfig: SYSTEM_PROGRAM };
+    const preparation = await fillPreparationLamports(
+      1,
+      (await launchWorld()).chain.reader
+    );
+    // Short of what the book and the reveal take: the sale's own, with the
+    // shortfall, as for a launch that is due (the follow-up round's 03-4).
+    const poor = await launchWorld({ balance: preparation - 1n });
+    const unpaid = await poor.addRecordedSale("launch-1");
+    await poor.setDlmmSettings(noConfig);
+    expect(await launchToken(unpaid, poor.deps)).toEqual({
+      status: "failed",
+      kind: "payer-short",
+      short: 1n,
+    });
+    expect(poor.rpc.sends).toHaveLength(0);
+
+    // Enough for the reveals, short of the launch's floor: the orders go
+    // in, and what the launch waits for first is the config.
+    const short = await launchWorld({
+      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
+    });
+    const sale = await short.addRecordedSale("launch-1");
+    await short.setDlmmSettings(noConfig);
+    expect(await launchToken(sale, short.deps)).toEqual({
+      status: "failed",
+      kind: "settings-not-set",
+    });
+    expect(fillStepsOf(short.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
+    await short.setDlmmSettings();
+    const sends = short.rpc.sends.length;
+    expect(await launchToken(sale, short.deps)).toEqual({
+      status: "failed",
+      kind: "payer-short",
+    });
+    expect(short.rpc.sends).toHaveLength(sends);
   });
 
   test("a first step that ran goes on to the launch whatever the settings name now: no config, or another one", async () => {

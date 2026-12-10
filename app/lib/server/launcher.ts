@@ -626,7 +626,11 @@ export async function verifyLaunch(
  *   program refuses the first step: `LaunchSettingsNotSet`), or name no
  *   config to create the pool through (`DlmmConfigNotSet`: the admin sets it,
  *   scripts/set-dlmm-config.ts), unless the token's pool was created
- *   already. The launch waits for the admin, and runs at the next try after;
+ *   already. The launch waits for the admin, and runs at the next try after.
+ *   The reveals don't wait (N-13 (c), as with `payer-short`): the book is
+ *   opened and every order Bench holds revealed first, so a fill sent by
+ *   anyone 24 hours after the close fills them all. Whatever holds the
+ *   reveals themselves is returned in this kind's place;
  * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and its
  *   pool's address through Bench's config is taken all the same
  *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run
@@ -780,6 +784,18 @@ type DueLaunch =
   | { status: "due"; amm: "dlmm"; step: "second"; record: DlmmPoolRecord };
 
 type DlmmDueLaunch = Extract<DueLaunch, { amm: "dlmm" }>;
+
+/**
+ * A closed sale whose launch is due and waits for nothing but Bench's
+ * settings (`readDueLaunch`'s `settings-not-set`, its last check): its
+ * orders are revealed all the same (`launchToken`; N-13 (c)).
+ */
+type WaitsForSettings = LaunchFailure & { kind: "settings-not-set" };
+
+const waitsForSettings = (
+  due: DueLaunch | { status: "already-live" } | LaunchFailure
+): due is WaitsForSettings =>
+  due.status === "failed" && due.kind === "settings-not-set";
 
 /** The launch a sale is due (DueLaunch), or why there's nothing to launch. */
 async function readDueLaunch(
@@ -1779,6 +1795,13 @@ async function sendDlmmLaunch(
  * that is live already is a success: a second launch, by this call or
  * another sender, fails harmlessly on the launch record. Nothing is sent
  * for a sale that's open, lapsed or unknown.
+ *
+ * A launch that waits for Bench's settings (`settings-not-set`: on mainnet,
+ * the time between this app going live and `set_dlmm_config`) goes as far
+ * as the reveals and ends there, as one whose payer is short of the
+ * launch's floor does (N-13 (c)). The program lets anyone fill a book 24
+ * hours after the close with the orders revealed by then, and refunds the
+ * rest in full: with every order in the book, such a fill takes them all.
  */
 export async function launchToken(
   token: TokenRef,
@@ -1795,7 +1818,9 @@ export async function launchToken(
   let bookReady: boolean;
   try {
     due = await readDueLaunch(token, deps, programAddress);
-    if (due.status !== "due") return due;
+    // A launch that waits for Bench's settings goes on as far as the
+    // reveals (step 3); whatever else isn't due ends here.
+    if (due.status !== "due" && !waitsForSettings(due)) return due;
     const state = await readTokenState(
       deps.accounts,
       token.owner,
@@ -1857,8 +1882,10 @@ export async function launchToken(
   //    It lends the launch's rent, so it can only pass with the launch's
   //    floor at hand: a payer short of that reveals first, since a fill
   //    anyone sends 24 hours on would otherwise go without every order
-  //    Bench holds (N-13 (c)).
+  //    Bench holds (N-13 (c)). So does a launch that waits for the
+  //    settings: until they name the config, there is no pool to simulate.
   if (
+    due.status === "due" &&
     due.step === "both" &&
     !bookReady &&
     balance >= DLMM_LAUNCH_MIN_PAYER_LAMPORTS
@@ -1881,6 +1908,9 @@ export async function launchToken(
       return { status: "already-live" };
     return ready;
   }
+  // A launch that waits for Bench's settings ends here, every order in the
+  // book: it goes at the first try after they are set.
+  if (due.status !== "due") return due;
 
   // 4. The launch's own floor, now that every order is in: whoever fills
   //    the book from here fills every order (N-13 (c)).
