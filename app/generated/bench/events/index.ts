@@ -12,6 +12,7 @@ export * from "./approvalSignerSet";
 export * from "./benchPayerProposed";
 export * from "./benchPayerSet";
 export * from "./deposited";
+export * from "./dlmmConfigSet";
 export * from "./dlmmPoolCreated";
 export * from "./dlmmTemplateSet";
 export * from "./feesClaimed";

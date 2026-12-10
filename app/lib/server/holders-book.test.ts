@@ -331,6 +331,7 @@ describe("the token's own accounts", () => {
         owner: wallet(1),
         floorArrayIndex: tickArrayIndexOf(floorTick, tickSpacing),
         topArrayIndex: tickArrayIndexOf(topTick, tickSpacing),
+        config: address(dlmmRecord.dlmmConfig),
       });
       const own = await findOwnTokenAccounts({ mint, pool: launch.pool });
       // Bench's two first, DLMM Pro's reserve of the token last.

@@ -1352,12 +1352,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       await world.buy(await world.trader(), mint, 3n * SOL);
 
       // What the position earned: 1.5% of the trusted sale's buy and of
-      // this one, less Meteora's fifth. Bench's half of it, and the
+      // this one, less Meteora's tenth. Bench's half of it, and the
       // owner's, which is more than an empty wallet needs.
       const shown = await claimable(owner, mint);
       const traded = SOL + 3n * SOL;
-      expect(shown.fees > (traded * 119n) / 10_000n).toBe(true);
-      expect(shown.fees <= (traded * 120n) / 10_000n).toBe(true);
+      expect(shown.fees > (traded * 134n) / 10_000n).toBe(true);
+      expect(shown.fees <= (traded * 135n) / 10_000n).toBe(true);
       expect(shown.bench).toBe(shown.fees / 2n);
       expect(shown.owner).toBe(shown.fees - shown.bench + shown.waiting);
       expect(shown.owner >= LEAST).toBe(true);

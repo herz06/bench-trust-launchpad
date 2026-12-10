@@ -14,6 +14,7 @@ import {
   type DlmmSettings,
 } from "../../app/generated/bench";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
+import { RECORDED_DLMM_CONFIG } from "../../app/lib/server/test-dlmm-launch";
 import {
   dlmmSettingsOutput,
   loadAdmin,
@@ -42,7 +43,8 @@ function settingsFor(startingMarketCap: bigint): DlmmSettings {
       floorArrayIndex: values.template.floorTickArrayIndex,
       topArrayIndex: values.template.topTickArrayIndex,
       bump: 255,
-      reserved: new Uint8Array(64),
+      poolConfig: RECORDED_DLMM_CONFIG,
+      reserved: new Uint8Array(32),
     })
   );
 }
@@ -155,6 +157,7 @@ describe("the DLMM Pro settings as the scripts print them", () => {
   test("the template with whether a launch could run on it today; bigints as strings", () => {
     expect(dlmmSettingsOutput(settingsFor(M0))).toEqual({
       readiness: "ready",
+      config: RECORDED_DLMM_CONFIG,
       templateFor: "100000000000",
       tickSpacing: 32,
       floorTick: -53_472,
@@ -171,6 +174,12 @@ describe("the DLMM Pro settings as the scripts print them", () => {
     expect(dlmmSettingsOutput(null)).toEqual({
       readiness: "no-settings",
     });
+  });
+
+  test("settings that name no config yet: said in words", () => {
+    expect(
+      dlmmSettingsOutput({ ...settingsFor(M0), poolConfig: ZERO_ADDRESS })
+    ).toMatchObject({ readiness: "ready", config: "not set" });
   });
 
   test("it prints as JSON, as the scripts print it: no bigint is left in it", () => {

@@ -35,9 +35,9 @@ import {
   decodeDlmmSwapEvent,
 } from "./accounts";
 import {
-  findDlmmLaunchPoolAddresses,
   findDlmmLimitOrderAddress,
   findDlmmNftAccountAddress,
+  findDlmmPoolAddresses,
   findDlmmPositionAddress,
   findDlmmTickArrayAddress,
 } from "./addresses";
@@ -394,8 +394,12 @@ describe("the addresses of every recorded token", () => {
     test(`${token.name}: the pool, its accounts, the position and the pull's order`, async () => {
       const mint = address(token.mint);
       const tokenState = address(token.tokenState);
-      // The launch pool of the token and wrapped SOL: from the mint alone.
-      const found = await findDlmmLaunchPoolAddresses({ mint });
+      // The pool of the token and wrapped SOL through Bench's config: from
+      // the mint and the config the run created its pools through.
+      const found = await findDlmmPoolAddresses({
+        mint,
+        config: address(record.dlmmConfig),
+      });
       const pool = found.pool;
       const tickArray = (tick: number) =>
         findDlmmTickArrayAddress(
@@ -472,7 +476,8 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
         fee: pool.fee,
         // A stranger paid for one token's bitmap extension.
         bitmapExtensionInitialized: pool.bitmapExtensionInitialized,
-        // Every pool is its pair's launch pool, and has no partner.
+        // Every pool was created through Bench's config: its partner is the
+        // config's pool creator authority, the program's PDA, with no share.
         hasPartner: pool.hasPartner,
         partnerFeeBps: pool.partnerFeeBps,
         launchPool: pool.launchPool,
@@ -495,9 +500,9 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
           numberOfPeriod: BENCH_FEE_NUMBER_OF_PERIOD,
         },
         bitmapExtensionInitialized: token.name === "calls-with-extension",
-        hasPartner: false,
+        hasPartner: true,
         partnerFeeBps: 0,
-        launchPool: true,
+        launchPool: false,
       });
       // The range's liquidity is the program's position, whole.
       const [slot] = decodeDlmmPositionArray(bytes(vector.position)).slots;
@@ -753,11 +758,11 @@ describe("trades as the real program filled them", () => {
       }).toEqual(after);
     });
 
-  test("by hand: of every recorded fee Meteora got a fifth, rounded down, and the position the rest", () => {
-    // A launch pool's split (the interface file's
-    // MM_LAUNCH_POOL_PROTOCOL_FEE_BPS), said from the record's events alone:
-    // no trade named a referral account, and the pools have no partner.
-    expect(BigInt(constantOf("MM_LAUNCH_POOL_PROTOCOL_FEE_BPS")) * 5n).toBe(
+  test("by hand: of every recorded fee Meteora got a tenth, rounded down, and the position the rest", () => {
+    // The split of a pool through a config (the interface file's
+    // MM_PROTOCOL_FEE_BPS), said from the record's events alone: no trade
+    // named a referral account, and the partner's share is 0.
+    expect(BigInt(constantOf("MM_PROTOCOL_FEE_BPS")) * 10n).toBe(
       MAX_BASIS_POINT
     );
     let moved = 0;
@@ -771,7 +776,7 @@ describe("trades as the real program filled them", () => {
           : BigInt(trade.amountOut ?? 0) + fee.total;
       // A trade whose fee was all it paid moved nothing, and Meteora gets
       // that fee whole.
-      const meteora = charged > fee.total ? fee.total / 5n : fee.total;
+      const meteora = charged > fee.total ? fee.total / 10n : fee.total;
       expect({ i, ...fee.parts }).toEqual({
         i,
         positions: fee.total - meteora,
@@ -779,7 +784,7 @@ describe("trades as the real program filled them", () => {
         referral: 0n,
         partner: 0n,
       });
-      if (charged > fee.total && fee.total >= 5n) moved++;
+      if (charged > fee.total && fee.total >= 10n) moved++;
     }
     expect(moved).toBeGreaterThan(15);
   });

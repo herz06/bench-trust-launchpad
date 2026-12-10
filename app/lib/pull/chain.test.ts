@@ -41,6 +41,7 @@ import {
 } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { poolOfTokenState } from "../dlmm/test-pools";
+import { RECORDED_DLMM_CONFIG } from "../server/test-dlmm-launch";
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import {
   createPullChainReader,
@@ -249,7 +250,8 @@ function chain() {
             bump: 255,
             positionNftMintBump: 255,
             orderNftMintBump: 255,
-            reserved: new Uint8Array(64),
+            config: RECORDED_DLMM_CONFIG,
+            reserved: new Uint8Array(32),
           })
         )
       );

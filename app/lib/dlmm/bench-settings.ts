@@ -1,21 +1,24 @@
 /**
  * Bench's DLMM Pro settings as its program reads them (`["dlmm_settings"]`;
  * anchor/programs/bench/src/instructions/dlmm/settings.rs), for the launcher
- * and for the admin's scripts: whether they hold a template, and the six
- * values `set_dlmm_template` takes. They are the only template: the starting
- * market cap is theirs. The program makes the same checks and refuses
- * anything else; these let Bench say why before anything is sent. Bench's
- * pools are launch pools, so the settings name no config of Meteora's.
+ * and for the admin's scripts: whether they hold a template, the six values
+ * `set_dlmm_template` takes, and Bench's config on DLMM Pro, which
+ * `set_dlmm_config` sets and every pool is created through. They are the
+ * only template: the starting market cap is theirs. The program makes the
+ * same checks and refuses anything else; these let Bench say why before
+ * anything is sent.
  *
  * No server-only code: the scripts run it under plain Bun.
  */
+import type { Address } from "@solana/kit";
 import {
   MAX_DLMM_ORDER_LAMPORTS,
   type DlmmSettings,
 } from "../../generated/bench";
 import { MAX_STARTING_MARKET_CAP, startingSqrtPrice } from "../launch-template";
+import { decodeDlmmDynamicConfig } from "./accounts";
 import { dlmmLaunchTemplate, type DlmmLaunchTemplate } from "./launch-template";
-import { MAX_BASIS_POINT } from "./program";
+import { DLMM_PRO_PROGRAM_ADDRESS, MAX_BASIS_POINT } from "./program";
 import { inPoolBitmap } from "./ticks";
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -36,6 +39,59 @@ export const DLMM_ORDER_LAMPORTS = 1_000_000n;
  * its second step takes everything from the token's own record.
  */
 export type DlmmSettingsReadiness = "ready" | "no-settings" | "no-template";
+
+/** An address of all zeroes: how the settings say that no config is set. */
+const NO_CONFIG = "11111111111111111111111111111111" as Address;
+
+/**
+ * Bench's config on DLMM Pro as the settings name it (`poolConfig`), or
+ * null while none is set: the program refuses a launch's first step then
+ * (`DlmmConfigNotSet`). Apart from the template on purpose: the template
+ * prices every sale, the config only says where a pool is created, so a
+ * sale's figures don't wait for it. A token whose first step ran keeps the
+ * pool it has, through whichever config it was created.
+ */
+export function dlmmConfigOf(
+  settings: Pick<DlmmSettings, "poolConfig"> | null
+): Address | null {
+  return settings && settings.poolConfig !== NO_CONFIG
+    ? settings.poolConfig
+    : null;
+}
+
+/**
+ * Why the account at a config's address is no config Bench's pools can be
+ * created through, in words; null where it is one. The program's own check
+ * (`set_dlmm_config`: `is_benchs_config` and the owner), which refuses
+ * anything else with `InvalidDlmmConfig`: an account of DLMM Pro's, a
+ * dynamic config (a static config is another kind of account), whose pool
+ * creator authority is `poolCreator`, the program's PDA
+ * `["dlmm_pool_creator"]`, so that nobody else can create a pool through
+ * it; with no permission (such as creating a pool without DLMM Pro's checks
+ * of the mints) and no partner share (which would take part of each fee
+ * for an address no instruction of Bench's claims from).
+ */
+export function dlmmConfigProblem(
+  account: { owner: Address; data: Uint8Array } | null,
+  poolCreator: Address
+): string | null {
+  if (!account) return "nothing lives at that address";
+  if (account.owner !== DLMM_PRO_PROGRAM_ADDRESS)
+    return "the account there isn't DLMM Pro's";
+  let config;
+  try {
+    config = decodeDlmmDynamicConfig(account.data);
+  } catch {
+    return "the account there isn't a dynamic config of DLMM Pro's";
+  }
+  if (config.poolCreatorAuthority !== poolCreator)
+    return `its pool creator authority is ${config.poolCreatorAuthority}, not the program's PDA ${poolCreator}`;
+  if (config.permission !== 0n)
+    return `it carries a permission (${config.permission})`;
+  if (config.partnerFeeBps !== 0)
+    return `it gives a partner ${config.partnerFeeBps} bps of Meteora's part of each fee`;
+  return null;
+}
 
 export function dlmmSettingsReadiness(
   settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null

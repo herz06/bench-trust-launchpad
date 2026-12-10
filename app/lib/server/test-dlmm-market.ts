@@ -30,6 +30,7 @@ import {
   findDlmmTickArrayAddress,
 } from "../dlmm/addresses";
 import { dlmmTemplateArguments } from "../dlmm/bench-settings";
+import { RECORDED_DLMM_CONFIG } from "./test-dlmm-launch";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import { findLaunchRecordAddress } from "./launch-chain";
@@ -339,7 +340,8 @@ export async function writeDlmmLiveToken(
       bump: recordBump,
       positionNftMintBump: 252,
       orderNftMintBump: 251,
-      reserved: new Uint8Array(64),
+      config: RECORDED_DLMM_CONFIG,
+      reserved: new Uint8Array(32),
     })
   );
   chain.set({
@@ -422,7 +424,8 @@ export async function writeDlmmSettings(
       floorArrayIndex: settings.template.floorTickArrayIndex,
       topArrayIndex: settings.template.topTickArrayIndex,
       bump,
-      reserved: new Uint8Array(64),
+      poolConfig: RECORDED_DLMM_CONFIG,
+      reserved: new Uint8Array(32),
     })
   );
   chain.set({

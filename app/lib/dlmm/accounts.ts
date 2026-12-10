@@ -41,6 +41,7 @@ import {
   EXTENSION_ACTIVATION_ACCESS,
   EXTENSION_LIQUIDITY_MINING,
   POOL_DISCRIMINATOR,
+  POOL_TYPE_DYNAMIC,
   POOL_TYPE_LAUNCH,
   POSITION_ARRAY_DISCRIMINATOR,
   TICK_ARRAY_DISCRIMINATOR,
@@ -315,16 +316,39 @@ const NOBODY = "11111111111111111111111111111111" as Address;
 
 /**
  * Whether a pool is a launch pool with no partner: the kind Bench's program
- * creates for a token, by the three readings its own check of a new pool
- * makes (`is_partnerless_launch_pool`). The type decides Meteora's part of
- * each fee, a fifth in a launch pool; with no partner and no partner's
- * share, none of that part goes to a partner. A partner of all zeroes is
- * how the SDK's quote, too, knows that a pool has none.
+ * created for a token before it had a config of its own on DLMM Pro (the
+ * tokens launched until 2026-12-10, whose DLMM Pro record names no config),
+ * by the three readings the program's check of a new pool made then. The
+ * type decides Meteora's part of each fee, a fifth in a launch pool; with no
+ * partner and no partner's share, none of that part goes to a partner. A
+ * partner of all zeroes is how the SDK's quote, too, knows that a pool has
+ * none.
  */
 export function isDlmmPartnerlessLaunchPool(pool: DlmmPool): boolean {
   return (
     pool.poolType === POOL_TYPE_LAUNCH &&
     pool.poolPartner.partner === NOBODY &&
+    pool.partnerFeeBps === 0
+  );
+}
+
+/**
+ * Whether a pool was created through a config of `poolCreator`'s with no
+ * partner's share: the kind Bench's program creates for a token through
+ * Bench's config, `poolCreator` being the program's PDA
+ * (`["dlmm_pool_creator"]`), by the three readings its own check of a new
+ * pool makes (`is_config_pool_of`). DLMM Pro names a config's pool creator
+ * authority as each of its pools' partner, and the config gives it no share:
+ * Meteora's part of each fee is a tenth in such a pool, none of it a
+ * partner's.
+ */
+export function isDlmmConfigPoolOf(
+  pool: DlmmPool,
+  poolCreator: Address
+): boolean {
+  return (
+    pool.poolType === POOL_TYPE_DYNAMIC &&
+    pool.poolPartner.partner === poolCreator &&
     pool.partnerFeeBps === 0
   );
 }
@@ -487,7 +511,7 @@ export function decodeDlmmTickArray(data: Uint8Array): DlmmTickArray {
   return { pool: read.key(8), tickIndex: read.i32(40), ticks };
 }
 
-/** A config through which only one address may create pools. Bench's pools are launch pools, created through none. */
+/** A config through which only one address may create pools: Bench's names the program's PDA (bench-settings.ts: dlmmConfigProblem). */
 export type DlmmDynamicConfig = {
   index: bigint;
   /** The only address that may create a pool through this config. */

@@ -22,7 +22,7 @@ import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
 } from "../dlmm/bench-addresses";
-import { dlmmSettingsReadiness } from "../dlmm/bench-settings";
+import { dlmmConfigOf, dlmmSettingsReadiness } from "../dlmm/bench-settings";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { solToLamports } from "../launch-template";
 import {
@@ -623,18 +623,20 @@ export async function verifyLaunch(
  * - `close-lapsed`: the close is 7 days old; the sale is open again and the
  *   owner has to close it again;
  * - `settings-not-set`: Bench's DLMM Pro settings hold no template (the
- *   program refuses the first step: `LaunchSettingsNotSet`), unless the
- *   token's pool was created already;
- * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and the one
- *   launch pool its pair has exists all the same: someone else created it
- *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run, now
- *   or later, so none is sent, and the token can't launch on DLMM Pro. DLMM
- *   Pro's own rule keeps this from happening, so it is for a person to look
- *   into;
+ *   program refuses the first step: `LaunchSettingsNotSet`), or name no
+ *   config to create the pool through (`DlmmConfigNotSet`: the admin sets it,
+ *   scripts/set-dlmm-config.ts), unless the token's pool was created
+ *   already. The launch waits for the admin, and runs at the next try after;
+ * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and its
+ *   pool's address through Bench's config is taken all the same
+ *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run
+ *   through that config, so none is sent. DLMM Pro lets nobody but the
+ *   program's PDA create a pool through the config, so this can't happen
+ *   unless that rule changed: for a person to look into;
  * - `too-many-calls`: on DLMM Pro, the pool's creation alone makes more
  *   calls than a transaction may. Sending the two steps apart doesn't help,
  *   so nothing more is sent. Bench's program and DLMM Pro, as built, stay
- *   within the limit whatever was sent to the pool's future addresses (60
+ *   within the limit whatever was sent to the pool's future addresses (50
  *   of 64 calls at the most), so this means one of the two has changed: for
  *   a person to look into as well;
  * - `levels-unreadable`: the level store can't be trusted (the second
@@ -800,9 +802,14 @@ async function readDueLaunch(
   // The program refuses a lapsed close (CloseLapsed): the owner closes again.
   if (effectivePhase(state, nowSeconds(deps)) !== SalePhase.Closed)
     return launchFailed("close-lapsed");
+  // The settings name the config the token's pool is created through, and
+  // so where that pool would be.
+  const settings = await readDlmmSettings(deps.accounts, programAddress);
+  const config = dlmmConfigOf(settings);
   const first = await readDlmmFirstStep(
     deps.accounts,
     token.mint,
+    config,
     programAddress
   );
   // The first step ran, by Bench or by anyone: the second goes alone.
@@ -811,9 +818,8 @@ async function readDueLaunch(
   // Someone else's pool where this token's would go: no first step can run.
   if (first.status === "pool-taken") return launchFailed("pool-taken");
   // The program refuses the first step without a template
-  // (LaunchSettingsNotSet).
-  const settings = await readDlmmSettings(deps.accounts, programAddress);
-  if (!settings || dlmmSettingsReadiness(settings) !== "ready")
+  // (LaunchSettingsNotSet) or a config (DlmmConfigNotSet).
+  if (!settings || dlmmSettingsReadiness(settings) !== "ready" || !config)
     return launchFailed("settings-not-set");
   return { status: "due", amm: "dlmm", step: "both", settings };
 }
@@ -862,6 +868,7 @@ async function dlmmFirstStepTransactions(
       owner: token.owner,
       floorArrayIndex: settings.floorArrayIndex,
       topArrayIndex: settings.topArrayIndex,
+      config: settings.poolConfig,
     },
     programAddress
   );
@@ -1528,9 +1535,9 @@ type SendResult = SendOutcome | { status: "error"; cause: unknown };
  *   - live (another sender's launch) is done;
  *   - the token's DLMM Pro record (a stranger's first step, landed before
  *     ours) leaves the second step alone;
- *   - the pair's launch pool without that record (someone else's pool,
- *     created since the launch was read as due) ends the launch as
- *     `pool-taken`;
+ *   - the token's pool through Bench's config without that record (someone
+ *     else's pool, created since the launch was read as due) ends the
+ *     launch as `pool-taken`;
  *   - otherwise the same transaction is simulated once more, for the node's
  *     own error (`isTraceLimitAt`). "Too many calls" at the second
  *     instruction means the two don't fit one transaction, because SOL sent
@@ -1655,7 +1662,12 @@ async function sendDlmmLaunch(
       (await launchRecordExists())
     )
       return { outcome: { status: "already-live" } };
-    first = await readDlmmFirstStep(deps.accounts, token.mint, programAddress);
+    first = await readDlmmFirstStep(
+      deps.accounts,
+      token.mint,
+      due.settings.poolConfig,
+      programAddress
+    );
   } catch (cause) {
     return { outcome: launchFailed("chain-error", cause) };
   }
@@ -1721,7 +1733,12 @@ async function sendDlmmLaunch(
   // 5. It didn't land. A stranger's may have, just before it, or someone
   //    else's pool may stand at its address by now.
   try {
-    first = await readDlmmFirstStep(deps.accounts, token.mint, programAddress);
+    first = await readDlmmFirstStep(
+      deps.accounts,
+      token.mint,
+      due.settings.poolConfig,
+      programAddress
+    );
   } catch {
     // How the sender's attempt ended stands.
     return { sent: created };

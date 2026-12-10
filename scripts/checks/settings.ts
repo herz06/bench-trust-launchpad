@@ -9,18 +9,22 @@
  *     [--treasury <address>] [--origin <site address>]
  *     [--launches open|closed] [--frozen yes|no]
  *     [--template "<M0 in SOL> <tick spacing> [order lamports]"]
+ *     [--config <address>]
  *
  * Each flag gives what a setting should be; a setting whose flag isn't
  * given isn't compared, and its line says so (`skip`) with what is stored.
  * `--template` takes what scripts/set-dlmm-template.ts takes, and every
  * stored value is compared with what that script works out from it.
- * Always checked: no admin and no payer waiting to confirm, the approval
- * key not bench_payer, no published test key in any role
+ * `--config` is Bench's config on DLMM Pro, as scripts/set-dlmm-config.ts
+ * takes it (DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2 on mainnet and
+ * devnet). Always checked: no admin and no payer waiting to confirm, the
+ * approval key not bench_payer, no published test key in any role
  * (app/lib/chain/public-test-keys.ts), the treasury the one the app pins
  * for the cluster (app/lib/server/treasury-pins.ts; not on a local chain),
- * `bench_fees` at its rent minimum, and the treasury's wrapped-SOL account,
+ * `bench_fees` at its rent minimum, the treasury's wrapped-SOL account,
  * which the referral share of trades goes to, in place
- * (scripts/create-referral-account.ts).
+ * (scripts/create-referral-account.ts), and a stored config one Bench's
+ * pools can be created through, by the program's own check of it.
  *
  * The RPC comes from SOLANA_RPC_URL (devnet's, in .env.local), or with
  * `--mainnet` from MAINNET_RPC_URL. The cluster must be the one named
@@ -40,6 +44,8 @@ import { findDlmmSettingsPda } from "../../app/generated/bench/pdas/dlmmSettings
 import { findGlobalPda } from "../../app/generated/bench/pdas/global";
 import { CLUSTER_GENESIS_HASHES } from "../../app/lib/chain/cluster-genesis";
 import { LOOPBACK_HOSTS } from "../../app/lib/chain/rpc-url";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
+import { dlmmConfigOf } from "../../app/lib/dlmm/bench-settings";
 import { TREASURY_PINS } from "../../app/lib/server/treasury-pins";
 import { findReferralAccount } from "../../app/lib/trade/referral";
 import { rpcArgumentRefusal } from "../lib/rpc-url";
@@ -51,7 +57,7 @@ import {
 
 const ZERO_ADDRESS = "11111111111111111111111111111111";
 const USAGE =
-  'usage: node … scripts/checks/settings.ts [--mainnet | --local] [--admin <address>] [--payer <address>] [--approval <address>] [--treasury <address>] [--origin <site address>] [--launches open|closed] [--frozen yes|no] [--template "<M0 in SOL> <tick spacing> [order lamports]"]';
+  'usage: node … scripts/checks/settings.ts [--mainnet | --local] [--admin <address>] [--payer <address>] [--approval <address>] [--treasury <address>] [--origin <site address>] [--launches open|closed] [--frozen yes|no] [--template "<M0 in SOL> <tick spacing> [order lamports]"] [--config <address>]';
 
 let parsed: SettingsArguments;
 try {
@@ -120,10 +126,19 @@ async function main() {
     ? (await rpc.getAccountInfo(referralAddress, { encoding: "base64" }).send())
         .value
     : null;
+  // The config the DLMM Pro settings name, where they name one.
+  const configAddress = dlmmConfigOf(settings.exists ? settings.data : null);
+  const config = configAddress
+    ? (await rpc.getAccountInfo(configAddress, { encoding: "base64" }).send())
+        .value
+    : null;
+  const poolCreator = await findDlmmPoolCreatorAddress();
   console.log(`Global             ${globalAddress}`);
   console.log(`DLMM Pro settings  ${settingsAddress}`);
   console.log(`bench_fees         ${benchFees}`);
   console.log(`referral account   ${referralAddress ?? "none: no treasury"}`);
+  console.log(`DLMM Pro config    ${configAddress ?? "none named"}`);
+  console.log(`its pool creator   ${poolCreator} (the program's PDA)`);
 
   const pin = cluster === "local" ? "chain" : TREASURY_PINS[cluster];
   const pinnedTreasury = pin === "chain" ? null : pin;
@@ -139,6 +154,13 @@ async function main() {
             data: new Uint8Array(getBase64Encoder().encode(referral.data[0])),
           }
         : null,
+      configAccount: config
+        ? {
+            owner: config.owner,
+            data: new Uint8Array(getBase64Encoder().encode(config.data[0])),
+          }
+        : null,
+      poolCreator,
       // What the app tells every browser on this cluster; a local chain's
       // is read from the chain.
       pinnedTreasury,

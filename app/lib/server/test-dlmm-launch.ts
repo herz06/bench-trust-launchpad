@@ -45,6 +45,14 @@ const SOL = 1_000_000_000n;
 export const RECORDED_M0 = 100n * SOL;
 
 /**
+ * The config the recorded run created every pool through: Bench's, number
+ * 3031 of the program's PDA `["dlmm_pool_creator"]`, which the Rust tests
+ * create the way DLMM Pro does, at the address Meteora created it at on
+ * mainnet and devnet (tests/common/dlmm.rs: dlmm_config).
+ */
+export const RECORDED_DLMM_CONFIG = address(record.dlmmConfig);
+
+/**
  * The address Bench's program signs its events with, `["__event_authority"]`
  * (held to the program's own derivation in bench-addresses.test.ts).
  */
@@ -111,8 +119,8 @@ export type DlmmSettingsFields = Omit<DlmmSettings, "discriminator">;
 /**
  * Bench's DLMM Pro settings as the recorded run had them: the template for
  * 100 SOL at tick spacing 32 with a pull's order of 0.001 SOL, as
- * `set_dlmm_template` stores it. The settings hold nothing else: a token's
- * pool is its pair's launch pool, which needs no config of Meteora's.
+ * `set_dlmm_template` stores it, and Bench's config, as `set_dlmm_config`
+ * stores it.
  */
 export async function recordedDlmmSettings(
   change: Partial<DlmmSettingsFields> = {}
@@ -135,7 +143,8 @@ export async function recordedDlmmSettings(
     floorArrayIndex: values.template.floorTickArrayIndex,
     topArrayIndex: values.template.topTickArrayIndex,
     bump,
-    reserved: new Uint8Array(64),
+    poolConfig: RECORDED_DLMM_CONFIG,
+    reserved: new Uint8Array(32),
     ...change,
   };
 }
@@ -146,8 +155,10 @@ export const dlmmSettingsData = (settings: DlmmSettingsFields): Uint8Array =>
 
 /**
  * A token's DLMM Pro record as `dlmm_create_pool` writes it: the recorded
- * token's pool accounts, the template of `settings`, and the bumps of the
- * position's and a pull's order's NFT mints.
+ * token's pool accounts, the template of `settings`, the bumps of the
+ * position's and a pull's order's NFT mints, and the config the pool was
+ * created through (`config`: the recorded run's, unless another is given;
+ * all zeroes for a launch pool from before Bench's config).
  */
 export async function dlmmRecordData(
   token: RecordedToken,
@@ -160,7 +171,8 @@ export async function dlmmRecordData(
     | "orderLamports"
     | "orderSaleTokens"
   >,
-  createdAt: bigint
+  createdAt: bigint,
+  config: Address = RECORDED_DLMM_CONFIG
 ): Promise<Uint8Array> {
   const mint = address(token.mint);
   const [[, bump], [, positionNftMintBump], [, orderNftMintBump]] =
@@ -190,7 +202,8 @@ export async function dlmmRecordData(
       bump,
       positionNftMintBump,
       orderNftMintBump,
-      reserved: new Uint8Array(64),
+      config,
+      reserved: new Uint8Array(32),
     })
   );
 }

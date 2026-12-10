@@ -1,24 +1,41 @@
 /**
  * Bench's DLMM Pro settings (bench-settings.ts): readiness as the program
- * decides it, and the template's values. No network:
+ * decides it, Bench's config as the program checks it, and the template's
+ * values. No network:
  *   bun test --conditions=react-server app/lib/dlmm/bench-settings.test.ts
  */
 import { describe, expect, test } from "bun:test";
+import {
+  address,
+  getAddressEncoder,
+  getU128Encoder,
+  getU16Encoder,
+  getU64Encoder,
+  type Address,
+} from "@solana/kit";
 import { MAX_DLMM_ORDER_LAMPORTS } from "../../generated/bench";
 import { MAX_STARTING_MARKET_CAP, startingSqrtPrice } from "../launch-template";
+import { DLMM_DYNAMIC_CONFIG_SIZE, decodeDlmmDynamicConfig } from "./accounts";
 import {
   DLMM_ORDER_LAMPORTS,
+  dlmmConfigOf,
+  dlmmConfigProblem,
   dlmmSettingsReadiness,
   dlmmTemplateArguments,
 } from "./bench-settings";
+import {
+  DLMM_PRO_PROGRAM_ADDRESS,
+  DYNAMIC_CONFIG_DISCRIMINATOR,
+} from "./program";
 import { VECTORS } from "./test-pools";
 
 const SOL = 1_000_000_000n;
 
 describe("whether a DLMM Pro launch can run on the settings", () => {
   // The template's two values the program reads for it
-  // (`DlmmSettings::has_template`): a launch pool needs no config of
-  // Meteora's, so the template is all there is to set.
+  // (`DlmmSettings::has_template`). Bench's config is set apart from it
+  // (dlmmConfigOf, below): the program refuses a first step without one
+  // (`DlmmConfigNotSet`).
   const set = {
     startingMarketCap: 100n * SOL,
     floorSqrtPrice: 1_273_057_583_493_198_633n,
@@ -32,6 +49,79 @@ describe("whether a DLMM Pro launch can run on the settings", () => {
       "no-template"
     );
     expect(dlmmSettingsReadiness(set)).toBe("ready");
+  });
+});
+
+describe("Bench's config (dlmmConfigProblem, dlmmConfigOf)", () => {
+  /** The program's PDA `["dlmm_pool_creator"]`, and Bench's config on mainnet and devnet. */
+  const PDA = address("DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6");
+  const CONFIG = address("DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2");
+  const OTHER = address("11111111111111111111111111111112");
+  /** A dynamic config's 88 bytes as DLMM Pro lays them out (accounts.test.ts holds the layout to the SDK's): number 3031 of `authority`. */
+  const configBytes = (
+    authority: Address = PDA,
+    permission = 0n,
+    partnerFeeBps = 0
+  ) => {
+    const data = new Uint8Array(DLMM_DYNAMIC_CONFIG_SIZE);
+    data.set(DYNAMIC_CONFIG_DISCRIMINATOR, 0);
+    data.set(getU64Encoder().encode(3031n), 8);
+    data.set(getAddressEncoder().encode(authority), 24);
+    data.set(getU128Encoder().encode(permission), 56);
+    data.set(getU16Encoder().encode(partnerFeeBps), 72);
+    return data;
+  };
+  const ours: { owner: Address; data: Uint8Array } = {
+    owner: DLMM_PRO_PROGRAM_ADDRESS,
+    data: configBytes(),
+  };
+  const problem = (edit: Partial<typeof ours>) =>
+    dlmmConfigProblem({ ...ours, ...edit }, PDA);
+
+  test("Bench's config as Meteora created it: DLMM Pro's, a dynamic config of the program's PDA, no permission, no partner share", () => {
+    expect(decodeDlmmDynamicConfig(ours.data)).toEqual({
+      index: 3031n,
+      poolCreatorAuthority: PDA,
+      permission: 0n,
+      partnerFeeBps: 0,
+    });
+    expect(dlmmConfigProblem(ours, PDA)).toBeNull();
+    // A longer account is read as the program reads it: its first 88 bytes.
+    expect(
+      problem({ data: Uint8Array.from([...configBytes(), 0, 0]) })
+    ).toBeNull();
+  });
+
+  test("anything else is refused as the program refuses it (`InvalidDlmmConfig`), with the reason", () => {
+    expect(dlmmConfigProblem(null, PDA)).toBe("nothing lives at that address");
+    expect(problem({ owner: OTHER })).toBe(
+      "the account there isn't DLMM Pro's"
+    );
+    // Another kind of DLMM Pro's account, or part of a config.
+    const otherKind = configBytes();
+    otherKind[0] ^= 1;
+    for (const data of [otherKind, configBytes().subarray(0, 87)])
+      expect(problem({ data })).toBe(
+        "the account there isn't a dynamic config of DLMM Pro's"
+      );
+    // A config for another pool creator: anyone else's, or nobody's.
+    expect(problem({ data: configBytes(OTHER) })).toBe(
+      `its pool creator authority is ${OTHER}, not the program's PDA ${PDA}`
+    );
+    expect(problem({ data: configBytes(PDA, 1n << 100n) })).toBe(
+      `it carries a permission (${1n << 100n})`
+    );
+    expect(problem({ data: configBytes(PDA, 0n, 2_000) })).toBe(
+      "it gives a partner 2000 bps of Meteora's part of each fee"
+    );
+  });
+
+  test("the config the settings name, or none while they hold 32 zero bytes", () => {
+    expect(dlmmConfigOf(null)).toBeNull();
+    expect(
+      dlmmConfigOf({ poolConfig: address("11111111111111111111111111111111") })
+    ).toBeNull();
+    expect(dlmmConfigOf({ poolConfig: CONFIG })).toBe(CONFIG);
   });
 });
 

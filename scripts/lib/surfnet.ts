@@ -15,11 +15,14 @@ import {
   getProgramDerivedAddress,
   getU128Encoder,
   getU16Encoder,
+  getU64Encoder,
   type Address,
   type Instruction,
   type KeyPairSigner,
   type ReadonlyUint8Array,
 } from "@solana/kit";
+import { BENCH_PROGRAM_ADDRESS } from "../../app/generated/bench";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import { sendAdminInstruction } from "./admin-transaction";
 
 /** Rent per byte of account data, plus 128 bytes of overhead per account. */
@@ -135,9 +138,34 @@ const readDlmmInterface = (): DlmmInterface =>
 /**
  * An operator's permissions are bits of its account's `permission`, one per
  * kind of call, numbered as the SDK numbers them (`OperatorPermission`):
- * setting a pool's status is 2.
+ * creating a config is 0, setting a pool's status 2.
  */
+export const DLMM_OPERATOR_CREATES_CONFIGS = 1n << 0n;
 export const DLMM_OPERATOR_SETS_POOL_STATUS = 1n << 2n;
+
+/**
+ * The number Meteora gave Bench's config on DLMM Pro, for the program's PDA
+ * `["dlmm_pool_creator"]`: config 3031 of that PDA is
+ * DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2, on mainnet and devnet alike
+ * (the program's tests make it the same way: tests/common/dlmm.rs).
+ */
+export const BENCH_DLMM_CONFIG_INDEX = 3031n;
+
+/** A dynamic config of DLMM Pro's: `["d_config", pool creator authority, index]`, the index a u64. */
+export async function findDlmmDynamicConfigAddress(
+  poolCreatorAuthority: Address,
+  index: bigint
+): Promise<Address> {
+  const [config] = await getProgramDerivedAddress({
+    programAddress: DLMM_PRO_PROGRAM,
+    seeds: [
+      seed("d_config"),
+      getAddressEncoder().encode(poolCreatorAuthority),
+      getU64Encoder().encode(index),
+    ],
+  });
+  return config;
+}
 
 /** One of Meteora's operators, as a stand-in: its account and the key that signs for it. */
 export type DlmmStandInOperator = {
@@ -264,17 +292,30 @@ export async function setDlmmPoolStatus(
 /**
  * What a DLMM Pro launch needs besides Bench's program, on a surfnet that
  * doesn't fork a cluster: Meteora DLMM Pro (the fixture, mainnet's build)
- * at its program ID, and nothing else. Bench's pools are launch pools,
- * which DLMM Pro creates without a config, so none is made here. Skips the
- * program if it is there already.
+ * at its program ID, and Bench's config, whose only pool creator is
+ * `benchProgram`'s `["dlmm_pool_creator"]`, made the way Meteora made it
+ * (as the program's own tests do: tests/common/dlmm.rs): a stand-in for
+ * Meteora's operator account, written here, with permission to create
+ * configs, then DLMM Pro's real `create_dynamic_config`, number 3031,
+ * permission 0, no partner fee. For Bench's own program that is the address
+ * of Bench's config on mainnet and devnet. Both are taken from DLMM Pro's
+ * interface file. A throwaway wallet pays for it. Skips what is there
+ * already. Bench's settings name the config once the admin sets it
+ * (scripts/set-dlmm-config.ts).
  *
- * Returns whether it loaded the program, and whether SPL Memo is on the
- * surfnet (`memo`): DLMM Pro's instructions as Bench sends them name it.
+ * Returns what it loaded, the config's address, and whether SPL Memo is on
+ * the surfnet (`memo`): DLMM Pro's instructions as Bench sends them name it.
  */
 export async function writeDlmmFixtures(
   rpcUrl: string,
-  upgradeAuthority: Address
-): Promise<{ program: boolean; memo: boolean }> {
+  upgradeAuthority: Address,
+  benchProgram: Address = BENCH_PROGRAM_ADDRESS
+): Promise<{
+  program: boolean;
+  config: Address;
+  configCreated: boolean;
+  memo: boolean;
+}> {
   let program = false;
   if (!(await accountExists(rpcUrl, DLMM_PRO_PROGRAM))) {
     await writeProgram(
@@ -285,5 +326,55 @@ export async function writeDlmmFixtures(
     );
     program = true;
   }
-  return { program, memo: await accountExists(rpcUrl, MEMO_PROGRAM) };
+
+  const poolCreator = await findDlmmPoolCreatorAddress(benchProgram);
+  const config = await findDlmmDynamicConfigAddress(
+    poolCreator,
+    BENCH_DLMM_CONFIG_INDEX
+  );
+  let configCreated = false;
+  if (!(await accountExists(rpcUrl, config))) {
+    // Meteora's operator, as a stand-in, with permission to create configs.
+    const { operator, signer } = await writeDlmmStandInOperator(
+      rpcUrl,
+      DLMM_OPERATOR_CREATES_CONFIGS
+    );
+    // A wallet that pays the config's rent, written with some SOL.
+    const payer = await throwawayPayer(rpcUrl, 10_000_000_000n);
+    const [eventAuthority] = await getProgramDerivedAddress({
+      programAddress: DLMM_PRO_PROGRAM,
+      seeds: [seed("__event_authority")],
+    });
+    await sendAdminInstruction(
+      createSolanaRpc(rpcUrl),
+      payer,
+      dlmmInterfaceInstruction(
+        "create_dynamic_config",
+        {
+          config,
+          operator,
+          signer: signer.address,
+          payer: payer.address,
+          system_program: SYSTEM_PROGRAM,
+          pool_creator_authority: poolCreator,
+          event_authority: eventAuthority,
+          program: DLMM_PRO_PROGRAM,
+        },
+        { signer, payer },
+        // The index, then DynamicConfigParameters { permission: 0, partner_fee_bps: 0 }.
+        [
+          ...getU64Encoder().encode(BENCH_DLMM_CONFIG_INDEX),
+          ...getU128Encoder().encode(0n),
+          ...getU16Encoder().encode(0),
+        ]
+      )
+    );
+    configCreated = true;
+  }
+  return {
+    program,
+    config,
+    configCreated,
+    memo: await accountExists(rpcUrl, MEMO_PROGRAM),
+  };
 }

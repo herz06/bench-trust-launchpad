@@ -31,6 +31,7 @@ import {
   decodeDlmmPool,
   decodeDlmmPositionArray,
   decodeDlmmTickArray,
+  isDlmmConfigPoolOf,
   isDlmmPartnerlessLaunchPool,
   type DlmmPool,
   type DlmmTick,
@@ -40,6 +41,7 @@ import {
   findDlmmLaunchPoolAddress,
   findDlmmNftAccountAddress,
   findDlmmOracleAddress,
+  findDlmmPoolAddress,
   findDlmmPositionAddress,
   findDlmmReserveAddress,
   findDlmmTickArrayAddress,
@@ -47,6 +49,7 @@ import {
 import {
   findBenchEventAuthorityAddress,
   findDlmmLaunchAddresses,
+  findDlmmPoolCreatorAddress,
   findDlmmPoolRecordAddress,
   findDlmmPositionNftMintAddress,
   type DlmmPoolAccounts,
@@ -98,24 +101,28 @@ import type { AccountReader, ChainAccount } from "./token-chain";
  *
  * A DLMM Pro launch is two instructions, both permissionless and both for a
  * sale the owner has closed:
- * - `dlmm_create_pool` creates the launch pool of the token and wrapped SOL,
- *   empty and closed to everyone but the token state, opens the program's
- *   position from the floor to the top, and writes the token's DLMM Pro
- *   record (`["dlmm_pool", mint]`), which names every account of the pool
- *   from then on. A pair has one launch pool, at an address that follows
- *   from its two mints, and DLMM Pro creates it only for a payer who holds
- *   some of both tokens: before the launch that is the program alone, which
- *   has the whole supply in its vault;
+ * - `dlmm_create_pool` creates the pool of the token and wrapped SOL through
+ *   Bench's config, empty and closed to everyone but the token state, opens
+ *   the program's position from the floor to the top, and writes the
+ *   token's DLMM Pro record (`["dlmm_pool", mint]`), which names every
+ *   account of the pool from then on, and the config. The pool's address
+ *   follows from the config and the two mints, and DLMM Pro creates a pool
+ *   through the config only for its pool creator authority, the program's
+ *   PDA, which nobody but the program signs for. (Before Bench had a config,
+ *   its pools were launch pools: a token launched then keeps its launch
+ *   pool, and its record names no config.)
  * - `dlmm_launch` puts the whole supply into the position and buys with the
  *   trusted sale, then sets the token live.
  * Bench sends both in one transaction where they fit in its 64 calls, and
- * one after the other where they don't. Untouched, the two make 60 calls
- * (42 and 18). SOL sent beforehand to one of the nine addresses DLMM Pro
- * creates in the first step costs that step up to two calls more (DLMM Pro
- * then creates the account in three calls), so three such addresses are
- * enough for the two not to fit. SOL on the addresses Bench's own program
+ * one after the other where they don't. Untouched, the two make 50 calls
+ * (32 and 18). SOL sent beforehand to the addresses DLMM Pro creates in the
+ * first step costs that step a call more for each, or two where it is less
+ * than the account's rent (DLMM Pro then creates the account in three
+ * calls). With every one of them funded above its rent, the two still fit
+ * (59 calls with a fill in front of the launch, in the program's tests);
+ * funded below it, they don't. SOL on the addresses Bench's own program
  * creates costs none: it creates an account that already holds lamports in
- * one call all the same. So the first step alone makes 60 calls at the
+ * one call all the same. So the first step alone makes 50 calls at the
  * most, and fits.
  *
  * Here: the two instructions with their budgets, how to tell the node's
@@ -128,14 +135,19 @@ import type { AccountReader, ChainAccount } from "./token-chain";
 
 /**
  * The budgets, stated in each version 1 message's config (on v1 an unset
- * limit means zero). Measured in LiteSVM on 2026-11-24 with Bench's program
- * against mainnet's DLMM Pro build, over 50 tokens and trusted sales from
- * 0.001 to 10,000 SOL (docs/dlmm-pro.md, section 2, item 2):
- * - both steps in one transaction: 324,341 to 374,418 compute units;
- * - the pool's creation alone: 205,868 to 246,368, and up to 281,299 with
- *   every address the launch creates funded below its rent (252,968 with
- *   each funded above it);
- * - the launch alone: 122,062 to 143,973, whatever was sent beforehand.
+ * limit means zero). Measured in LiteSVM with Bench's program against
+ * mainnet's DLMM Pro build (docs/dlmm-pro.md, section 2, item 2): over 50
+ * tokens and trusted sales from 0.001 to 10,000 SOL on 2026-11-24, in launch
+ * pools; again on 2026-12-10 through Bench's config, where the pool's
+ * creation makes ten calls fewer (tests/dlmm_launch.rs):
+ * - both steps in one transaction: 324,341 to 374,418 compute units in a
+ *   launch pool; 327,299 to 360,019 through the config, 348,072 with every
+ *   address the launch creates funded above its rent;
+ * - the pool's creation alone: 205,868 to 246,368 in a launch pool, and up
+ *   to 281,299 with every address funded below its rent; 193,697 through the
+ *   config, 207,770 with each funded above its rent and 220,740 below it;
+ * - the launch alone: 122,062 to 143,973, whatever was sent beforehand
+ *   (128,396 to 132,887 on 2026-12-10).
  * The figures move with each token's addresses, by 1,500 for each address
  * search that takes one try more.
  */
@@ -159,19 +171,16 @@ export const DLMM_LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
  * What a DLMM Pro launch costs its payer once the unused budget is back: the
  * rent of DLMM Pro's accounts, the token's DLMM Pro record, the launch record
  * and the payout vault. 0.0340 SOL in the program's tests; the payout
- * vault's rent comes back when the payouts complete.
- * The two token accounts the first step shows DLMM Pro cost nothing: the
- * step closes them again. Rounded up.
+ * vault's rent comes back when the payouts complete. Rounded up.
  */
 export const DLMM_LAUNCH_COST_LAMPORTS = 35_000_000n;
 
 /**
  * What bench_payer must hold before a DLMM Pro launch is sent: what it costs,
  * and the 0.05 SOL it lends for DLMM Pro's rent, which the same instruction
- * gives back. Beside its fee the first step needs 0.0578 SOL at its peak:
- * the budget, the token's record (0.0038 SOL) and the two token accounts it
- * shows DLMM Pro (0.0041 SOL together), which the payer pays for itself and
- * has back when the step closes them. With the highest priority fee on both
+ * gives back. Beside its fee the first step needs 0.0538 SOL at its peak:
+ * the budget and the token's record (0.0038 SOL). With the highest priority
+ * fee on both
  * transactions a launch can have sent by then, that stays under 0.06 SOL, so
  * this also covers the fees and leaves the payer's own account rent-exempt.
  * The close relay asks for it too (close-sale-relay.ts).
@@ -199,18 +208,23 @@ async function ofMint(
 
 /**
  * `dlmm_create_pool` for `owner`'s token `mint`, paid by `payer` (any fee
- * payer: the step is permissionless). The pool is the launch pool of the
- * token and wrapped SOL, and its tick arrays are the template's: every
- * account follows from the mint and the settings. The program builds every
- * parameter of the pool itself; `rentBudget` is all it takes, lent for DLMM
- * Pro's new accounts and given back.
+ * payer: the step is permissionless). The pool is the pool of the token and
+ * wrapped SOL through Bench's config, as the settings name it
+ * (`poolConfig`; the program refuses the step while none is set), and its
+ * tick arrays are the template's: every account follows from the mint and
+ * the settings. The program builds every parameter of the pool itself;
+ * `rentBudget` is all it takes, lent for DLMM Pro's new accounts and given
+ * back.
  */
 export async function buildDlmmCreatePoolInstruction(
   input: {
     payer: Address;
     owner: Address;
     mint: Address;
-    settings: Pick<DlmmSettings, "floorArrayIndex" | "topArrayIndex">;
+    settings: Pick<
+      DlmmSettings,
+      "floorArrayIndex" | "topArrayIndex" | "poolConfig"
+    >;
     rentBudget?: bigint;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
@@ -221,19 +235,20 @@ export async function buildDlmmCreatePoolInstruction(
       owner: input.owner,
       floorArrayIndex: input.settings.floorArrayIndex,
       topArrayIndex: input.settings.topArrayIndex,
+      config: input.settings.poolConfig,
     },
     programAddress
   );
   return await getDlmmCreatePoolInstructionAsync(
     {
       payer: createNoopSigner(input.payer),
+      dlmmConfig: a.dlmmConfig,
       tokenState: a.tokenState,
       dlmmPool: a.dlmmPoolRecord,
       mint: input.mint,
       launchPayer: a.launchPayer,
+      poolCreator: a.poolCreator,
       tokenVault: a.tokenVault,
-      launchTokens: a.launchTokens,
-      launchWsol: a.launchWsol,
       positionNftMint: a.positionNftMint,
       positionNftAccount: a.positionNftAccount,
       position: a.position,
@@ -359,12 +374,12 @@ const SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111" as Address;
  * What has become of the first step of a token's launch:
  * - `ran`: the token has its DLMM Pro record, written by the first step,
  *   sent by Bench or by anyone;
- * - `pool-taken`: it has none, and the launch pool of the token and wrapped
- *   SOL is taken all the same: an account lives at its address that DLMM
- *   Pro can't create a pool in, because the System Program doesn't own it
- *   or it has data (DLMM Pro's own account, once anyone has created the
- *   pool). Lamports alone don't take an address: DLMM Pro creates its
- *   accounts whatever they already hold;
+ * - `pool-taken`: it has none, and the address of its pool through Bench's
+ *   config is taken all the same: an account lives there that DLMM Pro
+ *   can't create a pool in, because the System Program doesn't own it or it
+ *   has data (DLMM Pro's own account, once a pool is created there).
+ *   Lamports alone don't take an address: DLMM Pro creates its accounts
+ *   whatever they already hold;
  * - `due`: neither.
  */
 export type DlmmFirstStep =
@@ -374,14 +389,17 @@ export type DlmmFirstStep =
 
 /**
  * Reads what has become of the first step of `mint`'s launch
- * (DlmmFirstStep), at "confirmed".
+ * (DlmmFirstStep), at "confirmed". `config` is Bench's config as its DLMM
+ * Pro settings name it, which says where the token's pool goes; null while
+ * none is set, and then only the record is read: no first step can run, and
+ * none has run unless the record says so.
  *
- * A pair has one launch pool, so a token whose pool is taken can't launch
- * on DLMM Pro at all: its first step fails every time, with the System
- * Program's "already in use". DLMM Pro creates a launch pool only for a
- * payer who holds some of both tokens, and until the launch the program's
- * vault holds the whole supply, so nobody else can take a token's pool
- * unless Meteora ever drops that rule.
+ * A token whose pool's address is taken can't launch through that config:
+ * its first step fails every time, with the System Program's "already in
+ * use". DLMM Pro creates a pool through Bench's config only for the
+ * program's PDA, which signs only in a first step that writes the record
+ * too, so nobody else can take a token's pool unless Meteora ever drops
+ * that rule.
  *
  * The record and the pool's address come from one request. The first step
  * writes the record in the transaction that creates the pool, and anyone
@@ -391,11 +409,20 @@ export type DlmmFirstStep =
 export async function readDlmmFirstStep(
   reader: Pick<AccountReader, "getAccounts">,
   mint: Address,
+  config: Address | null,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<DlmmFirstStep> {
   const [recordAccount = null, poolAccount = null] = await reader.getAccounts([
     await findDlmmPoolRecordAddress(mint, programAddress),
-    await findDlmmLaunchPoolAddress({ mintA: mint, mintB: WSOL_MINT_ADDRESS }),
+    ...(config
+      ? [
+          await findDlmmPoolAddress({
+            config,
+            mintA: mint,
+            mintB: WSOL_MINT_ADDRESS,
+          }),
+        ]
+      : []),
   ]);
   // The record as every reader takes it (launch-chain.ts), from the account
   // this request brought.
@@ -426,16 +453,18 @@ const NOBODY = "11111111111111111111111111111111" as Address;
  *   position of the token's DLMM Pro record, with the same position NFT; no
  *   restart owed;
  * - `dlmm-record`: the token's DLMM Pro record is the program's, for this
- *   mint, and names the launch pool of the token and wrapped SOL, the
- *   accounts that follow from that pool and the NFT (the reserves, the
- *   oracle, the position and the NFT's account, the tick arrays of its
- *   floor and its top), a floor the pool can use, the highest usable tick
- *   as its top, and DLMM Pro's own price for the floor;
+ *   mint, and names the pool of the token and wrapped SOL through the config
+ *   it names (the pair's launch pool where it names none: a token launched
+ *   before Bench had a config), the accounts that follow from that pool and
+ *   the NFT (the reserves, the oracle, the position and the NFT's account,
+ *   the tick arrays of its floor and its top), a floor the pool can use, the
+ *   highest usable tick as its top, and DLMM Pro's own price for the floor;
  * - `pool`: the pool reads as a Bench pool, with both tick arrays and the
  *   position, in the app's own reader (dlmm/pool.ts), the one every page uses;
- * - `pool-creator`: the token state created it, as a launch pool with no
- *   partner (so Meteora's part of each fee is a fifth, none of it a
- *   partner's);
+ * - `pool-creator`: the token state created it, through a config that names
+ *   the program's PDA as its partner with no share (so Meteora's part of
+ *   each fee is a tenth, none of it a partner's); where the record names no
+ *   config, as a launch pool with no partner (a fifth);
  * - `pool-closed`: closed to everyone but the token state, nobody named for
  *   swaps, swaps open from the start, the rest only at the template's target,
  *   not reached;
@@ -524,9 +553,11 @@ function templateOf(record: DlmmPoolRecord | null): DlmmRangeTemplate | null {
 
 /**
  * The record names a floor a pool can use, the highest usable tick and DLMM
- * Pro's price of the floor, the launch pool of the token and wrapped SOL
- * (the one pool the program creates for a token: its address follows from
- * the mint alone), and the accounts that follow from that pool and the NFT.
+ * Pro's price of the floor, the pool of the token and wrapped SOL through
+ * the config it names (the one pool the program creates for a token: its
+ * address follows from the config and the mint; the pair's launch pool
+ * where the record names no config), and the accounts that follow from that
+ * pool and the NFT.
  */
 async function recordHoldsTogether(
   record: DlmmPoolRecord,
@@ -541,10 +572,16 @@ async function recordHoldsTogether(
       record.floorTick >= record.topTick ||
       record.floorSqrtPrice !== sqrtPriceAtTick(record.floorTick) ||
       record.pool !==
-        (await findDlmmLaunchPoolAddress({
-          mintA: mint,
-          mintB: WSOL_MINT_ADDRESS,
-        }))
+        (record.config === NOBODY
+          ? await findDlmmLaunchPoolAddress({
+              mintA: mint,
+              mintB: WSOL_MINT_ADDRESS,
+            })
+          : await findDlmmPoolAddress({
+              config: record.config,
+              mintA: mint,
+              mintB: WSOL_MINT_ADDRESS,
+            }))
     )
       return false;
     const [reserveX, reserveY, oracle, position, nftAccount, lower, upper] =
@@ -673,6 +710,7 @@ export async function verifyDlmmLaunch(
     expected.mint,
     programAddress
   );
+  const poolCreator = await findDlmmPoolCreatorAddress(programAddress);
 
   const state = await readTokenState(reader, expected.owner, programAddress);
   const record = await readLaunchRecord(reader, expected.mint, programAddress);
@@ -761,8 +799,11 @@ export async function verifyDlmmLaunch(
       }).pool !== null,
     "pool-creator":
       pool !== null &&
+      dlmm !== null &&
       pool.creator === tokenState &&
-      isDlmmPartnerlessLaunchPool(pool),
+      (dlmm.config === NOBODY
+        ? isDlmmPartnerlessLaunchPool(pool)
+        : isDlmmConfigPoolOf(pool, poolCreator)),
     "pool-closed":
       pool !== null &&
       template !== null &&

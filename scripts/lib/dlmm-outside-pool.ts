@@ -2,24 +2,28 @@
  * An outsider's attempt to create a Bench token's pool on Meteora DLMM Pro,
  * for scripts/close-and-launch-devnet.ts (`--outsider`) and for the
  * end-to-end tests (tests/dlmm-e2e/close-and-launch.e2e.test.ts): DLMM
- * Pro's own `initialize_launch_pool` as any wallet would send it, the
- * instructions a simulation needs in front of it, and the checks of how
- * DLMM Pro answered.
+ * Pro's own `initialize_pool_with_dynamic_config` through Bench's config,
+ * as any wallet would send it, and the checks of how DLMM Pro answered.
  *
- * Why it is checked (docs/creator-withdrawal-model.md, Known limits on DLMM
- * Pro): a token and wrapped SOL have one launch pool, at an address anyone
- * can work out, and whoever creates it sets its fees and who may add
- * liquidity, for good. Bench has no config of Meteora's that keeps that
- * address for it. What keeps a stranger from creating the pool of a token
- * that hasn't launched is one rule of DLMM Pro's, that the payer must hold
- * some of both tokens, together with the fact that Bench's vault holds
- * every token there is until the launch. A stranger who got through would
- * hold the token's one pool address, and the token could never launch on
- * DLMM Pro. Nothing could be stolen, but the token would be stuck.
+ * Why it is checked (docs/dlmm-pro.md, section 5): a token's pool is the
+ * pool of the token and wrapped SOL through Bench's config, at an address
+ * anyone can work out, and whoever creates it sets its fees and who may add
+ * liquidity, for good. DLMM Pro creates a pool through the config only for
+ * the config's pool creator authority, the program's PDA
+ * `["dlmm_pool_creator"]`, which nobody but Bench's program signs for, and
+ * that only inside a launch's first step. An outsider can sign as the
+ * authority themselves, which isn't the config's, or name the PDA without
+ * its signature. One who got through would hold the token's pool address,
+ * and the token could never launch on DLMM Pro. Nothing could be stolen,
+ * but the token would be stuck. (Before Bench had its config, its pools were
+ * launch pools, which anyone holding some of the token could create: Bench's
+ * vault holding every token until the launch was what kept strangers out. A
+ * pair's launch pool is another address now, and takes nothing from Bench's
+ * pool.)
  *
- * `initialize_launch_pool`'s accounts and its data are written out by hand,
- * as dlmm-devnet-pull.ts writes `open_position`'s: the scripts run under
- * Node, which loads no JSON without an import attribute.
+ * `initialize_pool_with_dynamic_config`'s accounts and its data are written
+ * out by hand, as dlmm-devnet-pull.ts writes `open_position`'s: the scripts
+ * run under Node, which loads no JSON without an import attribute.
  * dlmm-outside-pool.test.ts holds the accounts to DLMM Pro's interface file
  * (anchor/idls/dlmm_pro.json) and the data to the bytes Meteora's SDK wrote
  * (anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json).
@@ -27,10 +31,6 @@
  * Pure: no chain access beyond address math, no server-only code, no
  * Meteora SDK.
  */
-import {
-  getCreateAssociatedTokenIdempotentInstructionAsync,
-  getSyncNativeInstruction,
-} from "@solana-program/token";
 import {
   AccountRole,
   getBase16Encoder,
@@ -41,12 +41,13 @@ import {
   type ReadonlyUint8Array,
   type TransactionSigner,
 } from "@solana/kit";
-import {
-  BENCH_PROGRAM_ADDRESS,
-  findTokenVaultPda,
-} from "../../app/generated/bench";
+import { BENCH_PROGRAM_ADDRESS } from "../../app/generated/bench";
 import { decodeDlmmPool } from "../../app/lib/dlmm/accounts";
-import { findDlmmLaunchPoolAddresses } from "../../app/lib/dlmm/addresses";
+import {
+  findDlmmPoolAddresses,
+  type DlmmPoolAddresses,
+} from "../../app/lib/dlmm/addresses";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_POOL_AUTHORITY_ADDRESS,
@@ -57,11 +58,6 @@ import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../../app/lib/launch-addresses";
-import { TOTAL_SUPPLY } from "../../app/lib/launch-template";
-import {
-  findTraderAccounts,
-  getTransferInstruction,
-} from "../../app/lib/trade/instructions";
 import { check, type Check } from "./dlmm-devnet";
 import type { AccountData } from "./dlmm-devnet-launch";
 import { customErrorAt } from "./dlmm-devnet-pull";
@@ -70,8 +66,8 @@ const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 
 // ---------------------------------------------------------------- DLMM Pro's instruction
 
-/** `initialize_launch_pool`'s accounts in order, each with whether it is written, whether it signs, and whether it may be left out. */
-export const INITIALIZE_LAUNCH_POOL_ACCOUNTS: readonly {
+/** `initialize_pool_with_dynamic_config`'s accounts in order, each with whether it is written, whether it signs, and whether it may be left out. */
+export const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS: readonly {
   name: string;
   writable: boolean;
   signer: boolean;
@@ -80,6 +76,7 @@ export const INITIALIZE_LAUNCH_POOL_ACCOUNTS: readonly {
   { name: "pool", writable: true, signer: false, optional: false },
   { name: "token_x_mint", writable: false, signer: false, optional: false },
   { name: "token_y_mint", writable: false, signer: false, optional: false },
+  { name: "config", writable: false, signer: false, optional: false },
   {
     name: "tick_array_bitmap_extension",
     writable: true,
@@ -94,27 +91,31 @@ export const INITIALIZE_LAUNCH_POOL_ACCOUNTS: readonly {
   { name: "token_badge_y", writable: false, signer: false, optional: true },
   { name: "creator", writable: false, signer: false, optional: false },
   { name: "payer", writable: true, signer: true, optional: false },
+  {
+    name: "pool_creator_authority",
+    writable: false,
+    signer: true,
+    optional: false,
+  },
   { name: "token_x_program", writable: false, signer: false, optional: false },
   { name: "token_y_program", writable: false, signer: false, optional: false },
   { name: "system_program", writable: false, signer: false, optional: false },
-  { name: "user_token_x", writable: false, signer: false, optional: false },
-  { name: "user_token_y", writable: false, signer: false, optional: false },
   { name: "event_authority", writable: false, signer: false, optional: false },
   { name: "program", writable: false, signer: false, optional: false },
 ];
 
 /**
- * `initialize_launch_pool`'s data as Meteora's SDK writes it for Bench's own
- * pool parameters at tick spacing 32, with an address that is no token
- * state named as the only one that may add and remove liquidity: its
- * discriminator, the fee schedule, the tick spacing, the floor's price, the
- * access rule with that address twice, and the rule's target. What an
- * outsider would pick makes no difference to who may create a pool; these
- * are known to be valid.
+ * `initialize_pool_with_dynamic_config`'s data as Meteora's SDK writes it
+ * for Bench's own pool parameters at tick spacing 32, with an address that
+ * is no token state named as the only one that may add and remove
+ * liquidity: its discriminator, the fee schedule, the tick spacing, the
+ * floor's price, the access rule with that address twice, and the rule's
+ * target. What an outsider would pick makes no difference to who may create
+ * a pool; these are known to be valid.
  */
 export const OUTSIDE_POOL_DATA: ReadonlyUint8Array = getBase16Encoder().encode(
   [
-    "5d0771d0cd928c5603c0e1e40000000000c027090000000000603e0000ffffff",
+    "955248c5fdfc440f03c0e1e40000000000c027090000000000603e0000ffffff",
     "ff130000000000000020000129b3ba9220cfaa11000000000000000001000201",
     "0000000000000000000000000000000000000000000000000000000000000000",
     "accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7",
@@ -124,42 +125,45 @@ export const OUTSIDE_POOL_DATA: ReadonlyUint8Array = getBase16Encoder().encode(
 );
 
 /**
- * DLMM Pro's `initialize_launch_pool` for the token `mint` and wrapped SOL,
- * as a wallet would send it: `payer` pays, and shows `proofX` and `proofY`
- * as its own holdings of the two tokens. Its accounts and their roles are
- * the interface file's, by name; the three optional ones are left out,
- * which Anchor writes as the program's own address, read only. Only the
- * payer signs. The pool's creator is the payer unless `creator` names
- * another address.
+ * DLMM Pro's `initialize_pool_with_dynamic_config` for the token `mint` and
+ * wrapped SOL through `config`, as a wallet would send it: `payer` pays, and
+ * `authority` stands as the config's pool creator authority, signing where
+ * it is a signer and not where it is an address. Its accounts and their
+ * roles are the interface file's, by name; the three optional ones are left
+ * out, which Anchor writes as the program's own address, read only. The
+ * pool's creator is the payer unless `creator` names another address.
  */
 export async function getOutsidePoolInstruction(input: {
   mint: Address;
+  config: Address;
   payer: TransactionSigner;
-  proofX: Address;
-  proofY: Address;
+  authority: TransactionSigner | Address;
   creator?: Address;
 }): Promise<Instruction> {
-  const pool = await findDlmmLaunchPoolAddresses({ mint: input.mint });
+  const pool = await findDlmmPoolAddresses({
+    mint: input.mint,
+    config: input.config,
+  });
   const named: Record<string, Address | TransactionSigner> = {
     pool: pool.pool,
     token_x_mint: input.mint,
     token_y_mint: WSOL_MINT_ADDRESS,
+    config: input.config,
     oracle: pool.oracle,
     pool_authority: DLMM_POOL_AUTHORITY_ADDRESS,
     reserve_x: pool.reserveX,
     reserve_y: pool.reserveY,
     creator: input.creator ?? input.payer.address,
     payer: input.payer,
+    pool_creator_authority: input.authority,
     token_x_program: TOKEN_PROGRAM_ADDRESS,
     token_y_program: TOKEN_PROGRAM_ADDRESS,
     system_program: SYSTEM_PROGRAM,
-    user_token_x: input.proofX,
-    user_token_y: input.proofY,
     event_authority: DLMM_EVENT_AUTHORITY_ADDRESS,
     program: DLMM_PRO_PROGRAM_ADDRESS,
   };
   const accounts: (AccountMeta | AccountSignerMeta)[] =
-    INITIALIZE_LAUNCH_POOL_ACCOUNTS.map((meta) => {
+    INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.map((meta) => {
       if (meta.optional)
         return {
           address: DLMM_PRO_PROGRAM_ADDRESS,
@@ -187,29 +191,27 @@ export async function getOutsidePoolInstruction(input: {
   };
 }
 
-// ---------------------------------------------------------------- what an outsider can show
+// ---------------------------------------------------------------- who an outsider can name
 
-/** DLMM Pro's error for a payer that doesn't hold the tokens it shows (`InvalidTokenOwnerProof`). */
-export const DLMM_INVALID_TOKEN_OWNER_PROOF = 6007;
-/** Anchor's errors for a token account of another mint, and of another owner, than an instruction asks for (`ConstraintTokenMint`, `ConstraintTokenOwner`). */
-export const ANCHOR_CONSTRAINT_TOKEN_MINT = 2014;
-export const ANCHOR_CONSTRAINT_TOKEN_OWNER = 2015;
+/** DLMM Pro's error for a pool creator authority that isn't the config's (`InvalidPoolCreatorAuthority`). */
+export const DLMM_INVALID_POOL_CREATOR_AUTHORITY = 6046;
+/** Anchor's error for an account that must sign and didn't (`AccountNotSigner`). */
+export const ANCHOR_ACCOUNT_NOT_SIGNER = 3010;
 /** The System Program's errors for an address that already holds an account, and for a payer without the lamports an account needs. */
 export const SYSTEM_ACCOUNT_ALREADY_IN_USE = 0;
 export const SYSTEM_INSUFFICIENT_LAMPORTS = 1;
 
 /**
- * What an outsider can show DLMM Pro as their holding of a token that
- * hasn't launched: their own token account, which is empty; Bench's vault,
- * which holds the supply and isn't theirs; or their wrapped SOL, which
- * isn't the token.
+ * Who an outsider can name as the config's pool creator authority: their
+ * own wallet, which signs but isn't the config's; or Bench's PDA, which is
+ * the config's but which only Bench's program signs for.
  */
-export type OutsidePoolProof = "own-account" | "vault" | "wrapped-sol";
+export type OutsidePoolAuthority = "own-signature" | "pda-unsigned";
 
-/** One attempt: what the outsider shows, in the words of its check, and how DLMM Pro must refuse it. */
+/** One attempt: whom the outsider names, in the words of its check, and how DLMM Pro must refuse it. */
 export type OutsidePoolCase = {
-  proof: OutsidePoolProof;
-  shows: string;
+  authority: OutsidePoolAuthority;
+  does: string;
   error: number;
   refusal: string;
 };
@@ -217,46 +219,37 @@ export type OutsidePoolCase = {
 /** The attempts an outsider can make before a token's launch, each with the error DLMM Pro must answer. */
 export const OUTSIDE_POOL_CASES: readonly OutsidePoolCase[] = [
   {
-    proof: "own-account",
-    shows: "their own token account, which is empty",
-    error: DLMM_INVALID_TOKEN_OWNER_PROOF,
-    refusal: "InvalidTokenOwnerProof, 6007",
+    authority: "own-signature",
+    does: "signs as the config's pool creator authority themselves",
+    error: DLMM_INVALID_POOL_CREATOR_AUTHORITY,
+    refusal: "InvalidPoolCreatorAuthority, 6046",
   },
   {
-    proof: "vault",
-    shows: "Bench's vault, which holds the supply and isn't theirs",
-    error: ANCHOR_CONSTRAINT_TOKEN_OWNER,
-    refusal: "Anchor's ConstraintTokenOwner, 2015",
-  },
-  {
-    proof: "wrapped-sol",
-    shows: "their wrapped SOL in the token's place",
-    error: ANCHOR_CONSTRAINT_TOKEN_MINT,
-    refusal: "Anchor's ConstraintTokenMint, 2014",
+    authority: "pda-unsigned",
+    does: "names Bench's PDA as the pool creator authority without its signature",
+    error: ANCHOR_ACCOUNT_NOT_SIGNER,
+    refusal: "Anchor's AccountNotSigner, 3010",
   },
 ];
 
 /**
- * The addresses an outsider's attempt on `mint` turns on: the token's
- * launch pool, the outsider's own token accounts for the token and for
- * wrapped SOL (their associated ones), and Bench's vault of the token.
+ * The addresses an outsider's attempt on `mint` through `config` turns on:
+ * the token's pool through the config and what DLMM Pro creates with it
+ * (its oracle and two reserves), and the PDA of Bench's program that is
+ * the config's pool creator authority.
  */
 export async function findOutsidePoolAddresses(
-  input: { mint: Address; outsider: Address },
+  input: { mint: Address; config: Address },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<{ pool: Address; tokens: Address; wsol: Address; vault: Address }> {
-  const [{ pool }, { tokens, wsol }, [vault]] = await Promise.all([
-    findDlmmLaunchPoolAddresses({ mint: input.mint }),
-    findTraderAccounts(input.outsider, input.mint),
-    findTokenVaultPda({ mint: input.mint }, { programAddress }),
+): Promise<DlmmPoolAddresses & { poolCreator: Address }> {
+  const [pool, poolCreator] = await Promise.all([
+    findDlmmPoolAddresses(input),
+    findDlmmPoolCreatorAddress(programAddress),
   ]);
-  return { pool, tokens, wsol, vault };
+  return { ...pool, poolCreator };
 }
 
-/** Lamports an outsider wraps for an attempt: any amount is a holding of wrapped SOL, which anyone can have. */
-export const OUTSIDER_WRAPPED_LAMPORTS = 1_000n;
-
-/** One transaction of an outsider's: its instructions, and the place of DLMM Pro's `initialize_launch_pool` among them. */
+/** One transaction of an outsider's: its instructions, and the place of DLMM Pro's `initialize_pool_with_dynamic_config` among them. */
 export type OutsidePoolAttempt = {
   instructions: Instruction[];
   attemptAt: number;
@@ -264,50 +257,35 @@ export type OutsidePoolAttempt = {
 
 /**
  * An outsider's whole attempt as one transaction, for a simulation that
- * needs nothing on the chain beforehand and leaves nothing behind: the
- * outsider's token account for the mint (created if missing; it stays
- * empty), their wrapped-SOL account (created if missing) with a few
- * lamports wrapped, then DLMM Pro's `initialize_launch_pool` showing
- * `proof` in the token's place and that wrapped SOL beside it.
+ * needs nothing on the chain beforehand and leaves nothing behind: DLMM
+ * Pro's `initialize_pool_with_dynamic_config` through `config`, paid by the
+ * outsider, with the authority the case names.
  */
 export async function getOutsidePoolAttempt(
   input: {
     mint: Address;
+    config: Address;
     outsider: TransactionSigner;
-    proof: OutsidePoolProof;
+    authority: OutsidePoolAuthority;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<OutsidePoolAttempt> {
-  const { mint, outsider } = input;
-  const { tokens, wsol, vault } = await findOutsidePoolAddresses(
-    { mint, outsider: outsider.address },
-    programAddress
-  );
-  const shown = { "own-account": tokens, vault, "wrapped-sol": wsol };
-  const create = (of: Address) =>
-    getCreateAssociatedTokenIdempotentInstructionAsync({
-      payer: outsider,
-      owner: outsider.address,
-      mint: of,
-      tokenProgram: TOKEN_PROGRAM_ADDRESS,
-    });
-  const instructions: Instruction[] = [
-    await create(mint),
-    await create(WSOL_MINT_ADDRESS),
-    getTransferInstruction({
-      from: outsider,
-      to: wsol,
-      lamports: OUTSIDER_WRAPPED_LAMPORTS,
-    }),
-    getSyncNativeInstruction({ account: wsol }),
-    await getOutsidePoolInstruction({
-      mint,
-      payer: outsider,
-      proofX: shown[input.proof],
-      proofY: wsol,
-    }),
-  ];
-  return { instructions, attemptAt: instructions.length - 1 };
+  const { mint, config, outsider } = input;
+  const authority =
+    input.authority === "own-signature"
+      ? outsider
+      : await findDlmmPoolCreatorAddress(programAddress);
+  return {
+    instructions: [
+      await getOutsidePoolInstruction({
+        mint,
+        config,
+        payer: outsider,
+        authority,
+      }),
+    ],
+    attemptAt: 0,
+  };
 }
 
 // ---------------------------------------------------------------- how DLMM Pro answered
@@ -317,7 +295,7 @@ export type AttemptOutcome = { err: unknown; logs: readonly string[] | null };
 
 /** What it would mean if an outsider's attempt went through. */
 const WOULD_HAVE_LANDED =
-  "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's one pool address, and the token could then never launch on DLMM Pro";
+  "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's pool address through Bench's config, and the token could then never launch on DLMM Pro";
 
 /** The node's error as text: its own structure, a bigint as a number. */
 const errorText = (err: unknown): string =>
@@ -339,9 +317,9 @@ function failedAt(err: unknown): number | null {
  * How an attempt that should have been refused with `expected` at
  * `attemptAt` ended, for a check's detail: the error where it is the
  * expected one; what it means where the attempt went through; and for any
- * other error what it was, with a word on the two this file can explain
- * (the outsider's wallet can't pay within the simulation; the outsider's
- * own accounts couldn't be prepared).
+ * other error what it was, with a word on the one this file can explain
+ * (the outsider's wallet can't pay, within the simulation, for the pool's
+ * accounts, which DLMM Pro creates before it looks at who signed).
  */
 function outcomeText(
   outcome: AttemptOutcome,
@@ -353,10 +331,8 @@ function outcomeText(
   const at = failedAt(outcome.err);
   const code = at === null ? null : customErrorAt(outcome.err, at);
   if (at === attemptAt && code === expected) return `error ${code}`;
-  if (at !== null && at <= attemptAt && code === SYSTEM_INSUFFICIENT_LAMPORTS)
-    return "the outsider's wallet can't pay for what the transaction creates before DLMM Pro looks at what it is shown (the System Program's error 1): take a member whose wallet holds more, none of it is spent in a simulation";
-  if (at !== null && at < attemptAt)
-    return `the outsider's own token accounts couldn't be prepared, at instruction ${at}: ${errorText(outcome.err)}`;
+  if (at === attemptAt && code === SYSTEM_INSUFFICIENT_LAMPORTS)
+    return "the outsider's wallet can't pay for the pool's accounts, which DLMM Pro creates before it looks at who signed (the System Program's error 1): take a member whose wallet holds more, none of it is spent in a simulation";
   if (at === attemptAt && code !== null) {
     const name = dlmmProErrorName(code);
     return `another error: ${code}${name ? ` (DLMM Pro's ${name})` : ""}`;
@@ -378,7 +354,7 @@ export function outsidePoolRefusalChecks(input: {
   const { attempt, attemptAt, outcome } = input;
   return [
     check(
-      `DLMM Pro refuses an outsider who shows ${attempt.shows} (${attempt.refusal})`,
+      `DLMM Pro refuses an outsider who ${attempt.does} (${attempt.refusal})`,
       customErrorAt(outcome.err, attemptAt) === attempt.error,
       outcomeText(outcome, attemptAt, attempt.error)
     ),
@@ -387,8 +363,9 @@ export function outsidePoolRefusalChecks(input: {
 
 /**
  * The checks of an attempt on a token whose pool exists: the System Program
- * refuses to create an account at the pool's address, whatever the outsider
- * shows and holds, and the log names that address as the one in use.
+ * refuses to create an account at the pool's address, which DLMM Pro asks
+ * for before it looks at who signed, and the log names that address as the
+ * one in use.
  */
 export function outsidePoolInUseChecks(input: {
   pool: Address;
@@ -412,23 +389,6 @@ export function outsidePoolInUseChecks(input: {
   ];
 }
 
-/**
- * Before the attempts on a token that hasn't launched: Bench's vault holds
- * every token there is, so nobody else has one to show DLMM Pro.
- */
-export function outsidePoolVaultChecks(input: {
-  /** Base units in Bench's token vault; null if it couldn't be read. */
-  vaultTokens: bigint | null;
-}): Check[] {
-  return [
-    check(
-      "Bench's vault holds the whole supply: nobody else has a token to show",
-      input.vaultTokens === TOTAL_SUPPLY,
-      `${input.vaultTokens ?? "?"} base units`
-    ),
-  ];
-}
-
 /** Who created the pool in `account`; null if it isn't a pool of DLMM Pro's. */
 function poolCreatorOf(account: AccountData | null): Address | null {
   if (account?.owner !== DLMM_PRO_PROGRAM_ADDRESS) return null;
@@ -440,9 +400,9 @@ function poolCreatorOf(account: AccountData | null): Address | null {
 }
 
 /**
- * Before a token's first step its launch pool's address is free: nothing of
- * DLMM Pro's lives there. Lamports someone sent to the address are no pool
- * and don't count. A pool there that Bench's program has no record of is
+ * Before a token's first step its pool's address is free: nothing of DLMM
+ * Pro's lives there. Lamports someone sent to the address are no pool and
+ * don't count. A pool there that Bench's program has no record of is
  * someone else's: the address is taken, and the token can't launch on DLMM
  * Pro.
  */
@@ -462,7 +422,7 @@ export function outsidePoolFreeChecks(input: {
   ];
 }
 
-/** The pool at a token's launch-pool address is the one the token state created. */
+/** The pool at a token's pool address is the one the token state created. */
 export function outsidePoolCreatorChecks(input: {
   pool: AccountData | null;
   tokenState: Address;

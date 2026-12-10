@@ -2,7 +2,8 @@
  * Bench's own DLMM Pro addresses (bench-addresses.ts), held to the ones the
  * real program used for the 13 tokens of its recorded run
  * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), to the accounts
- * it named in its recorded call for a token's launch pool. No network:
+ * it named in its recorded call for a token's pool through Bench's config.
+ * No network:
  *   bun test --conditions=react-server app/lib/dlmm/bench-addresses.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -19,13 +20,14 @@ import {
   findDlmmLaunchAddresses,
   findDlmmOrderAddresses,
   findDlmmOrderNftMintAddress,
+  findDlmmPoolCreatorAddress,
   findDlmmPositionNftMintAddress,
 } from "./bench-addresses";
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_PRO_PROGRAM_ADDRESS,
   hasDiscriminator,
-  INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
+  INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR,
 } from "./program";
 import { INTERFACE_FILE } from "./test-interface";
 import { fromHex } from "./test-pools";
@@ -34,6 +36,8 @@ import { tickArrayIndexOf } from "./ticks";
 type RecordedToken = (typeof vectors.tokens)[number];
 
 const PROGRAM = address(vectors.benchProgram);
+/** The config the recorded run created its pools through: Bench's. */
+const CONFIG = address(vectors.dlmmConfig);
 const { floorTick, topTick, tickSpacing } = vectors.template;
 const FLOOR_ARRAY = tickArrayIndexOf(floorTick, tickSpacing);
 const TOP_ARRAY = tickArrayIndexOf(topTick, tickSpacing);
@@ -45,6 +49,7 @@ const launchOf = (token: RecordedToken) =>
       owner: address(token.owner),
       floorArrayIndex: FLOOR_ARRAY,
       topArrayIndex: TOP_ARRAY,
+      config: CONFIG,
     },
     PROGRAM
   );
@@ -84,25 +89,31 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
     }
   );
 
-  test("the first step's call for the launch pool: the pool, its payer and the two accounts DLMM Pro is shown, as the real program named them", async () => {
-    // `launchTokens` and `launchWsol` exist only inside the first step, so
-    // the record has no address of theirs among a token's: it has them in
-    // the one first step whose calls into DLMM Pro it wrote down.
+  test("the first step's call for the pool: the pool, the config, its payer and the PDA that signs for the config, as the real program named them", async () => {
+    // `launchPayer` exists only inside the first step, so the record has no
+    // address of it among a token's: it has it in the one first step whose
+    // calls into DLMM Pro it wrote down.
     const step = vectors.calls.find(
       (entry) => entry.instruction === "dlmm_create_pool"
     );
     const token = vectors.tokens.find((entry) => entry.name === step?.token);
     const call = step?.calls.find((made) =>
-      hasDiscriminator(fromHex(made.data), INITIALIZE_LAUNCH_POOL_DISCRIMINATOR)
+      hasDiscriminator(
+        fromHex(made.data),
+        INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR
+      )
     );
-    if (!token || !call) throw new Error("the record has no launch pool call");
+    if (!token || !call) throw new Error("the record has no pool's creation");
     const names = (
       INTERFACE_FILE.instructions as {
         name: string;
         accounts: { name: string }[];
       }[]
     )
-      .find((instruction) => instruction.name === "initialize_launch_pool")!
+      .find(
+        (instruction) =>
+          instruction.name === "initialize_pool_with_dynamic_config"
+      )!
       .accounts.map((account) => account.name);
     expect(call.accounts).toHaveLength(names.length);
     const named = (name: string) =>
@@ -110,27 +121,29 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
     const found = await launchOf(token);
     expect({
       pool: found.pool,
+      config: found.dlmmConfig,
       creator: found.tokenState,
       payer: found.launchPayer,
-      user_token_x: found.launchTokens,
-      user_token_y: found.launchWsol,
+      pool_creator_authority: found.poolCreator,
       reserve_x: found.reserveX,
       reserve_y: found.reserveY,
       oracle: found.oracle,
     }).toEqual({
       pool: named("pool"),
+      config: named("config"),
       creator: named("creator"),
       payer: named("payer"),
-      user_token_x: named("user_token_x"),
-      user_token_y: named("user_token_y"),
+      pool_creator_authority: named("pool_creator_authority"),
       reserve_x: named("reserve_x"),
       reserve_y: named("reserve_y"),
       oracle: named("oracle"),
     });
-    // An address of its own: no other account of the launch is at it.
-    expect(
-      Object.entries(found).filter(([, at]) => at === found.launchTokens)
-    ).toEqual([["launchTokens", found.launchTokens]]);
+    // The PDA is the program's, and the one its config names
+    // (spike/scripts/22-dlmm-vectors.ts holds that config to Meteora's).
+    expect(found.poolCreator).toBe(await findDlmmPoolCreatorAddress(PROGRAM));
+    expect(found.poolCreator).toBe(
+      address("DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6")
+    );
   });
 
   test.each(vectors.tokens.map((token) => [token.name, token] as const))(
@@ -178,6 +191,7 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
         owner: address(vectors.tokens[0].owner),
         floorArrayIndex: FLOOR_ARRAY,
         topArrayIndex: TOP_ARRAY,
+        config: CONFIG,
       },
       BENCH_PROGRAM_ADDRESS
     );

@@ -24,25 +24,25 @@ import {
   getTokenStateDecoder,
   getTokenStateEncoder,
   LAUNCH_SEED,
-  LAUNCH_TOKENS_SEED,
   LAUNCH_WSOL_SEED,
   SalePhase,
   TOKEN_VAULT_SEED,
 } from "../../generated/bench";
 import {
-  findDlmmLaunchPoolAddress,
+  findDlmmPoolAddress,
   findDlmmTickArrayAddress,
 } from "../dlmm/addresses";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
+  findDlmmPoolCreatorAddress,
 } from "../dlmm/bench-addresses";
 import { LAUNCH_ACCOUNTS, LAUNCH_STEP_ACCOUNTS } from "../dlmm/launch-steps";
 import { findFillBookAddress } from "./fill-chain";
 import { dlmmRangeTemplate } from "../dlmm/launch-template";
 import { positionLamports } from "../dlmm/numbers";
 import { benchPoolOf } from "../dlmm/pool";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { DLMM_PRO_PROGRAM_ADDRESS, POOL_TYPE_LAUNCH } from "../dlmm/program";
 import { INTERFACE_FILE } from "../dlmm/test-interface";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import {
@@ -73,6 +73,7 @@ import {
   dlmmSettingsData,
   positionNftMintBump,
   RECORDED,
+  RECORDED_DLMM_CONFIG,
   RECORDED_M0,
   recordedDlmmSettings,
   recordedLaunch,
@@ -247,7 +248,7 @@ describe("what a DLMM Pro launch may use and costs", () => {
 });
 
 describe("the recorded run, as the tests set it up", () => {
-  test("Bench's DLMM Pro settings: the template for 100 SOL at tick spacing 32, and nothing else", async () => {
+  test("Bench's DLMM Pro settings: the template for 100 SOL at tick spacing 32, and Bench's config", async () => {
     const settings = await recordedDlmmSettings();
     const { template } = RECORDED;
     expect({
@@ -271,8 +272,8 @@ describe("the recorded run, as the tests set it up", () => {
       floorArrayIndex: -14,
       topArrayIndex: 108,
     });
-    // No config of Meteora's: the account is the template, the starting
-    // market cap it was set for, its bump and 64 reserved bytes.
+    // The account is the template, the starting market cap it was set for,
+    // Bench's config, its bump and 32 reserved bytes.
     expect(Object.keys(settings).sort()).toEqual(
       [
         "startingMarketCap",
@@ -287,15 +288,18 @@ describe("the recorded run, as the tests set it up", () => {
         "floorArrayIndex",
         "topArrayIndex",
         "bump",
+        "poolConfig",
         "reserved",
       ].sort()
     );
+    expect(settings.poolConfig).toBe(RECORDED_DLMM_CONFIG);
     expect(dlmmSettingsData(settings)).toHaveLength(143);
-    // And every recorded token's pool is the launch pool of its mint and
-    // wrapped SOL, which follows from the mint alone.
+    // And every recorded token's pool is the pool of its mint and wrapped
+    // SOL through that config, which follows from the config and the mint.
     for (const token of RECORDED.tokens)
       expect(
-        (await findDlmmLaunchPoolAddress({
+        (await findDlmmPoolAddress({
+          config: RECORDED_DLMM_CONFIG,
           mintA: address(token.mint),
           mintB: WSOL_MINT_ADDRESS,
         })) as string
@@ -312,7 +316,7 @@ describe("buildDlmmCreatePoolInstruction", () => {
     const init = recordedCall(
       "calls",
       "dlmm_create_pool",
-      "initialize_launch_pool"
+      "initialize_pool_with_dynamic_config"
     );
     const open = recordedCall("calls", "dlmm_create_pool", "open_position");
     // The second step's call that puts the supply in names the token vault.
@@ -331,19 +335,18 @@ describe("buildDlmmCreatePoolInstruction", () => {
     expect(rolesOf(instruction)).toEqual([
       [payer, WRITABLE_SIGNER],
       [dlmmSettings, READONLY],
+      // Bench's config, which the settings name.
+      [init.config, READONLY],
       [init.creator, READONLY],
       [await dlmmRecordAddress(mint), WRITABLE],
       [init.token_x_mint, READONLY],
       [init.token_y_mint, READONLY],
-      // The launch payer pays DLMM Pro's rent, and is the payer DLMM Pro
-      // wants to see holding some of both tokens.
+      // The launch payer pays DLMM Pro's rent.
       [init.payer, WRITABLE],
-      // One base unit leaves the token vault for the account DLMM Pro is
-      // shown, beside a lamport of wrapped SOL in a second one, and comes
-      // back.
-      [add.user_token_x, WRITABLE],
-      [init.user_token_x, WRITABLE],
-      [init.user_token_y, WRITABLE],
+      // The program's PDA, which signs for the config inside the step.
+      [init.pool_creator_authority, READONLY],
+      // The token vault, which holds the whole supply: the step only reads it.
+      [add.user_token_x, READONLY],
       [open.nft_mint, WRITABLE],
       [open.nft_account, WRITABLE],
       [open.position, WRITABLE],
@@ -370,19 +373,24 @@ describe("buildDlmmCreatePoolInstruction", () => {
     expect(open.owner).toBe(init.creator);
     expect(open.payer).toBe(init.payer);
     expect(init.token_x_mint).toBe(mint);
-    // The pool is the pair's launch pool, and the vault and the two
-    // accounts DLMM Pro was shown are Bench's own addresses of the mint.
+    // The pool is the pair's pool through Bench's config, the PDA that signs
+    // for the config is the program's, and the vault is Bench's own address
+    // of the mint.
+    expect(init.config).toBe(RECORDED_DLMM_CONFIG);
     expect(init.pool).toBe(
-      await findDlmmLaunchPoolAddress({ mintA: mint, mintB: WSOL_MINT_ADDRESS })
+      await findDlmmPoolAddress({
+        config: RECORDED_DLMM_CONFIG,
+        mintA: mint,
+        mintB: WSOL_MINT_ADDRESS,
+      })
     );
-    expect([add.user_token_x, init.user_token_x, init.user_token_y]).toEqual([
-      await benchAddress(TOKEN_VAULT_SEED, mint),
-      await benchAddress(LAUNCH_TOKENS_SEED, mint),
-      await benchAddress(LAUNCH_WSOL_SEED, mint),
-    ]);
-    // The launch passes the trusted sale's SOL through the same
-    // wrapped-SOL address.
-    expect(add.user_token_y).toBe(init.user_token_y);
+    expect(init.pool_creator_authority).toBe(
+      await findDlmmPoolCreatorAddress()
+    );
+    expect(add.user_token_x).toBe(await benchAddress(TOKEN_VAULT_SEED, mint));
+    // The launch passes the trusted sale's SOL through Bench's wrapped-SOL
+    // address of the mint.
+    expect(add.user_token_y).toBe(await benchAddress(LAUNCH_WSOL_SEED, mint));
     // The data: the instruction's tag and the rent budget, nothing else.
     const data = Uint8Array.from(instruction.data ?? []);
     expect(data).toHaveLength(16);
@@ -417,25 +425,30 @@ describe("buildDlmmCreatePoolInstruction", () => {
           token.topTickArray,
         ].map((at) => address(at))
       );
-      expect(named[2]).toBe(address(token.tokenState));
+      expect(named.slice(2, 4)).toEqual([
+        RECORDED_DLMM_CONFIG,
+        address(token.tokenState),
+      ]);
     }
   );
 
-  test("the rent budget can be set; the pool follows from the mint alone, and only its two tick arrays from the settings", async () => {
+  test("the rent budget can be set; the pool follows from the config and the mint, and only its two tick arrays from the template", async () => {
     const token = recordedToken("launch-0");
-    const instruction = await buildDlmmCreatePoolInstruction({
-      payer: address(token.owner),
-      owner: address(token.owner),
-      mint: address(token.mint),
-      // Another template's tick arrays.
-      settings: { floorArrayIndex: -7, topArrayIndex: 54 },
-      rentBudget: 30_000_000n,
-    });
+    const build = (poolConfig: Address) =>
+      buildDlmmCreatePoolInstruction({
+        payer: address(token.owner),
+        owner: address(token.owner),
+        mint: address(token.mint),
+        // Another template's tick arrays.
+        settings: { floorArrayIndex: -7, topArrayIndex: 54, poolConfig },
+        rentBudget: 30_000_000n,
+      });
+    const instruction = await build(RECORDED_DLMM_CONFIG);
     expect(
       getU64Decoder().decode(Uint8Array.from(instruction.data ?? []), 8)
     ).toBe(30_000_000n);
     const named = (instruction.accounts ?? []).map((meta) => meta.address);
-    // A pair has one launch pool: the same pool, with what belongs to it.
+    // The same config: the same pool, with what belongs to it.
     expect(named.slice(10, 17)).toEqual(
       [
         token.positionNftMint,
@@ -453,6 +466,22 @@ describe("buildDlmmCreatePoolInstruction", () => {
       await findDlmmTickArrayAddress(pool, 54),
     ]);
     expect(named[17]).not.toBe(address(token.floorTickArray));
+
+    // Another config, which the settings may name from the next launch on:
+    // another pool, at the address that config gives.
+    const otherConfig = address(RECORDED.tokens[1].pool);
+    const other = ((await build(otherConfig)).accounts ?? []).map(
+      (meta) => meta.address
+    );
+    expect(other[2]).toBe(otherConfig);
+    expect(other[13]).toBe(
+      await findDlmmPoolAddress({
+        config: otherConfig,
+        mintA: address(token.mint),
+        mintB: WSOL_MINT_ADDRESS,
+      })
+    );
+    expect(other[13]).not.toBe(pool);
   });
 });
 
@@ -538,6 +567,7 @@ describe("buildDlmmLaunchInstruction", () => {
           owner: input.owner,
           floorArrayIndex: FLOOR_ARRAY,
           topArrayIndex: TOP_ARRAY,
+          config: RECORDED_DLMM_CONFIG,
         }),
       });
       // What a node gets: the program, the accounts with their roles, the
@@ -685,7 +715,7 @@ describe("what the launcher reads of the DLMM Pro settings and a token's record"
     expect(await readDlmmPoolRecord(chain.reader, mint)).toBeNull();
   });
 
-  test("what has become of a token's first step, from one request: due, ran with its record, or its pool taken by someone else", async () => {
+  test("what has become of a token's first step, from one request: due, ran with its record, or its pool through Bench's config taken by someone else", async () => {
     const chain = createFakeChain();
     const token = recordedToken("launch-1");
     const mint = address(token.mint);
@@ -698,13 +728,14 @@ describe("what the launcher reads of the DLMM Pro settings and a token's record"
       data: Uint8Array,
       lamports = rentFor(data.length)
     ) => chain.set({ address: at, owner, lamports, executable: false, data });
-    const read = () => readDlmmFirstStep(chain.reader, mint);
+    const read = () =>
+      readDlmmFirstStep(chain.reader, mint, RECORDED_DLMM_CONFIG);
 
     // Nothing at either address: the first step is due.
     expect(await read()).toEqual({ status: "due" });
-    // The record and the pair's launch pool in one request, and nothing
-    // read beside it: a first step that lands meanwhile shows whole or not
-    // at all.
+    // The record and the token's pool through Bench's config in one
+    // request, and nothing read beside it: a first step that lands meanwhile
+    // shows whole or not at all.
     expect(chain.requests).toEqual([[recordAt, poolAt]]);
     expect(chain.reads).toEqual([recordAt, poolAt]);
 
@@ -756,6 +787,17 @@ describe("what the launcher reads of the DLMM Pro settings and a token's record"
       )
     );
     expect(await read()).toEqual({ status: "pool-taken" });
+
+    // While the settings name no config, no first step can run, and the
+    // record alone says whether one ran: the pool's address isn't read.
+    const requests = chain.requests.length;
+    const withoutConfig = () => readDlmmFirstStep(chain.reader, mint, null);
+    expect(await withoutConfig()).toEqual({ status: "due" });
+    expect(chain.requests.slice(requests)).toEqual([[recordAt]]);
+    put(recordAt, BENCH_PROGRAM_ADDRESS, record);
+    expect(await withoutConfig()).toMatchObject({ status: "ran" });
+    chain.accounts.delete(recordAt);
+
     chain.accounts.delete(poolAt);
     expect(await read()).toEqual({ status: "due" });
 
@@ -932,6 +974,73 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
     expect(await verifyDlmmLaunch(chain.reader, { owner, mint })).toEqual({
       ok: false,
       failed: ["launch-record"],
+    });
+  });
+
+  test("the pool's kind: through the config its record names, the program's PDA its partner without a share; a launch pool only for a record that names no config", async () => {
+    const { chain, owner, mint } = await launchedChain("launch-0");
+    const token = recordedToken("launch-0");
+    const poolAt = address(token.pool);
+    const original = chain.accounts.get(poolAt)!;
+    const verify = () => verifyDlmmLaunch(chain.reader, { owner, mint });
+    const withPool = (change: (data: Uint8Array) => void) => {
+      const data = Uint8Array.from(original.data);
+      change(data);
+      chain.set({ ...original, data });
+      return verify();
+    };
+    expect(await verify()).toEqual({ ok: true });
+    // dlmm/accounts.ts: the partner at 280, its share at 568, the pool's
+    // type at 570.
+    const creatorFails: Awaited<ReturnType<typeof verifyDlmmLaunch>> = {
+      ok: false,
+      failed: ["pool-creator"],
+    };
+    expect(
+      await withPool((data) => data.set(getAddressEncoder().encode(owner), 280))
+    ).toEqual(creatorFails);
+    expect(await withPool((data) => data.set(new Uint8Array(32), 280))).toEqual(
+      creatorFails
+    );
+    expect(
+      await withPool((data) => {
+        data[568] = 1;
+      })
+    ).toEqual(creatorFails);
+    expect(
+      await withPool((data) => {
+        data[570] = POOL_TYPE_LAUNCH;
+      })
+    ).toEqual(creatorFails);
+    // The PDA of another program isn't Bench's.
+    const [elsewhere] = await getProgramDerivedAddress({
+      programAddress: DLMM_PRO_PROGRAM_ADDRESS,
+      seeds: [new TextEncoder().encode("dlmm_pool_creator")],
+    });
+    expect(
+      await withPool((data) =>
+        data.set(getAddressEncoder().encode(elsewhere), 280)
+      )
+    ).toEqual(creatorFails);
+    chain.set(original);
+    expect(await verify()).toEqual({ ok: true });
+
+    // A record that names no config stands for a launch pool from before
+    // Bench's config: the pool through a config is neither at the pair's
+    // launch pool's address nor a launch pool.
+    const recordAt = await dlmmRecordAddress(mint);
+    chain.set({
+      ...chain.accounts.get(recordAt)!,
+      data: await dlmmRecordData(
+        token,
+        await recordedDlmmSettings(),
+        NOW - 60n,
+        "11111111111111111111111111111111" as Address
+      ),
+    });
+    expect(await verify()).toEqual({
+      ok: false,
+      failed: ["dlmm-record", "pool-creator"],
     });
   });
 

@@ -89,10 +89,12 @@ describe("Anchor's tag in front of an event sent as a call", () => {
     const instructionCount = Object.values(BenchInstruction).filter(
       (value) => typeof value === "number"
     ).length;
-    // Today's build has 32: the fill's five since step 15, claim_tokens
-    // since the second review's fixes (2026-11-27), and add_pull_key and
-    // remove_pull_key gone since one pull key per owner (2026-11-28).
-    expect(instructionCount).toBe(32);
+    // Today's build has 33: the fill's five since step 15, claim_tokens
+    // since the second review's fixes (2026-11-27), add_pull_key and
+    // remove_pull_key gone since one pull key per owner (2026-11-28), and
+    // set_dlmm_config since Bench's pools are created through its config
+    // (2026-12-10).
+    expect(instructionCount).toBe(33);
     expect(ofInstructions).toHaveLength(instructionCount);
     for (const [name, value] of ofInstructions) {
       expect({ name, bytes: hexOf(value) }).not.toEqual({ name, bytes: tag });

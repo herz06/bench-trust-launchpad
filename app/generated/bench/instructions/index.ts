@@ -33,6 +33,7 @@ export * from "./revealOrders";
 export * from "./setAdmin";
 export * from "./setApprovalSigner";
 export * from "./setBenchPayer";
+export * from "./setDlmmConfig";
 export * from "./setDlmmTemplate";
 export * from "./setPasskeyOrigin";
 export * from "./setTreasury";

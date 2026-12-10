@@ -8,9 +8,12 @@ name: Live mainnet programs
 # them changed, or when started by hand with "tests", the end-to-end tests of
 # tokens on DLMM Pro then run against the live program on a copy of mainnet.
 # (Decided 2026-11-21, to save runner minutes: the tests don't run every
-# week.) Bench's pools on DLMM Pro are launch pools, which need no config: the
-# tests also try to create a token's pool as a stranger would, which DLMM Pro
-# must refuse.
+# week.) Bench's pools on DLMM Pro are created through Bench's config, which
+# the copy serves as mainnet holds it: the tests also try to create a token's
+# pool through it as a stranger would, which DLMM Pro must refuse. They run
+# Bench's program as the copy serves it too, mainnet's own build: between a
+# merge that changes the program and mainnet's upgrade, start them by hand
+# only after the upgrade.
 # Reads mainnet through its public endpoint; sends nothing to it.
 
 on:

@@ -25,6 +25,11 @@ export const DLMM_ORDER_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
   105, 110, 116,
 ]);
 
+export const DLMM_POOL_CREATOR_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 112, 111, 111, 108, 95, 99, 114, 101, 97, 116, 111,
+  114,
+]);
+
 export const DLMM_POOL_SEED: ReadonlyUint8Array = new Uint8Array([
   100, 108, 109, 109, 95, 112, 111, 111, 108,
 ]);
@@ -76,10 +81,6 @@ export const LAUNCH_PAYER_SEED: ReadonlyUint8Array = new Uint8Array([
 
 export const LAUNCH_SEED: ReadonlyUint8Array = new Uint8Array([
   108, 97, 117, 110, 99, 104,
-]);
-
-export const LAUNCH_TOKENS_SEED: ReadonlyUint8Array = new Uint8Array([
-  108, 97, 117, 110, 99, 104, 95, 116, 111, 107, 101, 110, 115,
 ]);
 
 export const LAUNCH_WSOL_SEED: ReadonlyUint8Array = new Uint8Array([

@@ -3,15 +3,17 @@
  * should be (docs/docs-index.md, step 22, from the outside audit): the
  * admin and one waiting, Bench's payer and one waiting, the approval key,
  * the treasury and the site address each the intended one and none a
- * published test key (F-12, F-26, F-28), and the stored template the one
+ * published test key (F-12, F-26, F-28), the stored template the one
  * the given starting market cap works out to, before launches open (F-10,
- * F-13: neither the freeze nor the launch switch can be undone).
+ * F-13: neither the freeze nor the launch switch can be undone), and
+ * Bench's config on DLMM Pro the given one.
  *
  * A setting whose expected value isn't given isn't compared, and its line
  * says so. What needs no expected value is always checked: nobody waiting
  * to confirm, two different keys, no published test key, the treasury the
  * one the app pins for the cluster (where it pins one), the fee account at
- * its rent minimum, and the referral account.
+ * its rent minimum, the referral account, and a stored config one Bench's
+ * pools can be created through (the program's own check of it).
  *
  * Pure: accounts and expected values in, lines out.
  * scripts/checks/settings.ts reads the cluster and prints them. No
@@ -22,6 +24,8 @@ import type { DlmmSettings } from "../../app/generated/bench/accounts/dlmmSettin
 import type { Global } from "../../app/generated/bench/accounts/global";
 import { PUBLIC_TEST_KEYS } from "../../app/lib/chain/public-test-keys";
 import {
+  dlmmConfigOf,
+  dlmmConfigProblem,
   dlmmTemplateArguments,
   type DlmmTemplateArguments,
 } from "../../app/lib/dlmm/bench-settings";
@@ -67,6 +71,8 @@ export type SettingsExpected = {
   launches?: "open" | "closed";
   frozen?: "yes" | "no";
   template?: TemplateInput;
+  /** Bench's config on DLMM Pro, which every pool is created through. */
+  config?: Address;
 };
 
 /** What scripts/checks/settings.ts read of the cluster. */
@@ -81,6 +87,10 @@ export type SettingsRead = {
   rentMinimum: bigint;
   /** The account at the treasury's associated wrapped-SOL address; null where nothing is there, or no treasury is set. */
   referralAccount: { owner: Address; data: Uint8Array } | null;
+  /** The account at the address of the config the DLMM Pro settings name; null where nothing is there, or they name none. */
+  configAccount: { owner: Address; data: Uint8Array } | null;
+  /** The program's PDA `["dlmm_pool_creator"]`: the only pool creator authority Bench's config may name. */
+  poolCreator: Address;
   /**
    * The treasury the app pins for this cluster and hands to every browser
    * (app/lib/server/treasury-pins.ts); null or absent where the app reads
@@ -300,6 +310,24 @@ export function settingsChecks(
         got === value ? String(got) : `stored: ${got}; expected: ${value}`
       );
     }
+
+  // Bench's config: launches wait while none is named (`DlmmConfigNotSet`).
+  const config = dlmmConfigOf(stored);
+  compare(
+    "Bench's DLMM Pro config",
+    "--config",
+    config ?? ZERO_ADDRESS,
+    expected.config,
+    shownAddress
+  );
+  if (config) {
+    const problem = dlmmConfigProblem(read.configAccount, read.poolCreator);
+    check(
+      "the stored config is one Bench's pools can be created through: DLMM Pro's, a dynamic config of the program's PDA, no permission, no partner share",
+      problem === null,
+      problem ?? ""
+    );
+  }
   return lines;
 }
 
@@ -316,12 +344,13 @@ export type SettingsArguments = {
 /** The flags that take an address, and the setting each one is the expected value of. */
 const ADDRESS_FLAGS = new Map<
   string,
-  "admin" | "payer" | "approval" | "treasury"
+  "admin" | "payer" | "approval" | "treasury" | "config"
 >([
   ["--admin", "admin"],
   ["--payer", "payer"],
   ["--approval", "approval"],
   ["--treasury", "treasury"],
+  ["--config", "config"],
 ]);
 const SWITCH_FLAGS: ReadonlySet<string> = new Set(["--mainnet", "--local"]);
 const VALUE_FLAGS: ReadonlySet<string> = new Set([

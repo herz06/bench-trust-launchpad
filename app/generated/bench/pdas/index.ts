@@ -10,6 +10,7 @@ export * from "./benchFees";
 export * from "./dlmmSettings";
 export * from "./global";
 export * from "./metadata";
+export * from "./poolCreator";
 export * from "./pullKeys";
 export * from "./saleVault";
 export * from "./tokenNumber";

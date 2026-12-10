@@ -31,6 +31,7 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
+import { RECORDED_DLMM_CONFIG } from "../server/test-dlmm-launch";
 import { loadClaimable, type FeeChainReader } from "../claim-fees/chain";
 import { checkPreparedClaim } from "../claim-fees/client";
 import { previewFees } from "../claim-fees/preview";
@@ -404,7 +405,8 @@ async function dlmmChain(
           bump: 255,
           positionNftMintBump: 255,
           orderNftMintBump: 255,
-          reserved: new Uint8Array(64),
+          config: RECORDED_DLMM_CONFIG,
+          reserved: new Uint8Array(32),
         })
       )
     );

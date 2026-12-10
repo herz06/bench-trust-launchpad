@@ -20,6 +20,7 @@ import {
   multisigBytes,
   programDataBytes,
   pullKeysBytes,
+  POOL_CONFIG,
   templateBytes,
   testAddress,
 } from "./test-accounts";
@@ -580,7 +581,10 @@ describe("the weekly mail", () => {
     expect(lines).toContain("Site build: build-one-1234567.");
     const settings = lines.find((line) => line.startsWith("Settings: "))!;
     expect(settings).toContain(`admin ${GLOBAL.admin}; `);
-    expect(settings).toContain("launches open no; template frozen no.");
+    // Bench's config on DLMM Pro too: every new pool is created through it.
+    expect(settings).toContain(
+      `launches open no; template frozen no; DLMM Pro config ${POOL_CONFIG}.`
+    );
     // Watched, and not listed every week: the template's values and the bytes no field names.
     expect(settings).not.toContain("template's ");
     expect(settings).not.toContain("reserved");

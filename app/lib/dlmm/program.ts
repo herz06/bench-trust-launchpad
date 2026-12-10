@@ -75,8 +75,9 @@ export const DYNAMIC_CONFIG_DISCRIMINATOR = tag(
 export const SWAP_DISCRIMINATOR = tag(248, 198, 158, 145, 225, 117, 135, 200);
 /**
  * The first 8 bytes of `initialize_launch_pool`'s data: the instruction
- * that creates a pair's launch pool. Bench's program sends it for each
- * token, inside its own `dlmm_create_pool`; the app doesn't send it.
+ * that creates a pair's launch pool. Bench's program sent it for each token
+ * until it had a config of its own (the tokens launched before 2026-12-10);
+ * the app doesn't send it.
  */
 export const INITIALIZE_LAUNCH_POOL_DISCRIMINATOR = tag(
   93,
@@ -87,6 +88,22 @@ export const INITIALIZE_LAUNCH_POOL_DISCRIMINATOR = tag(
   146,
   140,
   86
+);
+/**
+ * The first 8 bytes of `initialize_pool_with_dynamic_config`'s data: the
+ * instruction that creates a pool through a dynamic config. Bench's program
+ * sends it for each token through Bench's config, inside its own
+ * `dlmm_create_pool`; the app doesn't send it.
+ */
+export const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR = tag(
+  149,
+  82,
+  72,
+  197,
+  253,
+  252,
+  68,
+  15
 );
 /**
  * The first seed of a launch pool's address, before the pair's two mints

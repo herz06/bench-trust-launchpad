@@ -63,7 +63,7 @@ describe("readFeeState for a token on DLMM Pro", () => {
     expect(slot.feePendingY).toBe(0n);
     expect(slot.feeGrowthCheckpointY).toBe(0n);
     const paid = BigInt(DLMM_CLAIM.feesLamports);
-    expect(paid).toBe(24_179_120n);
+    expect(paid).toBe(27_201_511n);
     expect(await readFeeState(chain.reader, token)).toEqual({
       fees: paid,
       bench: paid / 2n,

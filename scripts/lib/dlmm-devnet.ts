@@ -118,8 +118,8 @@ export type DlmmInstructionKind = keyof DlmmEventOf;
  * Each instruction: its discriminator, the place of the token's mint among
  * its accounts (the generated client's order: app/generated/bench/
  * instructions/dlmm*.ts; program-actions.ts has the last three too), whether
- * it is a launch step, which a token launched before the upgrade has from
- * the previous build with the mint one place further (app/lib/dlmm/
+ * it is a launch step, which a token launched before an upgrade has from an
+ * earlier build with its accounts in another order (app/lib/dlmm/
  * launch-steps.ts), and the event it writes.
  */
 const INSTRUCTIONS: {
@@ -133,7 +133,7 @@ const INSTRUCTIONS: {
 } = {
   "create-pool": {
     discriminator: DLMM_CREATE_POOL_DISCRIMINATOR,
-    mintAt: 4,
+    mintAt: 5,
     launchStep: true,
     event: DLMM_POOL_CREATED_EVENT_DISCRIMINATOR,
     decoder: getDlmmPoolCreatedEventDecoder(),

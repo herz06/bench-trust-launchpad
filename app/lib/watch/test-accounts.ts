@@ -4,6 +4,7 @@
  * program data account's head and a Squads multisig by their layouts.
  */
 import {
+  address,
   getAddressDecoder,
   getAddressEncoder,
   type Address,
@@ -92,13 +93,22 @@ export const TEMPLATE = {
   topArrayIndex: 168,
 };
 
-export function templateBytes(of: Partial<typeof TEMPLATE> = {}): Uint8Array {
+/** Bench's config on DLMM Pro, which the same account names beside the template. */
+export const POOL_CONFIG = address(
+  "DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2"
+);
+
+export function templateBytes(
+  of: Partial<typeof TEMPLATE> = {},
+  poolConfig: Address = POOL_CONFIG
+): Uint8Array {
   return new Uint8Array(
     getDlmmSettingsEncoder().encode({
       ...TEMPLATE,
       ...of,
       bump: 252,
-      reserved: new Uint8Array(64),
+      poolConfig,
+      reserved: new Uint8Array(32),
     })
   );
 }

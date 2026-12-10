@@ -20,7 +20,12 @@ import {
   type Global,
 } from "../../app/generated/bench";
 import { PUBLIC_TEST_KEYS } from "../../app/lib/chain/public-test-keys";
+import { DLMM_DYNAMIC_CONFIG_SIZE } from "../../app/lib/dlmm/accounts";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
+import {
+  DLMM_PRO_PROGRAM_ADDRESS,
+  DYNAMIC_CONFIG_DISCRIMINATOR,
+} from "../../app/lib/dlmm/program";
 import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
@@ -90,6 +95,24 @@ function globalWith(
   );
 }
 
+/** What the settings hold where they name no config: 32 zero bytes. */
+const NO_CONFIG = "11111111111111111111111111111111" as Address;
+/** Bench's config, and the program's PDA that is its only pool creator authority. */
+const CONFIG = "DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2" as Address;
+const PDA = "DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6" as Address;
+
+/** A dynamic config of DLMM Pro's for `authority`, as DLMM Pro lays it out, with `change` made to its bytes. */
+function configAccount(
+  authority: Address = PDA,
+  change: (data: Uint8Array) => void = () => {}
+) {
+  const data = new Uint8Array(DLMM_DYNAMIC_CONFIG_SIZE);
+  data.set(DYNAMIC_CONFIG_DISCRIMINATOR, 0);
+  data.set(getAddressEncoder().encode(authority), 24);
+  change(data);
+  return { owner: DLMM_PRO_PROGRAM_ADDRESS, data };
+}
+
 /** The DLMM Pro settings as `set_dlmm_template` leaves them for 100 SOL at tick spacing 32, with `fields` changed. */
 function settingsWith(fields: Partial<DlmmSettings> = {}): DlmmSettings {
   const values = dlmmTemplateArguments(TEMPLATE);
@@ -107,7 +130,9 @@ function settingsWith(fields: Partial<DlmmSettings> = {}): DlmmSettings {
       floorArrayIndex: values.template.floorTickArrayIndex,
       topArrayIndex: values.template.topTickArrayIndex,
       bump: 255,
-      reserved: new Uint8Array(64),
+      // Set by `set_dlmm_config`, on its own.
+      poolConfig: CONFIG,
+      reserved: new Uint8Array(32),
       ...fields,
     })
   );
@@ -133,6 +158,8 @@ const readWith = (change: Partial<SettingsRead> = {}): SettingsRead => ({
   benchFeesLamports: RENT_MINIMUM,
   rentMinimum: RENT_MINIMUM,
   referralAccount: wrappedSolAccount(TREASURY),
+  configAccount: configAccount(),
+  poolCreator: PDA,
   ...change,
 });
 
@@ -146,7 +173,11 @@ const EXPECTED: SettingsExpected = {
   launches: "closed",
   frozen: "yes",
   template: TEMPLATE,
+  config: CONFIG,
 };
+
+const CONFIG_USABLE =
+  "the stored config is one Bench's pools can be created through: DLMM Pro's, a dynamic config of the program's PDA, no permission, no partner share";
 
 const failing = (
   change: Partial<SettingsRead>,
@@ -194,6 +225,8 @@ describe("settings as they should be", () => {
       ...TEMPLATE_FIELDS.map(
         (field) => `the stored ${field} is the given template's`
       ),
+      "Bench's DLMM Pro config is as expected",
+      CONFIG_USABLE,
     ]);
     // What was found stands beside each comparison.
     const detail = Object.fromEntries(
@@ -274,6 +307,7 @@ describe("a setting whose expected value isn't given", () => {
       "the launch switch isn't compared (no --launches): stored: closed",
       "the template's freeze isn't compared (no --frozen): stored: yes",
       "the template isn't compared (no --template): stored: M0 100000000000 lamports, tick spacing 32, order 1000000 lamports",
+      `Bench's DLMM Pro config isn't compared (no --config): stored: ${CONFIG}`,
     ]);
     // What needs no expected value is checked all the same.
     expect(
@@ -289,6 +323,7 @@ describe("a setting whose expected value isn't given", () => {
       "the treasury isn't a published test key",
       "bench_fees holds its rent minimum",
       "the referral account is the treasury's wrapped-SOL account",
+      CONFIG_USABLE,
     ]);
   });
 
@@ -311,6 +346,7 @@ describe("a setting whose expected value isn't given", () => {
       "the launch switch isn't compared (no --launches)",
       "the template's freeze isn't compared (no --frozen)",
       "the template isn't compared (no --template)",
+      "Bench's DLMM Pro config isn't compared (no --config)",
     ]);
   });
 
@@ -338,6 +374,11 @@ describe("a setting whose expected value isn't given", () => {
     expect(detail["the template isn't compared (no --template)"]).toBe(
       "stored: none"
     );
+    // No settings name no config, and there is no config to check.
+    expect(detail["Bench's DLMM Pro config isn't compared (no --config)"]).toBe(
+      "stored: not set"
+    );
+    expect(lines.some(({ name }) => name === CONFIG_USABLE)).toBe(false);
     // Two keys nobody has set aren't one key in two roles. What a finished
     // setup needs and this one lacks still fails.
     expect(failedNames(lines)).toEqual([
@@ -615,7 +656,65 @@ describe("each setting that isn't what it should be fails its own check, and onl
     ]);
     expect(failing({ dlmmSettings: null })).toEqual([
       "the DLMM Pro settings exist",
+      "Bench's DLMM Pro config is as expected",
     ]);
+  });
+
+  test("another config, or none yet: its comparison alone", () => {
+    const OTHER_CONFIG = addressOf(6);
+    expect(
+      failing({ dlmmSettings: settingsWith({ poolConfig: OTHER_CONFIG }) })
+    ).toEqual(["Bench's DLMM Pro config is as expected"]);
+    const none = settingsChecks(
+      readWith({
+        dlmmSettings: settingsWith({ poolConfig: NO_CONFIG }),
+        configAccount: null,
+      }),
+      EXPECTED
+    );
+    expect(failedNames(none)).toEqual([
+      "Bench's DLMM Pro config is as expected",
+    ]);
+    expect(none.find(({ result }) => result === "FAIL")?.detail).toBe(
+      `stored: not set; expected: ${CONFIG}`
+    );
+    // None is what is expected before the admin sets it.
+    expect(
+      failing(
+        {
+          dlmmSettings: settingsWith({ poolConfig: NO_CONFIG }),
+          configAccount: null,
+        },
+        { ...EXPECTED, config: NO_CONFIG }
+      )
+    ).toEqual([]);
+  });
+
+  test("a stored config the program would refuse now: nothing there, another program's, another pool creator, a permission, a partner share", () => {
+    const detailOf = (account: SettingsRead["configAccount"]) => {
+      const lines = settingsChecks(
+        readWith({ configAccount: account }),
+        EXPECTED
+      );
+      expect(failedNames(lines)).toEqual([CONFIG_USABLE]);
+      return lines.find(({ result }) => result === "FAIL")?.detail;
+    };
+    expect(detailOf(null)).toBe("nothing lives at that address");
+    expect(detailOf({ ...configAccount(), owner: STRANGER })).toBe(
+      "the account there isn't DLMM Pro's"
+    );
+    expect(detailOf(configAccount(PDA, (data) => (data[0] ^= 1)))).toBe(
+      "the account there isn't a dynamic config of DLMM Pro's"
+    );
+    expect(detailOf(configAccount(STRANGER))).toBe(
+      `its pool creator authority is ${STRANGER}, not the program's PDA ${PDA}`
+    );
+    expect(detailOf(configAccount(PDA, (data) => (data[56] = 1)))).toBe(
+      "it carries a permission (1)"
+    );
+    expect(detailOf(configAccount(PDA, (data) => (data[72] = 100)))).toBe(
+      "it gives a partner 100 bps of Meteora's part of each fee"
+    );
   });
 });
 
@@ -640,6 +739,8 @@ describe("the read-back's arguments", () => {
         "closed",
         "--frozen",
         "yes",
+        "--config",
+        CONFIG,
       ])
     ).toEqual({ cluster: "mainnet", expected: EXPECTED });
     expect(parseSettingsArguments([])).toEqual({
@@ -701,6 +802,9 @@ describe("the read-back's arguments", () => {
       "--launches takes open or closed"
     );
     expect(refused(["--frozen", "frozen"])).toBe("--frozen takes yes or no");
+    expect(refused(["--config", "nope"])).toBe(
+      "--config takes a Solana address"
+    );
     const template =
       '--template takes "<M0 in SOL> <tick spacing> [order lamports]"';
     for (const value of [

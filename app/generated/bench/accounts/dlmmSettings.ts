@@ -15,6 +15,8 @@ import {
   fetchEncodedAccounts,
   fixDecoderSize,
   fixEncoderSize,
+  getAddressDecoder,
+  getAddressEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getI32Decoder,
@@ -111,6 +113,14 @@ export type DlmmSettings = {
   floorArrayIndex: number;
   topArrayIndex: number;
   bump: number;
+  /**
+   * Bench's DLMM Pro config (`set_dlmm_config`): a dynamic config of
+   * Meteora's whose pool creator authority is this program's PDA
+   * `["dlmm_pool_creator"]`. All zeros until it is set, and no pool can be
+   * created until then. Out of the room the account kept for later
+   * settings, so the account is as long as before.
+   */
+  poolConfig: Address;
   /** Room for later settings. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -166,6 +176,14 @@ export type DlmmSettingsArgs = {
   floorArrayIndex: number;
   topArrayIndex: number;
   bump: number;
+  /**
+   * Bench's DLMM Pro config (`set_dlmm_config`): a dynamic config of
+   * Meteora's whose pool creator authority is this program's PDA
+   * `["dlmm_pool_creator"]`. All zeros until it is set, and no pool can be
+   * created until then. Out of the room the account kept for later
+   * settings, so the account is as long as before.
+   */
+  poolConfig: Address | HasAddress;
   /** Room for later settings. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -187,7 +205,8 @@ export function getDlmmSettingsEncoder(): FixedSizeEncoder<DlmmSettingsArgs> {
       ["floorArrayIndex", getI32Encoder()],
       ["topArrayIndex", getI32Encoder()],
       ["bump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 64)],
+      ["poolConfig", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: DLMM_SETTINGS_DISCRIMINATOR })
   );
@@ -209,7 +228,8 @@ export function getDlmmSettingsDecoder(): FixedSizeDecoder<DlmmSettings> {
     ["floorArrayIndex", getI32Decoder()],
     ["topArrayIndex", getI32Decoder()],
     ["bump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 64)],
+    ["poolConfig", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 

@@ -30,6 +30,13 @@ export const UPGRADEABLE_LOADER =
 /** Squads v4, the program of Bench's multisig. */
 export const SQUADS_PROGRAM =
   "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf" as Address;
+/**
+ * The DLMM Pro settings' config while none is set: 32 zero bytes, as
+ * app/lib/dlmm/bench-settings.ts reads it (dlmmConfigOf). Written out here
+ * because the Worker is made of the watch's own modules and the generated
+ * client only (scripts/lib/watcher-worker.test.ts).
+ */
+const NO_DLMM_CONFIG = "11111111111111111111111111111111" as Address;
 
 /** How much of each account one read asks for: more than the largest of the settings, the template and the multisig. */
 export const WATCHED_BYTES = 512;
@@ -113,7 +120,13 @@ export function readGlobal(data: Uint8Array): SettingFacts | null {
 /** What every one of the launch template's values is called by, before its field's name (the settings' own switch is "template frozen"). */
 export const TEMPLATE_VALUE = "template's ";
 
-/** The launch template's values, each by its field's name. Null for bytes that aren't the account. */
+/**
+ * The launch template's values, each by its field's name, and Bench's config
+ * on DLMM Pro, which the same account holds: every pool is created through
+ * it, and the admin may set it anew after the freeze too (set_dlmm_config),
+ * so a change is reported like any other. Null for bytes that aren't the
+ * account.
+ */
 export function readTemplate(data: Uint8Array): SettingFacts | null {
   if (data.length < getDlmmSettingsSize()) return null;
   let template;
@@ -129,6 +142,8 @@ export function readTemplate(data: Uint8Array): SettingFacts | null {
     if (typeof value === "bigint" || typeof value === "number")
       // The bump is the account's own, not a setting.
       if (name !== "bump") facts[`${TEMPLATE_VALUE}${name}`] = value.toString();
+  facts["DLMM Pro config"] =
+    template.poolConfig === NO_DLMM_CONFIG ? "none" : template.poolConfig;
   facts[`${TEMPLATE_VALUE}reserved bytes`] = hexOf(template.reserved);
   return facts;
 }

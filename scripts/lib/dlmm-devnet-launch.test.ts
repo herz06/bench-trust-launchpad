@@ -38,21 +38,26 @@ import {
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
 } from "../../app/generated/bench";
+import { RECORDED_DLMM_CONFIG } from "../../app/lib/server/test-dlmm-launch";
 import type { WatchInstruction } from "../../app/lib/chain/transactions";
 import {
   DLMM_POOL_HEADER_SIZE,
   type DlmmSwapEvent,
 } from "../../app/lib/dlmm/accounts";
+import { findDlmmLaunchPoolAddress } from "../../app/lib/dlmm/addresses";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
 import {
   DLMM_PRO_PROGRAM_ADDRESS,
   EVENT_TAG,
-  POOL_TYPE_DYNAMIC,
+  POOL_TYPE_LAUNCH,
+  POOL_TYPE_STATIC,
 } from "../../app/lib/dlmm/program";
 import { sqrtPriceAtTick } from "../../app/lib/dlmm/ticks";
 import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
 } from "../../app/lib/launch-addresses";
 import { presaleFee, TOTAL_SUPPLY } from "../../app/lib/launch-template";
 import { fillOrders } from "../../app/lib/trusted-sale/fill";
@@ -98,6 +103,8 @@ const dlmm = (data: Uint8Array): AccountData => ({
 const key = (value: string) => getAddressEncoder().encode(address(value));
 /** An address that is nobody's in these launches. */
 const OTHER = address("11111111111111111111111111111112");
+/** What a record names where it names no config: 32 zero bytes. */
+const NO_CONFIG = address("11111111111111111111111111111111");
 
 /** A token account (SPL Token or Token-2022) holding `amount` of `mint` for `owner`. */
 function tokenAccount(
@@ -120,7 +127,7 @@ const tokenNamed = (name: string): Token => {
   return found;
 };
 
-/** Bench's DLMM Pro settings as the admin set them for these launches: the template alone. */
+/** Bench's DLMM Pro settings as the admin set them for these launches: the template, and Bench's config. */
 function settingsOf(): DlmmSettings {
   return {
     discriminator: DLMM_SETTINGS_DISCRIMINATOR,
@@ -136,7 +143,8 @@ function settingsOf(): DlmmSettings {
     floorArrayIndex: T.floorTickArrayIndex,
     topArrayIndex: T.topTickArrayIndex,
     bump: 255,
-    reserved: new Uint8Array(64),
+    poolConfig: RECORDED_DLMM_CONFIG,
+    reserved: new Uint8Array(32),
   };
 }
 
@@ -163,7 +171,8 @@ function recordOf(token: Token): DlmmPoolRecord {
     bump: 254,
     positionNftMintBump: 253,
     orderNftMintBump: 252,
-    reserved: new Uint8Array(64),
+    config: RECORDED_DLMM_CONFIG,
+    reserved: new Uint8Array(32),
   };
 }
 
@@ -181,6 +190,7 @@ async function launchInput(index: number): Promise<DlmmLaunchInput> {
     mint,
     tokenState,
     positionNftMint,
+    poolCreator: await findDlmmPoolCreatorAddress(),
     presale,
     // The recorded launches are from before the fill: each bought with the whole sale.
     buy: presale,
@@ -272,14 +282,14 @@ const LAUNCH_RECORD =
   "the launch record names DLMM Pro, the pool and the position of the token's DLMM record, no restart owed";
 const RECORD =
   "the token's DLMM record names the pool's own accounts, a usable floor and the highest usable tick as its top";
-const LAUNCH_POOL =
-  "the token's pool is the launch pool of the token and wrapped SOL, at the one address the two mints give";
+const POOL_ADDRESS =
+  "the token's pool is the pool of the token and wrapped SOL through the config its record names, at the one address they give";
 const RECORD_TEMPLATE =
-  "the pool was created with the template in Bench's DLMM settings";
+  "the pool was created with the template in Bench's DLMM settings, through the config they name";
 const TOKENS =
   "the pool pairs the token with wrapped SOL, both classic SPL tokens, in the record's reserves";
 const CREATOR =
-  "the token state created the pool, as a launch pool with no partner";
+  "the token state created the pool, through Bench's config: its partner the program's PDA, with no share";
 const START = "the pool started at the floor's price, the floor tick's own";
 const SPACING = "the pool's tick spacing is the template's";
 const FEE_MODE =
@@ -303,7 +313,7 @@ const SUPPLY_HELD =
 const ACCOUNTED =
   "every token is accounted for: Bench's vault keeps dust, the pool's reserve and the payout vault hold the rest, the payout vault what the sale bought";
 const HELPERS =
-  "the launch's helper accounts are gone: its payer of rent, and the two that held what the first step showed DLMM Pro";
+  "the launch's helper accounts are gone: its payer of rent, and its wrapped-SOL account";
 
 // ---------------------------------------------------------------- tests
 
@@ -325,8 +335,9 @@ describe("the template in Bench's DLMM settings", () => {
     }).toEqual(vectors.template);
     const checks = dlmmSettingsChecks(settingsOf());
     expect(failedNames(checks)).toEqual([]);
-    expect(checks).toHaveLength(4);
-    expect(checks[1].detail).toBe(
+    expect(checks).toHaveLength(5);
+    expect(checks[0].detail).toBe(RECORDED_DLMM_CONFIG);
+    expect(checks[2].detail).toBe(
       "floor tick -53472, top tick 443616 at tick spacing 32; a token starts at 100.017488818 SOL of market cap (M0 100 SOL)"
     );
   });
@@ -345,7 +356,12 @@ describe("the template in Bench's DLMM settings", () => {
       "Bench's DLMM Pro settings hold a template",
     ]);
     expect(failedNames(dlmmSettingsChecks(null))).toEqual([
+      "Bench's DLMM Pro settings name the config its pools are created through",
       "Bench's DLMM Pro settings hold a template",
+    ]);
+    // No config yet: the template alone is no launch.
+    expect(failed({ poolConfig: NO_CONFIG })).toEqual([
+      "Bench's DLMM Pro settings name the config its pools are created through",
     ]);
     expect(
       failed({
@@ -370,8 +386,11 @@ describe("the template in Bench's DLMM settings", () => {
   });
 
   test("settings that aren't ready say why, and what the admin does about it", () => {
+    expect(
+      dlmmSettingsChecks({ ...settingsOf(), poolConfig: NO_CONFIG })[0].detail
+    ).toBe("none: the admin sets it (scripts/set-dlmm-config.ts)");
     const detail = (settings: DlmmSettings | null) =>
-      dlmmSettingsChecks(settings)[0].detail;
+      dlmmSettingsChecks(settings)[1].detail;
     expect(detail(settingsOf())).toBe("ready");
     expect(detail(null)).toBe(
       "there are no DLMM Pro settings yet: the admin sets the template first (scripts/set-dlmm-template.ts)"
@@ -386,10 +405,10 @@ describe("the template in Bench's DLMM settings", () => {
 
 describe("the addresses a token's DLMM record names", () => {
   for (const token of vectors.tokens)
-    test(`${token.name}: the launch pool of its mint and wrapped SOL, and from that pool, its range and Bench's NFT mint the rest, as the recorded launch had them`, async () => {
+    test(`${token.name}: the pool of its mint and wrapped SOL through Bench's config, and from that pool, its range and Bench's NFT mint the rest, as the recorded launch had them`, async () => {
       expect(
         await dlmmRecordAddressesOf(
-          { pool: address(token.pool), ...T },
+          { pool: address(token.pool), config: RECORDED_DLMM_CONFIG, ...T },
           address(token.mint),
           address(token.tokenState),
           address(token.positionNftMint)
@@ -405,6 +424,23 @@ describe("the addresses a token's DLMM record names", () => {
         tickArrayUpper: address(token.topTickArray),
       });
     });
+
+  test("a record that names no config, from before Bench's: the pair's launch pool", async () => {
+    const token = tokenNamed("launch-3");
+    const derived = await dlmmRecordAddressesOf(
+      { pool: address(token.pool), config: NO_CONFIG, ...T },
+      address(token.mint),
+      address(token.tokenState),
+      address(token.positionNftMint)
+    );
+    expect(derived?.pool).toBe(
+      await findDlmmLaunchPoolAddress({
+        mintA: address(token.mint),
+        mintB: WSOL_MINT_ADDRESS,
+      })
+    );
+    expect(derived?.pool).not.toBe(address(token.pool));
+  });
 });
 
 describe("every recorded launch reads back", () => {
@@ -527,21 +563,22 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
     ).toContain(TOKENS);
   });
 
-  test("a pool that isn't the pair's launch pool", async () => {
-    // The two mints give another address than the record names.
+  test("a pool that isn't the pair's pool through the config its record names", async () => {
+    // The config and the two mints give another address than the record names.
     expect(
       await failing(3, (input) => ({
         ...input,
         derived: { ...input.derived!, pool: OTHER },
       }))
-    ).toEqual([LAUNCH_POOL]);
-    // A record around a pool at another address, as one through a config
-    // would be, with everything that follows from that pool: the record
-    // holds together and the launch record names its pool, so only the
-    // address itself says that this isn't the pair's launch pool.
+    ).toEqual([POOL_ADDRESS]);
+    // A record around a pool at another address, as one through another
+    // config would be, with everything that follows from that pool: the
+    // record holds together and the launch record names its pool, so only
+    // the address itself says that this isn't the pair's pool through the
+    // config.
     const token = tokenNamed("launch-3");
     const elsewhere = (await dlmmRecordAddressesOf(
-      { pool: OTHER, ...T },
+      { pool: OTHER, config: RECORDED_DLMM_CONFIG, ...T },
       address(token.mint),
       address(token.tokenState),
       address(token.positionNftMint)
@@ -553,18 +590,53 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
       launchRecord: { ...input.launchRecord!, pool: OTHER },
       derived: elsewhere,
     }));
-    expect(failed).toContain(LAUNCH_POOL);
+    expect(failed).toContain(POOL_ADDRESS);
     expect(failed).not.toContain(RECORD);
     expect(failed).not.toContain(LAUNCH_RECORD);
   });
 
-  test("a pool created by someone else, with a partner, with a partner's share, or through a config", async () => {
+  test("a record that names another config than the pool was created through, or than the settings name", async () => {
+    const token = tokenNamed("launch-3");
+    const other = async (input: DlmmLaunchInput) => ({
+      ...input,
+      record: { ...input.record!, config: OTHER },
+      derived: await dlmmRecordAddressesOf(
+        { ...input.record!, config: OTHER },
+        address(token.mint),
+        address(token.tokenState),
+        address(token.positionNftMint)
+      ),
+    });
+    expect(
+      failedNames(dlmmLaunchChecks(await other(await launchInput(3))))
+    ).toEqual([POOL_ADDRESS, RECORD_TEMPLATE]);
+    // A pool created earlier keeps its config, whatever the settings name now.
+    expect(
+      await failing(3, (input) => ({
+        ...input,
+        settings: { ...input.settings!, poolConfig: OTHER },
+      }))
+    ).toEqual([RECORD_TEMPLATE]);
+    expect(
+      failedNames(
+        dlmmLaunchChecks({
+          ...(await launchInput(3)),
+          settings: { ...settingsOf(), poolConfig: OTHER },
+          createdNow: false,
+        })
+      )
+    ).toEqual([]);
+  });
+
+  test("a pool created by someone else, with another partner or none, with a partner's share, or of another kind", async () => {
     for (const edit of [
       // The creator, the partner, the partner's share (a u16) and the pool's type.
       (data: Uint8Array) => data.set(key(OTHER), 136),
       (data: Uint8Array) => data.set(key(OTHER), 280),
+      (data: Uint8Array) => data.set(key(NO_CONFIG), 280),
       (data: Uint8Array) => view(data).setUint16(568, 1, true),
-      (data: Uint8Array) => (data[570] = POOL_TYPE_DYNAMIC),
+      (data: Uint8Array) => (data[570] = POOL_TYPE_LAUNCH),
+      (data: Uint8Array) => (data[570] = POOL_TYPE_STATIC),
     ])
       expect(
         await failing(3, (input) => ({
@@ -572,15 +644,55 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
           pool: edited(input.pool, edit),
         }))
       ).toEqual([CREATOR]);
+    // Another program's PDA as the partner.
+    expect(
+      await failing(3, (input) => ({ ...input, poolCreator: OTHER }))
+    ).toEqual([CREATOR]);
   });
 
-  test("the recorded pools are launch pools: the detail says so", async () => {
+  test("the recorded pools are pools through Bench's config: the detail says so", async () => {
     const creator = dlmmLaunchChecks(await launchInput(3)).find(
       ({ name }) => name === CREATOR
     );
     expect(creator?.detail).toBe(
-      "pool type 2 (2 is a launch pool), no partner, a partner's share of 0 bps"
+      "pool type 1 (1 is a pool through a dynamic config, 2 a launch pool), the program's PDA its partner, a partner's share of 0 bps"
     );
+  });
+
+  test("a pool from before Bench's config, as its record says: the pair's launch pool, with no partner", async () => {
+    // The recorded pool, made over into a launch pool with no partner, and
+    // its record naming no config (the address math is left out: the
+    // recorded pool's address is its config's).
+    const input = await launchInput(3);
+    const legacy: DlmmLaunchInput = {
+      ...input,
+      record: { ...input.record!, config: NO_CONFIG },
+      pool: edited(input.pool, (data) => {
+        data.set(key(NO_CONFIG), 280);
+        data[570] = POOL_TYPE_LAUNCH;
+      }),
+      createdNow: false,
+    };
+    const checks = dlmmLaunchChecks(legacy);
+    expect(failedNames(checks)).toEqual([]);
+    expect(checks.map(({ name }) => name)).toContain(
+      "the token's pool is the launch pool of the token and wrapped SOL, at the one address the two mints give (its record names no config: a pool from before Bench's)"
+    );
+    expect(
+      checks.find(({ name }) =>
+        name.startsWith("the token state created the pool")
+      )
+    ).toMatchObject({
+      name: "the token state created the pool, as a launch pool with no partner",
+      detail:
+        "pool type 2 (1 is a pool through a dynamic config, 2 a launch pool), no partner, a partner's share of 0 bps",
+    });
+    // A pool through a config doesn't pass for one.
+    expect(
+      failedNames(dlmmLaunchChecks({ ...legacy, pool: input.pool }))
+    ).toEqual([
+      "the token state created the pool, as a launch pool with no partner",
+    ]);
   });
 
   test("a pool that started at another price", async () => {
@@ -895,14 +1007,10 @@ const called = (index: number, count: number) => ({
 });
 const MINT = address(vectors.tokens[0].mint);
 /**
- * A launch step of Bench's for `mint`, as today's build sends it: 28
- * accounts, the mint the fifth; `previous` for the previous build's, 29
- * with the global settings at 1, the mint the sixth.
- */
-/**
  * A launch step for `mint`: today's (the pool's creation 28 accounts, the
- * launch 29, the close's fill book at 26), or the oldest build's (29 each,
- * the global settings at 1 and the System Program at 26: app/lib/dlmm/
+ * mint at 5 and the wrapped-SOL mint at 6; the launch 29, the mint at 4,
+ * the close's fill book at 26), or the oldest build's (29 each, the global
+ * settings at 1, the mint at 5 and the System Program at 26: app/lib/dlmm/
  * launch-steps.ts).
  */
 const step = (
@@ -917,8 +1025,14 @@ const step = (
     { length: previous || launch ? 29 : 28 },
     (): Address => OTHER
   );
-  accounts[previous ? 5 : 4] = mint;
-  if (previous) accounts[26] = address("11111111111111111111111111111111");
+  if (previous) {
+    accounts[5] = mint;
+    accounts[26] = address("11111111111111111111111111111111");
+  } else if (launch) accounts[4] = mint;
+  else {
+    accounts[5] = mint;
+    accounts[6] = WSOL_MINT_ADDRESS;
+  }
   return ran(BENCH_PROGRAM_ADDRESS, accounts, [...discriminator]);
 };
 
@@ -1006,7 +1120,7 @@ describe("the calls each step made", () => {
   });
 });
 
-describe("what the first step showed DLMM Pro", () => {
+describe("what the first step did with Bench's vault", () => {
   const VAULT = address(vectors.tokens[0].reserveX);
   const SHOWN = address(vectors.tokens[0].reserveY);
   const amount = (value: bigint) => [...getU64Encoder().encode(value)];
@@ -1019,16 +1133,21 @@ describe("what the first step showed DLMM Pro", () => {
       [from, MINT, to, OTHER],
       [12, ...amount(value), 6]
     );
-  /** The first step's calls that touch tokens, as the program makes them: the unit out, DLMM Pro's call, the unit back, the two accounts closed. */
+  /** Calls that take a unit out of the vault and put it back, as the first step did before Bench had its config: the unit out, DLMM Pro's call, the unit back, the two accounts closed. */
   const proof = [
     transfer(VAULT, SHOWN, 1n),
     ran(DLMM_PRO_PROGRAM_ADDRESS, [OTHER, MINT, SHOWN], [93, 7, 113]),
     transfer(SHOWN, VAULT, 1n),
     ran(TOKEN_PROGRAM_ADDRESS, [SHOWN, OTHER, OTHER], [9]),
   ];
+  /** Today's first step: DLMM Pro's calls, none of the Token program's with the vault. */
+  const created = [
+    ran(DLMM_PRO_PROGRAM_ADDRESS, [OTHER, MINT, OTHER], [149, 82, 72]),
+    ran(TOKEN_PROGRAM_ADDRESS, [SHOWN, OTHER, OTHER], [9]),
+  ];
   const BEFORE = "before the launch Bench's vault held the whole supply";
   const UNIT =
-    "the first step took one base unit out of Bench's vault to show DLMM Pro and put it back: the vault held the whole supply again when the step ended";
+    "the first step moved nothing out of Bench's vault or into it: the vault held the whole supply when the step ended";
 
   test("what a step's calls moved out of the vault and back into it", () => {
     expect(vaultMovesOf(proof, VAULT)).toEqual({ out: 1n, back: 1n });
@@ -1063,21 +1182,23 @@ describe("what the first step showed DLMM Pro", () => {
       expect(vaultMovesOf([...proof, other], VAULT)).toBeNull();
   });
 
-  test("the first step, where this run sent it: the whole supply before it, one base unit out and back", () => {
-    const moves = vaultMovesOf(proof, VAULT);
+  test("the first step, where this run sent it: the whole supply before it, nothing out or in", () => {
+    const moves = vaultMovesOf(created, VAULT);
+    expect(moves).toEqual({ out: 0n, back: 0n });
     const checks = dlmmFirstStepChecks({ vaultBefore: TOTAL_SUPPLY, moves });
     expect(checks.map(({ name }) => name)).toEqual([BEFORE, UNIT]);
     expect(failedNames(checks)).toEqual([]);
-    expect(checks[1].detail).toBe("1 base unit(s) out, 1 back");
+    expect(checks[1].detail).toBe("0 base unit(s) out, 0 back");
     const failed = (input: Parameters<typeof dlmmFirstStepChecks>[0]) =>
       failedNames(dlmmFirstStepChecks(input));
     expect(failed({ vaultBefore: TOTAL_SUPPLY - 1n, moves })).toEqual([BEFORE]);
     expect(failed({ vaultBefore: null, moves })).toEqual([BEFORE]);
     for (const wrong of [
-      // The unit kept, nothing shown, more than one shown, the calls unread.
+      // A unit lent and put back, as before Bench's config; one kept; one
+      // put in; the calls unread.
+      vaultMovesOf(proof, VAULT),
       { out: 1n, back: 0n },
-      { out: 0n, back: 0n },
-      { out: 2n, back: 2n },
+      { out: 0n, back: 1n },
       null,
     ])
       expect(failed({ vaultBefore: TOTAL_SUPPLY, moves: wrong })).toEqual([
@@ -1088,13 +1209,13 @@ describe("what the first step showed DLMM Pro", () => {
     ).toBe("the step's calls couldn't be read");
   });
 
-  test("between the steps, where the pool was created earlier: the whole supply in the vault, the two accounts gone", () => {
+  test("between the steps, where the pool was created earlier: the whole supply in the vault, no token account left behind", () => {
     const WHOLE = "the first step left the whole supply in Bench's vault";
     const GONE =
-      "the two accounts that held what the first step showed DLMM Pro are gone";
+      "the first step left no token account behind: the second step's wrapped-SOL account isn't there yet";
     const checks = dlmmBetweenStepsChecks({
       vaultTokens: TOTAL_SUPPLY,
-      shownLeft: false,
+      wsolLeft: false,
     });
     expect(checks.map(({ name }) => name)).toEqual([WHOLE, GONE]);
     expect(failedNames(checks)).toEqual([]);
@@ -1102,14 +1223,12 @@ describe("what the first step showed DLMM Pro", () => {
       failedNames(
         dlmmBetweenStepsChecks({
           vaultTokens: TOTAL_SUPPLY - 1n,
-          shownLeft: false,
+          wsolLeft: false,
         })
       )
     ).toEqual([WHOLE]);
     expect(
-      failedNames(
-        dlmmBetweenStepsChecks({ vaultTokens: null, shownLeft: true })
-      )
+      failedNames(dlmmBetweenStepsChecks({ vaultTokens: null, wsolLeft: true }))
     ).toEqual([WHOLE, GONE]);
   });
 });
@@ -1212,10 +1331,10 @@ describe("what the launch cost Bench's payer", () => {
 });
 
 describe("what the launch wrote of itself", () => {
-  /** DLMM Pro's event of a launch's buy as a launch pool without a partner writes it: a fifth of the pool's fee Meteora's, the rest the position's. */
+  /** DLMM Pro's event of a launch's buy as a pool through Bench's config writes it: a tenth of the pool's fee Meteora's, the rest the position's. */
   function buyOf(input: DlmmLaunchInput): DlmmSwapEvent {
     const fee = presaleFee(input.buy);
-    const meteora = fee / 5n;
+    const meteora = fee / 10n;
     return {
       pool: input.record!.pool,
       preTickId: T.floorTick,
@@ -1271,7 +1390,7 @@ describe("what the launch wrote of itself", () => {
   const LAUNCHED_EVENT =
     "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, the launch liquidity, no anchor";
   const BUY_EVENT =
-    "DLMM Pro's event of the trusted sale's buy: what the launch bought with in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's";
+    "DLMM Pro's event of the trusted sale's buy: what the launch bought with in, the tokens bought out, and of the pool's fee a tenth Meteora's, nothing a referral's or a partner's";
   const eventChecks = (
     { input, created, launched, swaps }: Awaited<ReturnType<typeof events>>,
     createdNow = true
@@ -1304,13 +1423,13 @@ describe("what the launch wrote of itself", () => {
     }
   });
 
-  test("the buy's event fails on Meteora's share as a pool through a config has it, on a referral's or a partner's share, on another amount, and on none or two", async () => {
+  test("the buy's event fails on Meteora's share as a launch pool has it, on a referral's or a partner's share, on another amount, and on none or two", async () => {
     const read = await events(5);
     const [buy] = read.swaps;
     const fee = presaleFee(read.input.presale);
     for (const change of [
-      // A tenth of the fee: Meteora's share in a pool through a config.
-      { protocolFee: fee / 10n, mmFee: fee - fee / 10n },
+      // A fifth of the fee: Meteora's share in a launch pool.
+      { protocolFee: fee / 5n, mmFee: fee - fee / 5n },
       { hostFee: 1n, protocolFee: buy.protocolFee - 1n },
       { partnerFee: 1n, protocolFee: buy.protocolFee - 1n },
       { limitOrderFee: 1n },
@@ -1333,10 +1452,26 @@ describe("what the launch wrote of itself", () => {
       "0 swap events of the pool"
     );
     // What the event said of the fee, beside what was expected.
-    const tenth = { ...buy, protocolFee: fee / 10n, mmFee: fee - fee / 10n };
-    expect(eventChecks({ ...read, swaps: [tenth] })[2].detail).toBe(
-      `a fee of ${fee} lamports (${fee} expected): ${fee / 10n} Meteora's (${fee / 5n} expected), ${fee - fee / 10n} the position's, 0 a referral's, 0 a partner's`
+    const fifth = { ...buy, protocolFee: fee / 5n, mmFee: fee - fee / 5n };
+    expect(eventChecks({ ...read, swaps: [fifth] })[2].detail).toBe(
+      `a fee of ${fee} lamports (${fee} expected): ${fee / 5n} Meteora's (${fee / 10n} expected), ${fee - fee / 5n} the position's, 0 a referral's, 0 a partner's`
     );
+    // A pool from before Bench's config, as its record says: a fifth is
+    // Meteora's there, and a tenth isn't.
+    const legacy = {
+      ...read,
+      input: {
+        ...read.input,
+        record: { ...read.input.record!, config: NO_CONFIG },
+      },
+    };
+    expect(failedNames(eventChecks({ ...legacy, swaps: [fifth] }))).toEqual([]);
+    expect(eventChecks({ ...legacy, swaps: [fifth] })[2].name).toBe(
+      BUY_EVENT.replace("a tenth", "a fifth")
+    );
+    expect(failedNames(eventChecks({ ...legacy, swaps: [buy] }))).toEqual([
+      BUY_EVENT.replace("a tenth", "a fifth"),
+    ]);
   });
 
   test("DLMM Pro's swap events of a pool, from its calls to itself: the recorded trades' own bytes", () => {

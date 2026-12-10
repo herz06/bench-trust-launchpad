@@ -513,9 +513,10 @@ describe("the parts of a trade's fee", () => {
         launchPool: true,
       })
     ).toEqual({ positions: 800n, meteora: 160n, referral: 40n, partner: 0n });
-    // A Bench pool is a launch pool without a partner. On a trade made on
-    // Bench: 4% of the fee to Bench's referral account, 16% to Meteora and
-    // 80% to the program's position.
+    // Bench's pools before its config (tokens launched until 2026-12-10)
+    // are launch pools without a partner. On a trade made on Bench: 4% of
+    // the fee to Bench's referral account, 16% to Meteora and 80% to the
+    // program's position.
     expect(
       splitFee({
         fee: 1_500_000n,
@@ -531,6 +532,37 @@ describe("the parts of a trade's fee", () => {
       referral: 60_000n,
       partner: 0n,
     });
+  });
+
+  test("a pool through Bench's config: its partner, the program's PDA, has no share; 10% to Meteora, of which a fifth (2% of the fee) to a referral, and 90% to the position, half of it the owner's and half Bench's", () => {
+    // As the app reads such a pool (pool.ts): a partner, no share, no
+    // launch pool.
+    const of = (referral: boolean) =>
+      splitFee({
+        fee: 1_500_000n,
+        moved: true,
+        referral,
+        partnerFeeBps: 0,
+        hasPartner: true,
+        launchPool: false,
+      });
+    expect(of(false)).toEqual({
+      positions: 1_350_000n,
+      meteora: 150_000n,
+      referral: 0n,
+      partner: 0n,
+    });
+    // On a trade made on Bench: 2% of the fee to Bench's referral account,
+    // 8% to Meteora.
+    expect(of(true)).toEqual({
+      positions: 1_350_000n,
+      meteora: 120_000n,
+      referral: 30_000n,
+      partner: 0n,
+    });
+    // The owner's half of what the position earned, and Bench's: 45% of
+    // the fee each (docs/fee-schedule.md).
+    expect(of(true).positions / 2n).toBe((1_500_000n * 45n) / 100n);
   });
 
   test("the parts are the fee, whatever it is", () => {

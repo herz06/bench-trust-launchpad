@@ -7,10 +7,11 @@
  *
  * The surfnet is DLMM_E2E_RPC: a surfnet only (Surfpool's cheatcodes), never
  * devnet. On a fresh one the world loads Bench's program
- * (DLMM_E2E_PROGRAM_SO), Metaplex's and Meteora DLMM Pro
- * (scripts/lib/surfnet.ts). DLMM Pro needs nothing else: a token's pool is
- * the launch pool of the token and wrapped SOL, which DLMM Pro creates
- * without a config. Start it with mainnet's limit on nested calls:
+ * (DLMM_E2E_PROGRAM_SO), Metaplex's and Meteora DLMM Pro, and creates
+ * Bench's config on DLMM Pro the way Meteora created it, at the address it
+ * has on mainnet (scripts/lib/surfnet.ts): a token's pool is the pool of
+ * the token and wrapped SOL through that config. Start it with mainnet's
+ * limit on nested calls:
  *
  *   surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
  *     --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
@@ -21,7 +22,8 @@
  * its own key their admin (surfnet_setAccount), then sets its own
  * bench_payer and approval key. The settings end with launches open, a
  * starting market cap of 100 SOL, the DLMM Pro template at tick spacing 32
- * with an order of 0.001 SOL, and new launches going to DLMM Pro. A file
+ * with an order of 0.001 SOL, Bench's config named in the DLMM Pro
+ * settings, and new launches going to DLMM Pro. A file
  * that shows what a close meets before launches are open asks `prepare`
  * to leave them closed where it finds them so, and opens them itself
  * (`openLaunches`): opening can't be undone, so only the world that is a
@@ -89,6 +91,7 @@ import {
   getOpenLaunchesInstructionAsync,
   getSetApprovalSignerInstruction,
   getSetBenchPayerInstruction,
+  getSetDlmmConfigInstructionAsync,
   getSetDlmmTemplateInstructionAsync,
   getSetTreasuryInstructionAsync,
 } from "@/app/generated/bench";
@@ -1012,6 +1015,23 @@ export async function createDlmmWorld(name: string) {
           orderLamports: DLMM_TEMPLATE.orderLamports,
         })
       );
+    // Bench's config on DLMM Pro, which every pool is created through: the
+    // admin names it once the template is set, and may change it after the
+    // template's freeze too.
+    const [dlmmSettingsAt] = await findDlmmSettingsPda();
+    const named = await fetchMaybeDlmmSettings(
+      rpc,
+      dlmmSettingsAt,
+      atConfirmed
+    );
+    if (!named.exists || named.data.poolConfig !== dlmm.config)
+      await send(
+        admin,
+        await getSetDlmmConfigInstructionAsync({
+          admin,
+          dlmmConfig: dlmm.config,
+        })
+      );
     if (settings.treasury === UNSET)
       await send(
         admin,
@@ -1026,14 +1046,15 @@ export async function createDlmmWorld(name: string) {
     settings = (await fetchGlobal(rpc, global, atConfirmed)).data;
     const template = await fetchMaybeDlmmSettings(
       rpc,
-      (await findDlmmSettingsPda())[0],
+      dlmmSettingsAt,
       atConfirmed
     );
     if (
       settings.launchesOpen !==
         (launchesWereOpen || (options.openLaunches ?? true)) ||
       !template.exists ||
-      template.data.startingMarketCap !== STARTING_MARKET_CAP
+      template.data.startingMarketCap !== STARTING_MARKET_CAP ||
+      template.data.poolConfig !== dlmm.config
     )
       throw new Error("the surfnet's launch settings aren't the world's");
     clock = await chainNow();

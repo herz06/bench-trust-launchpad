@@ -252,7 +252,7 @@ jobs:
         if: steps.plan.outputs.e2e == 'true'
       # One surfnet for every end-to-end suite. It runs with mainnet's limit
       # on nested calls, which a surfnet raises by default: a launch on DLMM
-      # Pro makes 60 of the 64 calls a transaction may make there.
+      # Pro makes up to 59 of the 64 calls a transaction may make there.
       - name: Start a local surfnet (Surfpool, offline, mainnet's nesting limit)
         if: steps.plan.outputs.e2e == 'true'
         run: |
@@ -278,7 +278,7 @@ jobs:
         run: npm run test:e2e
       # Also when the suites before it failed, so that one run reports both.
       - if: steps.plan.outputs.e2e == 'true' && !cancelled()
-        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the close, the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims, collections and the fee sweep through the settle job, pulls through the relay, what a member's tokens cost, the record of what the program did; nobody else can create a token's pool; mainnet's DLMM Pro build, in launch pools)
+        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the close, the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims, collections and the fee sweep through the settle job, pulls through the relay, what a member's tokens cost, the record of what the program did; nobody else can create a token's pool; mainnet's DLMM Pro build, through Bench's config)
         env:
           DLMM_E2E_RPC: http://127.0.0.1:8899
           DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so

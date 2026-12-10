@@ -38,11 +38,18 @@ import {
   getSetAdminInstructionAsync,
   getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
+  getSetDlmmConfigInstructionAsync,
   getSetDlmmTemplateInstructionAsync,
   getSetPasskeyOriginInstruction,
   getSetTreasuryInstructionAsync,
 } from "../../app/generated/bench";
+import { DLMM_DYNAMIC_CONFIG_SIZE } from "../../app/lib/dlmm/accounts";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
+import {
+  DLMM_PRO_PROGRAM_ADDRESS,
+  DYNAMIC_CONFIG_DISCRIMINATOR,
+} from "../../app/lib/dlmm/program";
 import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
@@ -301,9 +308,36 @@ const TEMPLATE = dlmmTemplateArguments({
   tickSpacing: 32,
 });
 
-/** The DLMM Pro settings account as `set_dlmm_template` leaves it for 100 SOL at tick spacing 32. */
+/** Bench's config on DLMM Pro (mainnet's and devnet's address). */
+const CONFIG = "DezmP9W5pnzwjCCRmeH4XkBbnYbEfBBx6tZRbUhXbnv2" as Address;
+
+/** A dynamic config of DLMM Pro's at `at`, as DLMM Pro lays it out, for `authority` (the program's PDA unless another is named) and with `partnerFeeBps`. */
+async function configAccount(
+  at: Address = CONFIG,
+  fields: { authority?: Address; partnerFeeBps?: number } = {}
+): Promise<[string, FakeAccount]> {
+  const data = new Uint8Array(DLMM_DYNAMIC_CONFIG_SIZE);
+  data.set(DYNAMIC_CONFIG_DISCRIMINATOR, 0);
+  data.set(
+    getAddressEncoder().encode(
+      fields.authority ?? (await findDlmmPoolCreatorAddress())
+    ),
+    24
+  );
+  data[72] = fields.partnerFeeBps ?? 0;
+  return [
+    at,
+    {
+      lamports: rent(data.length),
+      owner: DLMM_PRO_PROGRAM_ADDRESS,
+      data: base64(data),
+    },
+  ];
+}
+
+/** The DLMM Pro settings account as `set_dlmm_template` leaves it for 100 SOL at tick spacing 32, naming `poolConfig` (none unless one is given). */
 async function settingsAccount(
-  fields: { floorTick?: number } = {}
+  fields: { floorTick?: number; poolConfig?: Address } = {}
 ): Promise<[string, FakeAccount]> {
   const [address] = await findDlmmSettingsPda();
   const data = getDlmmSettingsEncoder().encode({
@@ -319,7 +353,9 @@ async function settingsAccount(
     floorArrayIndex: TEMPLATE.template.floorTickArrayIndex,
     topArrayIndex: TEMPLATE.template.topTickArrayIndex,
     bump: 255,
-    reserved: new Uint8Array(64),
+    // `set_dlmm_config` sets it on its own.
+    poolConfig: fields.poolConfig ?? ZERO,
+    reserved: new Uint8Array(32),
   });
   return [
     address,
@@ -645,6 +681,68 @@ describe("each admin script with --squads: the transaction for its instruction, 
     },
     TIMEOUT_MS
   );
+
+  test(
+    "set-dlmm-config: Bench's config, also after the template's freeze and in place of another; nothing where the settings name it already",
+    async () => {
+      const setConfig = [
+        await getSetDlmmConfigInstructionAsync({
+          admin: vault,
+          dlmmConfig: CONFIG,
+        }),
+      ];
+      expectPrinted(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([
+            FUNDED,
+            await globalAccount(),
+            await settingsAccount(),
+            await configAccount(),
+          ])
+        ),
+        "set_dlmm_config",
+        setConfig
+      );
+      const OTHER_CONFIG = addressOf(7);
+      expectPrinted(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([
+            FUNDED,
+            await globalAccount({ templateFrozen: true, launchesOpen: true }),
+            await settingsAccount({ poolConfig: OTHER_CONFIG }),
+            await configAccount(),
+          ])
+        ),
+        "set_dlmm_config",
+        setConfig
+      );
+      const already = run(
+        "set-dlmm-config.ts",
+        squads(CONFIG),
+        chainOf([
+          FUNDED,
+          await globalAccount(),
+          await settingsAccount({ poolConfig: CONFIG }),
+          await configAccount(),
+        ])
+      );
+      expect(already.code).toBe(0);
+      expect(documents(already.stdout)).toEqual([
+        {
+          action: "set_dlmm_config",
+          config: CONFIG,
+          unchanged:
+            "Bench's DLMM Pro settings name this config already: nothing to send",
+        },
+      ]);
+      expect(already.methods).not.toContain("simulateTransaction");
+    },
+    TIMEOUT_MS
+  );
 });
 
 describe("what each script refuses with --squads, before anything is printed", () => {
@@ -667,6 +765,7 @@ describe("what each script refuses with --squads, before anything is printed", (
         ["set-approval-signer.ts", [APPROVAL]],
         ["set-treasury.ts", [TREASURY]],
         ["set-dlmm-template.ts", ["100", "32"]],
+        ["set-dlmm-config.ts", [CONFIG]],
         ["freeze-template.ts", ["--irreversible"]],
         ["open-launches.ts", ["--irreversible"]],
       ] as const)
@@ -934,6 +1033,81 @@ describe("what each script refuses with --squads, before anything is printed", (
   );
 
   test(
+    "set-dlmm-config: no settings yet, an address that isn't one, and a config the program would refuse",
+    async () => {
+      const global = await globalAccount();
+      const settings = await settingsAccount();
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([FUNDED, global, await configAccount()])
+        ),
+        "there are no DLMM Pro settings yet: run scripts/set-dlmm-template.ts first"
+      );
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads("nope"),
+          chainOf([FUNDED, global, settings])
+        ),
+        "the config must be a Solana address"
+      );
+      const refused = `${CONFIG} isn't a config Bench's pools can be created through: `;
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([FUNDED, global, settings])
+        ),
+        `${refused}nothing lives at that address`
+      );
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([
+            FUNDED,
+            global,
+            settings,
+            await configAccount(CONFIG, { authority: STRANGER }),
+          ])
+        ),
+        `${refused}its pool creator authority is ${STRANGER}, not the program's PDA ${await findDlmmPoolCreatorAddress()}`
+      );
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([
+            FUNDED,
+            global,
+            settings,
+            await configAccount(CONFIG, { partnerFeeBps: 50 }),
+          ])
+        ),
+        `${refused}it gives a partner 50 bps of Meteora's part of each fee`
+      );
+      // Another program's account at that address.
+      const [, stranger] = await configAccount();
+      expectRefused(
+        run(
+          "set-dlmm-config.ts",
+          squads(CONFIG),
+          chainOf([
+            FUNDED,
+            global,
+            settings,
+            [CONFIG, { ...stranger, owner: BENCH_PROGRAM_ADDRESS }],
+          ])
+        ),
+        `${refused}the account there isn't DLMM Pro's`
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
     "freeze-template and open-launches: what the program would refuse, said first",
     async () => {
       const settings = await settingsAccount();
@@ -1168,7 +1342,8 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
           templateFrozen: true,
           ...fields,
         }),
-        await settingsAccount(),
+        await settingsAccount({ poolConfig: CONFIG }),
+        await configAccount(),
         wallet(benchFees, rent(0)),
         await referralAccount(fields.treasury ?? TREASURY),
       ],
@@ -1192,6 +1367,8 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
     "yes",
     "--template",
     "100 32",
+    "--config",
+    CONFIG,
   ];
   const check = (args: string[], chain: Chain, env?: Record<string, string>) =>
     run("checks/settings.ts", args, chain, env ?? { SOLANA_RPC_URL: RPC_URL });
@@ -1206,7 +1383,7 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
       expect(lines[0]).toBe("cluster: devnet");
       expect(lines.at(-1)).toBe("every check passed");
       const checks = lines.filter((line) => /^(ok  |FAIL|skip)  /.test(line));
-      expect(checks).toHaveLength(29);
+      expect(checks).toHaveLength(31);
       expect(checks.filter((line) => !line.startsWith("ok    "))).toEqual([]);
       expect(checks).toContain(`ok    the admin is as expected: ${VAULT}`);
       expect(checks).toContain(
@@ -1214,6 +1391,9 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
       );
       expect(checks).toContain(
         "ok    the stored floorTick is the given template's: -53472"
+      );
+      expect(checks).toContain(
+        `ok    Bench's DLMM Pro config is as expected: ${CONFIG}`
       );
       expect(new Set(ran.methods)).toEqual(
         new Set([
@@ -1237,7 +1417,7 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
         `skip  the treasury isn't compared (no --treasury): stored: ${TREASURY}`
       );
       expect(partly.stdout.trim().split("\n").at(-1)).toBe(
-        "every check made passed; 7 setting(s) not compared"
+        "every check made passed; 8 setting(s) not compared"
       );
 
       const wrong = check(
@@ -1260,6 +1440,7 @@ describe("the settings' read-back (scripts/checks/settings.ts)", () => {
       const chain = await finished();
       const [settingsAddress, account] = await settingsAccount({
         floorTick: -53_440,
+        poolConfig: CONFIG,
       });
       chain.accounts[settingsAddress] = account;
       const template = check(EVERY_FLAG, chain);

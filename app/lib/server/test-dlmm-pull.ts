@@ -27,6 +27,7 @@ import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
+import { RECORDED_DLMM_CONFIG } from "./test-dlmm-launch";
 import { relayPull, type PullRelayDependencies } from "./pull-relay";
 import type { PullOutcome, PullSubmission } from "./pull-submitter";
 import { SECRET_RPC_URL } from "./test-env";
@@ -165,7 +166,8 @@ export async function liveDlmmToken(
         bump: 255,
         positionNftMintBump: 255,
         orderNftMintBump: 255,
-        reserved: new Uint8Array(64),
+        config: RECORDED_DLMM_CONFIG,
+        reserved: new Uint8Array(32),
       })
     ),
   });

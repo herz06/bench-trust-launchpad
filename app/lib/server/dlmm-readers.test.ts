@@ -21,6 +21,7 @@ import {
   findDlmmPoolRecordAddress,
   findDlmmTokenAccounts,
 } from "../dlmm/bench-addresses";
+import { RECORDED_DLMM_CONFIG } from "./test-dlmm-launch";
 import { previewFees } from "../claim-fees/preview";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
@@ -110,7 +111,8 @@ async function world(
           bump: 255,
           positionNftMintBump: 255,
           orderNftMintBump: 255,
-          reserved: new Uint8Array(64),
+          config: RECORDED_DLMM_CONFIG,
+          reserved: new Uint8Array(32),
         })
       )
     );

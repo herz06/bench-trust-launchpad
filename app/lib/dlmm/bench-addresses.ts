@@ -2,8 +2,9 @@
  * Bench's own addresses for a token on Meteora DLMM Pro, beside DLMM Pro's
  * (addresses.ts): the token's DLMM Pro record, the mints of the program's
  * position NFT and of a pull's temporary order NFT, the address the program
- * signs its events with, every address of a launch, and a launched token's
- * pool accounts as its record names them.
+ * signs its events with, the PDA that alone may create pools through
+ * Bench's config, every address of a launch, and a launched token's pool
+ * accounts as its record names them.
  *
  * The seeds are the program's (anchor/programs/bench/src/constants.rs; the
  * generated client has them as constants). The launch's derivations are
@@ -23,11 +24,11 @@ import {
 import {
   BENCH_PROGRAM_ADDRESS,
   DLMM_ORDER_NFT_MINT_SEED,
+  DLMM_POOL_CREATOR_SEED,
   DLMM_POOL_SEED,
   DLMM_POSITION_NFT_MINT_SEED,
   LAUNCH_PAYER_SEED,
   LAUNCH_SEED,
-  LAUNCH_TOKENS_SEED,
   LAUNCH_WSOL_SEED,
   PAYOUT_VAULT_SEED,
   PULL_WSOL_SEED,
@@ -38,9 +39,9 @@ import {
 } from "../../generated/bench";
 import {
   findDlmmBitmapExtensionAddress,
-  findDlmmLaunchPoolAddresses,
   findDlmmLimitOrderAddress,
   findDlmmNftAccountAddress,
+  findDlmmPoolAddresses,
   findDlmmPositionAddress,
   findDlmmTickArrayAddress,
 } from "./addresses";
@@ -82,6 +83,18 @@ export function findDlmmOrderNftMintAddress(
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<Address> {
   return bench(programAddress, DLMM_ORDER_NFT_MINT_SEED, key(mint));
+}
+
+/**
+ * The program's PDA `["dlmm_pool_creator"]`: the pool creator authority of
+ * Bench's config on DLMM Pro, the only address DLMM Pro lets create a pool
+ * through that config. The program signs for it in a launch's first step,
+ * and DLMM Pro names it as the partner of each pool created so.
+ */
+export function findDlmmPoolCreatorAddress(
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Address> {
+  return bench(programAddress, DLMM_POOL_CREATOR_SEED);
 }
 
 /**
@@ -230,14 +243,15 @@ export type DlmmLaunchAddresses = DlmmPoolAccounts & {
   payoutVault: Address;
   launchPayer: Address;
   /**
-   * The two token accounts that exist only inside the launch, in
-   * `launchPayer`'s name. The first step shows DLMM Pro one base unit of
-   * the token in `launchTokens` and one lamport of wrapped SOL in
-   * `launchWsol`, takes both back and closes them; the second step wraps
-   * the trusted sale's SOL in `launchWsol` and closes it again.
+   * The wrapped-SOL account that exists only inside the second step, in
+   * `launchPayer`'s name: the step wraps the trusted sale's SOL in it for
+   * the buy and closes it again.
    */
-  launchTokens: Address;
   launchWsol: Address;
+  /** Bench's config on DLMM Pro, which the pool is created through. */
+  dlmmConfig: Address;
+  /** The program's PDA that signs for the pool's creation through that config. */
+  poolCreator: Address;
   dlmmPoolRecord: Address;
   positionNftMint: Address;
   eventAuthority: Address;
@@ -245,12 +259,13 @@ export type DlmmLaunchAddresses = DlmmPoolAccounts & {
 
 /**
  * Every address of a token's DLMM Pro launch, worked out before its pool
- * exists: the launch pool of the token and wrapped SOL (which needs no
- * config: its address follows from the two mints), its tick arrays by the
- * template's `floorArrayIndex` and `topArrayIndex`, the position from the
- * program's NFT mint, and Bench's own accounts of the launch. Once the
+ * exists: the pool of the token and wrapped SOL through Bench's config (its
+ * address follows from the config and the two mints), its tick arrays by
+ * the template's `floorArrayIndex` and `topArrayIndex`, the position from
+ * the program's NFT mint, and Bench's own accounts of the launch. Once the
  * first step has run, the token's record names the pool's accounts
- * (`dlmmPoolAccountsOf`): a pool keeps the template it was created with.
+ * (`dlmmPoolAccountsOf`): a pool keeps the template it was created with,
+ * and the config.
  */
 export async function findDlmmLaunchAddresses(
   input: {
@@ -259,6 +274,11 @@ export async function findDlmmLaunchAddresses(
     owner: Address;
     floorArrayIndex: number;
     topArrayIndex: number;
+    /**
+     * Bench's config on DLMM Pro, as Bench's DLMM Pro settings name it
+     * (`poolConfig`): the program creates the pool through no other.
+     */
+    config: Address;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<DlmmLaunchAddresses> {
@@ -270,8 +290,8 @@ export async function findDlmmLaunchAddresses(
     saleVault,
     payoutVault,
     launchPayer,
-    launchTokens,
     launchWsol,
+    poolCreator,
     dlmmPoolRecord,
     positionNftMint,
     eventAuthority,
@@ -283,12 +303,12 @@ export async function findDlmmLaunchAddresses(
     bench(programAddress, SALE_VAULT_SEED, mint),
     bench(programAddress, PAYOUT_VAULT_SEED, mint),
     bench(programAddress, LAUNCH_PAYER_SEED, mint),
-    bench(programAddress, LAUNCH_TOKENS_SEED, mint),
     bench(programAddress, LAUNCH_WSOL_SEED, mint),
+    findDlmmPoolCreatorAddress(programAddress),
     findDlmmPoolRecordAddress(input.mint, programAddress),
     findDlmmPositionNftMintAddress(input.mint, programAddress),
     findBenchEventAuthorityAddress(programAddress),
-    findDlmmLaunchPoolAddresses({ mint: input.mint }),
+    findDlmmPoolAddresses({ mint: input.mint, config: input.config }),
   ]);
   const [position, positionNftAccount, tickArrayLower, tickArrayUpper] =
     await Promise.all([
@@ -307,8 +327,9 @@ export async function findDlmmLaunchAddresses(
     saleVault,
     payoutVault,
     launchPayer,
-    launchTokens,
     launchWsol,
+    dlmmConfig: input.config,
+    poolCreator,
     dlmmPoolRecord,
     positionNftMint,
     eventAuthority,

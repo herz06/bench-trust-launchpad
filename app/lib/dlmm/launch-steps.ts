@@ -1,32 +1,40 @@
 /**
  * Where an account sits in Bench's two launch steps, `dlmm_create_pool` and
  * `dlmm_launch`, whichever build of the program ran them. A chain's history
- * keeps three builds' steps:
+ * keeps four builds' steps:
  *
  * - **the oldest** (devnet until 2026-11-25; TT 35 and TT 36, which stay
  *   live): both steps named 29 accounts, the global settings at 1;
- * - **the last** (release B, on devnet from 2026-11-25 until the fill's
- *   upgrade): the global settings taken out of both, so every account after
- *   them moved down one, and each step named 28;
- * - **today's** (step 15, the fill): the pool's creation as the last
- *   build's; the launch names the close's fill book too, at 26, right after
- *   the System Program: 29 accounts.
+ * - **release B** (on devnet from 2026-11-25 until the fill's upgrade): the
+ *   global settings taken out of both, so every account after them moved
+ *   down one, and each step named 28;
+ * - **the fill's** (step 15): the pool's creation as release B's; the
+ *   launch names the close's fill book too, at 26, right after the System
+ *   Program: 29 accounts;
+ * - **today's** (Bench's config, 2026-12-10): the launch as the fill's
+ *   build's; the pool's creation names Bench's config at 2 and the PDA that
+ *   signs for it at 8, and no longer the two accounts the earlier builds
+ *   showed DLMM Pro (`launch_tokens`, `launch_wsol`): 28 accounts again.
  *
- * So 28 accounts are a step of the last build or today's pool's creation,
- * which has the same order. 29 are a step of the oldest build or today's
- * launch: the oldest build's two steps named the System Program at 26,
- * where today's launch names its fill book, which never is the System
- * Program. Neither step takes an account beyond its own, in any build.
+ * So a launch of 29 accounts is the oldest build's or today's: the oldest
+ * build's two steps named the System Program at 26, where today's launch
+ * names its fill book, which never is the System Program; 28 is release
+ * B's. A pool's creation of 29 accounts is the oldest build's; of 28,
+ * today's names the wrapped-SOL mint at 6, release B's and the fill
+ * build's at 5, where today's names the token's mint, which never is
+ * wrapped SOL. Neither step takes an account beyond its own, in any build.
  *
  * Places here are today's: the generated client's order
  * (app/generated/bench/instructions/dlmmCreatePool.ts, dlmmLaunch.ts).
- * launch-steps.test.ts holds the three builds' orders, as each build's
+ * launch-steps.test.ts holds the four builds' orders, as each build's
  * interface file named them.
  *
  * No server-only code: it runs in a browser.
  */
 
-/** How many accounts today's pool's creation names, as each step of the last build did. */
+import { WSOL_MINT_ADDRESS } from "../launch-addresses";
+
+/** How many accounts today's pool's creation names, as each step of release B did. */
 export const LAUNCH_STEP_ACCOUNTS = 28;
 /** How many today's launch names: the close's fill book too. */
 export const LAUNCH_ACCOUNTS = 29;
@@ -36,6 +44,19 @@ export const OLDEST_LAUNCH_STEP_ACCOUNTS = 29;
 export const LAUNCH_FILL_BOOK_AT = 26;
 /** Where the oldest build's two steps named the System Program (today's 25). */
 const OLDEST_SYSTEM_PROGRAM_AT = 26;
+/** Where today's pool's creation names the wrapped-SOL mint; the builds before Bench's config named it one place nearer. */
+export const CREATE_POOL_WSOL_MINT_AT = 6;
+/**
+ * Today's places in the pool's creation, at the places the builds before
+ * Bench's config named them (release B's, the fill build's), the global
+ * settings of the oldest build left out: today's 2 (Bench's config) and 8
+ * (the PDA that signs for it) weren't there; their 2 to 7 are today's 3 to
+ * 7 and 9; from 10 on the places are the same.
+ */
+// prettier-ignore
+const BEFORE_CONFIG_CREATE_POOL_PLACES: readonly (number | null)[] = [
+  0, 1, null, 2, 3, 4, 5, 6, null, 7,
+];
 
 /** The System Program's address. */
 export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
@@ -45,28 +66,46 @@ export type LaunchStep = "create-pool" | "launch";
 /**
  * The account at today's place `at` in `step`'s `accounts`, from a step of
  * any build. Null for a list of another length, which is no such step of
- * any build, and for today's fill book in a launch from before the fill.
- * `isSystemProgram` tells the System Program among the accounts: an address
- * is compared with its address.
+ * any build; for today's fill book in a launch from before the fill; and for
+ * Bench's config and its PDA in a pool's creation from before the config.
+ * `isSystemProgram` and `isWrappedSolMint` tell those two among the
+ * accounts: an address is compared with their addresses.
  */
 export function launchStepAccount<T>(
   accounts: readonly T[],
   at: number,
   step: LaunchStep,
   isSystemProgram: (account: T) => boolean = (account) =>
-    (account as unknown) === SYSTEM_PROGRAM
+    (account as unknown) === SYSTEM_PROGRAM,
+  isWrappedSolMint: (account: T) => boolean = (account) =>
+    (account as unknown) === WSOL_MINT_ADDRESS
 ): T | null {
   const launch = step === "launch";
   const oldest =
     accounts.length === OLDEST_LAUNCH_STEP_ACCOUNTS &&
     isSystemProgram(accounts[OLDEST_SYSTEM_PROGRAM_AT]);
-  // Today's launch.
+  // Today's launch, and today's pool's creation.
   if (launch && accounts.length === LAUNCH_ACCOUNTS && !oldest)
     return accounts[at] ?? null;
+  if (
+    !launch &&
+    accounts.length === LAUNCH_STEP_ACCOUNTS &&
+    isWrappedSolMint(accounts[CREATE_POOL_WSOL_MINT_AT])
+  )
+    return accounts[at] ?? null;
   // A launch from before the fill has no fill book: today's places after
-  // it were one place nearer.
+  // it were one place nearer. A pool's creation from before Bench's config
+  // has neither the config nor its PDA, and named the rest of its first ten
+  // nearer.
   if (launch && at === LAUNCH_FILL_BOOK_AT) return null;
-  const place = launch && at > LAUNCH_FILL_BOOK_AT ? at - 1 : at;
+  const place = launch
+    ? at > LAUNCH_FILL_BOOK_AT
+      ? at - 1
+      : at
+    : at < BEFORE_CONFIG_CREATE_POOL_PLACES.length
+      ? BEFORE_CONFIG_CREATE_POOL_PLACES[at]
+      : at;
+  if (place === null) return null;
   // The oldest build: the global settings at 1.
   if (oldest) return accounts[place < 1 ? place : place + 1] ?? null;
   if (accounts.length === LAUNCH_STEP_ACCOUNTS) return accounts[place] ?? null;

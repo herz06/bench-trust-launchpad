@@ -41,7 +41,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import { findDlmmSettingsPda } from "../pdas";
+import { findDlmmSettingsPda, findPoolCreatorPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
 
 export const DLMM_CREATE_POOL_DISCRIMINATOR: ReadonlyUint8Array =
@@ -57,15 +57,15 @@ export type DlmmCreatePoolInstruction<
   TProgram extends string = typeof BENCH_PROGRAM_ADDRESS,
   TAccountPayer extends string | AccountMeta<string> = string,
   TAccountDlmmSettings extends string | AccountMeta<string> = string,
+  TAccountDlmmConfig extends string | AccountMeta<string> = string,
   TAccountTokenState extends string | AccountMeta<string> = string,
   TAccountDlmmPool extends string | AccountMeta<string> = string,
   TAccountMint extends string | AccountMeta<string> = string,
   TAccountWsolMint extends string | AccountMeta<string> =
     "So11111111111111111111111111111111111111112",
   TAccountLaunchPayer extends string | AccountMeta<string> = string,
+  TAccountPoolCreator extends string | AccountMeta<string> = string,
   TAccountTokenVault extends string | AccountMeta<string> = string,
-  TAccountLaunchTokens extends string | AccountMeta<string> = string,
-  TAccountLaunchWsol extends string | AccountMeta<string> = string,
   TAccountPositionNftMint extends string | AccountMeta<string> = string,
   TAccountPositionNftAccount extends string | AccountMeta<string> = string,
   TAccountPosition extends string | AccountMeta<string> = string,
@@ -103,6 +103,9 @@ export type DlmmCreatePoolInstruction<
       TAccountDlmmSettings extends string
         ? ReadonlyAccount<TAccountDlmmSettings>
         : TAccountDlmmSettings,
+      TAccountDlmmConfig extends string
+        ? ReadonlyAccount<TAccountDlmmConfig>
+        : TAccountDlmmConfig,
       TAccountTokenState extends string
         ? ReadonlyAccount<TAccountTokenState>
         : TAccountTokenState,
@@ -118,15 +121,12 @@ export type DlmmCreatePoolInstruction<
       TAccountLaunchPayer extends string
         ? WritableAccount<TAccountLaunchPayer>
         : TAccountLaunchPayer,
+      TAccountPoolCreator extends string
+        ? ReadonlyAccount<TAccountPoolCreator>
+        : TAccountPoolCreator,
       TAccountTokenVault extends string
-        ? WritableAccount<TAccountTokenVault>
+        ? ReadonlyAccount<TAccountTokenVault>
         : TAccountTokenVault,
-      TAccountLaunchTokens extends string
-        ? WritableAccount<TAccountLaunchTokens>
-        : TAccountLaunchTokens,
-      TAccountLaunchWsol extends string
-        ? WritableAccount<TAccountLaunchWsol>
-        : TAccountLaunchWsol,
       TAccountPositionNftMint extends string
         ? WritableAccount<TAccountPositionNftMint>
         : TAccountPositionNftMint,
@@ -223,15 +223,14 @@ export type DlmmCreatePoolAsyncInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountDlmmSettings extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDlmmConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput = InstructionAccountInput,
   TAccountMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountWsolMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountLaunchPayer extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPoolCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountLaunchTokens extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountLaunchWsol extends InstructionAccountInput = InstructionAccountInput,
   TAccountPositionNftMint extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPositionNftAccount extends InstructionAccountInput =
@@ -267,8 +266,13 @@ export type DlmmCreatePoolAsyncInput<
    * Pro's accounts. Anyone; Bench's payer in practice.
    */
   payer: TAccountPayer;
-  /** The template the pool is created with. */
+  /** The template the pool is created with, and Bench's config. */
   dlmmSettings?: TAccountDlmmSettings;
+  /**
+   * Bench's DLMM Pro config, the one the template's account names.
+   * DLMM Pro checks the account itself.
+   */
+  dlmmConfig: TAccountDlmmConfig;
   tokenState: TAccountTokenState;
   /** The token's DLMM Pro record: created here, so this step runs once. */
   dlmmPool: TAccountDlmmPool;
@@ -277,22 +281,12 @@ export type DlmmCreatePoolAsyncInput<
   /** Pays DLMM Pro's rent; holds lamports only inside this instruction. */
   launchPayer: TAccountLaunchPayer;
   /**
-   * The whole supply. One base unit of it leaves for the length of DLMM
-   * Pro's call and comes back; the supply itself goes in with `dlmm_launch`.
+   * The config's pool creator authority, a program address without data:
+   * it signs for the pool's creation.
    */
+  poolCreator?: TAccountPoolCreator;
+  /** The whole supply, which goes in with `dlmm_launch`. */
   tokenVault: TAccountTokenVault;
-  /**
-   * One base unit of the token in `launch_payer`'s name, which DLMM Pro
-   * wants to see before it creates a launch pool; closed again before the
-   * instruction ends.
-   */
-  launchTokens: TAccountLaunchTokens;
-  /**
-   * One lamport of wrapped SOL in `launch_payer`'s name, for the same
-   * reason; closed again before the instruction ends. (`dlmm_launch`
-   * passes the presale through the same address.)
-   */
-  launchWsol: TAccountLaunchWsol;
   /**
    * The position NFT's mint, a program address: created by DLMM Pro,
    * signed for by seeds.
@@ -301,10 +295,10 @@ export type DlmmCreatePoolAsyncInput<
   positionNftAccount: TAccountPositionNftAccount;
   position: TAccountPosition;
   /**
-   * The pair's launch pool, at the address DLMM Pro gives it (its seed,
-   * then the larger mint, then the smaller: a Bench mint sorts before
-   * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
-   * back by the instruction.
+   * The pair's pool through Bench's config, at the address DLMM Pro gives
+   * it (its seed, the config, then the larger mint, then the smaller: a
+   * Bench mint sorts before wrapped SOL, `create_token` sees to that).
+   * Created by DLMM Pro; read back by the instruction.
    */
   pool: TAccountPool;
   oracle: TAccountOracle;
@@ -327,14 +321,14 @@ export type DlmmCreatePoolAsyncInput<
 export async function getDlmmCreatePoolInstructionAsync<
   TAccountPayer extends InstructionSignerInput,
   TAccountDlmmSettings extends InstructionAccountInput,
+  TAccountDlmmConfig extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput,
   TAccountMint extends InstructionAccountInput,
   TAccountWsolMint extends InstructionAccountInput,
   TAccountLaunchPayer extends InstructionAccountInput,
+  TAccountPoolCreator extends InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput,
-  TAccountLaunchTokens extends InstructionAccountInput,
-  TAccountLaunchWsol extends InstructionAccountInput,
   TAccountPositionNftMint extends InstructionAccountInput,
   TAccountPositionNftAccount extends InstructionAccountInput,
   TAccountPosition extends InstructionAccountInput,
@@ -358,14 +352,14 @@ export async function getDlmmCreatePoolInstructionAsync<
   input: DlmmCreatePoolAsyncInput<
     TAccountPayer,
     TAccountDlmmSettings,
+    TAccountDlmmConfig,
     TAccountTokenState,
     TAccountDlmmPool,
     TAccountMint,
     TAccountWsolMint,
     TAccountLaunchPayer,
+    TAccountPoolCreator,
     TAccountTokenVault,
-    TAccountLaunchTokens,
-    TAccountLaunchWsol,
     TAccountPositionNftMint,
     TAccountPositionNftAccount,
     TAccountPosition,
@@ -400,6 +394,10 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountDlmmSettings>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountDlmmConfig,
+      InstructionAccountInputAddress<TAccountDlmmConfig>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenState,
       InstructionAccountInputAddress<TAccountTokenState>
     >,
@@ -420,16 +418,12 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountLaunchPayer>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountPoolCreator,
+      InstructionAccountInputAddress<TAccountPoolCreator>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenVault,
       InstructionAccountInputAddress<TAccountTokenVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchTokens,
-      InstructionAccountInputAddress<TAccountLaunchTokens>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchWsol,
-      InstructionAccountInputAddress<TAccountLaunchWsol>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPositionNftMint,
@@ -523,6 +517,11 @@ export async function getDlmmCreatePoolInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    dlmmConfig: {
+      value: input.dlmmConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     tokenState: {
       value: input.tokenState ?? null,
       isSigner: false,
@@ -544,20 +543,15 @@ export async function getDlmmCreatePoolInstructionAsync<
       isSigner: false,
       isWritable: true,
     },
+    poolCreator: {
+      value: input.poolCreator ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     tokenVault: {
       value: input.tokenVault ?? null,
       isSigner: false,
-      isWritable: true,
-    },
-    launchTokens: {
-      value: input.launchTokens ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    launchWsol: {
-      value: input.launchWsol ?? null,
-      isSigner: false,
-      isWritable: true,
+      isWritable: false,
     },
     positionNftMint: {
       value: input.positionNftMint ?? null,
@@ -658,6 +652,9 @@ export async function getDlmmCreatePoolInstructionAsync<
     accounts.wsolMint.value =
       "So11111111111111111111111111111111111111112" as Address<"So11111111111111111111111111111111111111112">;
   }
+  if (!accounts.poolCreator.value) {
+    accounts.poolCreator.value = await findPoolCreatorPda({ programAddress });
+  }
   if (!accounts.poolAuthority.value) {
     accounts.poolAuthority.value =
       "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address<"FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru">;
@@ -691,14 +688,14 @@ export async function getDlmmCreatePoolInstructionAsync<
     accounts: [
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("dlmmSettings", accounts.dlmmSettings),
+      getAccountMeta("dlmmConfig", accounts.dlmmConfig),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("dlmmPool", accounts.dlmmPool),
       getAccountMeta("mint", accounts.mint),
       getAccountMeta("wsolMint", accounts.wsolMint),
       getAccountMeta("launchPayer", accounts.launchPayer),
+      getAccountMeta("poolCreator", accounts.poolCreator),
       getAccountMeta("tokenVault", accounts.tokenVault),
-      getAccountMeta("launchTokens", accounts.launchTokens),
-      getAccountMeta("launchWsol", accounts.launchWsol),
       getAccountMeta("positionNftMint", accounts.positionNftMint),
       getAccountMeta("positionNftAccount", accounts.positionNftAccount),
       getAccountMeta("position", accounts.position),
@@ -733,6 +730,10 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountDlmmSettings>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountDlmmConfig,
+      InstructionAccountInputAddress<TAccountDlmmConfig>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenState,
       InstructionAccountInputAddress<TAccountTokenState>
     >,
@@ -753,16 +754,12 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountLaunchPayer>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountPoolCreator,
+      InstructionAccountInputAddress<TAccountPoolCreator>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenVault,
       InstructionAccountInputAddress<TAccountTokenVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchTokens,
-      InstructionAccountInputAddress<TAccountLaunchTokens>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchWsol,
-      InstructionAccountInputAddress<TAccountLaunchWsol>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPositionNftMint,
@@ -843,15 +840,14 @@ export type DlmmCreatePoolInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountDlmmSettings extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDlmmConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput = InstructionAccountInput,
   TAccountMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountWsolMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountLaunchPayer extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPoolCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput = InstructionAccountInput,
-  TAccountLaunchTokens extends InstructionAccountInput =
-    InstructionAccountInput,
-  TAccountLaunchWsol extends InstructionAccountInput = InstructionAccountInput,
   TAccountPositionNftMint extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPositionNftAccount extends InstructionAccountInput =
@@ -887,8 +883,13 @@ export type DlmmCreatePoolInput<
    * Pro's accounts. Anyone; Bench's payer in practice.
    */
   payer: TAccountPayer;
-  /** The template the pool is created with. */
+  /** The template the pool is created with, and Bench's config. */
   dlmmSettings: TAccountDlmmSettings;
+  /**
+   * Bench's DLMM Pro config, the one the template's account names.
+   * DLMM Pro checks the account itself.
+   */
+  dlmmConfig: TAccountDlmmConfig;
   tokenState: TAccountTokenState;
   /** The token's DLMM Pro record: created here, so this step runs once. */
   dlmmPool: TAccountDlmmPool;
@@ -897,22 +898,12 @@ export type DlmmCreatePoolInput<
   /** Pays DLMM Pro's rent; holds lamports only inside this instruction. */
   launchPayer: TAccountLaunchPayer;
   /**
-   * The whole supply. One base unit of it leaves for the length of DLMM
-   * Pro's call and comes back; the supply itself goes in with `dlmm_launch`.
+   * The config's pool creator authority, a program address without data:
+   * it signs for the pool's creation.
    */
+  poolCreator: TAccountPoolCreator;
+  /** The whole supply, which goes in with `dlmm_launch`. */
   tokenVault: TAccountTokenVault;
-  /**
-   * One base unit of the token in `launch_payer`'s name, which DLMM Pro
-   * wants to see before it creates a launch pool; closed again before the
-   * instruction ends.
-   */
-  launchTokens: TAccountLaunchTokens;
-  /**
-   * One lamport of wrapped SOL in `launch_payer`'s name, for the same
-   * reason; closed again before the instruction ends. (`dlmm_launch`
-   * passes the presale through the same address.)
-   */
-  launchWsol: TAccountLaunchWsol;
   /**
    * The position NFT's mint, a program address: created by DLMM Pro,
    * signed for by seeds.
@@ -921,10 +912,10 @@ export type DlmmCreatePoolInput<
   positionNftAccount: TAccountPositionNftAccount;
   position: TAccountPosition;
   /**
-   * The pair's launch pool, at the address DLMM Pro gives it (its seed,
-   * then the larger mint, then the smaller: a Bench mint sorts before
-   * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
-   * back by the instruction.
+   * The pair's pool through Bench's config, at the address DLMM Pro gives
+   * it (its seed, the config, then the larger mint, then the smaller: a
+   * Bench mint sorts before wrapped SOL, `create_token` sees to that).
+   * Created by DLMM Pro; read back by the instruction.
    */
   pool: TAccountPool;
   oracle: TAccountOracle;
@@ -947,14 +938,14 @@ export type DlmmCreatePoolInput<
 export function getDlmmCreatePoolInstruction<
   TAccountPayer extends InstructionSignerInput,
   TAccountDlmmSettings extends InstructionAccountInput,
+  TAccountDlmmConfig extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput,
   TAccountMint extends InstructionAccountInput,
   TAccountWsolMint extends InstructionAccountInput,
   TAccountLaunchPayer extends InstructionAccountInput,
+  TAccountPoolCreator extends InstructionAccountInput,
   TAccountTokenVault extends InstructionAccountInput,
-  TAccountLaunchTokens extends InstructionAccountInput,
-  TAccountLaunchWsol extends InstructionAccountInput,
   TAccountPositionNftMint extends InstructionAccountInput,
   TAccountPositionNftAccount extends InstructionAccountInput,
   TAccountPosition extends InstructionAccountInput,
@@ -978,14 +969,14 @@ export function getDlmmCreatePoolInstruction<
   input: DlmmCreatePoolInput<
     TAccountPayer,
     TAccountDlmmSettings,
+    TAccountDlmmConfig,
     TAccountTokenState,
     TAccountDlmmPool,
     TAccountMint,
     TAccountWsolMint,
     TAccountLaunchPayer,
+    TAccountPoolCreator,
     TAccountTokenVault,
-    TAccountLaunchTokens,
-    TAccountLaunchWsol,
     TAccountPositionNftMint,
     TAccountPositionNftAccount,
     TAccountPosition,
@@ -1019,6 +1010,10 @@ export function getDlmmCreatePoolInstruction<
     InstructionAccountInputAddress<TAccountDlmmSettings>
   >,
   ResolvedInstructionAccountMeta<
+    TAccountDlmmConfig,
+    InstructionAccountInputAddress<TAccountDlmmConfig>
+  >,
+  ResolvedInstructionAccountMeta<
     TAccountTokenState,
     InstructionAccountInputAddress<TAccountTokenState>
   >,
@@ -1039,16 +1034,12 @@ export function getDlmmCreatePoolInstruction<
     InstructionAccountInputAddress<TAccountLaunchPayer>
   >,
   ResolvedInstructionAccountMeta<
+    TAccountPoolCreator,
+    InstructionAccountInputAddress<TAccountPoolCreator>
+  >,
+  ResolvedInstructionAccountMeta<
     TAccountTokenVault,
     InstructionAccountInputAddress<TAccountTokenVault>
-  >,
-  ResolvedInstructionAccountMeta<
-    TAccountLaunchTokens,
-    InstructionAccountInputAddress<TAccountLaunchTokens>
-  >,
-  ResolvedInstructionAccountMeta<
-    TAccountLaunchWsol,
-    InstructionAccountInputAddress<TAccountLaunchWsol>
   >,
   ResolvedInstructionAccountMeta<
     TAccountPositionNftMint,
@@ -1141,6 +1132,11 @@ export function getDlmmCreatePoolInstruction<
       isSigner: false,
       isWritable: false,
     },
+    dlmmConfig: {
+      value: input.dlmmConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     tokenState: {
       value: input.tokenState ?? null,
       isSigner: false,
@@ -1162,20 +1158,15 @@ export function getDlmmCreatePoolInstruction<
       isSigner: false,
       isWritable: true,
     },
+    poolCreator: {
+      value: input.poolCreator ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     tokenVault: {
       value: input.tokenVault ?? null,
       isSigner: false,
-      isWritable: true,
-    },
-    launchTokens: {
-      value: input.launchTokens ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    launchWsol: {
-      value: input.launchWsol ?? null,
-      isSigner: false,
-      isWritable: true,
+      isWritable: false,
     },
     positionNftMint: {
       value: input.positionNftMint ?? null,
@@ -1306,14 +1297,14 @@ export function getDlmmCreatePoolInstruction<
     accounts: [
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("dlmmSettings", accounts.dlmmSettings),
+      getAccountMeta("dlmmConfig", accounts.dlmmConfig),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("dlmmPool", accounts.dlmmPool),
       getAccountMeta("mint", accounts.mint),
       getAccountMeta("wsolMint", accounts.wsolMint),
       getAccountMeta("launchPayer", accounts.launchPayer),
+      getAccountMeta("poolCreator", accounts.poolCreator),
       getAccountMeta("tokenVault", accounts.tokenVault),
-      getAccountMeta("launchTokens", accounts.launchTokens),
-      getAccountMeta("launchWsol", accounts.launchWsol),
       getAccountMeta("positionNftMint", accounts.positionNftMint),
       getAccountMeta("positionNftAccount", accounts.positionNftAccount),
       getAccountMeta("position", accounts.position),
@@ -1348,6 +1339,10 @@ export function getDlmmCreatePoolInstruction<
       InstructionAccountInputAddress<TAccountDlmmSettings>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountDlmmConfig,
+      InstructionAccountInputAddress<TAccountDlmmConfig>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenState,
       InstructionAccountInputAddress<TAccountTokenState>
     >,
@@ -1368,16 +1363,12 @@ export function getDlmmCreatePoolInstruction<
       InstructionAccountInputAddress<TAccountLaunchPayer>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountPoolCreator,
+      InstructionAccountInputAddress<TAccountPoolCreator>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountTokenVault,
       InstructionAccountInputAddress<TAccountTokenVault>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchTokens,
-      InstructionAccountInputAddress<TAccountLaunchTokens>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLaunchWsol,
-      InstructionAccountInputAddress<TAccountLaunchWsol>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPositionNftMint,
@@ -1465,32 +1456,27 @@ export type ParsedDlmmCreatePoolInstruction<
      * Pro's accounts. Anyone; Bench's payer in practice.
      */
     payer: TAccountMetas[0];
-    /** The template the pool is created with. */
+    /** The template the pool is created with, and Bench's config. */
     dlmmSettings: TAccountMetas[1];
-    tokenState: TAccountMetas[2];
+    /**
+     * Bench's DLMM Pro config, the one the template's account names.
+     * DLMM Pro checks the account itself.
+     */
+    dlmmConfig: TAccountMetas[2];
+    tokenState: TAccountMetas[3];
     /** The token's DLMM Pro record: created here, so this step runs once. */
-    dlmmPool: TAccountMetas[3];
-    mint: TAccountMetas[4];
-    wsolMint: TAccountMetas[5];
+    dlmmPool: TAccountMetas[4];
+    mint: TAccountMetas[5];
+    wsolMint: TAccountMetas[6];
     /** Pays DLMM Pro's rent; holds lamports only inside this instruction. */
-    launchPayer: TAccountMetas[6];
+    launchPayer: TAccountMetas[7];
     /**
-     * The whole supply. One base unit of it leaves for the length of DLMM
-     * Pro's call and comes back; the supply itself goes in with `dlmm_launch`.
+     * The config's pool creator authority, a program address without data:
+     * it signs for the pool's creation.
      */
-    tokenVault: TAccountMetas[7];
-    /**
-     * One base unit of the token in `launch_payer`'s name, which DLMM Pro
-     * wants to see before it creates a launch pool; closed again before the
-     * instruction ends.
-     */
-    launchTokens: TAccountMetas[8];
-    /**
-     * One lamport of wrapped SOL in `launch_payer`'s name, for the same
-     * reason; closed again before the instruction ends. (`dlmm_launch`
-     * passes the presale through the same address.)
-     */
-    launchWsol: TAccountMetas[9];
+    poolCreator: TAccountMetas[8];
+    /** The whole supply, which goes in with `dlmm_launch`. */
+    tokenVault: TAccountMetas[9];
     /**
      * The position NFT's mint, a program address: created by DLMM Pro,
      * signed for by seeds.
@@ -1499,10 +1485,10 @@ export type ParsedDlmmCreatePoolInstruction<
     positionNftAccount: TAccountMetas[11];
     position: TAccountMetas[12];
     /**
-     * The pair's launch pool, at the address DLMM Pro gives it (its seed,
-     * then the larger mint, then the smaller: a Bench mint sorts before
-     * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
-     * back by the instruction.
+     * The pair's pool through Bench's config, at the address DLMM Pro gives
+     * it (its seed, the config, then the larger mint, then the smaller: a
+     * Bench mint sorts before wrapped SOL, `create_token` sees to that).
+     * Created by DLMM Pro; read back by the instruction.
      */
     pool: TAccountMetas[13];
     oracle: TAccountMetas[14];
@@ -1551,14 +1537,14 @@ export function parseDlmmCreatePoolInstruction<
     accounts: {
       payer: getNextAccount(),
       dlmmSettings: getNextAccount(),
+      dlmmConfig: getNextAccount(),
       tokenState: getNextAccount(),
       dlmmPool: getNextAccount(),
       mint: getNextAccount(),
       wsolMint: getNextAccount(),
       launchPayer: getNextAccount(),
+      poolCreator: getNextAccount(),
       tokenVault: getNextAccount(),
-      launchTokens: getNextAccount(),
-      launchWsol: getNextAccount(),
       positionNftMint: getNextAccount(),
       positionNftAccount: getNextAccount(),
       position: getNextAccount(),

@@ -249,6 +249,10 @@ export const BENCH_ERROR__DESTINATION_NOT_CLEAN = 0x17e2; // 6114
 export const BENCH_ERROR__OTHER_ACCOUNT_NEEDS_DEPOSITOR = 0x17e3; // 6115
 /** WalletNotSystemOwned: The depositor's wallet isn't an account of the System Program any more: another program, or a token multisig, could act for it */
 export const BENCH_ERROR__WALLET_NOT_SYSTEM_OWNED = 0x17e4; // 6116
+/** InvalidDlmmConfig: The account must be a DLMM Pro dynamic config whose pool creator authority is this program's PDA, with no permission and no partner share */
+export const BENCH_ERROR__INVALID_DLMM_CONFIG = 0x17e5; // 6117
+/** DlmmConfigNotSet: Set Bench's DLMM Pro config before creating a pool */
+export const BENCH_ERROR__DLMM_CONFIG_NOT_SET = 0x17e6; // 6118
 
 export type BenchError =
   | typeof BENCH_ERROR__ALREADY_FILLED
@@ -273,6 +277,7 @@ export type BenchError =
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
   | typeof BENCH_ERROR__DESTINATION_NOT_CLEAN
+  | typeof BENCH_ERROR__DLMM_CONFIG_NOT_SET
   | typeof BENCH_ERROR__DLMM_NOT_ON_FLOOR
   | typeof BENCH_ERROR__DLMM_POOL_MOVED
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
@@ -284,6 +289,7 @@ export type BenchError =
   | typeof BENCH_ERROR__INVALID_ADMIN
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
+  | typeof BENCH_ERROR__INVALID_DLMM_CONFIG
   | typeof BENCH_ERROR__INVALID_DLMM_TEMPLATE
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
@@ -394,6 +400,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
     [BENCH_ERROR__DESTINATION_NOT_CLEAN]: `The account must be the depositor's own token account of this mint, with no delegate and no close authority`,
+    [BENCH_ERROR__DLMM_CONFIG_NOT_SET]: `Set Bench's DLMM Pro config before creating a pool`,
     [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
     [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
@@ -405,6 +412,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key, this program, Bench's payer or a published test key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key, this program, the approval signer or a published test key`,
+    [BENCH_ERROR__INVALID_DLMM_CONFIG]: `The account must be a DLMM Pro dynamic config whose pool creator authority is this program's PDA, with no permission and no partner share`,
     [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the template for this starting market cap`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,

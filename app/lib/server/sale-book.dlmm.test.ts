@@ -161,7 +161,8 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
         floorArrayIndex: 0,
         topArrayIndex: 0,
         bump: 255,
-        reserved: new Uint8Array(64),
+        poolConfig: "11111111111111111111111111111111" as Address,
+        reserved: new Uint8Array(32),
       })
     );
     w.chain.set({

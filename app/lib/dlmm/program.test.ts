@@ -27,6 +27,7 @@ import {
   FEE_DENOMINATOR,
   HOST_FEE_BPS,
   INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
+  INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR,
   LIMIT_ORDER_PROTOCOL_FEE_BPS,
   MAX_BASIS_POINT,
   MAX_FEE_NUMERATOR,
@@ -110,6 +111,9 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     );
     expect([...INITIALIZE_LAUNCH_POOL_DISCRIMINATOR]).toEqual(
       discriminatorOf("instructions", "initialize_launch_pool")
+    );
+    expect([...INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR]).toEqual(
+      discriminatorOf("instructions", "initialize_pool_with_dynamic_config")
     );
     expect([...EVT_SWAP_DISCRIMINATOR]).toEqual(
       discriminatorOf("events", "EvtSwap")

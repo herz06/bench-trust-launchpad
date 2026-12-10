@@ -34,7 +34,10 @@ import {
   type DlmmSettings,
   type Global,
 } from "../../app/generated/bench";
-import { dlmmSettingsReadiness } from "../../app/lib/dlmm/bench-settings";
+import {
+  dlmmConfigOf,
+  dlmmSettingsReadiness,
+} from "../../app/lib/dlmm/bench-settings";
 import { readKeypairFileBytes } from "./keypair-file";
 import type { AdminArgument } from "./squads-export";
 
@@ -177,8 +180,10 @@ export async function readDlmmSettings(rpc: Rpc): Promise<DlmmSettings | null> {
  * Why the template's switches (`open_launches`, `freeze_template`) and a
  * launch can't run on these settings, with what to run first; null where
  * they can. It is the program's own condition (`LaunchSettingsNotSet`): a
- * template in Bench's DLMM Pro settings. A token's pool on DLMM Pro is its
- * pair's launch pool, which needs no config of Meteora's.
+ * template in Bench's DLMM Pro settings. A launch's first step also needs
+ * Bench's config named there (`DlmmConfigNotSet`), which neither switch
+ * asks for: scripts/set-dlmm-config.ts names it, and the launcher waits
+ * until it is.
  */
 export function templateProblem(
   settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null
@@ -215,12 +220,13 @@ export function openLaunchesProblem(
   return null;
 }
 
-/** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them. */
+/** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them and the config its pools are created through. */
 export function dlmmSettingsOutput(settings: DlmmSettings | null) {
   const readiness = dlmmSettingsReadiness(settings);
   if (!settings) return { readiness };
   return {
     readiness,
+    config: dlmmConfigOf(settings) ?? "not set",
     templateFor: settings.startingMarketCap.toString(),
     tickSpacing: settings.tickSpacing,
     floorTick: settings.floorTick,

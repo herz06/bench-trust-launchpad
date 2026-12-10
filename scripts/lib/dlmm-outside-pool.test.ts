@@ -3,11 +3,12 @@
  * (dlmm-outside-pool.ts), against what it is copied from: DLMM Pro's
  * interface file (anchor/idls/dlmm_pro.json) for the instruction's
  * accounts, and the instruction Meteora's SDK built for Bench's own pool
- * parameters (anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json,
- * written by spike/scripts/22-dlmm-vectors.ts) for its data and, account by
- * account, for the whole instruction. The checks are held to how a node
- * words each way an attempt can end. tests/dlmm-e2e holds the same
- * functions to mainnet's DLMM Pro build. No network:
+ * parameters through Bench's config
+ * (anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json, written by
+ * spike/scripts/22-dlmm-vectors.ts) for its data and, account by account,
+ * for the whole instruction. The checks are held to how a node words each
+ * way an attempt can end. tests/dlmm-e2e holds the same functions to
+ * mainnet's DLMM Pro build. No network:
  *   bun test --conditions=react-server scripts/lib/dlmm-outside-pool.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -23,36 +24,27 @@ import {
 import dlmmInterface from "../../anchor/idls/dlmm_pro.json";
 import launches from "../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import vectors from "../../anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json";
-import { findTokenVaultPda } from "../../app/generated/bench";
+import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import {
   DLMM_PRO_PROGRAM_ADDRESS,
   dlmmProErrorName,
-  INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
+  INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR,
 } from "../../app/lib/dlmm/program";
-import {
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../../app/lib/launch-addresses";
-import { TOTAL_SUPPLY } from "../../app/lib/launch-template";
-import { findTraderAccounts } from "../../app/lib/trade/instructions";
 import { failedNames } from "./dlmm-devnet";
 import type { AccountData } from "./dlmm-devnet-launch";
 import {
-  ANCHOR_CONSTRAINT_TOKEN_MINT,
-  ANCHOR_CONSTRAINT_TOKEN_OWNER,
-  DLMM_INVALID_TOKEN_OWNER_PROOF,
+  ANCHOR_ACCOUNT_NOT_SIGNER,
+  DLMM_INVALID_POOL_CREATOR_AUTHORITY,
   findOutsidePoolAddresses,
   getOutsidePoolAttempt,
   getOutsidePoolInstruction,
-  INITIALIZE_LAUNCH_POOL_ACCOUNTS,
+  INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS,
   OUTSIDE_POOL_CASES,
   OUTSIDE_POOL_DATA,
-  OUTSIDER_WRAPPED_LAMPORTS,
   outsidePoolCreatorChecks,
   outsidePoolFreeChecks,
   outsidePoolInUseChecks,
   outsidePoolRefusalChecks,
-  outsidePoolVaultChecks,
   sameAccountsExist,
   SYSTEM_ACCOUNT_ALREADY_IN_USE,
   SYSTEM_INSUFFICIENT_LAMPORTS,
@@ -74,21 +66,23 @@ const INTERFACE = dlmmInterface as unknown as {
   errors: { code: number; name: string }[];
 };
 const INITIALIZE = INTERFACE.instructions.find(
-  ({ name }) => name === "initialize_launch_pool"
+  ({ name }) => name === "initialize_pool_with_dynamic_config"
 )!;
-/** The pool the SDK built its instruction for: Bench's planned template. */
+/** The pool the SDK built its instruction for: Bench's planned template, through Bench's config. */
 const PLANNED = vectors.pools.find((pool) => pool.tickSpacing === 32)!;
 const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
-const ATA_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 /** An address that is nobody's here. */
 const OTHER = address("11111111111111111111111111111112");
 
 const MINT = address(PLANNED.mint);
+const CONFIG = address(PLANNED.config);
 const OUTSIDER = createNoopSigner(address(PLANNED.payer));
+/** The program's PDA that is the config's pool creator authority. */
+const POOL_CREATOR = address(PLANNED.poolCreatorAuthority);
 
-describe("DLMM Pro's initialize_launch_pool, as written out for the scripts", () => {
+describe("DLMM Pro's initialize_pool_with_dynamic_config, as written out for the scripts", () => {
   test("its accounts, their roles and the three that may be left out are the interface file's", () => {
-    expect(INITIALIZE_LAUNCH_POOL_ACCOUNTS).toEqual(
+    expect(INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS).toEqual(
       INITIALIZE.accounts.map(({ name, writable, signer, optional }) => ({
         name,
         writable: writable === true,
@@ -96,33 +90,33 @@ describe("DLMM Pro's initialize_launch_pool, as written out for the scripts", ()
         optional: optional === true,
       }))
     );
-    expect(INITIALIZE_LAUNCH_POOL_ACCOUNTS).toHaveLength(19);
+    expect(INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS).toHaveLength(19);
     expect(
-      INITIALIZE_LAUNCH_POOL_ACCOUNTS.filter(({ optional }) => optional).map(
-        ({ name }) => name
-      )
+      INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.filter(
+        ({ optional }) => optional
+      ).map(({ name }) => name)
     ).toEqual([
       "tick_array_bitmap_extension",
       "token_badge_x",
       "token_badge_y",
     ]);
-    // Only the payer signs.
+    // The payer signs, and so must the config's pool creator authority.
     expect(
-      INITIALIZE_LAUNCH_POOL_ACCOUNTS.filter(({ signer }) => signer).map(
-        ({ name }) => name
-      )
-    ).toEqual(["payer"]);
+      INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.filter(
+        ({ signer }) => signer
+      ).map(({ name }) => name)
+    ).toEqual(["payer", "pool_creator_authority"]);
   });
 
   test("its data is what Meteora's SDK wrote for Bench's pool at tick spacing 32, behind the instruction's discriminator", () => {
     expect(getBase16Decoder().decode(OUTSIDE_POOL_DATA)).toBe(
-      PLANNED.instructionData
+      PLANNED.configInstructionData
     );
     expect([...OUTSIDE_POOL_DATA.slice(0, 8)]).toEqual(
       INITIALIZE.discriminator
     );
     expect([...OUTSIDE_POOL_DATA.slice(0, 8)]).toEqual([
-      ...INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
+      ...INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR,
     ]);
     // The only address that may add liquidity there, and then the only one that may remove it: the SDK's stand-in, no token state of Bench's.
     expect(
@@ -132,25 +126,22 @@ describe("DLMM Pro's initialize_launch_pool, as written out for the scripts", ()
     ).toEqual([address(PLANNED.closedTo), address(PLANNED.closedTo)]);
   });
 
-  test("the errors an attempt must meet are the interface file's and the app's", () => {
+  test("the errors an attempt must meet are the interface file's and Anchor's", () => {
     expect(
-      INTERFACE.errors.find(({ name }) => name === "InvalidTokenOwnerProof")
-        ?.code
-    ).toBe(DLMM_INVALID_TOKEN_OWNER_PROOF);
-    expect(dlmmProErrorName(DLMM_INVALID_TOKEN_OWNER_PROOF)).toBe(
-      "InvalidTokenOwnerProof"
+      INTERFACE.errors.find(
+        ({ name }) => name === "InvalidPoolCreatorAuthority"
+      )?.code
+    ).toBe(DLMM_INVALID_POOL_CREATOR_AUTHORITY);
+    expect(dlmmProErrorName(DLMM_INVALID_POOL_CREATOR_AUTHORITY)).toBe(
+      "InvalidPoolCreatorAuthority"
     );
     expect(
-      OUTSIDE_POOL_CASES.map(({ proof, error }) => [proof, error])
+      OUTSIDE_POOL_CASES.map(({ authority, error }) => [authority, error])
     ).toEqual([
-      ["own-account", 6007],
-      ["vault", ANCHOR_CONSTRAINT_TOKEN_OWNER],
-      ["wrapped-sol", ANCHOR_CONSTRAINT_TOKEN_MINT],
+      ["own-signature", 6046],
+      ["pda-unsigned", 3010],
     ]);
-    expect([
-      ANCHOR_CONSTRAINT_TOKEN_MINT,
-      ANCHOR_CONSTRAINT_TOKEN_OWNER,
-    ]).toEqual([2014, 2015]);
+    expect(ANCHOR_ACCOUNT_NOT_SIGNER).toBe(3010);
   });
 });
 
@@ -167,148 +158,148 @@ describe("the instruction a wallet would send", () => {
         role === AccountRole.READONLY_SIGNER ||
         role === AccountRole.WRITABLE_SIGNER,
     }));
+  const at = (
+    instruction: Awaited<ReturnType<typeof getOutsidePoolInstruction>>,
+    name: string
+  ) =>
+    instruction.accounts![
+      INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.findIndex(
+        (meta) => meta.name === name
+      )
+    ];
 
-  test("for the SDK's mint, payer and proofs it is the SDK's own instruction, account by account and byte by byte", async () => {
+  test("for the SDK's mint, config, payer and authority it is the SDK's own instruction, account by account and byte by byte", async () => {
     const instruction = await getOutsidePoolInstruction({
       mint: MINT,
+      config: CONFIG,
       payer: OUTSIDER,
-      proofX: address(PLANNED.userTokenX),
-      proofY: address(PLANNED.userTokenY),
+      authority: createNoopSigner(POOL_CREATOR),
       creator: address(PLANNED.closedTo),
     });
     expect(instruction.programAddress).toBe(DLMM_PRO_PROGRAM_ADDRESS);
     expect(instruction.programAddress).toBe(address(vectors.program));
     expect(recorded(instruction)).toEqual(
-      PLANNED.instructionAccounts.map(({ address: at, writable, signer }) => ({
-        address: address(at),
-        writable,
-        signer,
-      }))
+      PLANNED.configInstructionAccounts.map(
+        ({ address: account, writable, signer }) => ({
+          address: address(account),
+          writable,
+          signer,
+        })
+      )
     );
     expect(getBase16Decoder().decode(instruction.data!)).toBe(
-      PLANNED.instructionData
+      PLANNED.configInstructionData
     );
   });
 
-  test("the pool is the pair's launch pool, and its creator the payer unless another is named", async () => {
+  test("the pool is the pair's pool through the config; its creator the payer unless another is named; an authority named by its address doesn't sign", async () => {
     const instruction = await getOutsidePoolInstruction({
       mint: MINT,
+      config: CONFIG,
       payer: OUTSIDER,
-      proofX: OTHER,
-      proofY: OTHER,
+      authority: POOL_CREATOR,
     });
-    const at = (name: string) =>
-      instruction.accounts![
-        INITIALIZE_LAUNCH_POOL_ACCOUNTS.findIndex((meta) => meta.name === name)
-      ];
-    expect(at("pool").address).toBe(address(PLANNED.launchPool));
-    expect(at("creator")).toEqual({
+    expect(at(instruction, "pool").address).toBe(address(PLANNED.configPool));
+    expect(at(instruction, "config").address).toBe(CONFIG);
+    expect(at(instruction, "creator")).toEqual({
       address: OUTSIDER.address,
       role: AccountRole.READONLY,
     });
-    expect(at("payer")).toMatchObject({
+    expect(at(instruction, "payer")).toMatchObject({
       address: OUTSIDER.address,
       role: AccountRole.WRITABLE_SIGNER,
     });
-    expect([at("user_token_x").address, at("user_token_y").address]).toEqual([
-      OTHER,
-      OTHER,
-    ]);
+    expect(at(instruction, "pool_creator_authority")).toEqual({
+      address: POOL_CREATOR,
+      role: AccountRole.READONLY,
+    });
     // The three left out: the program's own address, read only.
     for (const name of [
       "tick_array_bitmap_extension",
       "token_badge_x",
       "token_badge_y",
     ])
-      expect(at(name)).toEqual({
+      expect(at(instruction, name)).toEqual({
         address: DLMM_PRO_PROGRAM_ADDRESS,
         role: AccountRole.READONLY,
       });
+    // Another config: another pool.
+    const elsewhere = await getOutsidePoolInstruction({
+      mint: MINT,
+      config: OTHER,
+      payer: OUTSIDER,
+      authority: POOL_CREATOR,
+    });
+    expect(at(elsewhere, "pool").address).not.toBe(address(PLANNED.configPool));
   });
 });
 
 describe("an outsider's whole attempt as one transaction", () => {
-  test("the addresses it turns on: the pair's launch pool, the outsider's own two token accounts, Bench's vault", async () => {
+  test("the addresses it turns on: the token's pool through the config with its oracle and reserves, and Bench's PDA", async () => {
     const found = await findOutsidePoolAddresses({
       mint: MINT,
-      outsider: OUTSIDER.address,
+      config: CONFIG,
     });
-    expect(found).toEqual({
-      pool: address(PLANNED.launchPool),
-      ...(await findTraderAccounts(OUTSIDER.address, MINT)),
-      vault: (await findTokenVaultPda({ mint: MINT }))[0],
+    expect(found.pool).toBe(address(PLANNED.configPool));
+    expect(found.poolCreator).toBe(POOL_CREATOR);
+    const instruction = await getOutsidePoolInstruction({
+      mint: MINT,
+      config: CONFIG,
+      payer: OUTSIDER,
+      authority: POOL_CREATOR,
     });
-    // Another program of Bench's has another vault.
     expect(
-      (
-        await findOutsidePoolAddresses(
-          { mint: MINT, outsider: OUTSIDER.address },
-          OTHER
-        )
-      ).vault
-    ).not.toBe(found.vault);
+      ["oracle", "reserve_x", "reserve_y"].map(
+        (name) =>
+          instruction.accounts![
+            INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.findIndex(
+              (meta) => meta.name === name
+            )
+          ].address
+      )
+    ).toEqual([found.oracle, found.reserveX, found.reserveY]);
+    // Another program of Bench's has another PDA.
+    const other = await findOutsidePoolAddresses(
+      { mint: MINT, config: CONFIG },
+      OTHER
+    );
+    expect(other.poolCreator).toBe(await findDlmmPoolCreatorAddress(OTHER));
+    expect(other.poolCreator).not.toBe(POOL_CREATOR);
   });
 
-  test("their two token accounts if missing, a few lamports wrapped, then the attempt, which shows what the case names", async () => {
-    const { tokens, wsol, vault } = await findOutsidePoolAddresses({
-      mint: MINT,
-      outsider: OUTSIDER.address,
-    });
-    const shown: Record<string, Address> = {
-      "own-account": tokens,
-      vault,
-      "wrapped-sol": wsol,
-    };
-    const proofAt = INITIALIZE_LAUNCH_POOL_ACCOUNTS.findIndex(
-      ({ name }) => name === "user_token_x"
+  test("the attempt alone, with the authority the case names: the outsider's signature, or Bench's PDA without one", async () => {
+    const authorityAt = INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_ACCOUNTS.findIndex(
+      ({ name }) => name === "pool_creator_authority"
     );
-    for (const { proof } of OUTSIDE_POOL_CASES) {
+    const named: Record<string, unknown> = {};
+    for (const { authority } of OUTSIDE_POOL_CASES) {
       const { instructions, attemptAt } = await getOutsidePoolAttempt({
         mint: MINT,
+        config: CONFIG,
         outsider: OUTSIDER,
-        proof,
+        authority,
       });
       expect(instructions.map(({ programAddress }) => programAddress)).toEqual([
-        ATA_PROGRAM,
-        ATA_PROGRAM,
-        SYSTEM_PROGRAM,
-        TOKEN_PROGRAM_ADDRESS,
         DLMM_PRO_PROGRAM_ADDRESS,
       ]);
-      expect(attemptAt).toBe(4);
-      const attempt = instructions[attemptAt];
-      expect(attempt.accounts![proofAt].address).toBe(shown[proof]);
-      expect(attempt.accounts![proofAt + 1].address).toBe(wsol);
-      // The two accounts created are the outsider's own, for the token and for wrapped SOL.
-      expect(
-        instructions.slice(0, 2).map(({ accounts }) => accounts![1].address)
-      ).toEqual([tokens, wsol]);
-      expect(
-        instructions.slice(0, 2).map(({ accounts }) => accounts![3].address)
-      ).toEqual([MINT, WSOL_MINT_ADDRESS]);
-      // The transfer into the wrapped-SOL account: instruction 2 of the System Program, then the lamports.
-      const transfer = instructions[2];
-      expect(transfer.accounts!.map(({ address: at }) => at)).toEqual([
-        OUTSIDER.address,
-        wsol,
-      ]);
-      const data = transfer.data!;
-      expect(
-        new DataView(
-          data.buffer,
-          data.byteOffset,
-          data.byteLength
-        ).getBigUint64(4, true)
-      ).toBe(OUTSIDER_WRAPPED_LAMPORTS);
-      // And the wrapped-SOL account is told to count them.
-      expect(instructions[3].accounts![0].address).toBe(wsol);
+      expect(attemptAt).toBe(0);
+      const { address: account, role } =
+        instructions[attemptAt].accounts![authorityAt];
+      named[authority] = { account, role };
     }
+    expect(named).toEqual({
+      "own-signature": {
+        account: OUTSIDER.address,
+        role: AccountRole.READONLY_SIGNER,
+      },
+      "pda-unsigned": { account: POOL_CREATOR, role: AccountRole.READONLY },
+    });
   });
 });
 
 describe("how DLMM Pro answered", () => {
-  const AT = 4;
-  const POOL = address(PLANNED.launchPool);
+  const AT = 0;
+  const POOL = address(PLANNED.configPool);
   const refused = (code: number | bigint, at: number | bigint = AT) => ({
     InstructionError: [at, { Custom: code }],
   });
@@ -320,7 +311,7 @@ describe("how DLMM Pro answered", () => {
     logs,
   });
   const LANDED =
-    "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's one pool address, and the token could then never launch on DLMM Pro";
+    "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's pool address through Bench's config, and the token could then never launch on DLMM Pro";
 
   test("each attempt is refused with its own error at the attempt's own instruction, and with nothing else", () => {
     for (const attempt of OUTSIDE_POOL_CASES) {
@@ -332,7 +323,7 @@ describe("how DLMM Pro answered", () => {
         });
       expect(checks(refused(attempt.error))).toEqual([
         {
-          name: `DLMM Pro refuses an outsider who shows ${attempt.shows} (${attempt.refusal})`,
+          name: `DLMM Pro refuses an outsider who ${attempt.does} (${attempt.refusal})`,
           ok: true,
           detail: `error ${attempt.error}`,
         },
@@ -342,9 +333,9 @@ describe("how DLMM Pro answered", () => {
         failedNames(checks(refused(BigInt(attempt.error), BigInt(AT))))
       ).toEqual([]);
       for (const err of [
-        // Another case's error, the same error at another instruction, an error that is no program's, none at all.
-        refused(attempt.error === 6007 ? 2015 : 6007),
-        refused(attempt.error, AT - 1),
+        // The other case's error, the same error at another instruction, an error that is no program's, none at all.
+        refused(attempt.error === 6046 ? 3010 : 6046),
+        refused(attempt.error, AT + 1),
         { InstructionError: [AT, "InvalidAccountData"] },
         "BlockhashNotFound",
         null,
@@ -353,7 +344,7 @@ describe("how DLMM Pro answered", () => {
     }
   });
 
-  test("the names say what the outsider showed and how DLMM Pro must refuse it", () => {
+  test("the names say whom the outsider named and how DLMM Pro must refuse it", () => {
     expect(
       OUTSIDE_POOL_CASES.map(
         (attempt) =>
@@ -364,9 +355,8 @@ describe("how DLMM Pro answered", () => {
           })[0].name
       )
     ).toEqual([
-      "DLMM Pro refuses an outsider who shows their own token account, which is empty (InvalidTokenOwnerProof, 6007)",
-      "DLMM Pro refuses an outsider who shows Bench's vault, which holds the supply and isn't theirs (Anchor's ConstraintTokenOwner, 2015)",
-      "DLMM Pro refuses an outsider who shows their wrapped SOL in the token's place (Anchor's ConstraintTokenMint, 2014)",
+      "DLMM Pro refuses an outsider who signs as the config's pool creator authority themselves (InvalidPoolCreatorAuthority, 6046)",
+      "DLMM Pro refuses an outsider who names Bench's PDA as the pool creator authority without its signature (Anchor's AccountNotSigner, 3010)",
     ]);
   });
 
@@ -382,7 +372,7 @@ describe("how DLMM Pro answered", () => {
     }
   });
 
-  test("any other ending is told apart: another error of DLMM Pro's, a wallet that can't pay inside the simulation, accounts that couldn't be prepared", () => {
+  test("any other ending is told apart: another error of DLMM Pro's, a wallet that can't pay for the pool's accounts inside the simulation", () => {
     const [own] = OUTSIDE_POOL_CASES;
     const detail = (err: unknown) =>
       outsidePoolRefusalChecks({
@@ -393,20 +383,18 @@ describe("how DLMM Pro answered", () => {
     expect(detail(refused(6040))).toBe(
       "another error: 6040 (DLMM Pro's InvalidActivationAccess)"
     );
-    expect(detail(refused(2015))).toBe("another error: 2015");
-    const poor =
-      "the outsider's wallet can't pay for what the transaction creates before DLMM Pro looks at what it is shown (the System Program's error 1): take a member whose wallet holds more, none of it is spent in a simulation";
-    // The pool's own accounts, inside the attempt, or the outsider's token accounts in front of it.
-    expect(detail(refused(SYSTEM_INSUFFICIENT_LAMPORTS))).toBe(poor);
-    expect(detail(refused(SYSTEM_INSUFFICIENT_LAMPORTS, 0))).toBe(poor);
+    expect(detail(refused(3010))).toBe("another error: 3010");
+    expect(detail(refused(SYSTEM_INSUFFICIENT_LAMPORTS))).toBe(
+      "the outsider's wallet can't pay for the pool's accounts, which DLMM Pro creates before it looks at who signed (the System Program's error 1): take a member whose wallet holds more, none of it is spent in a simulation"
+    );
     expect(detail(refused(17, 1))).toBe(
-      'the outsider\'s own token accounts couldn\'t be prepared, at instruction 1: {"InstructionError":[1,{"Custom":17}]}'
+      'another error: {"InstructionError":[1,{"Custom":17}]}'
     );
     expect(detail(refused(17n, 1n))).toBe(
-      'the outsider\'s own token accounts couldn\'t be prepared, at instruction 1: {"InstructionError":[1,{"Custom":17}]}'
+      'another error: {"InstructionError":[1,{"Custom":17}]}'
     );
     expect(detail({ InstructionError: [AT, "InvalidAccountData"] })).toBe(
-      'another error: {"InstructionError":[4,"InvalidAccountData"]}'
+      'another error: {"InstructionError":[0,"InvalidAccountData"]}'
     );
     expect(detail("BlockhashNotFound")).toBe(
       'another error: "BlockhashNotFound"'
@@ -416,6 +404,7 @@ describe("how DLMM Pro answered", () => {
   test("once the pool exists: already in use, at the pool's own address by the log", () => {
     const log = [
       "Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n invoke [1]",
+      "Program log: Instruction: InitializePoolWithDynamicConfig",
       `Allocate: account Address { address: ${POOL}, base: None } already in use`,
     ];
     const checks = (err: unknown, logs: string[] | null) =>
@@ -436,8 +425,8 @@ describe("how DLMM Pro answered", () => {
       failedNames(checks(refused(SYSTEM_ACCOUNT_ALREADY_IN_USE), log))
     ).toEqual([]);
     // Refused for another reason, or at another instruction: the address isn't shown to be taken.
-    expect(failedNames(checks(refused(6007), log))).toEqual([taken]);
-    expect(failedNames(checks(refused(0, AT - 1), log))).toEqual([taken]);
+    expect(failedNames(checks(refused(6046), log))).toEqual([taken]);
+    expect(failedNames(checks(refused(0, AT + 1), log))).toEqual([taken]);
     // Another address in use, a log without the line, no log at all.
     expect(
       failedNames(
@@ -455,19 +444,6 @@ describe("how DLMM Pro answered", () => {
     });
     // An attempt that would have landed there says so.
     expect(checks(null, log)[0]).toMatchObject({ ok: false, detail: LANDED });
-  });
-
-  test("before the attempts: Bench's vault holds the whole supply", () => {
-    const failed = (vaultTokens: bigint | null) =>
-      failedNames(outsidePoolVaultChecks({ vaultTokens }));
-    expect(failed(TOTAL_SUPPLY)).toEqual([]);
-    for (const other of [TOTAL_SUPPLY - 1n, 0n, null])
-      expect(failed(other)).toEqual([
-        "Bench's vault holds the whole supply: nobody else has a token to show",
-      ]);
-    expect(outsidePoolVaultChecks({ vaultTokens: null })[0].detail).toBe(
-      "? base units"
-    );
   });
 
   test("the pool at the address is the one the token state created: a pool Bench's program really made", () => {

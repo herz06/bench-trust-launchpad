@@ -20,22 +20,23 @@
  * - A sale closed another way while its relayed close is being sent: closed
  *   all the same, and the settle job launches it and pays it out.
  * - One transaction where both steps fit, read back check by check: the
- *   token's pool is the launch pool of the token and wrapped SOL, created
- *   by the token state, with no partner; the two steps make 42 and 18 of
- *   the 64 calls a transaction may make; Meteora keeps a fifth of the fee
- *   on the trusted sale's buy.
+ *   token's pool is the pool of the token and wrapped SOL through Bench's
+ *   config, created by the token state, the program's PDA its partner with
+ *   no share; the two steps make 32 and 18 of the 64 calls a transaction
+ *   may make; Meteora keeps a tenth of the fee on the trusted sale's buy.
  * - Every future address funded below its rent beforehand: the two steps no
  *   longer fit 64 calls together, and the launcher sends them one after the
  *   other.
- * - A stranger's first step: it leaves the whole supply in Bench's vault
- *   and nothing of the two accounts it showed DLMM Pro, and costs its payer
- *   the rent of what it created. Then a stranger's index account for the
- *   pool, and the settle job finishing with the second step alone.
- * - Nobody else can create a token's pool: DLMM Pro refuses a stranger who
- *   doesn't hold the token, and before a launch nobody does; once Bench's
- *   pool exists, its address is taken. Sent for real, and simulated the way
- *   the devnet script makes the same attempts (scripts/lib/
- *   dlmm-outside-pool.ts).
+ * - A stranger's first step: it moves nothing out of Bench's vault, and
+ *   costs its payer the rent of what it created. Then a stranger's index
+ *   account for the pool, and the settle job finishing with the second step
+ *   alone.
+ * - Nobody else can create a token's pool: DLMM Pro creates a pool through
+ *   Bench's config only with the signature of the program's PDA, so it
+ *   refuses a stranger who signs as the config's authority themselves and
+ *   one who names the PDA unsigned; once Bench's pool exists, its address is
+ *   taken. Sent for real, and simulated the way the devnet script makes the
+ *   same attempts (scripts/lib/dlmm-outside-pool.ts).
  * - A close that lapsed between the steps, then the second step alone after
  *   the next close.
  * - Payouts: floored shares, the tickets and the payout vault closed, the
@@ -52,12 +53,9 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
-  getCreateAssociatedTokenIdempotentInstructionAsync,
-  getSyncNativeInstruction,
-} from "@solana-program/token";
-import {
   AccountRole,
   generateKeyPairSigner,
+  getAddressEncoder,
   getBase58Encoder,
   getBase64Encoder,
   getSignatureFromTransaction,
@@ -89,20 +87,21 @@ import {
   toWatchTransaction,
   type RpcTransaction,
 } from "@/app/lib/chain/transactions";
-import { decodeDlmmPool } from "@/app/lib/dlmm/accounts";
-import { findDlmmLaunchPoolAddress } from "@/app/lib/dlmm/addresses";
+import { decodeDlmmPool, isDlmmConfigPoolOf } from "@/app/lib/dlmm/accounts";
+import { findDlmmPoolAddress } from "@/app/lib/dlmm/addresses";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
   type DlmmLaunchAddresses,
 } from "@/app/lib/dlmm/bench-addresses";
+import { dlmmConfigOf } from "@/app/lib/dlmm/bench-settings";
 import {
   dlmmLaunchTemplate,
   dlmmPresaleTokens,
 } from "@/app/lib/dlmm/launch-template";
 import {
   DLMM_PRO_PROGRAM_ADDRESS,
-  POOL_TYPE_LAUNCH,
+  POOL_TYPE_DYNAMIC,
 } from "@/app/lib/dlmm/program";
 import {
   TOKEN_PROGRAM_ADDRESS,
@@ -184,15 +183,17 @@ import {
 } from "../../scripts/lib/dlmm-devnet-launch";
 import { customErrorAt } from "../../scripts/lib/dlmm-devnet-pull";
 import {
+  ANCHOR_ACCOUNT_NOT_SIGNER,
   findOutsidePoolAddresses,
   getOutsidePoolAttempt,
   getOutsidePoolInstruction,
   OUTSIDE_POOL_CASES,
   outsidePoolCreatorChecks,
+  outsidePoolFreeChecks,
   outsidePoolInUseChecks,
   outsidePoolRefusalChecks,
-  outsidePoolVaultChecks,
-  type OutsidePoolProof,
+  sameAccountsExist,
+  type OutsidePoolAuthority,
 } from "../../scripts/lib/dlmm-outside-pool";
 import { writeAccount } from "../../scripts/lib/surfnet";
 import {
@@ -219,14 +220,14 @@ let LEAST = 0n;
  * The calls a launch makes where nothing was sent to its addresses
  * beforehand, each step's own instruction included, as the program's tests
  * pin them (anchor/programs/bench/tests/dlmm_launch.rs): with the fill
- * between the two steps (step 15) 61 of the 64 a transaction may make, 62
+ * between the two steps (step 15) 51 of the 64 a transaction may make, 52
  * where the fill left refunds, which the launch moves into the fill's book
- * in one call more. Pinned here too: two or three calls are all the room
- * one transaction has left, and a build of Meteora's that needs more must
- * be noticed by this suite, which also runs against the live program, not
- * on a member's launch.
+ * in one call more. Pinned here too: a build of Meteora's that needs more
+ * must be noticed by this suite, which also runs against the live program,
+ * not on a member's launch. (Through a launch pool, before Bench had its
+ * config, the first step made 42.)
  */
-const FIRST_STEP_CALLS = 42;
+const FIRST_STEP_CALLS = 32;
 const FILL_CALLS = 1;
 const SECOND_STEP_CALLS = 18;
 const REFUND_CALLS = 1;
@@ -235,7 +236,7 @@ const REFUND_CALLS = 1;
  * its rent beforehand: DLMM Pro then creates each of its nine accounts in
  * three calls, not one.
  */
-const FIRST_STEP_CALLS_FUNDED_BELOW_RENT = 60;
+const FIRST_STEP_CALLS_FUNDED_BELOW_RENT = 50;
 /** DLMM Pro's interface file: for an instruction of DLMM Pro's that the app never builds. */
 const DLMM_INTERFACE = dlmmInterface as unknown as {
   instructions: {
@@ -244,8 +245,6 @@ const DLMM_INTERFACE = dlmmInterface as unknown as {
     accounts: { name: string; writable?: boolean; signer?: boolean }[];
   }[];
 };
-/** An address of all zeroes: how DLMM Pro writes "nobody". */
-const NOBODY = "11111111111111111111111111111111" as Address;
 /** Anchor's tag in front of an event a program writes by calling itself (`emit_cpi!`). */
 const EVENT_TAG = Uint8Array.from([
   0xe4, 0x45, 0xa5, 0x2e, 0x51, 0xcb, 0x9a, 0x1d,
@@ -485,26 +484,32 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     ),
   });
 
-  /** Every address of `ownerId`'s DLMM Pro launch, from today's settings. */
+  /** Every address of `ownerId`'s DLMM Pro launch, from today's settings: its pool through the config they name. */
   async function launchAddresses(
     ownerId: string
   ): Promise<DlmmLaunchAddresses> {
     const settings = await readDlmmSettings(world.reader());
-    if (!settings) throw new Error("no DLMM Pro settings");
+    const config = dlmmConfigOf(settings);
+    if (!settings || !config)
+      throw new Error("no DLMM Pro settings with a config");
     return await findDlmmLaunchAddresses({
       mint: world.mints.get(ownerId)!,
       owner: world.walletOf(ownerId),
       floorArrayIndex: settings.floorArrayIndex,
       topArrayIndex: settings.topArrayIndex,
+      config,
     });
   }
 
-  /** The 16 addresses a DLMM Pro launch creates (the program's tests' list). */
+  /**
+   * The 15 addresses a DLMM Pro launch creates, and the program's PDA that
+   * signs for its pool, which anyone can send lamports to as well (the
+   * program's tests' list).
+   */
   const futureAddresses = (a: DlmmLaunchAddresses): Address[] => [
     ...new Set([
       a.dlmmPoolRecord,
       a.launchPayer,
-      a.launchTokens,
       a.positionNftMint,
       a.positionNftAccount,
       a.position,
@@ -518,6 +523,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       a.payoutVault,
       a.launchWsol,
       a.bitmapExtension,
+      a.poolCreator,
     ]),
   ];
 
@@ -562,9 +568,9 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   /**
    * The pool's creation alone, sent by `someone`, with nothing sent to its
    * addresses beforehand, and what it must leave: the whole supply in
-   * Bench's vault again, nothing of the two accounts that showed DLMM Pro
-   * one base unit of the token and one lamport of wrapped SOL, and a fee
-   * payer who paid the rent of what the step created and nothing else.
+   * Bench's vault, none of it moved, nothing at the address of the second
+   * step's wrapped-SOL account, and a fee payer who paid the rent of what
+   * the step created and nothing else.
    */
   async function strangersFirstStep(ownerId: string, someone: KeyPairSigner) {
     const settings = (await readDlmmSettings(world.reader()))!;
@@ -580,17 +586,16 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     const sent = await landedTransaction(signature);
 
     expect((await world.tokenAccount(a.tokenVault))?.amount).toBe(TOTAL_SUPPLY);
-    expect(await world.account(a.launchTokens)).toBeNull();
     expect(await world.account(a.launchWsol)).toBeNull();
     expect(await world.balance(a.launchPayer)).toBe(0n);
-    // The unit went out of the vault and came back inside the step, as its
-    // own calls show.
+    // Nothing went out of the vault or into it inside the step, as its own
+    // calls show: a pool through Bench's config needs none of the token.
     const [step] = sent.own;
     expect(vaultMovesOf(step.called, a.tokenVault)).toEqual({
-      out: 1n,
-      back: 1n,
+      out: 0n,
+      back: 0n,
     });
-    // The lent rent, the two accounts' rent and the lamport all came back.
+    // What was lent for the rent and not spent came back.
     expect(before - (await world.balance(someone.address))).toBe(
       (await rentOf(createdByTheFirstStep(a))) + sent.fee
     );
@@ -599,24 +604,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       `[dlmm-e2e] the first step alone: ${callsOf(step)} calls, compute units ${sent.computeUnits}`
     );
     return signature;
-  }
-
-  /** `lamports` of wrapped SOL in `owner`'s own account for it, which stays (a buy's is closed again); returns the account. */
-  async function wrap(owner: KeyPairSigner, lamports: bigint) {
-    const wsol = await world.associatedAccount(
-      owner.address,
-      WSOL_MINT_ADDRESS
-    );
-    await world.send(owner, [
-      await getCreateAssociatedTokenIdempotentInstructionAsync({
-        payer: owner,
-        owner: owner.address,
-        mint: WSOL_MINT_ADDRESS,
-      }),
-      transfer(owner, wsol, lamports),
-      getSyncNativeInstruction({ account: wsol }),
-    ]);
-    return wsol;
   }
 
   /**
@@ -683,7 +670,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   }
   type Landed = Awaited<ReturnType<typeof landedTransaction>>;
 
-  /** The addresses the devnet script holds Bench's payer to around a launch: what the launch leaves, and its three helper accounts. */
+  /** The addresses the devnet script holds Bench's payer to around a launch: what the launch leaves, and its two helper accounts. */
   const costedAddresses = (a: DlmmLaunchAddresses) => ({
     kept: [
       a.dlmmPoolRecord,
@@ -698,10 +685,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       a.launchRecord,
       a.payoutVault,
     ],
-    helpers: [a.launchPayer, a.launchTokens, a.launchWsol],
+    helpers: [a.launchPayer, a.launchWsol],
   });
 
-  /** What the devnet script reads before it launches: the lamports at Bench's payer and at every address the launch touches, the tokens in Bench's vault, and whether the first step's two accounts are there. */
+  /** What the devnet script reads before it launches: the lamports at Bench's payer and at every address the launch touches, the tokens in Bench's vault, and whether the second step's wrapped-SOL account is there. */
   async function beforeLaunch(ownerId: string) {
     const a = await launchAddresses(ownerId);
     const { kept, helpers } = costedAddresses(a);
@@ -725,11 +712,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       helpers: await Promise.all(helpers.map(world.balance)),
       reserveY: await world.balance(a.reserveY),
       vaultTokens: (await world.tokenAccount(a.tokenVault))?.amount ?? null,
-      // Whether either account that held what the first step showed DLMM Pro
-      // is a token account now: lamports sent to its address alone are none.
-      shownLeft: (
-        await Promise.all([a.launchTokens, a.launchWsol].map(world.account))
-      ).some((found) => found?.owner === TOKEN_PROGRAM_ADDRESS),
+      // Whether the second step's wrapped-SOL account is a token account
+      // now: lamports sent to its address alone are none.
+      wsolLeft:
+        (await world.account(a.launchWsol))?.owner === TOKEN_PROGRAM_ADDRESS,
     };
   }
 
@@ -826,7 +812,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           })
         : dlmmBetweenStepsChecks({
             vaultTokens: before.vaultTokens,
-            shownLeft: before.shownLeft,
+            wsolLeft: before.wsolLeft,
           })),
       ...dlmmFillChecks({
         presale,
@@ -843,6 +829,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         mint,
         tokenState: state.address,
         positionNftMint: a.positionNftMint,
+        poolCreator: a.poolCreator,
         presale,
         buy,
         state,
@@ -957,24 +944,29 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     const pool = decodeDlmmPool((await world.account(dlmm.pool))!.data);
     expect(pool.initSqrtPrice).toBe(TEMPLATE.floorSqrtPrice);
     expect(pool.tickSpacing).toBe(TICK_SPACING);
-    // The pool is the launch pool of the token and wrapped SOL, at the one
-    // address the two mints give, and the token state created it.
+    // The pool is the pool of the token and wrapped SOL through Bench's
+    // config, which the token's record names, at the one address the
+    // config and the two mints give; the token state created it.
+    const a = await launchAddresses(ownerId);
+    expect(dlmm.config).toBe(a.dlmmConfig);
     expect(dlmm.pool).toBe(
-      await findDlmmLaunchPoolAddress({
+      await findDlmmPoolAddress({
+        config: a.dlmmConfig,
         mintA: ref.mint,
         mintB: WSOL_MINT_ADDRESS,
       })
     );
     expect(pool.creator).toBe((await world.tokenState(ownerId)).address);
-    // A launch pool without a partner: the type is what makes Meteora's
-    // part of each fee a fifth, and nobody gets a partner's share of it.
-    expect(pool.poolType).toBe(POOL_TYPE_LAUNCH);
-    expect(pool.poolPartner.partner).toBe(NOBODY);
+    // A pool through a config: the type is what makes Meteora's part of
+    // each fee a tenth. DLMM Pro names the config's pool creator authority,
+    // the program's PDA, as the pool's partner, and the config gives it no
+    // share of that part.
+    expect(pool.poolType).toBe(POOL_TYPE_DYNAMIC);
+    expect(pool.poolPartner.partner).toBe(a.poolCreator);
     expect(pool.partnerFeeBps).toBe(0);
+    expect(isDlmmConfigPoolOf(pool, a.poolCreator)).toBe(true);
     // Nothing is left of the accounts that exist only inside the launch.
-    const a = await launchAddresses(ownerId);
     expect(await world.balance(a.launchPayer)).toBe(0n);
-    expect(await world.account(a.launchTokens)).toBeNull();
     expect(await world.account(a.launchWsol)).toBeNull();
     return { record, dlmm, pool };
   }
@@ -1183,7 +1175,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       // `dlmm_create_pool` and `dlmm_launch` each write one.
       expect(selfCalls.length).toBe(2);
 
-      // The calls of the two steps and the fill between them: together 61
+      // The calls of the two steps and the fill between them: together 51
       // of the 64 a transaction may make.
       const { own, watch } = await landedTransaction(launches[2]);
       expect(own.map(callsOf)).toEqual([
@@ -1193,14 +1185,15 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       ]);
 
       // DLMM Pro's own account of the trusted sale's buy, the launch's one
-      // swap: the pool's 1.5% fee on the whole sale, a fifth of it Meteora's
-      // (a launch pool's share), nothing for a referral or a partner.
+      // swap: the pool's 1.5% fee on the whole sale, a tenth of it Meteora's
+      // (the share in a pool through a config), nothing for a referral or a
+      // partner.
       const swaps = dlmmSwapEventsOf(watch.instructions ?? [], record.pool);
       expect(swaps).toHaveLength(1);
       const fee = presaleFee(presale);
       expect(swaps[0].amountIn).toBe(presale);
       expect(swaps[0].mmFee + swaps[0].protocolFee).toBe(fee);
-      expect(swaps[0].protocolFee).toBe(fee / 5n);
+      expect(swaps[0].protocolFee).toBe(fee / 10n);
       expect([
         swaps[0].hostFee,
         swaps[0].partnerFee,
@@ -1377,7 +1370,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(launches).toHaveLength(3);
       const { record } = await expectLaunchedOnDlmm(owner, buy);
       // The refunds' move into the book is the launch's one call more:
-      // 62 of the 64.
+      // 52 of the 64.
       const { own } = await landedTransaction(launches[2]);
       expect(own.map(callsOf)).toEqual([
         FIRST_STEP_CALLS,
@@ -1440,6 +1433,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       const someone = await stranger();
       for (const address of futures)
         await world.send(someone, transfer(someone, address, LEAST));
+      const pdaBefore = await world.balance(a.poolCreator);
       const atStart = await beforeLaunch(owner);
 
       // The dry run: before the reveals, only the pool's creation.
@@ -1478,6 +1472,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         MAX_TRANSACTION_CALLS
       );
       await expectLaunchedOnDlmm(owner, presale);
+      // What was sent to the program's PDA stays there: it only signs.
+      expect(await world.balance(a.poolCreator)).toBe(pdaBefore);
       // What lay at the accounts that exist only inside the launch went to
       // the fee payer, and what lay at the ones it creates spared it as
       // much: the devnet script's read-back, its cost check with it, holds.
@@ -1566,121 +1562,106 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   );
 
   test(
-    "nobody else can create a token's pool: DLMM Pro refuses a stranger who shows an empty token account, Bench's vault or another token; once Bench's first step has run the address is taken, also for a holder after the launch",
+    "nobody else can create a token's pool: DLMM Pro refuses a stranger who signs as the config's authority themselves, and one who names Bench's PDA unsigned; once Bench's first step has run the address is taken, also after the launch",
     async () => {
-      // A token and wrapped SOL have one launch pool, at an address anyone
-      // can work out, and whoever creates it sets its fees and who may add
-      // liquidity, for good. Bench has no config of Meteora's that keeps
-      // that address for it. What keeps a stranger from creating the pool
-      // of a token that hasn't launched is one rule of DLMM Pro's, that the
-      // payer must hold some of both tokens, together with the fact that
-      // Bench's vault holds every token there is until the launch. If
-      // Meteora ever dropped or loosened that rule, a stranger could take
-      // an unlaunched token's one pool address, and that token could never
-      // launch on DLMM Pro: nothing could be stolen, but the token would be
-      // stuck. The weekly check of the live programs
+      // A token's pool is the pool of the token and wrapped SOL through
+      // Bench's config, at an address anyone can work out, and whoever
+      // creates it sets its fees and who may add liquidity, for good. What
+      // keeps a stranger from creating it is one rule of DLMM Pro's: a pool
+      // is created through a config only with the signature of the config's
+      // pool creator authority, here the program's PDA, which nobody but
+      // Bench's program signs for, inside a launch's first step. If Meteora
+      // ever dropped or loosened that rule, a stranger could take an
+      // unlaunched token's pool address, and that token could never launch
+      // on DLMM Pro: nothing could be stolen, but the token would be stuck.
+      // The weekly check of the live programs
       // (.github/workflows/live-programs.yml) runs this suite against
-      // mainnet's DLMM Pro whenever Meteora has upgraded it. If the three
-      // attempts below ever stop failing, or fail in another way, that run
-      // is how Bench finds out before a member's token does.
+      // mainnet's DLMM Pro whenever Meteora has upgraded it. If the attempts
+      // below ever stop failing, or fail in another way, that run is how
+      // Bench finds out before a member's token does.
       const presale = SOL / 2n;
       const { owner } = await world.ownerWithSale("taken", [presale]);
       await world.close(owner);
       const mint = world.mints.get(owner)!;
       const a = await launchAddresses(owner);
+      const config = a.dlmmConfig;
       const tokenState = (await world.tokenState(owner)).address;
-      expect((await world.tokenAccount(a.tokenVault))?.amount).toBe(
-        TOTAL_SUPPLY
-      );
+      const { pool, oracle, reserveX, reserveY, poolCreator } =
+        await findOutsidePoolAddresses({ mint, config });
+      expect([pool, poolCreator]).toEqual([a.pool, a.poolCreator]);
+      // Where an attempt that went through would have created an account.
+      const watched = [pool, oracle, reserveX, reserveY];
+      const nothingCreated = async () => {
+        for (const address of watched)
+          expect(await world.account(address)).toBeNull();
+      };
 
-      // An outsider with wrapped SOL, which anyone can have, and a token
-      // account of their own, which holds nothing.
+      // An outsider with SOL, whose attempts are sent for real.
       const outsider = await stranger();
-      const wsol = await wrap(outsider, SOL);
-      const { pool, tokens, vault } = await findOutsidePoolAddresses({
-        mint,
-        outsider: outsider.address,
-      });
-      expect([pool, vault]).toEqual([a.pool, a.tokenVault]);
-      await world.send(
-        outsider,
-        await getCreateAssociatedTokenIdempotentInstructionAsync({
-          payer: outsider,
-          owner: outsider.address,
-          mint,
-        })
-      );
-      expect(await world.tokenAccount(tokens)).toEqual({
-        mint,
-        owner: outsider.address,
-        amount: 0n,
-      });
-      expect((await world.tokenAccount(wsol))?.amount).toBe(SOL);
       /** The outsider's attempt alone, sent for real: how the chain answered. */
-      const attempted = async (proofX: Address, proofY: Address) =>
+      const attempted = async (
+        authority: OutsidePoolAuthority,
+        creator?: Address
+      ) =>
         await world.sendUnchecked(outsider, [
           await getOutsidePoolInstruction({
             mint,
+            config,
             payer: outsider,
-            proofX,
-            proofY,
+            authority: authority === "own-signature" ? outsider : poolCreator,
+            creator,
           }),
         ]);
-
-      // Their own token account is empty; the vault holds the supply but
-      // isn't theirs; and no other token stands in for this one.
-      const shown = { "own-account": tokens, vault, "wrapped-sol": wsol };
       for (const attempt of OUTSIDE_POOL_CASES) {
-        const refused = await attempted(shown[attempt.proof], wsol);
+        const refused = await attempted(attempt.authority);
         expect(customErrorAt(refused.err, 0)).toBe(attempt.error);
-        expect(await world.account(pool)).toBeNull();
+        await nothingCreated();
       }
+      // Naming the token state as the pool's creator, as Bench's first step
+      // does, changes nothing: the PDA's signature is still missing.
+      const asBench = await attempted("pda-unsigned", tokenState);
+      expect(customErrorAt(asBench.err, 0)).toBe(ANCHOR_ACCOUNT_NOT_SIGNER);
+      await nothingCreated();
 
       // The same attempts as the devnet script makes them
-      // (scripts/close-and-launch-devnet.ts, `--outsider`): simulated, by a
-      // wallet that has neither token account, each transaction creating
-      // both in front of the attempt. Nothing is sent, and nothing is left.
+      // (scripts/close-and-launch-devnet.ts, `--outsider`): simulated, by
+      // another wallet. Nothing is sent, and nothing is left.
       const newcomer = await stranger();
-      const theirs = await findOutsidePoolAddresses({
-        mint,
-        outsider: newcomer.address,
-      });
       const simulated = async (
-        proof: OutsidePoolProof,
+        authority: OutsidePoolAuthority,
         by: KeyPairSigner = newcomer
       ) => {
         const built = await getOutsidePoolAttempt({
           mint,
+          config,
           outsider: by,
-          proof,
+          authority,
         });
         return {
           attemptAt: built.attemptAt,
           outcome: await world.simulate(by, built.instructions),
         };
       };
-      expect(
-        failedNames(
-          outsidePoolVaultChecks({
-            vaultTokens: (await world.tokenAccount(vault))?.amount ?? null,
-          })
-        )
-      ).toEqual([]);
+      const before = await Promise.all(watched.map(world.account));
+      expect(failedNames(outsidePoolFreeChecks({ pool: before[0] }))).toEqual(
+        []
+      );
       for (const attempt of OUTSIDE_POOL_CASES)
         expect(
           failedNames(
             outsidePoolRefusalChecks({
               attempt,
-              ...(await simulated(attempt.proof)),
+              ...(await simulated(attempt.authority)),
             })
           )
         ).toEqual([]);
-      for (const address of [theirs.tokens, theirs.wsol, pool])
-        expect(await world.account(address)).toBeNull();
+      expect(
+        sameAccountsExist(before, await Promise.all(watched.map(world.account)))
+      ).toBe(true);
 
-      // A wallet that can't pay for what such a transaction creates on its
-      // way gets no answer from DLMM Pro, and the check says that, not that
-      // DLMM Pro let it through.
+      // A wallet that can't pay for the pool's accounts, which DLMM Pro
+      // creates before it looks at who signed, gets no answer from DLMM
+      // Pro, and the check says that, not that DLMM Pro let it through.
       const poor = await generateKeyPairSigner();
       await writeAccount(RPC!, poor.address, {
         owner: SYSTEM_PROGRAM,
@@ -1689,36 +1670,36 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       });
       const [unpaid] = outsidePoolRefusalChecks({
         attempt: OUTSIDE_POOL_CASES[0],
-        ...(await simulated("own-account", poor)),
+        ...(await simulated("own-signature", poor)),
       });
       expect(unpaid.ok).toBe(false);
       expect(unpaid.detail).toStartWith("the outsider's wallet can't pay");
 
-      // The token is all that keeps them out. With one base unit written
-      // into the outsider's token account (no instruction can give anyone
-      // one before the launch), the same attempt would land, and its check
-      // fails in capitals. The unit is taken away again before anything
-      // else happens.
-      const empty = (await world.account(tokens))!;
-      const holding = Uint8Array.from(empty.data);
-      holding.set(getU64Encoder().encode(1n), 64);
-      await writeAccount(RPC!, tokens, { ...empty, data: holding });
-      const asHolder = await simulated("own-account", outsider);
-      await writeAccount(RPC!, tokens, empty);
-      expect((await world.tokenAccount(tokens))?.amount).toBe(0n);
-      expect(asHolder.outcome.err).toBeNull();
+      // The config's authority is all that keeps them out. With the
+      // outsider's key written into Bench's config as its pool creator
+      // authority (only Meteora's operator creates configs, and it created
+      // this one for the program's PDA), the same attempt would land, and
+      // its check fails in capitals. The config is written back before
+      // anything else happens.
+      const bench = (await world.account(config))!;
+      const theirs = Uint8Array.from(bench.data);
+      theirs.set(getAddressEncoder().encode(outsider.address), 24);
+      await writeAccount(RPC!, config, { ...bench, data: theirs });
+      const asAuthority = await simulated("own-signature", outsider);
+      await writeAccount(RPC!, config, bench);
+      expect((await world.account(config))!.data).toEqual(bench.data);
+      expect(asAuthority.outcome.err).toBeNull();
       const [landed] = outsidePoolRefusalChecks({
         attempt: OUTSIDE_POOL_CASES[0],
-        ...asHolder,
+        ...asAuthority,
       });
       expect(landed.ok).toBe(false);
       expect(landed.detail).toStartWith(
-        "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's one pool address"
+        "THE ATTEMPT WOULD HAVE LANDED: a stranger could take this token's pool address through Bench's config"
       );
-      expect(await world.account(pool)).toBeNull();
+      await nothingCreated();
 
-      // Bench's first step takes the address, and still nobody holds a
-      // token.
+      // Bench's first step takes the address.
       await strangersFirstStep(owner, await stranger());
       expect(
         failedNames(
@@ -1728,12 +1709,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           })
         )
       ).toEqual([]);
-      await expectInUse(await attempted(tokens, wsol), pool);
+      await expectInUse(await attempted("own-signature"), pool);
       expect(
         failedNames(
           outsidePoolInUseChecks({
             pool,
-            ...(await simulated("own-account")),
+            ...(await simulated("own-signature")),
           })
         )
       ).toEqual([]);
@@ -1744,16 +1725,13 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         await launchToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "launched" });
       await world.buy(outsider, mint, SOL / 10n);
-      expect((await world.tokenAccount(tokens))!.amount).toBeGreaterThan(0n);
-      // The buy closed their wrapped-SOL account again.
-      const wsolAgain = await wrap(outsider, SOL / 100n);
       const created = (await world.account(pool))!.data;
-      await expectInUse(await attempted(tokens, wsolAgain), pool);
+      await expectInUse(await attempted("own-signature"), pool);
       expect(
         failedNames(
           outsidePoolInUseChecks({
             pool,
-            ...(await simulated("own-account", outsider)),
+            ...(await simulated("own-signature", outsider)),
           })
         )
       ).toEqual([]);

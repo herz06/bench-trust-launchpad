@@ -30,7 +30,7 @@
  *   by the trade. What `tradeCosts` leaves out, the wallet's own rent
  *   minimum, stops a trade before any program runs.
  * - A trade that names a referral account which doesn't exist fails. Once
- *   the account exists it receives a fifth of Meteora's fifth of each fee,
+ *   the account exists it receives a fifth of Meteora's tenth of each fee,
  *   and changes nothing for the trader. A trade that names none still fills.
  * - The token's own owner can trade like anyone: the program doesn't know
  *   them from a holder. That they don't is the page's rule.
@@ -653,12 +653,13 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
     expect(after.pool.sqrtPrice).toBe(quote.nextSqrtPrice);
     expect(after.pool.liquidity).toBe(before.pool.liquidity);
 
-    // The fee: in a launch pool Meteora's part is a fifth, and of that the
-    // referral's a fifth where a referral account was named. The rest is
-    // the program's position's; no partner and no order has a part. The
-    // app's own split (app/lib/dlmm/fee.ts) says the same.
+    // The fee: in a pool through a config Meteora's part is a tenth, and of
+    // that the referral's a fifth where a referral account was named. The
+    // rest is the program's position's; the partner (the program's PDA)
+    // has no share, and no order has a part. The app's own split
+    // (app/lib/dlmm/fee.ts) says the same.
     const named = order.referralAccount !== null;
-    const meteora = quote.feeLamports / 5n;
+    const meteora = quote.feeLamports / 10n;
     const referred = named ? meteora / 5n : 0n;
     const parts = {
       positions: quote.feeLamports - meteora,
@@ -1566,7 +1567,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
   );
 
   test(
-    "the referral account receives a fifth of Meteora's fifth of each fee, and the trader's fill is exactly what it is without it; a trade that names none still fills",
+    "the referral account receives a fifth of Meteora's tenth of each fee, and the trader's fill is exactly what it is without it; a trade that names none still fills",
     async () => {
       // Anyone may create the account (scripts/create-referral-account.ts).
       await world.send(
@@ -1584,7 +1585,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       // The same buy, on the same pool, with the account and without it,
       // each as the node simulates it: the trader receives the same, pays
       // the same fee and leaves the same price, and the position earns the
-      // same. Only Meteora's fifth is divided differently.
+      // same. Only Meteora's tenth is divided differently.
       const amountIn = 2n * SOL;
       const quote = quoteBuyOn(
         (await look(alice.address, main)).pool,
@@ -1604,7 +1605,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
         await prepare(alice, main, { ...order, referralAccount: null }),
         main.pool
       );
-      const meteora = quote.feeLamports / 5n;
+      const meteora = quote.feeLamports / 10n;
       expect(unnamed).toMatchObject({
         swapForY: false,
         amountIn,
@@ -1630,20 +1631,20 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       ]);
       expect(bought.after.referral).toBe(meteora / 5n);
       console.log(
-        `[dlmm-e2e] the referral share of a buy for ${sol(amountIn)}: the fee was ${quote.feeLamports} lamports, Meteora's fifth ${meteora}; the referral account received ${named.hostFee} of it and Meteora kept ${named.protocolFee}; the position earned ${named.mmFee}. Without the account: Meteora ${unnamed.protocolFee}, the position ${unnamed.mmFee}, the trader ${unnamed.amountOut} base units either way`
+        `[dlmm-e2e] the referral share of a buy for ${sol(amountIn)}: the fee was ${quote.feeLamports} lamports, Meteora's tenth ${meteora}; the referral account received ${named.hostFee} of it and Meteora kept ${named.protocolFee}; the position earned ${named.mmFee}. Without the account: Meteora ${unnamed.protocolFee}, the position ${unnamed.mmFee}, the trader ${unnamed.amountOut} base units either way`
       );
 
       // A sale pays the share too, in wrapped SOL as well.
       const sold = await trade(alice, main, "sell", bought.quote.amountOut);
       const [saleEvent] = dlmmSwapEventsOf(sold.result.instructions, main.pool);
-      expect(saleEvent.hostFee).toBe(sold.quote.feeLamports / 5n / 5n);
+      expect(saleEvent.hostFee).toBe(sold.quote.feeLamports / 10n / 5n);
       expect(saleEvent.hostFee > 0n).toBe(true);
       expect(sold.after.referral).toBe(
         bought.after.referral! + saleEvent.hostFee
       );
 
       // A trade that names none still fills, for the same: the whole
-      // fifth stays with Meteora, and the account receives nothing.
+      // tenth stays with Meteora, and the account receives nothing.
       const plain = await trade(alice, main, "buy", amountIn, {
         referralAccount: null,
       });
@@ -1651,7 +1652,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
         dlmmSwapEventsOf(plain.result.instructions, main.pool)[0]
       ).toMatchObject({
         hostFee: 0n,
-        protocolFee: plain.quote.feeLamports / 5n,
+        protocolFee: plain.quote.feeLamports / 10n,
       });
       expect(plain.after.referral).toBe(sold.after.referral);
     },

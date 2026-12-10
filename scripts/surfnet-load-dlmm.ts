@@ -1,12 +1,15 @@
 /**
  * Loads what a DLMM Pro launch needs into a local Surfpool surfnet that
  * doesn't fork a cluster: Meteora DLMM Pro (the test fixture, mainnet's
- * build) at its program ID (scripts/lib/surfnet.ts: writeDlmmFixtures).
- * Bench's pools are launch pools, which DLMM Pro creates without a config,
- * so there is none to make. Then the admin can set the template
- * (scripts/set-dlmm-template.ts) and open launches
- * (scripts/open-launches.ts). Start the surfnet with mainnet's limit on
- * nested calls (`--disable-feature
+ * build) at its program ID, and Bench's config, made the way Meteora made
+ * it: a stand-in for their operator account, then their real
+ * `create_dynamic_config`, number 3031 for the program's PDA, which gives
+ * the address the config has on mainnet and devnet (scripts/lib/surfnet.ts:
+ * writeDlmmFixtures). Then the admin can set the template
+ * (scripts/set-dlmm-template.ts), name the config
+ * (scripts/set-dlmm-config.ts, with the address this prints) and open
+ * launches (scripts/open-launches.ts). Start the surfnet with mainnet's
+ * limit on nested calls (`--disable-feature
  * 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj`). The cheatcodes it uses
  * don't exist on devnet or mainnet.
  *
@@ -32,6 +35,8 @@ console.log(
     {
       dlmmProgram: DLMM_PRO_PROGRAM,
       dlmmProgramLoaded: loaded.program,
+      dlmmConfig: loaded.config,
+      dlmmConfigCreated: loaded.configCreated,
       memoProgramPresent: loaded.memo,
     },
     null,

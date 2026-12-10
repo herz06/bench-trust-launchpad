@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
-import { getBase58Decoder, getBase58Encoder } from "@solana/kit";
+import { getBase58Decoder, getBase58Encoder, type Address } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
   CANCEL_PULL_KEY_RECOVERY_DISCRIMINATOR,
@@ -27,6 +27,7 @@ import {
   globalBytes,
   multisigBytes,
   NOBODY,
+  POOL_CONFIG,
   programDataBytes,
   pullKeysBytes,
   TEMPLATE,
@@ -121,7 +122,7 @@ describe("the settings, each by its name", () => {
     ).toEqual([{ name: "launches open", from: "no", to: "yes" }]);
   });
 
-  test("the launch template: every value by its field, and its reserved bytes", () => {
+  test("the launch template: every value by its field, Bench's config, and its reserved bytes", () => {
     const template = readTemplate(templateBytes())!;
     expect(template).toEqual({
       "template's startingMarketCap": "100000000000",
@@ -135,7 +136,8 @@ describe("the settings, each by its name", () => {
       "template's orderSaleTokens": "10000000",
       "template's floorArrayIndex": "-9",
       "template's topArrayIndex": "168",
-      "template's reserved bytes": "00".repeat(64),
+      "DLMM Pro config": POOL_CONFIG,
+      "template's reserved bytes": "00".repeat(32),
     });
     for (const field of Object.keys(TEMPLATE) as (keyof typeof TEMPLATE)[]) {
       const other = { [field]: 5 } as Partial<typeof TEMPLATE>;
@@ -145,6 +147,16 @@ describe("the settings, each by its name", () => {
         )
       ).toEqual([`template's ${field}`]);
     }
+    // A config set anew is a change of its own; none set reads as none.
+    const other = testAddress(7);
+    expect(
+      changedSettings(template, readTemplate(templateBytes({}, other))!)
+    ).toEqual([{ name: "DLMM Pro config", from: POOL_CONFIG, to: other }]);
+    expect(
+      readTemplate(
+        templateBytes({}, "11111111111111111111111111111111" as Address)
+      )!["DLMM Pro config"]
+    ).toBe("none");
     expect(readTemplate(templateBytes().subarray(0, 100))).toBeNull();
   });
 

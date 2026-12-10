@@ -63,7 +63,11 @@ export type DlmmPool = {
   discriminator: ReadonlyUint8Array;
   /** The token's mint. */
   mint: Address;
-  /** The token's DLMM Pro pool: the launch pool of the token and wrapped SOL. */
+  /**
+   * The token's DLMM Pro pool: the pool of the token and wrapped SOL made
+   * through `config`, or, for a token whose pool was created before Bench
+   * had a config (`config` all zeros), the pair's launch pool.
+   */
   pool: Address;
   /** The pool's oracle account. */
   oracle: Address;
@@ -104,6 +108,13 @@ export type DlmmPool = {
    * `["dlmm_order_nft_mint", mint]`.
    */
   orderNftMintBump: number;
+  /**
+   * The DLMM Pro config the pool was created through (`DlmmSettings`'s
+   * `pool_config` at the time). All zeros in the record of a launch pool,
+   * created before Bench had a config. Out of the room the record kept for
+   * later steps, so the record is as long as before.
+   */
+  config: Address;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -111,7 +122,11 @@ export type DlmmPool = {
 export type DlmmPoolArgs = {
   /** The token's mint. */
   mint: Address | HasAddress;
-  /** The token's DLMM Pro pool: the launch pool of the token and wrapped SOL. */
+  /**
+   * The token's DLMM Pro pool: the pool of the token and wrapped SOL made
+   * through `config`, or, for a token whose pool was created before Bench
+   * had a config (`config` all zeros), the pair's launch pool.
+   */
   pool: Address | HasAddress;
   /** The pool's oracle account. */
   oracle: Address | HasAddress;
@@ -152,6 +167,13 @@ export type DlmmPoolArgs = {
    * `["dlmm_order_nft_mint", mint]`.
    */
   orderNftMintBump: number;
+  /**
+   * The DLMM Pro config the pool was created through (`DlmmSettings`'s
+   * `pool_config` at the time). All zeros in the record of a launch pool,
+   * created before Bench had a config. Out of the room the record kept for
+   * later steps, so the record is as long as before.
+   */
+  config: Address | HasAddress;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -180,7 +202,8 @@ export function getDlmmPoolEncoder(): FixedSizeEncoder<DlmmPoolArgs> {
       ["bump", getU8Encoder()],
       ["positionNftMintBump", getU8Encoder()],
       ["orderNftMintBump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 64)],
+      ["config", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: DLMM_POOL_DISCRIMINATOR })
   );
@@ -209,7 +232,8 @@ export function getDlmmPoolDecoder(): FixedSizeDecoder<DlmmPool> {
     ["bump", getU8Decoder()],
     ["positionNftMintBump", getU8Decoder()],
     ["orderNftMintBump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 64)],
+    ["config", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
