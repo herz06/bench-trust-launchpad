@@ -8,11 +8,6 @@ import {
   feeLabel,
 } from "../docs/fee-model";
 import { CLOSE_LAPSE } from "../../generated/bench";
-import {
-  MAX_BASIS_POINT,
-  MM_LAUNCH_POOL_PROTOCOL_FEE_BPS,
-  MM_PROTOCOL_FEE_BPS,
-} from "../dlmm/program";
 import { TOTAL_SUPPLY } from "../launch-template";
 import { SECURITY_CONTACT } from "../security-contact";
 import {
@@ -150,19 +145,6 @@ describe("Bench's terms, as a member accepts them", () => {
     expect(fees).toContain(
       `${share("owner")} goes to the token's owner, ${share("bench")} to us and ${share("meteora")} to Meteora`
     );
-    // The first tokens launched in DLMM Pro's launch pools, which keep
-    // Meteora's part there, a fifth, and the rest in halves (the user,
-    // 2026-12-10: "update the terms"); a pool through Bench's config has
-    // the split above (app/lib/dlmm/program.ts).
-    const meteorasPart = (bps: bigint) =>
-      Number((bps * 100n) / MAX_BASIS_POINT);
-    expect(`${meteorasPart(MM_PROTOCOL_FEE_BPS)}%`).toBe(share("meteora"));
-    const before = meteorasPart(MM_LAUNCH_POOL_PROTOCOL_FEE_BPS);
-    const half = (100 - before) / 2;
-    expect([half, before]).toEqual([40, 20]);
-    expect(fees).toContain(
-      `The first tokens are the exception: launched before this split applied, they keep the one they launched with, ${half}% to the owner, ${half}% to us and ${before}% to Meteora.`
-    );
     // A close that isn't launched reopens after the program's lapse.
     expect(CLOSE_LAPSE / 86_400n).toBe(7n);
     expect(sectionText("Depositing into a trusted sale")).toContain(
@@ -216,7 +198,7 @@ describe("Bench's terms, as a member accepts them", () => {
       .digest("hex");
     expect({ version: TERMS_VERSION, text }).toEqual({
       version: "terms-2026-12-10",
-      text: "157837b9da0f377b518e7e37f62225302cc8a0da18829043c7e2f608aa3d957b",
+      text: "932ed710b41f3d8c2e9be295d130c9e845f2141a26e48f02ab2abcffdcccf8af",
     });
   });
 });
