@@ -327,6 +327,7 @@ describe("what a claim costs Bench, and what it answers", () => {
       owner_below_rent: 409,
       below_minimum: 409,
       claims_ended: 409,
+      claims_paused: 503,
       payer_low: 503,
       over_budget: 503,
       bad_transaction: 400,

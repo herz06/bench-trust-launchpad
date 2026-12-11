@@ -30,6 +30,7 @@ import {
 import type { PullVenue } from "../amm/pull";
 import { RetiredTokenError } from "../amm/venue";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
+import { DLMM_ACTION_DISABLED } from "../dlmm/program";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
 import { readTokenState } from "./launch-chain";
@@ -188,6 +189,14 @@ export type ClaimFeesErrorCode =
    * never from a refusal of the program's.
    */
   | "claims_ended"
+  /**
+   * DLMM Pro only: Meteora's switch over the whole of DLMM Pro has a group a
+   * claim needs off (app/lib/dlmm/circuit-breaker.ts), and DLMM Pro refuses
+   * every claim until it is on again. Said from the relay's own read of the
+   * switch, or from DLMM Pro's own refusal in simulation (`ActionDisabled`,
+   * by its name as Anchor logs it).
+   */
+  | "claims_paused"
   /** bench_payer holds too little to lend the rent and pay the fee. */
   | "payer_low"
   /** Bench's payer has paid for as many claims as its budget allows today, or the owner's own share of it (N-07). */
@@ -216,6 +225,7 @@ export const CLAIM_FEES_STATUS: Record<ClaimFeesErrorCode, number> = {
   owner_below_rent: 409,
   below_minimum: 409,
   claims_ended: 409,
+  claims_paused: 503,
   payer_low: 503,
   over_budget: 503,
   bad_transaction: 400,
@@ -270,6 +280,12 @@ const claimsEnded = () =>
   new ClaimFeesError(
     "claims_ended",
     "Your pool was opened to everyone: fees can no longer be claimed"
+  );
+
+const claimsPaused = () =>
+  new ClaimFeesError(
+    "claims_paused",
+    "Fee claims are paused at Meteora right now: your fees keep adding up and can be claimed once it reopens"
   );
 
 const ownerNotWallet = () =>
@@ -379,7 +395,9 @@ async function readLiveToken(
  * of it makes no call into the pool and pays only what waits in the token's
  * SOL vault, with the same instruction, accounts and rent lent as any
  * other claim. So it is relayed by the same rules while something waits,
- * and refused as "claims_ended" where nothing does.
+ * and refused as "claims_ended" where nothing does. Any other is refused as
+ * "claims_paused" while Meteora's switch over the whole of DLMM Pro has a
+ * group a claim needs off: DLMM Pro would refuse it.
  */
 async function readPayout(
   wallet: Address,
@@ -405,6 +423,7 @@ async function readPayout(
   // A pool DLMM Pro opened, with nothing waiting: nothing is left to claim.
   // Its fees read as none, so `owner` is what waits.
   if (fees.opened && fees.owner === 0n) throw claimsEnded();
+  if (fees.claimsPaused) throw claimsPaused();
   // The rule an owner's page shows its reason by (preview.ts): the wallet
   // by its program and data, then what it holds.
   const refusal = claimRefusal(fees.owner, ownerAccount, fees.rentMinimum);
@@ -467,6 +486,10 @@ function customError(err: unknown): number | null {
  * and 6072) are Bench's; a later version or AMM could reach them. So where the simulation's logs are there, they must also name the
  * error as Anchor logs Bench's.
  *
+ * Meteora's switch over the whole of DLMM Pro, switched off since the read,
+ * comes back as "claims_paused": DLMM Pro's `ActionDisabled`, 6053, which
+ * is also the number of one of Bench's own errors, so it is read only by
+ * its name and its number together, as Anchor logs DLMM Pro's errors too.
  * A wallet that isn't plain any more (`OwnerNotSystemOwned`, 6028, and
  * `OwnerHasData`, 6029: the claim's checks of its accounts, before any call
  * into DLMM Pro) comes back as "owner_not_wallet", where the wallet changed
@@ -509,6 +532,7 @@ async function simulateClaim(
     loggedAs("OwnerHasData", BENCH_ERROR__OWNER_HAS_DATA)
   )
     throw ownerNotWallet();
+  if (loggedAs("ActionDisabled", DLMM_ACTION_DISABLED)) throw claimsPaused();
   if (refusedWith("NothingToClaim", BENCH_ERROR__NOTHING_TO_CLAIM))
     throw nothingToClaim();
   if (refusedWith("OwnerBelowRent", BENCH_ERROR__OWNER_BELOW_RENT))

@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import {
   BITMAP_SIZE,
+  CIRCUIT_BREAKER_DISCRIMINATOR,
+  DLMM_ACTION_DISABLED,
   DLMM_AMOUNT_IS_ZERO,
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_EXCEEDED_SLIPPAGE,
@@ -18,11 +20,13 @@ import {
   DLMM_LAUNCH_POOL_SEED,
   DLMM_LIQUIDITY_IS_ZERO,
   DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
+  DLMM_NOTHING_FILLED,
   DLMM_POOL_AUTHORITY_ADDRESS,
   DLMM_PRO_ERRORS,
   DLMM_PRO_PROGRAM_ADDRESS,
   DYNAMIC_CONFIG_DISCRIMINATOR,
   EVENT_TAG,
+  EVT_POOL_UPDATE_DISCRIMINATOR,
   EVT_SWAP_DISCRIMINATOR,
   FEE_DENOMINATOR,
   HOST_FEE_BPS,
@@ -45,6 +49,7 @@ import {
   POOL_TYPE_STATIC,
   POSITION_ARRAY_DISCRIMINATOR,
   SWAP_DISCRIMINATOR,
+  SWAP_PARTIAL_FILL_DISCRIMINATOR,
   TICKS_PER_ARRAY,
   TICK_ARRAY_DISCRIMINATOR,
   dlmmProErrorName,
@@ -117,6 +122,15 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     );
     expect([...EVT_SWAP_DISCRIMINATOR]).toEqual(
       discriminatorOf("events", "EvtSwap")
+    );
+    expect([...SWAP_PARTIAL_FILL_DISCRIMINATOR]).toEqual(
+      discriminatorOf("instructions", "swap_partial_fill")
+    );
+    expect([...EVT_POOL_UPDATE_DISCRIMINATOR]).toEqual(
+      discriminatorOf("events", "EvtPoolUpdate")
+    );
+    expect([...CIRCUIT_BREAKER_DISCRIMINATOR]).toEqual(
+      discriminatorOf("accounts", "CircuitBreaker")
     );
   });
 
@@ -246,6 +260,8 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     expect(dlmmProErrorName(DLMM_INVALID_ACTIVATION_ACCESS)).toBe(
       "InvalidActivationAccess"
     );
+    expect(dlmmProErrorName(DLMM_NOTHING_FILLED)).toBe("NothingFilled");
+    expect(dlmmProErrorName(DLMM_ACTION_DISABLED)).toBe("ActionDisabled");
   });
 });
 

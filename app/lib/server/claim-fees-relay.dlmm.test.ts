@@ -30,6 +30,12 @@ import {
   DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/claim";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
+import { DLMM_ACTION_GROUP } from "../dlmm/circuit-breaker";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
+import { groupsOff, meteorasSwitchData } from "../dlmm/test-switch";
 import { CLAIM_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { buildClaimFeesTransactionFor } from "../amm/fees";
 import {
@@ -45,7 +51,7 @@ import {
   setupDlmmClaim,
 } from "./test-dlmm-claim-fees";
 import { decode, newKeys, signAs } from "./test-pull";
-import { testBlockhash } from "./test-token-chain";
+import { rentFor, testBlockhash } from "./test-token-chain";
 
 /**
  * The claim relay for a token on DLMM Pro (claim-fees-relay.ts): Bench
@@ -194,6 +200,57 @@ describe("a claim of a token on DLMM Pro", () => {
     expect(s.payer.signed).toHaveLength(1);
     expect(s.sent).toHaveLength(1);
     expect(s.confirmed).toHaveLength(1);
+  });
+
+  test("while Meteora's switch over the whole of DLMM Pro has a group a claim needs off, prepare and relay refuse it as paused before anything is simulated or signed; switched off since the read, DLMM Pro's own refusal in simulation reads the same", async () => {
+    const s = await setupDlmmClaim();
+    const wire = await s.claim();
+    const simulated = s.simulated.length;
+    const switchedTo = (off: bigint) => {
+      const data = meteorasSwitchData(off);
+      s.chain.set({
+        address: DLMM_POOL_AUTHORITY_ADDRESS,
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        lamports: rentFor(data.length),
+        executable: false,
+        data,
+      });
+    };
+    for (const group of [
+      DLMM_ACTION_GROUP.claimFee,
+      DLMM_ACTION_GROUP.maintenance,
+    ]) {
+      switchedTo(groupsOff(group));
+      await refused(s.prepare(), "claims_paused", "paused at Meteora");
+      await refused(s.relay(wire), "claims_paused");
+    }
+    expect(s.simulated).toHaveLength(simulated);
+    untouched(s);
+
+    // On again, and off since: DLMM Pro's ActionDisabled, by its name.
+    // Bench's own error 6053 is another, and a 6053 without logs could be
+    // either: neither reads as paused.
+    switchedTo(0n);
+    const failing = (name: string | null) => {
+      s.state.simulation = {
+        err: { InstructionError: [0, { Custom: 6053 }] },
+        logs:
+          name === null
+            ? null
+            : [
+                `Program log: AnchorError occurred. Error Code: ${name}. Error Number: 6053. Error Message: refused.`,
+              ],
+      };
+    };
+    failing("ActionDisabled");
+    await refused(s.prepare(), "claims_paused");
+    await refused(s.relay(wire), "claims_paused");
+    for (const other of ["LaunchSettingsNotSet", null]) {
+      failing(other);
+      await refused(s.prepare(), "simulation_failed");
+      await refused(s.relay(wire), "simulation_failed");
+    }
+    untouched(s);
   });
 
   test("a pool DLMM Pro opened, with nothing waiting: prepare and relay refuse it with its own reason, before anything is simulated or signed", async () => {

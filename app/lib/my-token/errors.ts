@@ -22,7 +22,11 @@
  */
 import { FRAMED_APPROVAL_REFUSAL } from "../pull-keys/encoding";
 import type { PullOutcome } from "../pull/client";
-import { RETIRED_TOKEN_TEXT } from "./screen";
+import {
+  CLAIMS_PAUSED_TEXT,
+  PULL_PAUSED_ONLY_TEXT,
+  RETIRED_TOKEN_TEXT,
+} from "./screen";
 
 export type MyTokenAction = "close" | "claim" | "pull";
 export type MyTokenStage = "preparing" | "signing" | "confirming";
@@ -145,6 +149,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "owner_below_rent",
     "below_minimum",
     "claims_ended",
+    "claims_paused",
     "retired",
     "payer_low",
     "over_budget",
@@ -166,6 +171,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "bad_transaction",
     "not_own_wallet",
     "simulation_failed",
+    "pool_paused",
     "payer_changed",
     "not_sent",
   ]),
@@ -330,6 +336,9 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "What is waiting is below the 0.00001 SOL a claim is made from.";
     case "claims_ended":
       return "Your pool was opened to everyone: fees can no longer be claimed.";
+    // Meteora's switch over the whole of DLMM Pro has fee claims off.
+    case "claims_paused":
+      return CLAIMS_PAUSED_TEXT;
     // A token launched when Bench also launched on another AMM: the relays'
     // refusal, in My Token's own sentence for it.
     case "retired":
@@ -347,6 +356,9 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Your wallet holds too little to pull: the pull's network fee is paid from it. Deposit some SOL first.";
     case "payer_changed":
       return "Bench's check found the pull would move SOL of Bench's own, so Bench didn't send it.";
+    // Meteora switched off what a pull needs since the page read the pool.
+    case "pool_paused":
+      return PULL_PAUSED_ONLY_TEXT;
     default:
       return "Bench couldn't take this.";
   }

@@ -224,8 +224,18 @@ export function claimRefusalText(
       return `${money(claimable.owner)} is waiting: a claim is made from 0.00001 SOL on.`;
     case "claims_ended":
       return "Holders bought every token in your pool, which opened it to everyone. Fees can no longer be claimed.";
+    case "claims_paused":
+      return CLAIMS_PAUSED_TEXT;
   }
 }
+
+/**
+ * What the claim's control says while Meteora's switch over the whole of
+ * DLMM Pro has fee claims off (claim-fees/preview.ts: "claims_paused"). A
+ * sentence of the plan's (step 58), the user's to change.
+ */
+export const CLAIMS_PAUSED_TEXT =
+  "Fee claims are paused at Meteora right now. Your fees keep adding up and can be claimed once it reopens.";
 
 export function claimBoxOf(
   view: MyTokenView,
@@ -254,11 +264,13 @@ export type PullBox =
   /** DLMM Pro opened the token's pool to everyone: the program refuses every pull of it, for good. */
   | { kind: "ended" }
   /**
-   * Meteora's operators paused the token's pool (pull/chain.ts:
-   * "pool-paused"): DLMM Pro refuses a pull until it is switched on again,
-   * passkey or not. Fee claims go on.
+   * Meteora's operators paused the token's pool, or switched off a group of
+   * actions a pull needs across DLMM Pro (pull/chain.ts: "pool-paused"):
+   * DLMM Pro refuses a pull until it is switched on again, passkey or not.
+   * Fee claims go on, but where `claimsPaused` says the switch has them off
+   * too.
    */
-  | { kind: "paused" }
+  | { kind: "paused"; claimsPaused?: true }
   | { kind: "no_passkey" }
   /** What a pull is built from is being loaded again (older than 45 seconds). */
   | { kind: "loading" }
@@ -286,9 +298,18 @@ export type PullBox =
 export const WALLET_NOT_PLAIN_PULL_TEXT =
   "Your wallet can't receive SOL from Bench any more: it was changed into another kind of account. A pull would leave its SOL in your token's vault, and Bench has no way yet to pay it to another wallet.";
 
-/** What the pull's control says while the token's pool is paused (`PullBox` "paused"). */
+/** What the pull's control says while the token's pool is paused and its fees can be claimed (`PullBox` "paused"). */
 export const PULL_PAUSED_TEXT =
   "Your token's pool is paused right now, so you can't pull until it reopens. You can still claim your fees.";
+
+/**
+ * What the pull's control says while the token's pool is paused and fee
+ * claims are too (`PullBox` "paused", `claimsPaused`): the claim's control
+ * says so in its own words (CLAIMS_PAUSED_TEXT). Also what a pull the
+ * relay refused for a pause says (errors.ts: "pool_paused").
+ */
+export const PULL_PAUSED_ONLY_TEXT =
+  "Your token's pool is paused right now, so you can't pull until it reopens.";
 
 /**
  * What the claim's control says (profile-view.tsx), by its box: what is
@@ -322,7 +343,7 @@ export function pullBoxText(
     case "ended":
       return "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good.";
     case "paused":
-      return PULL_PAUSED_TEXT;
+      return box.claimsPaused ? PULL_PAUSED_ONLY_TEXT : PULL_PAUSED_TEXT;
     case "no_passkey":
       // In the words of the close card's (the user, 2026-12-02).
       return "Pulling liquidity requires you to fully set up your passkey first.";
@@ -369,7 +390,9 @@ export function pullBoxOf(input: {
       return { kind: "ended" };
     // "Trusted with" reads 0 meanwhile: the pause is said instead of "nothing".
     case "pool-paused":
-      return { kind: "paused" };
+      return input.readiness.claimsPaused
+        ? { kind: "paused", claimsPaused: true }
+        : { kind: "paused" };
     case "no-pull-keys":
       return { kind: "no_passkey" };
     case "ready": {

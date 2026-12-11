@@ -309,6 +309,7 @@ describe("the verification round: the close's RPC and the follow-up's lines", ()
       launchLine({ status: "failed", kind: "levels-unreadable" }),
       launchLine({ status: "failed", kind: "over-cap" }),
       launchLine({ status: "failed", kind: "cap-reached" }),
+      launchLine({ status: "failed", kind: "switched-off" }),
       launchLine({ status: "failed", kind: "payer-short" }),
       launchLine({
         status: "failed",
@@ -335,6 +336,7 @@ describe("the verification round: the close's RPC and the follow-up's lines", ()
       "[close-sale] [alert] the stored trust levels can't be trusted: the launch waits",
       "[close-sale] launch passed to the settle job: it needs more than a follow-up may spend",
       "[close-sale] the follow-up's spending cap is reached: the settle job goes on",
+      "[close-sale] Meteora's switch holds the launch: the settle job launches it once Meteora switches it on again",
       "[close-sale] launch failed: payer-short",
       "[close-sale] launch read-back failed: pool-creator",
       "[close-sale] launch failed: simulation-failed (BlockhashNotFound)",

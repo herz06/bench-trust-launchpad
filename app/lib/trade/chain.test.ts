@@ -18,7 +18,11 @@ import {
   SalePhase,
 } from "../../generated/bench";
 import { CLEAR_STANDING } from "../chain/token-account";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  CIRCUIT_BREAKER_DISCRIMINATOR,
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
@@ -338,6 +342,8 @@ describe("what a trade is worked out from", () => {
         WSOL,
         OWN_STATE,
         referral,
+        // Meteora's switch over the whole of DLMM Pro.
+        DLMM_POOL_AUTHORITY_ADDRESS,
       ],
     ]);
     expect(loaded?.pool).toEqual(recorded.read);
@@ -366,7 +372,9 @@ describe("what a trade is worked out from", () => {
       member: null,
       referralAccount: null,
     });
-    expect(asked).toEqual([[POOL, NUMBER_RECORD, RECORD, FLOOR, TOP]]);
+    expect(asked).toEqual([
+      [POOL, NUMBER_RECORD, RECORD, FLOOR, TOP, DLMM_POOL_AUTHORITY_ADDRESS],
+    ]);
   });
 
   test("a member who has never traded: no accounts, nothing held, an empty wallet", async () => {
@@ -506,7 +514,7 @@ describe("what a trade is worked out from", () => {
     // The other account is read with the member's, after their token state.
     const { asked, state } = load({ [ELSEWHERE]: held }, withOther);
     await state;
-    expect(asked[0].slice(-2)).toEqual([OWN_STATE, ELSEWHERE]);
+    expect(asked[0].slice(-3, -1)).toEqual([OWN_STATE, ELSEWHERE]);
     // The associated account isn't there, another wallet holds it, or it is empty.
     for (const associated of [
       null,
@@ -613,10 +621,49 @@ describe("what a trade is worked out from", () => {
       expect((await state)?.referralAccount).toBe(named ? referral : null);
       expect(asked[0]).toEqual(
         treasury
-          ? [POOL, NUMBER_RECORD, RECORD, FLOOR, TOP, referral]
-          : [POOL, NUMBER_RECORD, RECORD, FLOOR, TOP]
+          ? [
+              POOL,
+              NUMBER_RECORD,
+              RECORD,
+              FLOOR,
+              TOP,
+              referral,
+              DLMM_POOL_AUTHORITY_ADDRESS,
+            ]
+          : [
+              POOL,
+              NUMBER_RECORD,
+              RECORD,
+              FLOOR,
+              TOP,
+              DLMM_POOL_AUTHORITY_ADDRESS,
+            ]
       );
     }
+  });
+
+  test("no state while Meteora's switch over the whole of DLMM Pro has its swaps off; any other group off, or a switch that can't be read, trades", async () => {
+    /** Meteora's switch, as DLMM Pro 0.2.0 writes it, with `off` its bitmask. */
+    const switchWith = (off: bigint, size = 72): TradeChainAccount => {
+      const data = new Uint8Array(size);
+      data.set(CIRCUIT_BREAKER_DISCRIMINATOR, 0);
+      new DataView(data.buffer).setBigUint64(8, off, true);
+      return { owner: DLMM_PRO_PROGRAM_ADDRESS, lamports: 1_392_000n, data };
+    };
+    const read = async (account: TradeChainAccount | null) =>
+      await load({ [DLMM_POOL_AUTHORITY_ADDRESS]: account }).state;
+    const trading = await read(null);
+    expect(trading?.pool).toEqual(recorded.read);
+    // Swaps off, alone or with other groups: DLMM Pro refuses every trade.
+    expect(await read(switchWith(1n))).toBeNull();
+    expect(await read(switchWith((1n << 11n) - 1n))).toBeNull();
+    // Every other group off: a trade needs none of them.
+    expect(await read(switchWith(((1n << 11n) - 1n) ^ 1n))).toEqual(trading);
+    // Switched on again.
+    expect(await read(switchWith(0n))).toEqual(trading);
+    // Not the switch as 0.2.0 lays it out: the trade goes ahead, and DLMM
+    // Pro's own refusal, if any, has its words (errors.ts).
+    expect(await read(switchWith(1n, 80))).toEqual(trading);
   });
 
   test("no state where the mint isn't the one the program keeps under the token's number", async () => {

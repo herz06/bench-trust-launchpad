@@ -48,7 +48,10 @@ import {
   DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
   DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/claim";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { poolOfTokenState } from "../dlmm/test-pools";
 import { loadMyToken } from "../my-token/load";
 import {
@@ -559,8 +562,11 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
       refusal: null,
       payable: true,
     });
+    // The pool, its tick arrays, the position, the SOL vault, Bench's fee
+    // account, the wallet and Meteora's switch.
     expect(c.requests).toHaveLength(1);
-    expect(c.requests[0]).toHaveLength(7);
+    expect(c.requests[0]).toHaveLength(8);
+    expect(c.requests[0].at(-1)).toBe(DLMM_POOL_AUTHORITY_ADDRESS);
   });
 
   test("a pool DLMM Pro opened: its fees are no longer claimed, and what waits in the vault is the owner's claim, marked as such", async () => {
@@ -586,6 +592,7 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
         (await findDlmmTokenAccounts({ owner: OWNER, mint: MINT })).saleVault,
         (await findBenchFeesPda())[0],
         OWNER,
+        DLMM_POOL_AUTHORITY_ADDRESS,
       ],
     ]);
     // A pool that isn't opened is never marked.

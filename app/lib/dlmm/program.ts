@@ -74,6 +74,24 @@ export const DYNAMIC_CONFIG_DISCRIMINATOR = tag(
 /** The first 8 bytes of `swap`'s data. */
 export const SWAP_DISCRIMINATOR = tag(248, 198, 158, 145, 225, 117, 135, 200);
 /**
+ * The first 8 bytes of `swap_partial_fill`'s data (DLMM Pro 0.2.0): a swap
+ * that takes what the pool can fill, up to a tick the caller may name, and
+ * hands back the rest. It names the same accounts as `swap`. With no limit
+ * it refuses one that fills nothing (`NothingFilled`); with a limit it can
+ * fill nothing and still move the price to the limit, where no liquidity
+ * lies on the way (a free move, reported as `EvtPoolUpdate`).
+ */
+export const SWAP_PARTIAL_FILL_DISCRIMINATOR = tag(
+  139,
+  73,
+  134,
+  66,
+  95,
+  129,
+  56,
+  200
+);
+/**
  * The first 8 bytes of `initialize_launch_pool`'s data: the instruction
  * that creates a pair's launch pool. Bench's program sent it for each token
  * until it had a config of its own (the tokens launched before 2026-12-10);
@@ -114,6 +132,36 @@ export const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG_DISCRIMINATOR = tag(
 export const DLMM_LAUNCH_POOL_SEED = "l_pool";
 /** The 8 bytes that mark a swap's event, `EvtSwap`. */
 export const EVT_SWAP_DISCRIMINATOR = tag(27, 60, 21, 213, 138, 170, 187, 147);
+/**
+ * The 8 bytes that mark `EvtPoolUpdate` (DLMM Pro 0.2.0): a partial-fill
+ * swap that moved a pool's price without trading, where no liquidity lay
+ * between the price and the swap's limit.
+ */
+export const EVT_POOL_UPDATE_DISCRIMINATOR = tag(
+  19,
+  121,
+  132,
+  0,
+  53,
+  43,
+  8,
+  53
+);
+/**
+ * The 8 bytes that begin Meteora's switch over the whole of DLMM Pro, its
+ * `CircuitBreaker` account at the pool authority (DLMM Pro 0.2.0;
+ * circuit-breaker.ts).
+ */
+export const CIRCUIT_BREAKER_DISCRIMINATOR = tag(
+  123,
+  141,
+  226,
+  182,
+  3,
+  205,
+  19,
+  253
+);
 /**
  * Anchor's tag in front of an event that a program reports by calling
  * itself (anchor-lang's `EVENT_IX_TAG_LE`): the first 8 bytes of
@@ -290,6 +338,14 @@ export const DLMM_LIQUIDITY_IS_ZERO = 6023;
 export const DLMM_AMOUNT_IS_ZERO = 6039;
 /** The pool's swaps are switched off, or not open yet. */
 export const DLMM_INVALID_ACTIVATION_ACCESS = 6040;
+/** A partial-fill swap without a limit that would fill nothing (0.2.0). */
+export const DLMM_NOTHING_FILLED = 6051;
+/**
+ * Meteora's switch over the whole of DLMM Pro has a group of actions the
+ * instruction needs off (0.2.0; circuit-breaker.ts). Every instruction of
+ * DLMM Pro's can meet it, a trade and each of Bench's own.
+ */
+export const DLMM_ACTION_DISABLED = 6053;
 
 /** DLMM Pro's name for one of its error codes; null for a code it doesn't have. */
 export function dlmmProErrorName(code: number): DlmmProErrorName | null {

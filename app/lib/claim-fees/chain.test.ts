@@ -12,8 +12,17 @@ import {
   dlmmPoolAccountsOf,
   findDlmmTokenAccounts,
 } from "../dlmm/bench-addresses";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { DLMM_ACTION_GROUP } from "../dlmm/circuit-breaker";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { poolOfTokenState } from "../dlmm/test-pools";
+import {
+  ALL_GROUPS_OFF,
+  groupsOff,
+  meteorasSwitchData,
+} from "../dlmm/test-switch";
 import { loadClaimable, type FeeChainReader } from "./chain";
 
 const RENT = 650_240n;
@@ -213,7 +222,7 @@ describe("loadClaimable", () => {
     });
   });
 
-  test("it asks for the seven accounts in one request: the pool, its two tick arrays, the position, the SOL vault, Bench's fee account and the wallet", async () => {
+  test("it asks for the eight accounts in one request: the pool, its two tick arrays, the position, the SOL vault, Bench's fee account, the wallet and Meteora's switch", async () => {
     const { load, asked, token, accounts } = await dlmmTokenOwing(10n);
     await load();
     expect(asked).toEqual([
@@ -225,8 +234,42 @@ describe("loadClaimable", () => {
         accounts.saleVault,
         accounts.benchFees,
         token.owner,
+        DLMM_POOL_AUTHORITY_ADDRESS,
       ],
     ]);
+  });
+
+  test("while Meteora's switch over the whole of DLMM Pro has a group a claim needs off, a claim is refused as paused; the figures are read all the same", async () => {
+    const { load, chain, wallet, token } = await dlmmTokenOwing(4n * RENT);
+    chain.set(token.owner, wallet(RENT));
+    const open = await load();
+    expect(open?.refusal).toBeNull();
+    expect(open?.payable).toBe(true);
+    const switchedTo = (off: bigint) =>
+      chain.set(DLMM_POOL_AUTHORITY_ADDRESS, {
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        lamports: 1n,
+        data: meteorasSwitchData(off),
+      });
+    const G = DLMM_ACTION_GROUP;
+    for (const off of [
+      groupsOff(G.claimFee),
+      groupsOff(G.maintenance),
+      ALL_GROUPS_OFF,
+    ]) {
+      switchedTo(off);
+      expect(await load()).toEqual({
+        ...open!,
+        refusal: "claims_paused",
+        payable: false,
+      });
+    }
+    // Every other group off: a claim needs none of them.
+    switchedTo(ALL_GROUPS_OFF & ~groupsOff(G.claimFee, G.maintenance));
+    expect(await load()).toEqual(open);
+    // On again.
+    switchedTo(0n);
+    expect(await load()).toEqual(open);
   });
 
   test("a pool or a position that isn't DLMM Pro's gives nothing to show", async () => {

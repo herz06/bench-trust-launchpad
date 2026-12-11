@@ -2,6 +2,7 @@ import { SECRET_RPC_URL } from "./test-env";
 import { describe, expect, test } from "bun:test";
 import type { Address } from "@solana/kit";
 import { decodeDlmmPool } from "../dlmm/accounts";
+import { DLMM_POOL_AUTHORITY_ADDRESS } from "../dlmm/program";
 import {
   readMarketSnapshot,
   type MarketChainDependencies,
@@ -186,8 +187,13 @@ describe("readMarketSnapshot", () => {
       token.tickArrayUpper,
       token.vault,
     ]);
+    // Meteora's switch over the whole of DLMM Pro after the launch records.
+    const records = [
+      ...tokens.map((token) => token.launchRecord),
+      DLMM_POOL_AUTHORITY_ADDRESS,
+    ];
     expect(chain.requests).toEqual([
-      tokens.map((token) => token.launchRecord),
+      records,
       tokens.map((token) => token.dlmmRecord),
       accounts,
     ]);
@@ -195,13 +201,10 @@ describe("readMarketSnapshot", () => {
     expect(chain.reads).toEqual(chain.requests.flat());
 
     // The next snapshot: the DLMM Pro records are kept, and only the launch
-    // records and the tokens' accounts are read again.
+    // records, the switch and the tokens' accounts are read again.
     chain.requests.length = 0;
     expect(await readMarketSnapshot(deps(chain, tokens))).toEqual(snapshot);
-    expect(chain.requests).toEqual([
-      tokens.map((token) => token.launchRecord),
-      accounts,
-    ]);
+    expect(chain.requests).toEqual([records, accounts]);
   });
 
   test("a DLMM Pro pool's count of the fees it has taken is its own, whole", async () => {
@@ -256,17 +259,18 @@ describe("readMarketSnapshot", () => {
     expect(snapshot.tokens.every((token) => token.pulls === 0)).toBe(true);
 
     expect(chain.requests.map((request) => request.length)).toEqual([
-      // The launch records.
-      100, 100, 30,
+      // The launch records, and Meteora's switch after them.
+      100, 100, 31,
       // The DLMM Pro records.
       100, 100, 30,
       // The pools, their tick arrays and the vaults: 25 tokens a request.
       100, 100, 100, 100, 100, 100, 100, 100, 100, 20,
     ]);
     // Every record once, in the order listed.
-    expect(chain.requests.slice(0, 3).flat()).toEqual(
-      listed.map((token) => token.launchRecord)
-    );
+    expect(chain.requests.slice(0, 3).flat()).toEqual([
+      ...listed.map((token) => token.launchRecord),
+      DLMM_POOL_AUTHORITY_ADDRESS,
+    ]);
     expect(chain.requests.slice(3, 6).flat()).toEqual(
       listed.map((token) => token.dlmmRecord)
     );
@@ -407,7 +411,9 @@ describe("readMarketSnapshot", () => {
       leftOut: 1,
     });
     // A token without a record costs one request, not two.
-    expect(chain.requests).toEqual([[token.launchRecord]]);
+    expect(chain.requests).toEqual([
+      [token.launchRecord, DLMM_POOL_AUTHORITY_ADDRESS],
+    ]);
 
     chain.set(record);
     const next = await readMarketSnapshot(deps(chain, [token]));

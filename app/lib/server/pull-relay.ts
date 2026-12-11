@@ -30,6 +30,7 @@ import {
   findDlmmOrderAddresses,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
+import { loggedActionDisabled } from "../dlmm/circuit-breaker";
 import { DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT } from "../dlmm/pull";
 import { decodeV1Message, decodeWireTransaction } from "../chain/v1-message";
 import { findPullAccounts } from "../pull/accounts";
@@ -100,6 +101,15 @@ export type PullErrorCode =
   | "bad_transaction"
   | "not_own_wallet"
   | "simulation_failed"
+  /**
+   * In simulation, DLMM Pro refused the pull because Meteora's switch over
+   * the whole of DLMM Pro has a group it needs off (app/lib/dlmm/circuit-
+   * breaker.ts): `ActionDisabled`, read by its name and its number as
+   * Anchor logs it, since Bench's own errors share the number. The owner's
+   * page says the pause before a pull is asked for; this is a switch that
+   * went off since.
+   */
+  | "pool_paused"
   /** In simulation, bench_payer didn't end with exactly what it had (payerMovement). */
   | "payer_changed"
   /** Not handed over, so nothing happened: try again. */
@@ -118,6 +128,7 @@ export const PULL_STATUS: Record<PullErrorCode, number> = {
   bad_transaction: 400,
   not_own_wallet: 403,
   simulation_failed: 422,
+  pool_paused: 503,
   payer_changed: 422,
   not_sent: 503,
   send_failed: 502,
@@ -693,6 +704,11 @@ export async function relayPull(
   } catch {
     throw new PullError("send_failed", "The RPC didn't answer the simulation");
   }
+  if (simulation.err && loggedActionDisabled(simulation.logs))
+    throw new PullError(
+      "pool_paused",
+      "Meteora has the pool's actions switched off right now: nothing was sent"
+    );
   if (simulation.err)
     throw new PullError(
       "simulation_failed",

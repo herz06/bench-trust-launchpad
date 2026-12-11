@@ -31,7 +31,10 @@ import {
   findBenchFeesPda,
 } from "../../generated/bench";
 import { findDlmmTokenAccounts } from "../dlmm/bench-addresses";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { COLLECT_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { poolOfTokenState } from "../dlmm/test-pools";
 import { anchorDiscriminator } from "../testing/relay-harness";
@@ -253,7 +256,9 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
     const w = await world();
     const fees = BigInt(EARNED.feesLamports);
     expect(fees).toBe(27_201_511n);
-    expect(await readCollectableFees(w.listed, w.deps)).toBe(half(fees));
+    expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(
+      half(fees)
+    );
     expect(w.chain.requests).toContainEqual([
       w.accounts.pool,
       w.accounts.tickArrayLower,
@@ -261,12 +266,14 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
       w.accounts.position,
       w.bench.saleVault,
       w.benchFees,
+      // Meteora's switch over the whole of DLMM Pro.
+      DLMM_POOL_AUTHORITY_ADDRESS,
     ]);
   });
 
   test("a pool DLMM Pro opened to everyone: nothing to collect, and no failure", async () => {
     const w = await world(EARNED, { opened: true });
-    expect(await readCollectableFees(w.listed, w.deps)).toBe(0n);
+    expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(0n);
     for (const minLamports of [undefined, 1n, 0n])
       expect(await collectFees(w.mint, w.deps, { minLamports })).toEqual({
         status: "below-threshold",
@@ -278,7 +285,7 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
 
   test("a pool a pull emptied: what its position still counts, nothing once the pull has claimed it; no failure", async () => {
     const w = await world(EMPTIED);
-    expect(await readCollectableFees(w.listed, w.deps)).toBe(0n);
+    expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(0n);
     for (const minLamports of [undefined, 0n])
       expect(await collectFees(w.mint, w.deps, { minLamports })).toEqual({
         status: "below-threshold",
@@ -289,9 +296,9 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
     // Fees a slot counted before the pool was emptied: DLMM Pro still pays
     // them, so they are Bench's to collect.
     const counted = await world(EMPTIED, { pendingFees: 30_000_001n });
-    expect(await readCollectableFees(counted.listed, counted.deps)).toBe(
-      15_000_000n
-    );
+    expect(
+      (await readCollectableFees(counted.listed, counted.deps)).lamports
+    ).toBe(15_000_000n);
     expect(await collectFees(counted.mint, counted.deps)).toEqual({
       status: "collected",
       lamports: 15_000_000n,
@@ -301,13 +308,13 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
   test("three opened pools in a row read as nothing, one after the other: none of them a failure", async () => {
     for (let i = 0; i < 3; i++) {
       const w = await world(EARNED, { opened: true });
-      expect(await readCollectableFees(w.listed, w.deps)).toBe(0n);
+      expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(0n);
     }
   });
 
   test("a position with nothing left to claim: 0", async () => {
     const w = await world(NOTHING);
-    expect(await readCollectableFees(w.listed, w.deps)).toBe(0n);
+    expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(0n);
     expect(await collectFees(w.mint, w.deps, { minLamports: 0n })).toEqual({
       status: "below-threshold",
       lamports: 0n,
@@ -318,7 +325,9 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
     const lamports = half(BigInt(EARNED.feesLamports));
     for (const status of [1, 2, 3]) {
       const w = await world(EARNED, { status });
-      expect(await readCollectableFees(w.listed, w.deps)).toBe(lamports);
+      expect((await readCollectableFees(w.listed, w.deps)).lamports).toBe(
+        lamports
+      );
       expect(await collectFees(w.mint, w.deps)).toEqual({
         status: "collected",
         lamports,
@@ -501,10 +510,12 @@ describe("collecting from a DLMM Pro token", () => {
       kind: "not-live",
     });
     expect(
-      await readCollectableFees(
-        { owner: w.member.address, mint: stranger },
-        w.deps
-      )
+      (
+        await readCollectableFees(
+          { owner: w.member.address, mint: stranger },
+          w.deps
+        )
+      ).lamports
     ).toBe(0n);
     expect(w.sender.sent).toHaveLength(0);
   });

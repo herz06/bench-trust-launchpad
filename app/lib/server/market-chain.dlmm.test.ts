@@ -12,8 +12,22 @@ import {
   decodeDlmmPool,
   decodeDlmmTickArray,
 } from "../dlmm/accounts";
+import { DLMM_ACTION_GROUP } from "../dlmm/circuit-breaker";
 import { benchPoolOf, dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
-import { tickArraysInBitmap } from "../dlmm/ticks";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
+import {
+  ALL_GROUPS_OFF,
+  groupsOff,
+  meteorasSwitchData,
+} from "../dlmm/test-switch";
+import {
+  sqrtPriceAtTick,
+  tickArraysInBitmap,
+  tickAtSqrtPrice,
+} from "../dlmm/ticks";
 import { tokenMarketCapLamports } from "../market/numbers";
 import {
   readMarketSnapshot,
@@ -136,6 +150,39 @@ const OPENED_AT = DLMM_POOL_HEADER_SIZE + 96 + 17;
 const POOL_STATUS_AT = 566;
 /** Where a pool's tick array bitmap begins: 16 u64, the lowest bits first; bit `index + 512` for tick array `index`. */
 const BITMAP_AT = 408;
+/** Where a pool keeps its active liquidity (u128), its price (u128) and its current tick (i32). */
+const LIQUIDITY_AT = 328;
+const SQRT_PRICE_AT = 360;
+const TICK_CURRENT_AT = 560;
+
+/**
+ * The pool's price moved to `sqrtPrice` below its floor, where it holds
+ * nothing: as DLMM Pro 0.2.0's swap with a price limit moves it for free
+ * past the last of a pool's liquidity (a pool never crosses Bench's range
+ * for free, so it gets there from its floor).
+ */
+function pushBelowTheFloor(data: Uint8Array, sqrtPrice: bigint) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const u128 = (at: number, value: bigint) => {
+    view.setBigUint64(at, value & 0xffff_ffff_ffff_ffffn, true);
+    view.setBigUint64(at + 8, value >> 64n, true);
+  };
+  u128(LIQUIDITY_AT, 0n);
+  u128(SQRT_PRICE_AT, sqrtPrice);
+  view.setInt32(TICK_CURRENT_AT, tickAtSqrtPrice(sqrtPrice), true);
+}
+
+/** Meteora's switch over the whole of DLMM Pro, written with `off` off. */
+function switchMeteoras(chain: FakeChain, off: bigint) {
+  const data = meteorasSwitchData(off);
+  chain.set({
+    address: DLMM_POOL_AUTHORITY_ADDRESS,
+    owner: DLMM_PRO_PROGRAM_ADDRESS,
+    lamports: 1_392_000n,
+    executable: false,
+    data,
+  });
+}
 
 /** Makes the launch record at `at` name the AMM `amm`: 1 DLMM Pro; any other, a retired token's. */
 function nameAmm(chain: FakeChain, at: Address, amm: number) {
@@ -353,6 +400,159 @@ describe("a token on DLMM Pro in the market's snapshot", () => {
     // One of 492,499 wants 984,998: taken, less half the 1.5% fee on the
     // 246,249 lamports such an order pays for its sale (recorded.test.ts).
     expect(await trustedWith(492_499n)).toBe(984_999n - 1_847n);
+  });
+});
+
+describe("a DLMM Pro pool pushed below its floor (DLMM Pro 0.2.0)", () => {
+  test("Bench's range on its floor, then the price moved below it for free: shown as it was on its floor, the floor's price and market cap, trusted with and nobody can sell unchanged", async () => {
+    const floor = BigInt(RECORDED_TEMPLATE.floorSqrtPrice);
+    const floorTick = RECORDED_TEMPLATE.floorTick;
+    const onTheFloor = [
+      ...RECORDED_PULLS.filter((pull) => pull.before.sqrtPrice === `${floor}`),
+      ...RECORDED_TRADES.filter(
+        (trade) => !trade.landed && trade.before.sqrtPrice === `${floor}`
+      ),
+    ];
+    expect(onTheFloor.length).toBeGreaterThanOrEqual(3);
+    for (const state of onTheFloor)
+      for (const sqrtPrice of [
+        floor - 1n,
+        sqrtPriceAtTick(floorTick - 1),
+        sqrtPriceAtTick(floorTick - 20_000),
+      ]) {
+        const chain = createFakeChain();
+        const programAddress = freshProgram();
+        const token = await writeDlmmLiveToken(chain, {
+          number: 1,
+          state,
+          vaultTokens: 1_000_000_000n,
+          programAddress,
+        });
+        const before = await readMarketSnapshot(
+          deps(chain, [token], programAddress)
+        );
+        changePool(chain, token.pool, (data) =>
+          pushBelowTheFloor(data, sqrtPrice)
+        );
+        const pool = decodeDlmmPool(chain.accounts.get(token.pool)!.data);
+        expect([pool.sqrtPrice, pool.liquidity]).toEqual([sqrtPrice, 0n]);
+        expect(pool.tickCurrentId).toBeLessThan(floorTick);
+        const after = await readMarketSnapshot(
+          deps(chain, [token], programAddress)
+        );
+        expect({ at: state.note, after }).toEqual({
+          at: state.note,
+          after: before,
+        });
+        expect(after.tokens[0]).toMatchObject({
+          sqrtPrice: floor,
+          marketCapLamports: tokenMarketCapLamports(floor),
+          atMinimum: true,
+        });
+      }
+  });
+
+  test("an emptied pool pushed below its floor: the floor's price and market cap, as before the move", async () => {
+    const floor = BigInt(RECORDED_TEMPLATE.floorSqrtPrice);
+    const state = RECORDED_PULLS[10];
+    expect(state.note).toBe("an empty pool");
+    const { chain, token, snapshot, programAddress } = await snapshotOf({
+      number: 1,
+      state,
+    });
+    changePool(chain, token.pool, (data) =>
+      pushBelowTheFloor(data, floor / 2n)
+    );
+    expect(
+      await readMarketSnapshot(deps(chain, [token], programAddress))
+    ).toEqual(snapshot);
+    expect(snapshot.tokens[0]).toMatchObject({
+      sqrtPrice: floor,
+      marketCapLamports: 100_017_488_818n,
+      trustedWithLamports: 0n,
+      atMinimum: true,
+    });
+  });
+});
+
+describe("Meteora's switch over the whole of DLMM Pro (DLMM Pro 0.2.0)", () => {
+  test("a group the pull needs switched off: trusted with 0, every other figure as before; any other group off, or the switch on again, as before", async () => {
+    const pull = RECORDED_PULLS[0];
+    const chain = createFakeChain();
+    const programAddress = freshProgram();
+    const token = await writeDlmmLiveToken(chain, {
+      number: 1,
+      state: pull,
+      vaultTokens: BigInt(pull.vaultTokens),
+      programAddress,
+    });
+    const read = async () =>
+      (await readMarketSnapshot(deps(chain, [token], programAddress)))
+        .tokens[0];
+    const before = await read();
+    expect(before.trustedWithLamports).toBe(53_131_052_542n);
+    const G = DLMM_ACTION_GROUP;
+    for (const group of [
+      G.swap,
+      G.addLiquidity,
+      G.removeLiquidity,
+      G.openLimitOrder,
+      G.closeLimitOrder,
+      G.claimFee,
+      G.maintenance,
+    ]) {
+      switchMeteoras(chain, groupsOff(group));
+      expect(await read()).toEqual({ ...before, trustedWithLamports: 0n });
+    }
+    switchMeteoras(chain, ALL_GROUPS_OFF);
+    expect(await read()).toEqual({ ...before, trustedWithLamports: 0n });
+    switchMeteoras(
+      chain,
+      groupsOff(
+        G.claimReward,
+        G.positionManagement,
+        G.rewardManagement,
+        G.createPool
+      )
+    );
+    expect(await read()).toEqual(before);
+    switchMeteoras(chain, 0n);
+    expect(await read()).toEqual(before);
+  });
+
+  test("a switch that isn't DLMM Pro's, or isn't one this app can read: read as nothing off, as before", async () => {
+    const pull = RECORDED_PULLS[0];
+    const chain = createFakeChain();
+    const programAddress = freshProgram();
+    const token = await writeDlmmLiveToken(chain, {
+      number: 1,
+      state: pull,
+      vaultTokens: BigInt(pull.vaultTokens),
+      programAddress,
+    });
+    const read = async () =>
+      (await readMarketSnapshot(deps(chain, [token], programAddress)))
+        .tokens[0];
+    const before = await read();
+    const data = meteorasSwitchData(ALL_GROUPS_OFF);
+    // Another program's account at the address.
+    chain.set({
+      address: DLMM_POOL_AUTHORITY_ADDRESS,
+      owner: SYSTEM_PROGRAM,
+      lamports: 1_392_000n,
+      executable: false,
+      data,
+    });
+    expect(await read()).toEqual(before);
+    // DLMM Pro's, of another size.
+    chain.set({
+      address: DLMM_POOL_AUTHORITY_ADDRESS,
+      owner: DLMM_PRO_PROGRAM_ADDRESS,
+      lamports: 1_392_000n,
+      executable: false,
+      data: data.subarray(0, 64),
+    });
+    expect(await read()).toEqual(before);
   });
 });
 

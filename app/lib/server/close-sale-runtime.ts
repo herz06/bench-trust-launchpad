@@ -219,6 +219,8 @@ export function launchLine(launch: LaunchFailure): string {
     return "[close-sale] launch passed to the settle job: it needs more than a follow-up may spend";
   if (launch.kind === "cap-reached")
     return "[close-sale] the follow-up's spending cap is reached: the settle job goes on";
+  if (launch.kind === "switched-off")
+    return "[close-sale] Meteora's switch holds the launch: the settle job launches it once Meteora switches it on again";
   if (!launch.revealHeld)
     return `[close-sale] launch failed: ${launch.kind}${launch.error ? ` (${launch.error})` : ""}`;
   // Orders out of the book (the verification round's N-13 and N-14).

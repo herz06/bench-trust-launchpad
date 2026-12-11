@@ -750,6 +750,30 @@ describe("what the relay refuses before anything is signed", () => {
     untouched(s);
   });
 
+  test("a pull DLMM Pro refuses in simulation because Meteora's switch over the whole of DLMM Pro has a group it needs off: refused as paused, and bench_payer never signs; Bench's own 6053, or one without logs, is any other failure", async () => {
+    const s = await setupDlmm();
+    const failing = (name: string | null) => {
+      s.state.simulation = {
+        err: { InstructionError: [1, { Custom: 6053 }] },
+        logs:
+          name === null
+            ? []
+            : [
+                `Program log: AnchorError occurred. Error Code: ${name}. Error Number: 6053. Error Message: refused.`,
+              ],
+      };
+    };
+    failing("ActionDisabled");
+    const paused = await refused(s.relay(await s.pull()), "pool_paused");
+    expect(paused.status).toBe(503);
+    expect(paused.logs).toBeUndefined();
+    for (const other of ["LaunchSettingsNotSet", null]) {
+      failing(other);
+      await refused(s.relay(await s.pull()), "simulation_failed");
+    }
+    untouched(s);
+  });
+
   test("an RPC that doesn't answer the simulation: nothing of its error leaves", async () => {
     const s = await setupDlmm();
     s.state.simulateThrows = true;

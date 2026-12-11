@@ -24,7 +24,10 @@ import {
 import { RECORDED_DLMM_CONFIG } from "./test-dlmm-launch";
 import { previewFees } from "../claim-fees/preview";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { readFeeState } from "./fee-chain";
 import { findLaunchRecordAddress } from "./launch-chain";
 import { createFakeChain, rentFor } from "./test-token-chain";
@@ -231,8 +234,10 @@ describe("what a claim or a collection would move, on DLMM Pro", () => {
       }),
       rentMinimum: RENT,
     });
-    // The pool, its tick arrays, the position, the SOL vault and Bench's fee account: one moment of the chain.
-    expect(chain.requests.at(-1)?.length).toBe(6);
+    // The pool, its tick arrays, the position, the SOL vault, Bench's fee
+    // account and Meteora's switch: one moment of the chain.
+    expect(chain.requests.at(-1)).toHaveLength(7);
+    expect(chain.requests.at(-1)?.at(-1)).toBe(DLMM_POOL_AUTHORITY_ADDRESS);
   });
 
   test("a pool DLMM Pro opened: nothing to claim, and it says so", async () => {

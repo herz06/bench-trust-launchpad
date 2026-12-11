@@ -434,7 +434,9 @@ describe("the routes under /api/profile/ and /api/my-token/", () => {
       expect(route.startsWith("app/api/market/")).toBe(false);
       expect(loadedBy(route).files).toContain("app/lib/server/session.ts");
     }
-  });
+    // Each route's walk reads its files from the disk again: on a slow disk
+    // (a Windows drive under WSL) that takes more than bun's 5 seconds.
+  }, 30_000);
 
   test("without a session a handler answers 401, private and kept by nobody", async () => {
     for (const [route, { signedOut }] of Object.entries(ROUTES)) {

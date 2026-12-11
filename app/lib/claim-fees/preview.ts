@@ -114,7 +114,16 @@ export type ClaimRefusal =
    * (docs/dlmm-pro.md, section 2, item 6): nothing is left to claim. Never
    * from `claimRefusal`: the readers of the pool say it.
    */
-  | "claims_ended";
+  | "claims_ended"
+  /**
+   * DLMM Pro only: Meteora's switch over the whole of DLMM Pro has a group
+   * a claim needs off (app/lib/dlmm/circuit-breaker.ts), and DLMM Pro
+   * refuses every claim until it is on again (its `ActionDisabled`). The
+   * fees stay in the position and keep adding up. Never for a pool DLMM
+   * Pro opened, whose claim makes no call into it, and never from
+   * `claimRefusal`: the readers of the switch say it.
+   */
+  | "claims_paused";
 
 /**
  * Why a claim that would pay `payout` into the owner's wallet, `wallet` as

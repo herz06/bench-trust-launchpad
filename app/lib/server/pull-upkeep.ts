@@ -7,6 +7,7 @@ import {
   getSweepTreasuryInstructionAsync,
 } from "../../generated/bench";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
+import { loggedActionDisabled } from "../dlmm/circuit-breaker";
 import {
   buildDlmmCollectFeesInstruction,
   DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
@@ -110,7 +111,8 @@ type FailureKind =
  * Whether a simulation's logs carry this error of Bench's program, by its
  * name and its number as Anchor logs them. The number alone could one day be
  * another program's: these instructions call DLMM Pro, whose own errors are
- * numbered in the same range (6000 to 6055).
+ * numbered in the same range (6000 to 6055). DLMM Pro's own errors are
+ * logged the same way, and read with it the same way.
  */
 const refusedWith = (
   logs: readonly string[] | undefined,
@@ -131,6 +133,13 @@ export type CollectOutcome =
   | { status: "below-threshold"; lamports: bigint }
   /** The program found nothing to collect: someone else collected in between. */
   | { status: "nothing" }
+  /**
+   * Meteora's switch over the whole of DLMM Pro has a group a collection
+   * needs off (fee-chain.ts: FeeState.claimsPaused), and DLMM Pro would
+   * refuse it: nothing was sent. `lamports`, Bench's half, stay in the
+   * position and are collected once the switch is on again.
+   */
+  | { status: "paused"; lamports: bigint }
   | {
       status: "failed";
       /**
@@ -154,22 +163,34 @@ type LiveToken = {
   dlmm: DlmmPoolAccounts;
 };
 
+/** What a collection of a token would bring Bench, and whether it can be sent now. */
+export type CollectableFees = {
+  /** Bench's half of the fees the token's position holds. */
+  lamports: bigint;
+  /**
+   * Meteora's switch over the whole of DLMM Pro has a group a collection
+   * needs off (fee-chain.ts: FeeState.claimsPaused): DLMM Pro would refuse
+   * one until it is on again.
+   */
+  paused: boolean;
+};
+
 /**
  * Bench's half of the fees `token`'s position holds right now (fee-chain.ts):
  * already 0 if the program's fee account couldn't take it, and 0 for a DLMM
  * Pro pool that DLMM Pro opened to everyone, which the program refuses
- * every collection of.
+ * every collection of; and whether Meteora's switch lets it be collected.
  */
 async function readBenchHalf(
   token: LiveToken,
   deps: Pick<UpkeepDependencies, "accounts" | "programAddress">
-): Promise<bigint> {
+): Promise<CollectableFees> {
   const state = await readFeeState(
     deps.accounts,
     token,
     deps.programAddress ?? BENCH_PROGRAM_ADDRESS
   );
-  return state.bench;
+  return { lamports: state.bench, paused: state.claimsPaused === true };
 }
 
 /**
@@ -181,7 +202,9 @@ async function readBenchHalf(
  * job's collections of every token (launcher.ts). So a pool that DLMM Pro
  * opened reads as 0, and one a pull emptied as what its position
  * still counts, 0 once a pull has claimed it (fee-chain.ts). A pool Meteora
- * paused reads as any other: its fees can still be collected.
+ * paused reads as any other: its fees can still be collected. While
+ * Meteora's switch over the whole of DLMM Pro has collections off, the
+ * fees read as they are, with `paused`: no failure either.
  *
  * Throws if the chain can't be read, for a token whose DLMM Pro record is
  * missing or names another pool, or a retired token (token-venue.ts), and, as
@@ -191,13 +214,13 @@ async function readBenchHalf(
 export async function readCollectableFees(
   token: { owner: Address; mint: Address },
   deps: Pick<UpkeepDependencies, "accounts" | "programAddress">
-): Promise<bigint> {
+): Promise<CollectableFees> {
   const live = await readTokenVenue(
     deps.accounts,
     token.mint,
     deps.programAddress ?? BENCH_PROGRAM_ADDRESS
   );
-  if (!live) return 0n;
+  if (!live) return { lamports: 0n, paused: false };
   return await readBenchHalf(
     { ...token, pool: live.record.pool, dlmm: live.dlmm.accounts },
     deps
@@ -208,7 +231,8 @@ export async function readCollectableFees(
  * Sends `dlmm_collect_fees` for `mint` once Bench's half of its position's
  * fees has reached `minLamports` (default: COLLECT_MIN_LAMPORTS). Below
  * that, and while there is nothing for Bench at all (a pool DLMM Pro opened
- * among them), nothing is simulated or sent.
+ * among them), nothing is simulated or sent; nor while Meteora's switch over
+ * the whole of DLMM Pro has collections off ("paused").
  */
 export async function collectFees(
   mint: Address,
@@ -221,6 +245,7 @@ export async function collectFees(
   const due = (lamports: bigint) => lamports > 0n && lamports >= minLamports;
   let token: LiveToken;
   let lamports: bigint;
+  let paused: boolean;
   try {
     const live = await readTokenVenue(deps.accounts, mint, programAddress);
     if (!live) return { status: "failed", kind: "not-live" };
@@ -232,7 +257,7 @@ export async function collectFees(
       pool: live.record.pool,
       dlmm: live.dlmm.accounts,
     };
-    lamports = await readBenchHalf(token, deps);
+    ({ lamports, paused } = await readBenchHalf(token, deps));
   } catch (error) {
     return {
       status: "failed",
@@ -243,6 +268,7 @@ export async function collectFees(
     };
   }
   if (!due(lamports)) return { status: "below-threshold", lamports };
+  if (paused) return { status: "paused", lamports };
 
   const payer = deps.sender.benchPayer.address;
   const instruction = await buildDlmmCollectFeesInstruction(
@@ -258,7 +284,7 @@ export async function collectFees(
       priorityFee: COLLECT_PRIORITY_FEE,
       // Collected anyway (another sender, or a late landing): Bench's half
       // of the position's fees is under the minimum again.
-      landed: async () => !due(await readBenchHalf(token, deps)),
+      landed: async () => !due((await readBenchHalf(token, deps)).lamports),
     },
     deps.sender,
     deps.send
@@ -273,6 +299,13 @@ export async function collectFees(
     )
   )
     return { status: "nothing" };
+  // Meteora's switch over the whole of DLMM Pro, switched off since the
+  // read: DLMM Pro refused the collection's call into it.
+  if (
+    outcome.kind === "simulation-failed" &&
+    loggedActionDisabled(outcome.logs)
+  )
+    return { status: "paused", lamports };
   return { status: "failed", kind: outcome.kind };
 }
 

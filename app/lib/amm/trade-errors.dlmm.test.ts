@@ -11,6 +11,7 @@ import { describe, expect, test } from "bun:test";
 import type { Address, Signature } from "@solana/kit";
 import { CLEAR_STANDING } from "../chain/token-account";
 import {
+  DLMM_ACTION_DISABLED,
   DLMM_AMOUNT_IS_ZERO,
   DLMM_EXCEEDED_SLIPPAGE,
   DLMM_INVALID_ACTIVATION_ACCESS,
@@ -54,6 +55,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
       DLMM_EXCEEDED_SLIPPAGE,
       DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
       DLMM_AMOUNT_IS_ZERO,
+      DLMM_ACTION_DISABLED,
     ];
     // 56 since DLMM Pro 0.2.0 (6051 to 6055 are new).
     expect(DLMM_PRO_ERRORS).toHaveLength(56);
@@ -87,6 +89,23 @@ describe("DLMM Pro's refusals, in the page's words", () => {
     expect(dlmmRefusalOf(1)).toBe(
       "Your wallet doesn't hold enough for this trade."
     );
+  });
+
+  test("Meteora's switch over the whole of DLMM Pro with its swaps off: the sentence the box says while it reads the switch so", () => {
+    expect(
+      DLMM_PRO_ERRORS.find(({ code }) => code === DLMM_ACTION_DISABLED)?.name
+    ).toBe("ActionDisabled");
+    expect(dlmmRefusalOf(DLMM_ACTION_DISABLED)).toBe(NOT_TRADED_HERE.message);
+    expect(
+      tradeErrorMessageOn(new TradeSendError("refused", DLMM_ACTION_DISABLED))
+    ).toBe(
+      "This token can't be traded on Bench right now. Nothing was signed, and nothing was paid."
+    );
+    expect(
+      tradeErrorMessageOn(
+        new TradeSendError("failed", DLMM_ACTION_DISABLED, SIGNATURE)
+      )
+    ).toStartWith("This token can't be traded on Bench right now.");
   });
 
   test("DLMM Pro's numbers are read as DLMM Pro's: its 6019 is the price that moved, its 6020 a trade the pool can't fill", () => {

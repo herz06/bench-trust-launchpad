@@ -166,11 +166,19 @@ import {
 import { benchPoolOf } from "../dlmm/pool";
 import { TOTAL_SUPPLY } from "../launch-template";
 import {
+  DLMM_ACTION_GROUP,
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+  type DlmmBenchAction,
+} from "../dlmm/circuit-breaker";
+import {
+  DLMM_ACTION_DISABLED,
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_POOL_AUTHORITY_ADDRESS,
   DLMM_PRO_PROGRAM_ADDRESS,
   MEMO_PROGRAM_ADDRESS,
 } from "../dlmm/program";
+import { groupsOff, meteorasSwitchData } from "../dlmm/test-switch";
 import { COLLECT_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import {
@@ -833,6 +841,21 @@ const anchorError = (code: number, name: string) =>
     `AnchorError occurred. Error Code: ${name}. Error Number: ${code}. Error Message: ${name}.`
   );
 
+/**
+ * DLMM Pro 0.2.0's refusal of a call while Meteora's switch over the whole
+ * of DLMM Pro has a group off that `action` needs (dlmm/circuit-breaker.ts):
+ * `ActionDisabled`, 6053, logged by DLMM Pro under its own name, as the
+ * program's tests measured it (dlmm_outsiders.rs). Nothing of the call is
+ * written.
+ */
+function requireSwitchedOn(ledger: Ledger, action: DlmmBenchAction) {
+  const switchedOff = dlmmSwitchedOff(
+    ledger.get(DLMM_POOL_AUTHORITY_ADDRESS) ?? null
+  );
+  if (isDlmmActionSwitchedOff(switchedOff, action))
+    throw anchorError(DLMM_ACTION_DISABLED, "ActionDisabled");
+}
+
 /** Where a DLMM Pro pool keeps the fees it has taken in SOL, per unit of liquidity scaled by 2^64 (dlmm/accounts.ts). */
 const POOL_FEE_GROWTH_Y_AT = 392;
 /** A DLMM Pro position's header, and each slot's size, checkpoints and pending fees after its start (dlmm/accounts.ts). */
@@ -941,6 +964,7 @@ async function runDlmmCollectFees(
     throw custom(2006, "ConstraintSeeds");
   if (state.phase !== SalePhase.Live)
     throw anchorError(BENCH_ERROR__NOT_LIVE, "NotLive");
+  requireSwitchedOn(ledger, "collection");
 
   // The payer lends the wrapped-SOL account's rent, and has it back before
   // the instruction ends.
@@ -1178,6 +1202,7 @@ async function runDlmmCreatePool(
   // A pair has one pool through a config. Where someone else's stands, DLMM
   // Pro's creation fails in the System Program, as the record's does above.
   if (inUse(ledger, address(token.pool))) throw custom(0, "already in use");
+  requireSwitchedOn(ledger, "launchFirstStep");
 
   let calls = DLMM_CREATE_POOL_CALLS + env.extraFirstStepCalls;
   for (const at of createdByFirstStep(token)) {
@@ -1309,6 +1334,7 @@ async function runDlmmLaunch(
   const launch = recordedLaunch(token.name);
   if (buy !== BigInt(launch.presaleLamports))
     throw new Error("the made-up chain has the recorded sale's accounts only");
+  requireSwitchedOn(ledger, "launchSecondStep");
 
   // The payer pays for the launch record and the payout vault. The launch's
   // wrapped-SOL account is closed: its rent, which the first step's payer
@@ -2585,6 +2611,23 @@ type Recorded = { token: RecordedToken; launch: RecordedLaunch };
 type WorldOf<A extends BenchAddresses> = Awaited<ReturnType<typeof worldOf<A>>>;
 /** Any world: what the helpers below take. */
 type AnyWorld = WorldOf<BenchAddresses>;
+
+/**
+ * Meteora's switch over the whole of DLMM Pro, as DLMM Pro 0.2.0 writes it
+ * at its pool authority, with `off` its bitmask (dlmm/circuit-breaker.ts):
+ * 0 switches everything on again. The made-up DLMM Pro refuses what it
+ * has off (`requireSwitchedOn`).
+ */
+function setMeteorasSwitch(w: AnyWorld, off: bigint) {
+  const data = meteorasSwitchData(off);
+  w.chain.set({
+    address: DLMM_POOL_AUTHORITY_ADDRESS,
+    owner: DLMM_PRO_PROGRAM_ADDRESS,
+    lamports: rentFor(data.length),
+    executable: false,
+    data,
+  });
+}
 
 /** A sale of a token of the recorded run, in any world. */
 type RecordedSale = BenchSale & Recorded;
@@ -4823,6 +4866,7 @@ describe("settleSales: run", () => {
       lapsedCloses: 1,
       launched: 2,
       alreadyLive: 0,
+      launchesPaused: 0,
       launchFailures: {},
       revealsHeld: 0,
       heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
@@ -4861,6 +4905,7 @@ describe("settleSales: run", () => {
       collectableLamports: 0n,
       feeReadFailures: 0,
       unrecognizedPools: 0,
+      collectionsPaused: 0,
       collections: 0,
       collectionLamports: 0n,
       collectionFailures: {},
@@ -6365,6 +6410,7 @@ describe("settleSales: dry run", () => {
       lapsedCloses: 1,
       launched: 0,
       alreadyLive: 0,
+      launchesPaused: 0,
       launchFailures: {},
       revealsHeld: 0,
       heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
@@ -6372,7 +6418,7 @@ describe("settleSales: dry run", () => {
       salesPayerShort: 0,
       payerShortLamports: 0n,
       failedChecks: {},
-      simulations: { ok: 2, failed: 0, beforeTheFill: 2 },
+      simulations: { ok: 2, failed: 0, beforeTheFill: 2, paused: 0 },
       unpaidTokens: 1,
       unpaidTickets: 2,
       waitingTokens: 0,
@@ -6404,6 +6450,7 @@ describe("settleSales: dry run", () => {
       collectableLamports: 0n,
       feeReadFailures: 0,
       unrecognizedPools: 0,
+      collectionsPaused: 0,
       collections: 0,
       collectionLamports: 0n,
       collectionFailures: {},
@@ -6786,9 +6833,10 @@ describe("collectFees on DLMM Pro: Bench's half of a token's fees", () => {
     });
     // One lamport short of the minimum for Bench: the odd lamport is the owner's.
     addDlmmFees(w, sale, 2n * COLLECT_MIN_LAMPORTS - 1n);
-    expect(await readCollectableFees(sale, w.deps)).toBe(
-      COLLECT_MIN_LAMPORTS - 1n
-    );
+    expect(await readCollectableFees(sale, w.deps)).toEqual({
+      lamports: COLLECT_MIN_LAMPORTS - 1n,
+      paused: false,
+    });
     expect(await collectFees(sale.mint, w.deps)).toEqual({
       status: "below-threshold",
       lamports: COLLECT_MIN_LAMPORTS - 1n,
@@ -7020,7 +7068,10 @@ describe("collectFees on DLMM Pro: Bench's half of a token's fees", () => {
     const closed = await w.addSale([SOL]);
     const notLive = await collectFees(closed.mint, w.deps);
     expect(notLive).toEqual({ status: "failed", kind: "not-live" });
-    expect(await readCollectableFees(closed, w.deps)).toBe(0n);
+    expect(await readCollectableFees(closed, w.deps)).toEqual({
+      lamports: 0n,
+      paused: false,
+    });
 
     // A record whose token can't be found.
     const tokenVault = w.chain.accounts.get(sale.a.tokenVault)!;
@@ -7562,6 +7613,90 @@ describe("settleSales: collections on DLMM Pro", () => {
       collectionLamports: 3n * HALF,
     });
     expect(again.stopped).toBeUndefined();
+  });
+
+  /** Claiming fees off: a collection needs it, as a claim does. */
+  const CLAIM_FEE_OFF = groupsOff(DLMM_ACTION_GROUP.claimFee);
+
+  test("while Meteora's switch has collections off, nothing is sent and nothing counts as a problem; once it is on again the fees are collected", async () => {
+    const f = await dlmmLiveWorld(2);
+    const { w } = f;
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
+    for (const off of [CLAIM_FEE_OFF, 1n << 10n, (1n << 11n) - 1n]) {
+      setMeteorasSwitch(w, off);
+      expect(await readCollectableFees(f.tokens[0], w.deps)).toEqual({
+        lamports: HALF,
+        paused: true,
+      });
+      expect(await collectFees(f.tokens[0].mint, w.deps)).toEqual({
+        status: "paused",
+        lamports: HALF,
+      });
+      const j = job(w);
+      const report = await j.run(RUN);
+      expect(report).toMatchObject({
+        ok: true,
+        feeReadFailures: 0,
+        unrecognizedPools: 0,
+        collectionsPaused: 2,
+        collectableTokens: 0,
+        collections: 0,
+        collectionFailures: {},
+      });
+      expect(j.lines).toContain(
+        "[settle-sales] tokens with fees for Bench that Meteora's switch keeps from being collected: 2; they wait"
+      );
+      expectCountsOnly(j.lines);
+    }
+    expect(f.simulated()).toHaveLength(0);
+    expect(f.sent()).toHaveLength(0);
+    for (const sale of f.tokens) expect(dlmmFeesIn(w, sale)).toBe(2n * HALF);
+
+    // Other groups off: a collection needs none of them.
+    setMeteorasSwitch(w, ((1n << 11n) - 1n) & ~CLAIM_FEE_OFF & ~(1n << 10n));
+    expect(await readCollectableFees(f.tokens[0], w.deps)).toEqual({
+      lamports: HALF,
+      paused: false,
+    });
+    // On again: both are collected.
+    setMeteorasSwitch(w, 0n);
+    const report = await job(w).run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      collectionsPaused: 0,
+      collectableTokens: 2,
+      collections: 2,
+      collectionLamports: 2n * HALF,
+    });
+  });
+
+  test("Meteora's switch going off between the read and the send: DLMM Pro's refusal in simulation is a paused collection, no failure", async () => {
+    const f = await dlmmLiveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addDlmmFees(w, sale, 2n * HALF);
+    // The simulation fails as DLMM Pro 0.2.0 fails a call that needs a
+    // group the switch has off; Bench's own 6053 reads otherwise.
+    const failWith = (name: string) => {
+      w.rpc.simulate = async () => ({
+        err: { InstructionError: [1, { Custom: 6053 }] },
+        logs: [
+          `Program log: AnchorError occurred. Error Code: ${name}. Error Number: 6053. Error Message: refused.`,
+        ],
+        unitsConsumed: 1_000n,
+      });
+    };
+    failWith("ActionDisabled");
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "paused",
+      lamports: HALF,
+    });
+    failWith("LaunchSettingsNotSet");
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "failed",
+      kind: "simulation-failed",
+    });
+    expect(f.sent()).toHaveLength(0);
   });
 
   test("tokens whose pool doesn't read as their own though the chain answered, as many in a row as stop a run: counted on their own, and every other token is still collected", async () => {
@@ -8980,6 +9115,150 @@ describe("launchToken on DLMM Pro", () => {
     ]);
   });
 
+  test("while Meteora's switch has a group off that the launch needs, nothing is simulated or sent and the levels stay hidden for the first 12 hours after the close; from then on every order is revealed and the launch waits; switched on again, it goes", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const held = { status: "failed", kind: "switched-off" } as const;
+    setMeteorasSwitch(w, groupsOff(DLMM_ACTION_GROUP.createPool));
+    w.env.now = CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS - 1n;
+    const before = w.balance();
+    expect(await launchToken(sale, w.deps)).toEqual(held);
+    expect(w.rpc.simulations).toHaveLength(0);
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(w.balance()).toBe(before);
+
+    w.env.now = CLOSED_AT + REVEAL_ANYWAY_AFTER_SECONDS;
+    expect(await launchToken(sale, w.deps)).toEqual(held);
+    expect(fillStepsOf(w.rpc.landed)).toEqual([
+      ["open-fill-book"],
+      ["reveal-orders"],
+    ]);
+    expect(
+      readBookAt(
+        w.chain.accounts,
+        (await fillAddressesOf(sale.mint, CLOSED_AT)).book
+      )
+    ).toMatchObject({ phase: FillPhase.Revealing, count: 3, capacity: 3 });
+    expect(launchesIn(w.rpc.simulations)).toHaveLength(0);
+    expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+
+    // The next try: held still, and nothing more to send or to pay.
+    const sends = w.rpc.sends.length;
+    const balance = w.balance();
+    expect(await launchToken(sale, w.deps)).toEqual(held);
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(w.balance()).toBe(balance);
+
+    // Switched on again: the launch, its fill in it.
+    setMeteorasSwitch(w, 0n);
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(fillStepsOf(w.rpc.landed).slice(2)).toEqual([
+      ["dlmm-create-pool", "fill-orders", "dlmm-launch"],
+    ]);
+  });
+
+  test("both steps wait for any group either needs, the second alone only for its own: no pool is created whose launch can't follow; groups no launch needs hold nothing", async () => {
+    const G = DLMM_ACTION_GROUP;
+    const held = { status: "failed", kind: "switched-off" } as const;
+    for (const group of [
+      G.swap,
+      G.addLiquidity,
+      G.removeLiquidity,
+      G.createPool,
+    ]) {
+      const w = await launchWorld({ revealed: true });
+      const sale = await w.addRecordedSale("launch-0");
+      setMeteorasSwitch(w, groupsOff(group));
+      expect(await launchToken(sale, w.deps)).toEqual(held);
+      expect(w.rpc.simulations).toHaveLength(0);
+      expect(w.rpc.sends).toHaveLength(0);
+      expect(await dlmmRecordOf(w, sale)).toBeNull();
+    }
+    for (const group of [
+      G.openLimitOrder,
+      G.closeLimitOrder,
+      G.claimFee,
+      G.claimReward,
+      G.positionManagement,
+      G.rewardManagement,
+      G.maintenance,
+    ]) {
+      const w = await launchWorld({ revealed: true });
+      const sale = await w.addRecordedSale("launch-0");
+      setMeteorasSwitch(w, groupsOff(group));
+      expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    }
+    // After a stranger's first step: creating pools off holds nothing; the
+    // second step's own groups do.
+    for (const [group, outcome] of [
+      [G.createPool, { status: "launched" }],
+      [G.swap, held],
+      [G.removeLiquidity, held],
+    ] as const) {
+      const w = await launchWorld({ revealed: true });
+      const sale = await w.addRecordedSale("launch-0");
+      await strangersFirstStep(w, sale);
+      setMeteorasSwitch(w, groupsOff(group));
+      expect(await launchToken(sale, w.deps)).toEqual(outcome);
+      if (outcome === held) expect(w.rpc.sends).toHaveLength(0);
+      else expect(stepsOf(w.rpc.landed)).toEqual([["dlmm-launch"]]);
+    }
+  });
+
+  test("Meteora's switch going off between the read and the send: DLMM Pro's refusal in simulation holds the launch as switched off, nothing sent; Bench's own 6053 is a failure as before", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-0");
+    w.rpc.options.beforeSimulation = () =>
+      setMeteorasSwitch(w, groupsOff(DLMM_ACTION_GROUP.swap));
+    const before = w.balance();
+    expect(await launchToken(sale, w.deps)).toEqual({
+      status: "failed",
+      kind: "switched-off",
+    });
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(w.balance()).toBe(before);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+
+    // Bench's own LaunchSettingsNotSet carries the same number.
+    w.rpc.options.beforeSimulation = undefined;
+    setMeteorasSwitch(w, 0n);
+    w.rpc.options.simulationError = () => ({
+      InstructionError: [0, { Custom: DLMM_ACTION_DISABLED }],
+    });
+    expect(await launchToken(sale, w.deps)).toMatchObject({
+      status: "failed",
+      kind: "simulation-failed",
+    });
+    expect(w.rpc.sends).toHaveLength(0);
+
+    // Switched on, nothing refused: it launches.
+    w.rpc.options.simulationError = undefined;
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+  });
+
+  test("a first step that ran, then Meteora's switch off before the second: the pool waits with its guard, and the launch goes once it is on", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-1");
+    await strangersFirstStep(w, sale);
+    w.rpc.options.beforeSimulation = () =>
+      setMeteorasSwitch(w, groupsOff(DLMM_ACTION_GROUP.addLiquidity));
+    expect(await launchToken(sale, w.deps)).toEqual({
+      status: "failed",
+      kind: "switched-off",
+    });
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(await dlmmRecordOf(w, sale)).not.toBeNull();
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+    w.rpc.options.beforeSimulation = undefined;
+    setMeteorasSwitch(w, 0n);
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(stepsOf(w.rpc.landed)).toEqual([["dlmm-launch"]]);
+  });
+
   test("a first step that ran goes on to the launch whatever the settings name now: no config, or another one", async () => {
     for (const poolConfig of [SYSTEM_PROGRAM, STRANGER]) {
       const w = await launchWorld({ revealed: true });
@@ -10127,6 +10406,21 @@ describe("simulateLaunch on DLMM Pro", () => {
     expect(w.rpc.sends).toHaveLength(0);
   });
 
+  test("held by Meteora's switch: paused, not simulated; switched on again, simulated as any other", async () => {
+    const w = await launchWorld({ revealed: true });
+    const sale = await w.addRecordedSale("launch-1");
+    setMeteorasSwitch(w, groupsOff(DLMM_ACTION_GROUP.swap));
+    expect(await simulateLaunch(sale, w.deps)).toEqual({
+      ok: false,
+      unitsConsumed: null,
+      paused: true,
+    });
+    expect(w.rpc.simulations).toHaveLength(0);
+    setMeteorasSwitch(w, 0n);
+    expect(await simulateLaunch(sale, w.deps)).toMatchObject({ ok: true });
+    expect(w.rpc.sends).toHaveLength(0);
+  });
+
   test("not ok either: someone else's pool at the token's address, which isn't simulated at all, and a pool's creation that makes too many calls by itself", async () => {
     const w = await launchWorld({ revealed: true });
     const taken = await w.addRecordedSale("launch-1");
@@ -10187,6 +10481,55 @@ describe("settleSales on DLMM Pro", () => {
       "[settle-sales] launches: launched 2, already live 0, failed 0"
     );
     expectCountsOnly(j.lines);
+  });
+
+  test("sales Meteora's switch holds wait in every run: counted apart, nothing sent for them, no problem; a dry run counts them as paused; switched on again, they launch and are paid", async () => {
+    const w = await launchWorld();
+    const first = await w.addRecordedSale("launch-1", { depositors: 2 });
+    const second = await w.addRecordedSale("launch-2", { depositors: 3 });
+    setMeteorasSwitch(w, groupsOff(DLMM_ACTION_GROUP.swap));
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      closedSales: 2,
+      launched: 0,
+      launchesPaused: 2,
+      launchFailures: {},
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(launchesIn(w.rpc.sends)).toHaveLength(0);
+    expect(launchesIn(w.rpc.simulations)).toHaveLength(0);
+    expect(w.phaseOf(first)).toBe(SalePhase.Closed);
+    expect(w.phaseOf(second)).toBe(SalePhase.Closed);
+    expect(j.lines).toContain(
+      "[settle-sales] launches: launched 0, already live 0, failed 0"
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] launches Meteora's switch holds: 2; they wait"
+    );
+    expectCountsOnly(j.lines);
+
+    const dry = job(w);
+    expect(await dry.run({ mode: "dry-run" })).toMatchObject({
+      ok: true,
+      simulations: { ok: 0, failed: 0, beforeTheFill: 0, paused: 2 },
+    });
+    expect(dry.lines).toContain(
+      "[settle-sales] launches Meteora's switch holds, not simulated: 2; they wait"
+    );
+
+    setMeteorasSwitch(w, 0n);
+    const again = job(w);
+    expect(await again.run(RUN)).toMatchObject({
+      ok: true,
+      launched: 2,
+      launchesPaused: 0,
+      payoutsComplete: 2,
+      ticketsPaid: 5,
+    });
+    expect(w.phaseOf(first)).toBe(SalePhase.Live);
+    expect(w.phaseOf(second)).toBe(SalePhase.Live);
   });
 
   test("a sale whose pool someone else took is counted as pool-taken in every run, with nothing sent for it; the others launch and are paid", async () => {
@@ -10316,7 +10659,7 @@ describe("settleSales on DLMM Pro", () => {
     expect(w.rpc.sends).toHaveLength(0);
     expect(report).toMatchObject({
       ok: true,
-      simulations: { ok: 2, failed: 0, beforeTheFill: 0 },
+      simulations: { ok: 2, failed: 0, beforeTheFill: 0, paused: 0 },
       // Each fill's preparation counted in full, though the books are open.
       estimatedLamports:
         2n * DLMM_LAUNCH_RESERVE_LAMPORTS +

@@ -20,7 +20,12 @@ import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+} from "../dlmm/circuit-breaker";
 import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
+import { DLMM_POOL_AUTHORITY_ADDRESS } from "../dlmm/program";
 import {
   claimRefusal,
   previewFees,
@@ -98,7 +103,8 @@ export type Claimable = FeePreview & {
 /**
  * What `dlmm_claim_fees` would pay `token.owner` right now, read from the
  * pool, its two tick arrays, the position, the SOL vault, Bench's fee
- * account and the owner's wallet in one request (app/lib/dlmm/fee-read.ts).
+ * account, the owner's wallet and Meteora's switch over the whole of DLMM
+ * Pro in one request (app/lib/dlmm/fee-read.ts, circuit-breaker.ts).
  * `pool` is the one in the token's launch record, and `dlmm` its pool's
  * accounts as its DLMM Pro record names them. null if the pool or the
  * position isn't DLMM Pro's and the token's.
@@ -107,7 +113,8 @@ export type Claimable = FeePreview & {
  * no call into the pool and pays only what waits in the token's SOL vault
  * (their half of fees Bench collected before, payouts their wallet couldn't
  * take). It is refused with `claims_ended` only where nothing waits;
- * otherwise the usual rules apply.
+ * otherwise the usual rules apply. While Meteora's switch has a group a
+ * claim needs off, any other is refused with `claims_paused`.
  */
 export async function loadClaimable(
   reader: FeeChainReader,
@@ -145,6 +152,7 @@ async function loadDlmmClaimable(
       saleVault,
       benchFees,
       wallet,
+      meteorasSwitch,
     ],
     rentMinimum,
   ] = await Promise.all([
@@ -153,6 +161,7 @@ async function loadDlmmClaimable(
       bench.saleVault,
       benchFeesAddress,
       token.owner,
+      DLMM_POOL_AUTHORITY_ADDRESS,
     ]),
     reader.rentMinimum(),
   ]);
@@ -184,7 +193,10 @@ async function loadDlmmClaimable(
   const refusal =
     fees.opened && preview.owner === 0n
       ? "claims_ended"
-      : claimRefusal(preview.owner, wallet, rentMinimum);
+      : !fees.opened &&
+          isDlmmActionSwitchedOff(dlmmSwitchedOff(meteorasSwitch), "claim")
+        ? "claims_paused"
+        : claimRefusal(preview.owner, wallet, rentMinimum);
   return {
     ...preview,
     walletLamports,

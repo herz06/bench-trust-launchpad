@@ -8,6 +8,8 @@ import type { PullInput } from "../pull/client";
 import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
 import {
   CLAIM_OPENED_TEXT,
+  CLAIMS_PAUSED_TEXT,
+  claimRefusalText,
   claimBoxText,
   pullBoxText,
   claimBoxOf,
@@ -15,6 +17,7 @@ import {
   myTokenOf,
   profileIsPublic,
   PULL_INPUT_MAX_AGE_MS,
+  PULL_PAUSED_ONLY_TEXT,
   PULL_PAUSED_TEXT,
   pullDeadline,
   pullMayStart,
@@ -773,6 +776,49 @@ describe("what the page says in the approved words", () => {
     );
     for (const text of [CLAIM_OPENED_TEXT, PULL_PAUSED_TEXT])
       expect(text).not.toMatch(/meteora|dlmm|damm|amm\b/i);
+  });
+
+  test("Meteora's switch over the whole of DLMM Pro: the claim's paused sentence, and the pull's without its promise of claims while they are off too, word for word; switched on again, the usual boxes", () => {
+    expect(CLAIMS_PAUSED_TEXT).toBe(
+      "Fee claims are paused at Meteora right now. Your fees keep adding up and can be claimed once it reopens."
+    );
+    expect(PULL_PAUSED_ONLY_TEXT).toBe(
+      "Your token's pool is paused right now, so you can't pull until it reopens."
+    );
+    expect(PULL_PAUSED_TEXT).toStartWith(PULL_PAUSED_ONLY_TEXT);
+    expect(
+      claimRefusalText("claims_paused", money, {
+        owner: 5_000n,
+        walletLamports: 0n,
+        rentMinimum: 890_880n,
+      })
+    ).toBe(CLAIMS_PAUSED_TEXT);
+    const words = {
+      trustedWith: "1 SOL",
+      least: (lamports: bigint) => `${lamports} lamports`,
+    };
+    expect(pullBoxText({ kind: "paused", claimsPaused: true }, words)).toBe(
+      PULL_PAUSED_ONLY_TEXT
+    );
+    expect(pullBoxText({ kind: "paused" }, words)).toBe(PULL_PAUSED_TEXT);
+    // The page's readiness says whether claims are off with the pull.
+    const at = 1_000_000;
+    const both: PullReadiness = { ...PAUSED, claimsPaused: true };
+    for (const [readiness, box] of [
+      [PAUSED, { kind: "paused" }],
+      [both, { kind: "paused", claimsPaused: true }],
+    ] as const)
+      expect(
+        pullBoxOf({
+          view: myTokenOf(readiness, NOW),
+          readiness,
+          loadedAt: at,
+          nowMs: at,
+          trustedLamports: 1n,
+          marketPulls: null,
+          prepared: true,
+        })
+      ).toEqual(box);
   });
 
   test("the claim's control says the opened pool's sentence for its offer only, and the ordinary offer its amount", () => {

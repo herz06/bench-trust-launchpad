@@ -37,7 +37,10 @@ import { decodeDlmmPool, DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { benchPoolOf, inspectBenchPool } from "../dlmm/pool";
 
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { stateNamed } from "../dlmm/test-pools";
 import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import {
@@ -51,6 +54,8 @@ const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const TREASURY = "EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR" as Address;
 const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
+/** Meteora's switch over the whole of DLMM Pro: the last account of every request. */
+const SWITCH = DLMM_POOL_AUTHORITY_ADDRESS;
 /** The member's two token accounts: any two addresses do, the reader is asked for exactly these. */
 const TOKENS = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 const WSOL = "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck" as Address;
@@ -337,8 +342,8 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     const state = await loadTradeState(reader, input);
     const member = [WALLET, TOKENS, WSOL, OWN_STATE];
     expect(asked).toEqual([
-      [at.pool, number, launch, ...member, REFERRAL],
-      [at.pool, number, launch, at.floor, at.top, ...member, REFERRAL],
+      [at.pool, number, launch, ...member, REFERRAL, SWITCH],
+      [at.pool, number, launch, at.floor, at.top, ...member, REFERRAL, SWITCH],
     ]);
     expect(state).toEqual({
       venue: { amm: "dlmm", mint: at.mint, pool: at.pool },
@@ -362,7 +367,7 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     // The poll, and the press: one request each, with the tick arrays.
     expect(await loadTradeState(reader, input)).toEqual(state);
     expect(asked.slice(2)).toEqual([
-      [at.pool, number, launch, at.floor, at.top, ...member, REFERRAL],
+      [at.pool, number, launch, at.floor, at.top, ...member, REFERRAL, SWITCH],
     ]);
     // A visitor on the same pool: the pool, its records and its arrays.
     const visitor = await loadTradeState(reader, {
@@ -371,7 +376,7 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       treasury: null,
     });
     expect(asked.slice(3)).toEqual([
-      [at.pool, number, launch, at.floor, at.top],
+      [at.pool, number, launch, at.floor, at.top, SWITCH],
     ]);
     expect(visitor).toEqual({ ...state!, member: null, referralAccount: null });
   });
@@ -389,8 +394,8 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       }
     );
     expect(asked).toEqual([
-      [at.pool, number, launch],
-      [at.pool, number, launch, at.floor, at.top],
+      [at.pool, number, launch, SWITCH],
+      [at.pool, number, launch, at.floor, at.top, SWITCH],
     ]);
   });
 
@@ -485,7 +490,7 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       expect(
         await loadTradeState(reader, inputOf(at, { member: null }))
       ).toBeNull();
-      expect(asked).toEqual([[at.pool, number, launch]]);
+      expect(asked).toEqual([[at.pool, number, launch, SWITCH]]);
     }
     // Nothing was kept: the real pool's first read is today's request.
     const { world, number, launch } = await worldOf(at);
@@ -493,7 +498,7 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     expect(
       await loadTradeState(reader, inputOf(at, { member: null }))
     ).not.toBeNull();
-    expect(asked[0]).toEqual([at.pool, number, launch]);
+    expect(asked[0]).toEqual([at.pool, number, launch, SWITCH]);
   });
 
   test("no state where the launch record names another pool, another token or an AMM byte the program never writes", async () => {
@@ -555,9 +560,9 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     expect(await loadTradeState(reader, input)).toBeNull();
     expect(await loadTradeState(reader, input)).toBeNull();
     expect(asked).toEqual([
-      [at.pool, number, launch],
-      [at.pool, number, launch, at.floor, at.top],
-      [at.pool, number, launch, at.floor, at.top],
+      [at.pool, number, launch, SWITCH],
+      [at.pool, number, launch, at.floor, at.top, SWITCH],
+      [at.pool, number, launch, at.floor, at.top, SWITCH],
     ]);
   });
 
@@ -620,8 +625,8 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       inputOf(second, { member: null })
     );
     expect(asked).toEqual([
-      [second.pool, two.number, two.launch],
-      [second.pool, two.number, two.launch, second.floor, second.top],
+      [second.pool, two.number, two.launch, SWITCH],
+      [second.pool, two.number, two.launch, second.floor, second.top, SWITCH],
     ]);
     expect(state?.venue).toEqual({
       amm: "dlmm",

@@ -1,9 +1,10 @@
 import {
+  DLMM_ACTION_DISABLED,
   DLMM_AMOUNT_IS_ZERO,
   DLMM_EXCEEDED_SLIPPAGE,
   DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
 } from "../dlmm/program";
-import { POOL_CANT_FILL, TradeRefusedError } from "./refusal";
+import { NOT_TRADED_HERE, POOL_CANT_FILL, TradeRefusedError } from "./refusal";
 import { TradeSendError } from "./send";
 
 /**
@@ -30,10 +31,15 @@ const WALLET_SHORT = "Your wallet doesn't hold enough for this trade.";
  * (app/lib/dlmm/program.ts); null for one this page doesn't know, which
  * gets the general sentence. DLMM Pro refuses a trade the pool can't take
  * whole (6020): a sale larger than the pool can pay for, a buy past the
- * top of the range. Every other refusal a trade can meet there (nothing in
- * the pool on the trade's way, swaps not open to the trader, a tick array
- * the pool doesn't take) gets the general sentence: none of them is the
- * member's to put right.
+ * top of the range. Meteora's switch over the whole of DLMM Pro with its
+ * swaps off (6053, DLMM Pro 0.2.0: app/lib/dlmm/circuit-breaker.ts) gets
+ * the sentence the box says while it reads the switch so. Every other
+ * refusal a trade can meet there (nothing in the pool on the trade's way,
+ * swaps not open to the trader, a tick array the pool doesn't take) gets
+ * the general sentence: none of them is the member's to put right.
+ *
+ * A trade calls DLMM Pro alone, besides the System and Token programs,
+ * whose errors are far below these: so these numbers are DLMM Pro's.
  */
 export function dlmmRefusalOf(programError: number | null): string | null {
   switch (programError) {
@@ -43,6 +49,8 @@ export function dlmmRefusalOf(programError: number | null): string | null {
       return POOL_CANT_FILL;
     case DLMM_AMOUNT_IS_ZERO:
       return TOO_SMALL;
+    case DLMM_ACTION_DISABLED:
+      return NOT_TRADED_HERE.message;
     case NOT_ENOUGH:
       return WALLET_SHORT;
     default:

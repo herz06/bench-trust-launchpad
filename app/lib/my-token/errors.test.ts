@@ -350,6 +350,29 @@ describe("what the owner is told", () => {
     );
   });
 
+  test("a claim or a pull while Meteora's switch over the whole of DLMM Pro is off: refused as paused, said in the page's own words, and not offered again until the page reads it on", () => {
+    for (const stage of ["preparing", "confirming"] as const) {
+      const claimed = failed("claim", stage, claim("claims_paused", 503));
+      expect(myTokenFailureOf(claimed)).toEqual({
+        kind: "refused",
+        code: "claims_paused",
+      });
+      expect(myTokenErrorMessage(claimed)).toBe(
+        "Fee claims are paused at Meteora right now. Your fees keep adding up and can be claimed once it reopens. Nothing was claimed."
+      );
+      expect(myTokenMayBeRetried(claimed)).toBe(false);
+    }
+    const pulled = failed("pull", "confirming", pull("pool_paused", 503));
+    expect(myTokenFailureOf(pulled)).toEqual({
+      kind: "refused",
+      code: "pool_paused",
+    });
+    expect(myTokenErrorMessage(pulled)).toBe(
+      "Your token's pool is paused right now, so you can't pull until it reopens. Nothing was pulled."
+    );
+    expect(myTokenMayBeRetried(pulled)).toBe(false);
+  });
+
   test("a claim past Bench's payer budget for the day (N-07): refused before sending, said plainly, nothing claimed", () => {
     const error = failed("claim", "confirming", claim("over_budget", 503));
     expect(myTokenFailureOf(error)).toEqual({

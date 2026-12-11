@@ -23,6 +23,13 @@ import {
   findDlmmLaunchAddresses,
 } from "../dlmm/bench-addresses";
 import { dlmmConfigOf, dlmmSettingsReadiness } from "../dlmm/bench-settings";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+  loggedActionDisabled,
+  type DlmmBenchAction,
+} from "../dlmm/circuit-breaker";
+import { DLMM_POOL_AUTHORITY_ADDRESS } from "../dlmm/program";
 import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
 import { solToLamports } from "../launch-template";
 import {
@@ -637,6 +644,16 @@ export async function verifyLaunch(
  *   through that config, so none is sent. DLMM Pro lets nobody but the
  *   program's PDA create a pool through the config, so this can't happen
  *   unless that rule changed: for a person to look into;
+ * - `switched-off`: Meteora's switch over the whole of DLMM Pro (DLMM Pro
+ *   0.2.0: ../dlmm/circuit-breaker.ts) has a group off that the steps due
+ *   need: both steps the groups of the first and the second, the second
+ *   alone its own. DLMM Pro would refuse them (`ActionDisabled`), so none is
+ *   sent; the launch goes at the first try after Meteora switches the group
+ *   on again. Read before anything is sent, and from a refusal in
+ *   simulation where the switch went off since. It is held as `pool-taken`
+ *   is: its orders' levels stay hidden for the first 12 hours after the
+ *   close, and are revealed from then on. Nothing of the sale's own, and no
+ *   failure: the settle job counts it apart (SettleReport.launchesPaused);
  * - `too-many-calls`: on DLMM Pro, the pool's creation alone makes more
  *   calls than a transaction may. Sending the two steps apart doesn't help,
  *   so nothing more is sent. Bench's program and DLMM Pro, as built, stay
@@ -693,6 +710,7 @@ export type LaunchFailureKind =
   | "close-lapsed"
   | "settings-not-set"
   | "pool-taken"
+  | "switched-off"
   | "too-many-calls"
   | "levels-unreadable"
   | "listing-mismatch"
@@ -806,20 +824,41 @@ export const REVEAL_ANYWAY_AFTER_SECONDS = REVEAL_DEADLINE_SECONDS / 2n;
 
 /**
  * A closed sale's launch held by nothing of the sale's own
- * (`readDueLaunch`'s last two checks): Bench's settings
- * (`settings-not-set`), or someone else's pool where the token's would go
- * (`pool-taken`). Its orders are revealed all the same (`launchToken`): at
- * once where the launch waits for the settings (N-13 (c)), and from
+ * (`readDueLaunch`'s last checks): Bench's settings (`settings-not-set`),
+ * someone else's pool where the token's would go (`pool-taken`), or
+ * Meteora's switch with a group off that the steps due need
+ * (`switched-off`). Its orders are revealed all the same (`launchToken`):
+ * at once where the launch waits for the settings (N-13 (c)), and from
  * REVEAL_ANYWAY_AFTER_SECONDS after the close where its pool can't be
- * created.
+ * created or its steps can't run.
  */
-type HeldLaunch = LaunchFailure & { kind: "settings-not-set" | "pool-taken" };
+type HeldLaunch = LaunchFailure & {
+  kind: "settings-not-set" | "pool-taken" | "switched-off";
+};
 
 const isHeldLaunch = (
   due: DueLaunch | { status: "already-live" } | LaunchFailure
 ): due is HeldLaunch =>
   due.status === "failed" &&
-  (due.kind === "settings-not-set" || due.kind === "pool-taken");
+  (due.kind === "settings-not-set" ||
+    due.kind === "pool-taken" ||
+    due.kind === "switched-off");
+
+/**
+ * Whether Meteora's switch over the whole of DLMM Pro has a group off that
+ * one of `steps` needs (../dlmm/circuit-breaker.ts), read now. A switch
+ * that can't be read counts as nothing off: DLMM Pro's own refusal, if it
+ * comes, is read from the simulation's logs (`launchSendFailure`).
+ */
+async function switchedOffFor(
+  steps: readonly DlmmBenchAction[],
+  deps: LauncherDependencies
+): Promise<boolean> {
+  const switchedOff = dlmmSwitchedOff(
+    await deps.accounts.getAccount(DLMM_POOL_AUTHORITY_ADDRESS)
+  );
+  return steps.some((step) => isDlmmActionSwitchedOff(switchedOff, step));
+}
 
 /** The launch a sale is due (DueLaunch), or why there's nothing to launch. */
 async function readDueLaunch(
@@ -852,15 +891,21 @@ async function readDueLaunch(
     config,
     programAddress
   );
-  // The first step ran, by Bench or by anyone: the second goes alone.
+  // The first step ran, by Bench or by anyone: the second goes alone, once
+  // Meteora's switch lets it.
   if (first.status === "ran")
-    return { status: "due", amm: "dlmm", step: "second", record: first.record };
+    return (await switchedOffFor(["launchSecondStep"], deps))
+      ? launchFailed("switched-off")
+      : { status: "due", amm: "dlmm", step: "second", record: first.record };
   // Someone else's pool where this token's would go: no first step can run.
   if (first.status === "pool-taken") return launchFailed("pool-taken");
   // The program refuses the first step without a template
   // (LaunchSettingsNotSet) or a config (DlmmConfigNotSet).
   if (!settings || dlmmSettingsReadiness(settings) !== "ready" || !config)
     return launchFailed("settings-not-set");
+  // Both steps, or none: no pool is created whose launch can't follow.
+  if (await switchedOffFor(["launchFirstStep", "launchSecondStep"], deps))
+    return launchFailed("switched-off");
   return { status: "due", amm: "dlmm", step: "both", settings };
 }
 
@@ -1850,8 +1895,9 @@ export async function launchToken(
   let revealAnyway: boolean;
   try {
     due = await readDueLaunch(token, deps, programAddress);
-    // A launch held by Bench's settings or by someone else's pool goes on
-    // towards the reveals (step 3); whatever else isn't due ends here.
+    // A launch held by Bench's settings, by someone else's pool or by
+    // Meteora's switch goes on towards the reveals (step 3); whatever else
+    // isn't due ends here.
     if (due.status !== "due" && !isHeldLaunch(due)) return due;
     const state = await readTokenState(
       deps.accounts,
@@ -1868,10 +1914,15 @@ export async function launchToken(
     close = { closedAt: state.closedAt, capacity: state.depositors };
     revealAnyway =
       nowSeconds(deps) >= close.closedAt + REVEAL_ANYWAY_AFTER_SECONDS;
-    // Someone else's pool where the token's would go keeps the levels hidden
-    // as a pool's creation the node refuses does (step 2): for the first 12
+    // Someone else's pool where the token's would go, or Meteora's switch
+    // with a group off that the launch needs, keeps the levels hidden as a
+    // pool's creation the node refuses does (step 2): for the first 12
     // hours after the close.
-    if (due.status !== "due" && due.kind === "pool-taken" && !revealAnyway)
+    if (
+      due.status !== "due" &&
+      (due.kind === "pool-taken" || due.kind === "switched-off") &&
+      !revealAnyway
+    )
       return due;
     const book = await readFillBook(
       deps.accounts,
@@ -1953,8 +2004,9 @@ export async function launchToken(
       return { status: "already-live" };
     return ready;
   }
-  // A launch held by Bench's settings or by someone else's pool ends here,
-  // every order in the book: it goes at the first try after what held it.
+  // A launch held by Bench's settings, by someone else's pool or by
+  // Meteora's switch ends here, every order in the book: it goes at the
+  // first try after what held it.
   if (due.status !== "due") return due;
 
   // 4. The launch's own floor, now that every order is in: whoever fills
@@ -2018,7 +2070,24 @@ export async function launchToken(
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
-  return sent.status === "error" ? thrownFailure(sent.cause) : failedSend(sent);
+  return sent.status === "error"
+    ? thrownFailure(sent.cause)
+    : launchSendFailure(sent);
+}
+
+/**
+ * How a launch's send that didn't land ends (`failedSend`), except where
+ * the simulation shows DLMM Pro refusing it for Meteora's switch, switched
+ * off since the launch was read as due (../dlmm/circuit-breaker.ts:
+ * loggedActionDisabled): then `switched-off`, as if read before. Nothing
+ * was sent.
+ */
+function launchSendFailure(
+  sent: Extract<SendOutcome, { status: "failed" }>
+): LaunchFailure {
+  return sent.kind === "simulation-failed" && loggedActionDisabled(sent.logs)
+    ? launchFailed("switched-off")
+    : failedSend(sent);
 }
 
 /**
@@ -2109,10 +2178,14 @@ export async function simulateLaunch(
   transactions?: 2;
   /** The orders aren't all revealed yet: only what can run before the reveals was simulated (the pool's creation, if it is due). */
   beforeTheFill?: true;
+  /** Meteora's switch has a group off that the launch needs (`switched-off`): nothing was simulated. */
+  paused?: true;
 }> {
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   try {
     const due = await readDueLaunch(token, deps, programAddress);
+    if (due.status === "failed" && due.kind === "switched-off")
+      return { ok: false, unitsConsumed: null, paused: true };
     if (due.status !== "due") return { ok: false, unitsConsumed: null };
     // The fill runs on the orders revealed after the close, which a dry run
     // doesn't send: with the book not ready, the launch can't be simulated
@@ -2799,6 +2872,14 @@ export type SettleReport = {
   lapsedCloses: number;
   launched: number;
   alreadyLive: number;
+  /**
+   * Closed sales whose launch Meteora's switch over the whole of DLMM Pro
+   * holds (`switched-off`): nothing is sent for the launch, its orders are
+   * revealed from 12 hours after the close, and none counts as a problem
+   * or in `launchFailures`. They launch at the first run after the switch
+   * lets them.
+   */
+  launchesPaused: number;
   launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
   /**
    * Of `launchFailures`' `simulation-failed`: the node's errors by name
@@ -2828,9 +2909,15 @@ export type SettleReport = {
    * Dry run: one simulated launch per closed sale. `beforeTheFill`: those
    * whose orders aren't all revealed yet, so only what can run before the
    * fill was simulated (the pool's creation, where it is due): a dry run
-   * sends no reveal.
+   * sends no reveal. `paused`: those Meteora's switch holds, not simulated,
+   * and not counted as failed.
    */
-  simulations?: { ok: number; failed: number; beforeTheFill: number };
+  simulations?: {
+    ok: number;
+    failed: number;
+    beforeTheFill: number;
+    paused: number;
+  };
   /** Live tokens with tickets left to pay, and those tickets. */
   unpaidTokens: number;
   unpaidTickets: number;
@@ -2904,6 +2991,13 @@ export type SettleReport = {
    * in a row. A pool Meteora paused isn't one: its fees are collected.
    */
   unrecognizedPools: number;
+  /**
+   * Live tokens with fees worth a collection that Meteora's switch over the
+   * whole of DLMM Pro keeps from being collected (pull-upkeep.ts:
+   * CollectableFees.paused): nothing is sent for them in this run, and none
+   * counts as a problem. Their fees stay in their positions.
+   */
+  collectionsPaused: number;
   /** Run: the collections that went through, and what they brought into the program's account. */
   collections: number;
   collectionLamports: bigint;
@@ -3146,6 +3240,7 @@ function emptySettleReport(mode: SettleReport["mode"]): SettleReport {
     lapsedCloses: 0,
     launched: 0,
     alreadyLive: 0,
+    launchesPaused: 0,
     launchFailures: {},
     revealsHeld: 0,
     heldOrders: { unlanded: 0, missing: 0, spoiled: 0, unlisted: 0 },
@@ -3184,6 +3279,7 @@ function emptySettleReport(mode: SettleReport["mode"]): SettleReport {
     collectableLamports: 0n,
     feeReadFailures: 0,
     unrecognizedPools: 0,
+    collectionsPaused: 0,
     collections: 0,
     collectionLamports: 0n,
     collectionFailures: {},
@@ -3349,12 +3445,13 @@ async function settleRun(
     );
 
     if (dryRun) {
-      const simulations = { ok: 0, failed: 0, beforeTheFill: 0 };
+      const simulations = { ok: 0, failed: 0, beforeTheFill: 0, paused: 0 };
       /** Launches on DLMM Pro whose two steps don't fit one transaction. */
       let inTwo = 0;
       for (const sale of due) {
         const simulation = await simulateLaunch(sale, deps);
-        if (simulation.ok) simulations.ok++;
+        if (simulation.paused) simulations.paused++;
+        else if (simulation.ok) simulations.ok++;
         else simulations.failed++;
         if (simulation.beforeTheFill) simulations.beforeTheFill++;
         if (simulation.ok && simulation.transactions === 2) inTwo++;
@@ -3364,6 +3461,10 @@ async function settleRun(
       if (due.length > 0)
         say(
           `launch simulations: ok ${simulations.ok}, failed ${simulations.failed}`
+        );
+      if (simulations.paused > 0)
+        say(
+          `launches Meteora's switch holds, not simulated: ${simulations.paused}; they wait`
         );
       if (simulations.beforeTheFill > 0)
         say(
@@ -3391,6 +3492,7 @@ async function settleRun(
       }
       if (outcome.status === "launched") report.launched++;
       else if (outcome.status === "already-live") report.alreadyLive++;
+      else if (outcome.kind === "switched-off") report.launchesPaused++;
       else {
         problems++;
         count(report.launchFailures, outcome.kind);
@@ -3464,6 +3566,10 @@ async function settleRun(
     );
     if (total(report.launchFailures) > 0)
       say(`launch failed: ${listed(report.launchFailures)}`);
+    if (report.launchesPaused > 0)
+      say(
+        `launches Meteora's switch holds: ${report.launchesPaused}; they wait`
+      );
     // Names that hold numbers of their own: each count in parentheses.
     if (report.launchErrors)
       say(
@@ -4228,8 +4334,9 @@ async function settleRun(
     let unreadInARow = 0;
     for (const token of live) {
       let lamports: bigint;
+      let paused: boolean;
       try {
-        lamports = await readCollectableFees(token, upkeep());
+        ({ lamports, paused } = await readCollectableFees(token, upkeep()));
       } catch (error) {
         problems++;
         // A pool that doesn't read as Bench's, though the chain answered:
@@ -4248,12 +4355,21 @@ async function settleRun(
       }
       unreadInARow = 0;
       if (lamports < COLLECT_MIN_LAMPORTS) continue;
+      // DLMM Pro would refuse it: collected once Meteora's switch is on again.
+      if (paused) {
+        report.collectionsPaused++;
+        continue;
+      }
       mints.push(token.mint);
       sum += lamports;
     }
     if (report.unrecognizedPools > 0)
       say(
         `tokens whose pool doesn't read as Bench's: ${report.unrecognizedPools}; nothing is collected from them`
+      );
+    if (report.collectionsPaused > 0)
+      say(
+        `tokens with fees for Bench that Meteora's switch keeps from being collected: ${report.collectionsPaused}; they wait`
       );
     if (unreadInARow >= FEE_READ_FAILURE_LIMIT) {
       say(
@@ -4286,6 +4402,9 @@ async function settleRun(
       if (outcome.status === "collected") {
         report.collections++;
         report.collectionLamports += outcome.lamports;
+      } else if (outcome.status === "paused") {
+        // Meteora's switch went off since the token was listed.
+        report.collectionsPaused++;
       } else if (outcome.status === "failed") {
         problems++;
         count(report.collectionFailures, outcome.kind);

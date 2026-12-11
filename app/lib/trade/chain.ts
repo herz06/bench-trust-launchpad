@@ -63,8 +63,15 @@ import {
 } from "../chain/token-account";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+} from "../dlmm/circuit-breaker";
 import { inspectBenchPool, type DlmmBenchPool } from "../dlmm/pool";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import { findReferralAccount, isReferralAccount } from "./referral";
 
@@ -516,7 +523,9 @@ async function rangeTickArraysOf(
  * reads as a Bench pool, with the two tick arrays of its range
  * (app/lib/dlmm/pool.ts: inspectBenchPool). Any other (a retired token's,
  * one a pull emptied, say, or one others joined after it opened) isn't
- * traded here.
+ * traded here. Nor is any while Meteora's switch over the whole of DLMM
+ * Pro has its swaps off (app/lib/dlmm/circuit-breaker.ts), when DLMM Pro
+ * refuses every trade.
  *
  * `member` names the wallet and its two token accounts for the mint
  * (instructions.ts: findTraderAccounts), and where it is given the other
@@ -525,9 +534,10 @@ async function rangeTickArraysOf(
  *
  * The request is `[pool, the number's record, the launch record, the
  * wallet, its two token accounts, its token state, its other account, the
- * referral account]`, the member's and the referral account only where
- * they are asked for. The two tick arrays of the pool's range come right after the launch
- * record. Which two they are, the page learns from the pool account itself:
+ * referral account, DLMM Pro's pool authority]`, the member's and the
+ * referral account only where they are asked for; Meteora's switch lies at
+ * the pool authority. The two tick arrays of the pool's range come right
+ * after the launch record. Which two they are, the page learns from the pool account itself:
  * the first read of a pool is the request without them, then at once the
  * request with them, from which the state is taken. Every later read of
  * that pool is one request, with them.
@@ -595,6 +605,7 @@ export async function loadTradeState(
         ]
       : []),
     ...(referral ? [referral] : []),
+    DLMM_POOL_AUTHORITY_ADDRESS,
   ];
   const accounts = await reader.accounts(addresses);
   if (accounts.length !== addresses.length)
@@ -621,8 +632,11 @@ export async function loadTradeState(
     topTickArray: accounts[4],
   });
   if (!read.pool) return null;
+  const switchAccount = accounts[accounts.length - 1];
+  if (isDlmmActionSwitchedOff(dlmmSwitchedOff(switchAccount), "trade"))
+    return null;
 
-  const referralAccount = referral ? accounts[accounts.length - 1] : null;
+  const referralAccount = referral ? accounts[accounts.length - 2] : null;
   const state: TradeState = {
     venue,
     pool: read.pool,

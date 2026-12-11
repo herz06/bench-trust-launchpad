@@ -57,8 +57,15 @@ import {
   findDlmmPoolRecordAddress,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+} from "../dlmm/circuit-breaker";
 import { dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import type { PullInput, PullKeysState, PullPageConfig } from "./client";
 
 /** What the loader asks the browser's RPC; tests replace it. */
@@ -156,9 +163,11 @@ export async function readChainTime(
  *   bought every token in it); the program refuses every pull of it, for
  *   good.
  * - "pool-paused": Meteora's operators switched something off in the
- *   token's pool (its swaps, its adding of liquidity, or both); DLMM Pro
- *   refuses a pull, which needs all of them, until it is switched on again,
- *   with or without a passkey. Fee claims go on.
+ *   token's pool (its swaps, its adding of liquidity, or both), or a group
+ *   of actions a pull needs on their switch over the whole of DLMM Pro
+ *   (app/lib/dlmm/circuit-breaker.ts); DLMM Pro refuses a pull until it is
+ *   switched on again, with or without a passkey. Fee claims go on, but
+ *   where the switch has them off too (`claimsPaused`).
  * - "no-pull-keys": no passkey is registered for the wallet.
  */
 export type PullReadiness =
@@ -180,6 +189,8 @@ export type PullReadiness =
       pulls: number;
       /** The pool's accounts, which the token's fee claims name. */
       dlmm: DlmmPoolAccounts;
+      /** Only where it is so: Meteora's switch has fee claims off too. */
+      claimsPaused?: true;
     }
   | {
       status: "no-pull-keys";
@@ -337,7 +348,8 @@ export async function loadPullInput(
   // The chain's clock with the blockhash: an approval made from this read
   // counts its expiry from it. The owner's wallet, which pays the pull's fee
   // and tip and is paid the pull's SOL, with its program and data, and what
-  // it must keep. The pool too.
+  // it must keep. The pool too, and Meteora's switch over the whole of DLMM
+  // Pro.
   const [
     pullKeys,
     lifetime,
@@ -346,6 +358,7 @@ export async function loadPullInput(
     walletMinimum,
     dlmmPool,
     benchPayer,
+    meteorasSwitch,
   ] = await Promise.all([
     readPullKeysState(reader, programId, owner),
     reader.latestBlockhash(),
@@ -354,16 +367,31 @@ export async function loadPullInput(
     reader.walletMinimum(),
     reader.account(pool),
     readGlobalBenchPayer(reader, programId),
+    reader.account(DLMM_POOL_AUTHORITY_ADDRESS),
   ]);
   // A pool DLMM Pro opened can't be pulled, for good (app/lib/dlmm/pool.ts:
   // dlmmPoolOpened); one Meteora's operators paused, not until it is
-  // switched on again (dlmmPoolPaused). Either is said whatever the
-  // passkey.
+  // switched on again (dlmmPoolPaused), nor while their switch over the
+  // whole of DLMM Pro has a group a pull needs off. Either is said whatever
+  // the passkey.
   const header = dlmmPool ? dlmmPoolHeader(dlmmPool) : null;
   if (header && dlmmPoolOpened(header))
     return { status: "pool-opened", mint, pool, pulls: record.pulls, dlmm };
-  if (header && dlmmPoolPaused(header))
-    return { status: "pool-paused", mint, pool, pulls: record.pulls, dlmm };
+  const switchedOff = dlmmSwitchedOff(meteorasSwitch);
+  if (
+    (header && dlmmPoolPaused(header)) ||
+    isDlmmActionSwitchedOff(switchedOff, "pull")
+  )
+    return {
+      status: "pool-paused",
+      mint,
+      pool,
+      pulls: record.pulls,
+      dlmm,
+      ...(isDlmmActionSwitchedOff(switchedOff, "claim")
+        ? { claimsPaused: true as const }
+        : {}),
+    };
   if (!pullKeys)
     return { status: "no-pull-keys", mint, pool, pulls: record.pulls, dlmm };
   return {

@@ -1947,10 +1947,11 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       // The settle job, as `npm run settle-sales -- --run` runs it: Bench's
       // half of the fees is over its minimum, so it collects. What it takes
       // from this token is Bench's half as read just before.
-      const due = await readCollectableFees(
+      const { lamports: due, paused } = await readCollectableFees(
         { owner: world.walletOf(owner), mint },
         { accounts: createAccountReader(RPC!) }
       );
+      expect(paused).toBe(false);
       expect(due).toBeGreaterThan(10_000_000n);
       const lines: string[] = [];
       await world.tick();
@@ -2124,10 +2125,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       expect(await trustedWith(owner, mint)).toBe(0n);
       // Bench's collection stays refused: nothing is read to collect.
       expect(
-        await readCollectableFees(
-          { owner: world.walletOf(owner), mint },
-          upkeep
-        )
+        (
+          await readCollectableFees(
+            { owner: world.walletOf(owner), mint },
+            upkeep
+          )
+        ).lamports
       ).toBe(0n);
 
       // The claim, as the page sends it through Bench's routes: it pays
@@ -2349,10 +2352,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           claimBoxOf(myTokenOf(loaded, Number(world.clock)), shown, String)
         ).toEqual({ kind: "offer", payout: shown.owner });
         expect(
-          await readCollectableFees(
-            { owner: world.walletOf(owner), mint },
-            upkeep
-          )
+          (
+            await readCollectableFees(
+              { owner: world.walletOf(owner), mint },
+              upkeep
+            )
+          ).lamports
         ).toBe(shown.bench);
         expect(await collectFees(mint, upkeep, { minLamports: 1n })).toEqual({
           status: "collected",

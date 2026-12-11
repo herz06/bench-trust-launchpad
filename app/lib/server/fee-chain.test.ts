@@ -5,6 +5,16 @@ import {
   decodeDlmmPositionArray,
   DLMM_POSITION_ARRAY_HEADER_SIZE,
 } from "../dlmm/accounts";
+import { DLMM_ACTION_GROUP } from "../dlmm/circuit-breaker";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
+import {
+  ALL_GROUPS_OFF,
+  groupsOff,
+  meteorasSwitchData,
+} from "../dlmm/test-switch";
 import { readFeeState, UnrecognizedPoolError } from "./fee-chain";
 import { DLMM_CLAIM, setupDlmmClaim } from "./test-dlmm-claim-fees";
 import { newKeys, SYSTEM_PROGRAM } from "./test-pull";
@@ -111,17 +121,19 @@ describe("readFeeState for a token on DLMM Pro", () => {
     chain.reads.length = 0;
     chain.requests.length = 0;
     await readFeeState(chain.reader, token);
-    const six = [
+    const seven = [
       token.dlmm.pool,
       token.dlmm.tickArrayLower,
       token.dlmm.tickArrayUpper,
       token.dlmm.position,
       bench.saleVault,
       benchFees,
+      // Meteora's switch over the whole of DLMM Pro.
+      DLMM_POOL_AUTHORITY_ADDRESS,
     ];
-    expect(chain.requests).toEqual([six]);
+    expect(chain.requests).toEqual([seven]);
     // And nothing one by one, which a node could answer from another slot.
-    expect(chain.reads).toEqual(six);
+    expect(chain.reads).toEqual(seven);
   });
 
   test("why one request: a position read after a claim, with the pool as it was before it, would owe more than a u64 holds: refused, never a figure", async () => {
@@ -174,6 +186,34 @@ describe("readFeeState for a token on DLMM Pro", () => {
     // And as it was, it reads.
     chain.set(pool);
     expect((await readFeeState(chain.reader, token)).fees).toBe(10n);
+  });
+
+  test("while Meteora's switch over the whole of DLMM Pro has a group a claim and a collection need off, the fees are read and said to be paused", async () => {
+    const { chain, token } = await dlmmTokenOwing(12_000_001n);
+    const open = await readFeeState(chain.reader, token);
+    expect(open.claimsPaused).toBeUndefined();
+    const switchedTo = (off: bigint) => {
+      const data = meteorasSwitchData(off);
+      chain.set({
+        address: DLMM_POOL_AUTHORITY_ADDRESS,
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        lamports: rentFor(data.length),
+        executable: false,
+        data,
+      });
+    };
+    const G = DLMM_ACTION_GROUP;
+    for (const off of [groupsOff(G.claimFee), groupsOff(G.maintenance)]) {
+      switchedTo(off);
+      expect(await readFeeState(chain.reader, token)).toEqual({
+        ...open,
+        claimsPaused: true,
+      });
+    }
+    switchedTo(ALL_GROUPS_OFF & ~groupsOff(G.claimFee, G.maintenance));
+    expect(await readFeeState(chain.reader, token)).toEqual(open);
+    switchedTo(0n);
+    expect(await readFeeState(chain.reader, token)).toEqual(open);
   });
 
   test("its errors name no address", async () => {

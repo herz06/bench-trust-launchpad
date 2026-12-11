@@ -6,7 +6,12 @@ import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+} from "../dlmm/circuit-breaker";
 import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
+import { DLMM_POOL_AUTHORITY_ADDRESS } from "../dlmm/program";
 import type { AccountReader } from "./token-chain";
 
 /**
@@ -26,6 +31,14 @@ export type FeeState = FeePreview & {
    * numbers are then those of no fees: `owner` is what waits.
    */
   opened?: true;
+  /**
+   * Only where it is so, and never with `opened`: Meteora's switch over the
+   * whole of DLMM Pro has a group that a claim and a collection need off
+   * (app/lib/dlmm/circuit-breaker.ts; both need the same), and DLMM Pro
+   * refuses both until it is on again. The numbers are read all the same:
+   * the fees keep adding up in the position.
+   */
+  claimsPaused?: true;
 };
 
 /**
@@ -45,9 +58,11 @@ export class UnrecognizedPoolError extends Error {
 /**
  * `readFeeState`'s read (`dlmm`: the pool's accounts from the
  * token's DLMM Pro record): the pool, its two tick arrays and the position,
- * the token's SOL vault and the program's fee account, in one request.
- * Whatever Meteora's operators switched off in the pool, its fees are read
- * (app/lib/dlmm/pool.ts: dlmmPoolPaused). Throws `UnrecognizedPoolError` if
+ * the token's SOL vault, the program's fee account and Meteora's switch
+ * over the whole of DLMM Pro, in one request. Whatever Meteora's operators
+ * switched off in the pool, its fees are read (app/lib/dlmm/pool.ts:
+ * dlmmPoolPaused); what the switch has off is said beside them
+ * (`claimsPaused`). Throws `UnrecognizedPoolError` if
  * the accounts don't read as this token's pool and position; its errors
  * name no address.
  */
@@ -59,13 +74,22 @@ async function readDlmmFeeState(
   const bench = await findDlmmTokenAccounts(token, programAddress);
   const [benchFeesAddress] = await findBenchFeesPda({ programAddress });
   const [
-    [pool, floorTickArray, topTickArray, position, saleVault, benchFees],
+    [
+      pool,
+      floorTickArray,
+      topTickArray,
+      position,
+      saleVault,
+      benchFees,
+      meteorasSwitch,
+    ],
     rentMinimum,
   ] = await Promise.all([
     reader.getAccounts([
       ...dlmmFeeAccountsOf(token.dlmm),
       bench.saleVault,
       benchFeesAddress,
+      DLMM_POOL_AUTHORITY_ADDRESS,
     ]),
     reader.minimumBalance(0),
   ]);
@@ -95,7 +119,11 @@ async function readDlmmFeeState(
       rentMinimum,
     }),
     rentMinimum,
-    ...(fees.opened ? { opened: true as const } : {}),
+    ...(fees.opened
+      ? { opened: true as const }
+      : isDlmmActionSwitchedOff(dlmmSwitchedOff(meteorasSwitch), "claim")
+        ? { claimsPaused: true as const }
+        : {}),
   };
 }
 

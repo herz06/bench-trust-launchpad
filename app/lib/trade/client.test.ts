@@ -28,7 +28,11 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
-import { DLMM_PRO_PROGRAM_ADDRESS, SWAP_DISCRIMINATOR } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+  SWAP_DISCRIMINATOR,
+} from "../dlmm/program";
 import { quoteBuy, quoteSell } from "../dlmm/quote";
 import type {
   BlockEngineAnswer,
@@ -403,6 +407,8 @@ describe("a trade from the press of the button to its confirmation", () => {
         OWN_STATE,
         OTHER_ACCOUNT,
         REFERRAL,
+        // Meteora's switch over the whole of DLMM Pro.
+        DLMM_POOL_AUTHORITY_ADDRESS,
       ],
     ]);
 

@@ -28,8 +28,15 @@ import {
   nobodyCanSell as nobodyCanSellOnDlmm,
   pullLamports,
 } from "../dlmm/numbers";
+import {
+  dlmmSwitchedOff,
+  isDlmmActionSwitchedOff,
+} from "../dlmm/circuit-breaker";
 import { benchPoolOf, dlmmPoolPaused } from "../dlmm/pool";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import { WSOL_MINT_ADDRESS } from "../launch-addresses";
 import { tokenMarketCapLamports } from "../market/numbers";
@@ -367,9 +374,16 @@ function isTickArrayOf(
  *   pull would take (app/lib/dlmm/numbers.ts: pullLamports, with the order
  *   the record says a pull places; 0 for a pool DLMM Pro opened, whose pull
  *   the program refuses, and 0 while Meteora has adding liquidity switched
- *   off in it, when DLMM Pro refuses the pull: pool.ts, dlmmPoolPaused);
- *   nobody can sell where DLMM Pro's own quote says no sale would bring a
- *   lamport.
+ *   off in it, or a group a pull needs off on their switch over the whole
+ *   of DLMM Pro (`pullOff`), when DLMM Pro refuses the pull: pool.ts,
+ *   dlmmPoolPaused; circuit-breaker.ts); nobody can sell where DLMM Pro's
+ *   own quote says no sale would bring a lamport.
+ * - Either way, a price below the floor is shown as the floor's, the
+ *   market cap with it: since DLMM Pro 0.2.0 anyone can move a pool's price
+ *   below its floor for nothing, through prices no liquidity lies at (a
+ *   partial-fill swap with a limit), and nothing is sold there. The next
+ *   buy crosses back for nothing and buys at the floor's price, as a quote
+ *   does (`shownPrice`).
  * - The token's own pool that doesn't read as Bench's any more: a pull
  *   emptied it, holders bought it open and others joined it, or Meteora
  *   switched its swaps off. The token is shown all the same: the price from
@@ -389,7 +403,8 @@ function isTickArrayOf(
 function dlmmMarketOf(
   token: Launched,
   record: DlmmPoolRecord,
-  [pool, floorTickArray, topTickArray, vault]: readonly (ChainAccount | null)[]
+  [pool, floorTickArray, topTickArray, vault]: readonly (ChainAccount | null)[],
+  pullOff: boolean
 ): TokenMarket | null {
   const vaultTokens = vaultTokensOf(vault, token.mint);
   if (vaultTokens === null) return null;
@@ -413,21 +428,24 @@ function dlmmMarketOf(
     floorTickArray,
     topTickArray,
   });
-  if (header && bench && bench.floor.sqrtPrice === record.floorSqrtPrice)
+  if (header && bench && bench.floor.sqrtPrice === record.floorSqrtPrice) {
+    const price = shownPrice(bench.sqrtPrice, bench.floor.sqrtPrice);
     return {
       ...launch,
-      sqrtPrice: bench.sqrtPrice,
+      sqrtPrice: price,
       feesTaken: bench.feeGrowthGlobalY,
-      marketCapLamports: tokenMarketCapLamports(bench.sqrtPrice),
-      trustedWithLamports: dlmmPoolPaused(header)
-        ? 0n
-        : pullLamports(bench, {
-            vaultTokens,
-            orderLamports: record.orderLamports,
-            orderSaleTokens: record.orderSaleTokens,
-          }),
+      marketCapLamports: tokenMarketCapLamports(price),
+      trustedWithLamports:
+        dlmmPoolPaused(header) || pullOff
+          ? 0n
+          : pullLamports(bench, {
+              vaultTokens,
+              orderLamports: record.orderLamports,
+              orderSaleTokens: record.orderSaleTokens,
+            }),
       atMinimum: nobodyCanSellOnDlmm(bench),
     };
+  }
   const arrays = rangeTickArraysOf(record);
   if (
     !header ||
@@ -436,14 +454,23 @@ function dlmmMarketOf(
     !isTickArrayOf(topTickArray, record.pool, arrays[1])
   )
     return null;
+  const price = shownPrice(header.sqrtPrice, header.initSqrtPrice);
   return {
     ...launch,
-    sqrtPrice: header.sqrtPrice,
+    sqrtPrice: price,
     feesTaken: header.feeGrowthGlobalY,
-    marketCapLamports: tokenMarketCapLamports(header.sqrtPrice),
+    marketCapLamports: tokenMarketCapLamports(price),
     trustedWithLamports: 0n,
     atMinimum: header.sqrtPrice <= header.initSqrtPrice,
   };
+}
+
+/**
+ * The price a token is shown at: its pool's, but the floor's where the
+ * pool's is below it (`dlmmMarketOf`).
+ */
+function shownPrice(sqrtPrice: bigint, floorSqrtPrice: bigint): bigint {
+  return sqrtPrice < floorSqrtPrice ? floorSqrtPrice : sqrtPrice;
 }
 
 // ---------------------------------------------------------------- the snapshot
@@ -496,7 +523,10 @@ function packed(groups: readonly Group[]): Group[][] {
  * 1. the live tokens, from `listLiveTokens`;
  * 2. their launch records (`["launch", mint]`), up to 100 a request: each
  *    names the token's pool and the program's position and counts its
- *    pulls;
+ *    pulls. After the last of them, in the same request, Meteora's switch
+ *    over the whole of DLMM Pro at its pool authority (app/lib/dlmm/
+ *    circuit-breaker.ts), which says whether DLMM Pro refuses every pull
+ *    right now;
  * 3. the DLMM Pro records (`["dlmm_pool", mint]`) of the tokens not read
  *    before, up to 100 a request: each is read once and kept for good
  *    (`keptDlmmRecords`);
@@ -530,6 +560,7 @@ export async function readMarketSnapshot(
 ): Promise<MarketSnapshot> {
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const live = await deps.listLiveTokens();
+  if (live.length === 0) return { tokens: [], leftOut: 0 };
   const [records, vaults] = await Promise.all([
     Promise.all(
       live.map(({ mint }) => launchRecordAddress(mint, programAddress))
@@ -540,12 +571,19 @@ export async function readMarketSnapshot(
   ]);
 
   const launched: Launched[] = [];
-  for (let i = 0; i < live.length; i += ACCOUNTS_PER_READ) {
+  // The launch records, then Meteora's switch.
+  const asked = [...records, DLMM_POOL_AUTHORITY_ADDRESS];
+  let switchedOff: bigint | null = 0n;
+  for (let i = 0; i < asked.length; i += ACCOUNTS_PER_READ) {
     const accounts = await read(
       deps.reader,
-      records.slice(i, i + ACCOUNTS_PER_READ)
+      asked.slice(i, i + ACCOUNTS_PER_READ)
     );
     accounts.forEach((account, index) => {
+      if (i + index === live.length) {
+        switchedOff = dlmmSwitchedOff(account);
+        return;
+      }
       const { number, mint } = live[i + index];
       const record = launchRecordOf(account, programAddress);
       if (!record || record.mint !== mint) return;
@@ -567,6 +605,7 @@ export async function readMarketSnapshot(
     programAddress
   );
 
+  const pullOff = isDlmmActionSwitchedOff(switchedOff, "pull");
   const groups = launched.flatMap((token): Group[] => {
     const record = dlmmRecords.get(token.mint);
     return record
@@ -578,7 +617,8 @@ export async function readMarketSnapshot(
               record.tickArrayUpper,
               token.vault,
             ],
-            marketOf: (accounts) => dlmmMarketOf(token, record, accounts),
+            marketOf: (accounts) =>
+              dlmmMarketOf(token, record, accounts, pullOff),
           },
         ]
       : [];

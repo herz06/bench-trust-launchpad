@@ -39,8 +39,17 @@ import {
   dlmmPoolAccountsOf,
   findDlmmPoolRecordAddress,
 } from "../dlmm/bench-addresses";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { DLMM_ACTION_GROUP } from "../dlmm/circuit-breaker";
+import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "../dlmm/program";
 import { poolOfTokenState } from "../dlmm/test-pools";
+import {
+  ALL_GROUPS_OFF,
+  groupsOff,
+  meteorasSwitchData,
+} from "../dlmm/test-switch";
 import { RECORDED_DLMM_CONFIG } from "../server/test-dlmm-launch";
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import {
@@ -347,6 +356,74 @@ describe("loadPullInput", () => {
       },
     });
     expect(c.blockhashes()).toBe(1);
+  });
+
+  test("while Meteora's switch over the whole of DLMM Pro has a group a pull needs off, the pool reads as paused whatever the passkey, with whether fee claims are off too; any other group off, it is ready", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.dlmmRecord({ pulls: 2 });
+    await c.keys();
+    c.wallet(2_000_000n);
+    await c.global(stranger);
+    const ready = await loadPullInput(c.reader, config, owner);
+    expect(ready.status).toBe("ready");
+    const switchedTo = (off: bigint) =>
+      c.accounts.set(DLMM_POOL_AUTHORITY_ADDRESS, {
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        lamports: 1_392_000n,
+        data: meteorasSwitchData(off),
+      });
+    const paused = {
+      status: "pool-paused" as const,
+      mint,
+      pool,
+      pulls: 2,
+      dlmm: ACCOUNTS,
+    };
+    const G = DLMM_ACTION_GROUP;
+    // Each group a pull needs, alone: fee claims go on.
+    for (const group of [
+      G.swap,
+      G.addLiquidity,
+      G.removeLiquidity,
+      G.openLimitOrder,
+      G.closeLimitOrder,
+    ]) {
+      switchedTo(groupsOff(group));
+      expect(await loadPullInput(c.reader, config, owner)).toEqual(paused);
+    }
+    // A group a claim needs as well: said beside the pause.
+    for (const group of [G.claimFee, G.maintenance]) {
+      switchedTo(groupsOff(group));
+      expect(await loadPullInput(c.reader, config, owner)).toEqual({
+        ...paused,
+        claimsPaused: true,
+      });
+    }
+    switchedTo(ALL_GROUPS_OFF);
+    expect(await loadPullInput(c.reader, config, owner)).toEqual({
+      ...paused,
+      claimsPaused: true,
+    });
+    // Without a passkey, the pause is said all the same.
+    c.accounts.delete((await findPullKeysPda({ owner }))[0]);
+    expect(await loadPullInput(c.reader, config, owner)).toEqual({
+      ...paused,
+      claimsPaused: true,
+    });
+    await c.keys();
+    // Only groups a pull doesn't need: ready.
+    switchedTo(
+      groupsOff(
+        G.claimReward,
+        G.positionManagement,
+        G.rewardManagement,
+        G.createPool
+      )
+    );
+    expect(await loadPullInput(c.reader, config, owner)).toEqual(ready);
+    switchedTo(0n);
+    expect(await loadPullInput(c.reader, config, owner)).toEqual(ready);
   });
 
   test("Bench's payer is the one the program's settings name, from the chain, never the config's; none without the program's own settings (the second review's H-37)", async () => {

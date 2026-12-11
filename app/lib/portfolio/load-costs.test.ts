@@ -1067,5 +1067,7 @@ describe("what the browser loads", () => {
       ["app/lib/server/chain-history.ts", "app/lib/chain/transactions.ts"],
     ])
       expect(loadedBy(server).files.has(chain)).toBe(true);
-  });
+    // It reads every file it follows from the disk: on a slow disk (a
+    // Windows drive under WSL) that takes more than bun's 5 seconds.
+  }, 30_000);
 });
