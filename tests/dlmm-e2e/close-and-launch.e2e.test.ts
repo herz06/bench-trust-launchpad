@@ -22,15 +22,16 @@
  * - One transaction where both steps fit, read back check by check: the
  *   token's pool is the pool of the token and wrapped SOL through Bench's
  *   config, created by the token state, the program's PDA its partner with
- *   no share; the two steps make 32 and 18 of the 64 calls a transaction
+ *   no share; the two steps make 37 and 19 of the 64 calls a transaction
  *   may make; Meteora keeps a tenth of the fee on the trusted sale's buy.
  * - Every future address funded below its rent beforehand: the two steps no
  *   longer fit 64 calls together, and the launcher sends them one after the
  *   other.
- * - A stranger's first step: it moves nothing out of Bench's vault, and
- *   costs its payer the rent of what it created. Then a stranger's index
- *   account for the pool, and the settle job finishing with the second step
- *   alone.
+ * - A stranger's first step: it moves only the launch's guard out of
+ *   Bench's vault, into the pool, leaves the second step's wrapped-SOL
+ *   account, and costs its payer the rent of what it created. Then a
+ *   stranger's index account for the pool, and the settle job finishing
+ *   with the second step alone.
  * - Nobody else can create a token's pool: DLMM Pro creates a pool through
  *   Bench's config only with the signature of the program's PDA, so it
  *   refuses a stranger who signs as the config's authority themselves and
@@ -79,6 +80,7 @@ import {
   getFillBookSize,
   getTokenStateDecoder,
   getTokenStateEncoder,
+  LAUNCH_GUARD_TOKENS,
   REOPEN_WAIT,
   SalePhase,
 } from "@/app/generated/bench";
@@ -103,10 +105,7 @@ import {
   DLMM_PRO_PROGRAM_ADDRESS,
   POOL_TYPE_DYNAMIC,
 } from "@/app/lib/dlmm/program";
-import {
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "@/app/lib/launch-addresses";
+import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
 import { presaleFee, TOTAL_SUPPLY } from "@/app/lib/launch-template";
 import {
   sendBenchTransaction,
@@ -220,23 +219,23 @@ let LEAST = 0n;
  * The calls a launch makes where nothing was sent to its addresses
  * beforehand, each step's own instruction included, as the program's tests
  * pin them (anchor/programs/bench/tests/dlmm_launch.rs): with the fill
- * between the two steps (step 15) 51 of the 64 a transaction may make, 52
+ * between the two steps (step 15) 57 of the 64 a transaction may make, 58
  * where the fill left refunds, which the launch moves into the fill's book
- * in one call more. Pinned here too: a build of Meteora's that needs more
+ * in one call more. (Before the launch's guard, step 58, 51 and 52.) Pinned here too: a build of Meteora's that needs more
  * must be noticed by this suite, which also runs against the live program,
  * not on a member's launch. (Through a launch pool, before Bench had its
  * config, the first step made 42.)
  */
-const FIRST_STEP_CALLS = 32;
+const FIRST_STEP_CALLS = 37;
 const FILL_CALLS = 1;
-const SECOND_STEP_CALLS = 18;
+const SECOND_STEP_CALLS = 19;
 const REFUND_CALLS = 1;
 /**
  * The first step's calls where every address it creates was sent less than
  * its rent beforehand: DLMM Pro then creates each of its nine accounts in
- * three calls, not one.
+ * three calls, not one (as the program's tests measure it).
  */
-const FIRST_STEP_CALLS_FUNDED_BELOW_RENT = 50;
+const FIRST_STEP_CALLS_FUNDED_BELOW_RENT = 55;
 /** DLMM Pro's interface file: for an instruction of DLMM Pro's that the app never builds. */
 const DLMM_INTERFACE = dlmmInterface as unknown as {
   instructions: {
@@ -534,9 +533,15 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     return someone;
   }
 
-  /** The accounts the first step leaves, which its fee payer pays the rent of (the program's tests' list). */
+  /**
+   * The accounts the first step leaves, which its fee payer pays the rent of
+   * (the program's tests' list): the second step's wrapped-SOL account
+   * among them, which the second step closes and whose rent it hands to its
+   * own payer.
+   */
   const createdByTheFirstStep = (a: DlmmLaunchAddresses): Address[] => [
     a.dlmmPoolRecord,
+    a.launchWsol,
     a.positionNftMint,
     a.positionNftAccount,
     a.position,
@@ -567,10 +572,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
 
   /**
    * The pool's creation alone, sent by `someone`, with nothing sent to its
-   * addresses beforehand, and what it must leave: the whole supply in
-   * Bench's vault, none of it moved, nothing at the address of the second
-   * step's wrapped-SOL account, and a fee payer who paid the rent of what
-   * the step created and nothing else.
+   * addresses beforehand, and what it must leave: the supply in Bench's
+   * vault but for the launch's guard, which it moved into the pool's token
+   * reserve and nowhere else; the second step's wrapped-SOL account, the
+   * launch payer's and empty; and a fee payer who paid the rent of what the
+   * step created and nothing else. The devnet script's own checks of a
+   * first step and of what it leaves hold.
    */
   async function strangersFirstStep(ownerId: string, someone: KeyPairSigner) {
     const settings = (await readDlmmSettings(world.reader()))!;
@@ -582,19 +589,47 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       settings,
     });
     const before = await world.balance(someone.address);
+    const vaultBefore = (await world.tokenAccount(a.tokenVault))?.amount;
+    expect(vaultBefore).toBe(TOTAL_SUPPLY);
     const signature = await world.send(someone, signedBy(create, someone));
     const sent = await landedTransaction(signature);
 
-    expect((await world.tokenAccount(a.tokenVault))?.amount).toBe(TOTAL_SUPPLY);
-    expect(await world.account(a.launchWsol)).toBeNull();
-    expect(await world.balance(a.launchPayer)).toBe(0n);
-    // Nothing went out of the vault or into it inside the step, as its own
-    // calls show: a pool through Bench's config needs none of the token.
+    // The launch's guard went out of the vault, into the pool's token
+    // reserve, and nothing came back, as the step's own calls show.
     const [step] = sent.own;
-    expect(vaultMovesOf(step.called, a.tokenVault)).toEqual({
-      out: 0n,
-      back: 0n,
+    const moves = vaultMovesOf(step.called, a.tokenVault);
+    expect(
+      failedNames(
+        dlmmFirstStepChecks({
+          vaultBefore: vaultBefore ?? null,
+          moves,
+          reserveX: a.reserveX,
+        })
+      )
+    ).toEqual([]);
+    expect(moves?.out).toBeGreaterThan(0n);
+    expect(moves!.out).toBeLessThanOrEqual(LAUNCH_GUARD_TOKENS);
+    const vaultAfter = (await world.tokenAccount(a.tokenVault))?.amount;
+    expect(vaultAfter).toBe(TOTAL_SUPPLY - moves!.out);
+    expect((await world.tokenAccount(a.reserveX))?.amount).toBe(moves!.out);
+    // What the second step finds: the vault as the first left it, and the
+    // wrapped-SOL account of the launch's payer, empty.
+    const wsol = await world.account(a.launchWsol);
+    expect(
+      failedNames(
+        dlmmBetweenStepsChecks({
+          vaultTokens: vaultAfter ?? null,
+          wsol,
+          launchPayer: a.launchPayer,
+        })
+      )
+    ).toEqual([]);
+    expect(await world.tokenAccount(a.launchWsol)).toEqual({
+      mint: WSOL_MINT_ADDRESS,
+      owner: a.launchPayer,
+      amount: 0n,
     });
+    expect(await world.balance(a.launchPayer)).toBe(0n);
     // What was lent for the rent and not spent came back.
     expect(before - (await world.balance(someone.address))).toBe(
       (await rentOf(createdByTheFirstStep(a))) + sent.fee
@@ -688,7 +723,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     helpers: [a.launchPayer, a.launchWsol],
   });
 
-  /** What the devnet script reads before it launches: the lamports at Bench's payer and at every address the launch touches, the tokens in Bench's vault, and whether the second step's wrapped-SOL account is there. */
+  /** What the devnet script reads before it launches: the lamports at Bench's payer and at every address the launch touches, the tokens in Bench's vault, and what lies at the second step's wrapped-SOL account's address. */
   async function beforeLaunch(ownerId: string) {
     const a = await launchAddresses(ownerId);
     const { kept, helpers } = costedAddresses(a);
@@ -712,10 +747,10 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       helpers: await Promise.all(helpers.map(world.balance)),
       reserveY: await world.balance(a.reserveY),
       vaultTokens: (await world.tokenAccount(a.tokenVault))?.amount ?? null,
-      // Whether the second step's wrapped-SOL account is a token account
-      // now: lamports sent to its address alone are none.
-      wsolLeft:
-        (await world.account(a.launchWsol))?.owner === TOKEN_PROGRAM_ADDRESS,
+      // What lies at the second step's wrapped-SOL account's address: the
+      // account itself where the first step ran earlier, else nothing, or
+      // only lamports someone sent there.
+      wsol: await world.account(a.launchWsol),
     };
   }
 
@@ -809,10 +844,12 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
             moves: firstStep
               ? vaultMovesOf(firstStep.called, a.tokenVault)
               : null,
+            reserveX: a.reserveX,
           })
         : dlmmBetweenStepsChecks({
             vaultTokens: before.vaultTokens,
-            wsolLeft: before.wsolLeft,
+            wsol: before.wsol,
+            launchPayer: a.launchPayer,
           })),
       ...dlmmFillChecks({
         presale,
@@ -1175,7 +1212,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       // `dlmm_create_pool` and `dlmm_launch` each write one.
       expect(selfCalls.length).toBe(2);
 
-      // The calls of the two steps and the fill between them: together 51
+      // The calls of the two steps and the fill between them: together 57
       // of the 64 a transaction may make.
       const { own, watch } = await landedTransaction(launches[2]);
       expect(own.map(callsOf)).toEqual([

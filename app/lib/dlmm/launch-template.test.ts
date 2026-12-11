@@ -11,6 +11,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import program from "../../../anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json";
+import { LAUNCH_GUARD_TOKENS } from "../../generated/bench";
 import {
   FEE_FLOOR_MARKET_CAP,
   TOTAL_SUPPLY,
@@ -25,6 +26,8 @@ import {
   dlmmOpeningSqrtPrice,
   dlmmPresaleTokens,
   dlmmRangeTemplate,
+  dlmmTokensLiquidity,
+  isDlmmLaunchLiquidity,
   type DlmmLaunchTemplate,
 } from "./launch-template";
 import { MAX_TICK, MIN_TICK } from "./program";
@@ -292,6 +295,109 @@ describe("the closed pool's target", () => {
       expect(template.targetIncreaseBps > 10_000n).toBe(true);
       expect(template.targetIncreaseBps <= U64_MAX).toBe(true);
     }
+  });
+});
+
+describe("the launch's guard", () => {
+  test("for every template of the vectors: the liquidity its tokens make, and the launch's once the guard has been in the pool and out again", () => {
+    // The program keeps 1,000 tokens in the pool between a launch's two
+    // steps (LAUNCH_GUARD_TOKENS), then takes them out and puts in what the
+    // vault holds. The SDK worked out each step's liquidity and tokens.
+    expect(LAUNCH_GUARD_TOKENS).toBe(1_000_000_000n);
+    let oneLess = 0;
+    for (const vector of VECTORS.templates) {
+      const { note } = vector;
+      const template = dlmmLaunchTemplate(
+        BigInt(vector.startingMarketCap),
+        vector.tickSpacing
+      );
+      expect(dlmmTokensLiquidity(template, TOTAL_SUPPLY)).toBe(
+        template.launchLiquidity
+      );
+      expect({
+        note,
+        guard: dlmmTokensLiquidity(template, LAUNCH_GUARD_TOKENS),
+      }).toEqual({ note, guard: BigInt(vector.guardLiquidity) });
+      // DLMM Pro takes no more than the guard for that liquidity, and gives
+      // back all of it or one base unit less.
+      const tokensIn = BigInt(vector.guardTokensIn);
+      const left = tokensIn - BigInt(vector.guardTokensOut);
+      expect(tokensIn <= LAUNCH_GUARD_TOKENS).toBe(true);
+      expect(left === 0n || left === 1n).toBe(true);
+      // What the vault then holds makes the launch's liquidity: the whole
+      // supply's, or one unit less.
+      const after = dlmmTokensLiquidity(template, TOTAL_SUPPLY - left);
+      expect({ note, after }).toEqual({
+        note,
+        after: BigInt(vector.launchLiquidityAfterGuard),
+      });
+      const short = template.launchLiquidity - after;
+      expect(short === 0n || short === 1n).toBe(true);
+      if (short === 1n) oneLess++;
+      // The least a launch leaves, when a stranger bought the whole guard
+      // in between: the supply's liquidity less the guard's, or one less.
+      const least = dlmmTokensLiquidity(
+        template,
+        TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS
+      );
+      const missing = template.launchLiquidity - least;
+      expect(least <= after).toBe(true);
+      expect(
+        missing === BigInt(vector.guardLiquidity) ||
+          missing === BigInt(vector.guardLiquidity) + 1n
+      ).toBe(true);
+      // A launch's liquidity is any from the least to the whole supply's,
+      // and nothing outside.
+      expect(
+        [
+          least - 1n,
+          least,
+          after,
+          template.launchLiquidity,
+          template.launchLiquidity + 1n,
+        ].map((liquidity) => isDlmmLaunchLiquidity(template, liquidity))
+      ).toEqual([false, true, true, true, false]);
+      expect(isDlmmLaunchLiquidity(template, 0n)).toBe(false);
+      expect(
+        isDlmmLaunchLiquidity(template, BigInt(vector.guardLiquidity))
+      ).toBe(false);
+    }
+    // 1,000 SOL at spacing 64, and 10,000 SOL at either.
+    expect(oneLess).toBe(3);
+  });
+
+  test("the planned template's: 69,012,589 of liquidity, a 21,000th of the launch's, and nothing lost on its way in and out", () => {
+    const template = dlmmLaunchTemplate(100n * SOL, 32);
+    expect(dlmmTokensLiquidity(template, LAUNCH_GUARD_TOKENS)).toBe(
+      69_012_589n
+    );
+    expect(TOTAL_SUPPLY / LAUNCH_GUARD_TOKENS).toBe(21_000n);
+    // One base unit less in the vault makes the same liquidity here.
+    expect(dlmmTokensLiquidity(template, TOTAL_SUPPLY - 1n)).toBe(
+      template.launchLiquidity
+    );
+    // The least a launch of it can leave: 1,449,195,375,042.
+    expect(
+      dlmmTokensLiquidity(template, TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS)
+    ).toBe(template.launchLiquidity - 69_012_589n);
+  });
+
+  test("more tokens never make less liquidity, and no tokens make none", () => {
+    const template = dlmmLaunchTemplate(100n * SOL, 32);
+    expect(dlmmTokensLiquidity(template, 0n)).toBe(0n);
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 0n, max: TOTAL_SUPPLY }),
+        fc.bigInt({ min: 0n, max: LAUNCH_GUARD_TOKENS }),
+        (tokens, more) => {
+          expect(
+            dlmmTokensLiquidity(template, tokens + more) >=
+              dlmmTokensLiquidity(template, tokens)
+          ).toBe(true);
+        }
+      ),
+      propertyOptions()
+    );
   });
 });
 

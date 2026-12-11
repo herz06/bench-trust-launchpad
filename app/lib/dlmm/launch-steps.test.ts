@@ -1,10 +1,11 @@
 /**
- * launch-steps.ts against four builds' launch steps: today's order is the
- * generated client's (its parsers name the accounts in order); the fill
- * build's is today's launch and the pool's creation from before Bench's
- * config, written out below from its interface file; release B's is the
- * fill build's without the fill book; and the oldest build's is written out
- * below from its interface file. No network:
+ * launch-steps.ts against five builds' launch steps: today's order is the
+ * generated client's (its parsers name the accounts in order); the config
+ * build's is today's without the launch's wrapped-SOL account in the pool's
+ * creation; the fill build's is today's launch and the pool's creation from
+ * before Bench's config, written out below from its interface file; release
+ * B's is the fill build's without the fill book; and the oldest build's is
+ * written out below from its interface file. No network:
  *   bun test --conditions=react-server app/lib/dlmm/launch-steps.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -18,6 +19,8 @@ import {
 } from "../../generated/bench";
 import { WSOL_MINT_ADDRESS } from "../launch-addresses";
 import {
+  CREATE_POOL_ACCOUNTS,
+  CREATE_POOL_LAUNCH_WSOL_AT,
   CREATE_POOL_WSOL_MINT_AT,
   LAUNCH_ACCOUNTS,
   LAUNCH_FILL_BOOK_AT,
@@ -122,7 +125,7 @@ const TODAY = {
   createPool: todaysNames(
     parseDlmmCreatePoolInstruction,
     Uint8Array.from([...DLMM_CREATE_POOL_DISCRIMINATOR, ...new Uint8Array(8)]),
-    LAUNCH_STEP_ACCOUNTS
+    CREATE_POOL_ACCOUNTS
   ),
   launch: todaysNames(
     parseDlmmLaunchInstruction,
@@ -132,10 +135,21 @@ const TODAY = {
 };
 
 /**
+ * The config build's two steps (Bench's config, 2026-12-10, until the
+ * launch's guard): today's launch; the pool's creation without the launch's
+ * wrapped-SOL account, which that one build didn't name there.
+ */
+const CONFIG = {
+  createPool: TODAY.createPool.filter((name) => name !== "launchWsol"),
+  launch: TODAY.launch,
+};
+
+/**
  * The pool's creation as the builds before Bench's config named its
  * accounts (release B's and the fill build's interface file, until
  * 2026-12-10): no config and no PDA, and the two accounts it showed DLMM
- * Pro; from the position NFT's mint on, today's.
+ * Pro, the launch's wrapped-SOL account one of them; from the position
+ * NFT's mint on, the config build's.
  */
 const BEFORE_CONFIG_CREATE_POOL = [
   "payer",
@@ -148,7 +162,7 @@ const BEFORE_CONFIG_CREATE_POOL = [
   "tokenVault",
   "launchTokens",
   "launchWsol",
-  ...TODAY.createPool.slice(10),
+  ...CONFIG.createPool.slice(10),
 ];
 
 /** The fill build's two steps (step 15, until Bench's config): today's launch, the pool's creation from before the config. */
@@ -176,9 +190,9 @@ const placeIn = (names: string[], at: number, step: (typeof STEPS)[number]) =>
 const beforeConfig = (name: string) =>
   name === "dlmmConfig" || name === "poolCreator" ? null : name;
 
-describe("the four builds' launch steps", () => {
-  test("today's pool's creation names 28 accounts: Bench's config at 2, its PDA at 8, the wrapped-SOL mint at 6; its launch 29: the close's fill book at 26, right after the System Program; no global settings", () => {
-    expect(TODAY.createPool).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+describe("the five builds' launch steps", () => {
+  test("today's pool's creation names 29 accounts: Bench's config at 2, its PDA at 8, the wrapped-SOL mint at 6, the launch's wrapped-SOL account at 26, right after the System Program; its launch 29: the close's fill book at 26, right after the System Program; no global settings", () => {
+    expect(TODAY.createPool).toHaveLength(CREATE_POOL_ACCOUNTS);
     expect(TODAY.launch).toHaveLength(LAUNCH_ACCOUNTS);
     expect(TODAY.launch[LAUNCH_FILL_BOOK_AT]).toBe("fillBook");
     expect(TODAY.launch[LAUNCH_FILL_BOOK_AT - 1]).toBe("systemProgram");
@@ -186,9 +200,25 @@ describe("the four builds' launch steps", () => {
     expect(
       [2, 8, CREATE_POOL_WSOL_MINT_AT, 5].map((at) => TODAY.createPool[at])
     ).toEqual(["dlmmConfig", "poolCreator", "wsolMint", "mint"]);
+    expect(TODAY.createPool[CREATE_POOL_LAUNCH_WSOL_AT]).toBe("launchWsol");
+    expect(TODAY.createPool[CREATE_POOL_LAUNCH_WSOL_AT - 1]).toBe(
+      "systemProgram"
+    );
+    expect(TODAY.createPool.slice(CREATE_POOL_LAUNCH_WSOL_AT + 1)).toEqual([
+      "eventAuthority",
+      "program",
+    ]);
     expect(TODAY.createPool).not.toContain("launchTokens");
-    expect(TODAY.createPool).not.toContain("launchWsol");
     for (const step of STEPS) expect(TODAY[step]).not.toContain("global");
+  });
+
+  test("the config build's pool's creation named 28: today's without the launch's wrapped-SOL account, every other account in today's order", () => {
+    expect(CONFIG.createPool).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+    expect(CONFIG.createPool).not.toContain("launchWsol");
+    expect(CONFIG.createPool.slice(0, CREATE_POOL_LAUNCH_WSOL_AT)).toEqual(
+      TODAY.createPool.slice(0, CREATE_POOL_LAUNCH_WSOL_AT)
+    );
+    expect(CONFIG.createPool[CREATE_POOL_WSOL_MINT_AT]).toBe("wsolMint");
   });
 
   test("before Bench's config the pool's creation named 28 too, the wrapped-SOL mint one place nearer, where today's names the token's mint", () => {
@@ -199,12 +229,14 @@ describe("the four builds' launch steps", () => {
     expect(BEFORE_CONFIG_CREATE_POOL[CREATE_POOL_WSOL_MINT_AT]).not.toBe(
       "wsolMint"
     );
-    // Every account it named but the two it showed DLMM Pro is one of today's.
+    // Every account it named but one it showed DLMM Pro is one of today's:
+    // the launch's wrapped-SOL account is back, at another place.
     expect(
       BEFORE_CONFIG_CREATE_POOL.filter(
         (name) => !TODAY.createPool.includes(name)
       )
-    ).toEqual(["launchTokens", "launchWsol"]);
+    ).toEqual(["launchTokens"]);
+    expect(BEFORE_CONFIG_CREATE_POOL[9]).toBe("launchWsol");
   });
 
   test("release B's named 28 each, and the oldest build's 29: the payer, the global settings at 1, then release B's in its order, the System Program at 26", () => {
@@ -222,11 +254,16 @@ describe("the four builds' launch steps", () => {
 });
 
 describe("an account at today's place (launchStepAccount)", () => {
-  test("from a step of any build, every place: the same account; the fill book only in today's launch, and never the global settings", () => {
+  test("from a step of any build, every place: the same account; the fill book only in the launches since the fill, the launch's wrapped-SOL account in every pool's creation but the config build's, and never the global settings", () => {
     for (const step of STEPS)
       for (let at = 0; at < TODAY[step].length; at++) {
         const expected = TODAY[step][at];
         const fill = step === "createPool" ? beforeConfig(expected) : expected;
+        expect([step, at, placeIn(CONFIG[step], at, step)]).toEqual([
+          step,
+          at,
+          step === "createPool" && expected === "launchWsol" ? null : expected,
+        ]);
         const before =
           step === "createPool"
             ? fill
@@ -266,11 +303,34 @@ describe("an account at today's place (launchStepAccount)", () => {
         "launchPayer",
         "mint",
       ]);
-    for (const names of [TODAY.createPool, LAST.createPool, OLDEST.createPool])
+    for (const names of [
+      TODAY.createPool,
+      CONFIG.createPool,
+      LAST.createPool,
+      OLDEST.createPool,
+    ])
       expect(placeIn(names, 5, "createPool")).toBe("mint");
   });
 
-  test("addresses: the System Program at 26 marks the oldest build, which a fill book there never is; the wrapped-SOL mint at 6 today's pool's creation, which the token's mint there never is", () => {
+  test("the launch's wrapped-SOL account, today's 26: where each build's pool's creation named it, and nothing in the config build's", () => {
+    const at = CREATE_POOL_LAUNCH_WSOL_AT;
+    expect(placeIn(TODAY.createPool, at, "createPool")).toBe("launchWsol");
+    expect(placeIn(CONFIG.createPool, at, "createPool")).toBeNull();
+    expect(placeIn(LAST.createPool, at, "createPool")).toBe("launchWsol");
+    expect(placeIn(OLDEST.createPool, at, "createPool")).toBe("launchWsol");
+    // The two accounts after it, in every build.
+    for (const names of [
+      TODAY.createPool,
+      CONFIG.createPool,
+      LAST.createPool,
+      OLDEST.createPool,
+    ])
+      expect(
+        [at + 1, at + 2].map((place) => placeIn(names, place, "createPool"))
+      ).toEqual(["eventAuthority", "program"]);
+  });
+
+  test("addresses: the System Program at 26 marks the oldest build, which a fill book or the launch's wrapped-SOL account there never is; the wrapped-SOL mint at 6 a pool's creation since Bench's config, which the token's mint there never is", () => {
     const named = (names: string[]) =>
       names.map((name) =>
         name === "systemProgram"
@@ -288,11 +348,31 @@ describe("an account at today's place (launchStepAccount)", () => {
     expect(
       launchStepAccount(named(TODAY.launch), LAUNCH_FILL_BOOK_AT, "launch")
     ).toBe("fillBook");
-    for (const names of [OLDEST.createPool, LAST.createPool, TODAY.createPool])
+    for (const names of [
+      OLDEST.createPool,
+      LAST.createPool,
+      CONFIG.createPool,
+      TODAY.createPool,
+    ])
       expect(launchStepAccount(named(names), 5, "create-pool")).toBe("mint");
-    expect(launchStepAccount(named(TODAY.createPool), 2, "create-pool")).toBe(
-      "dlmmConfig"
-    );
+    for (const names of [CONFIG.createPool, TODAY.createPool])
+      expect(launchStepAccount(named(names), 2, "create-pool")).toBe(
+        "dlmmConfig"
+      );
+    expect(
+      launchStepAccount(
+        named(TODAY.createPool),
+        CREATE_POOL_LAUNCH_WSOL_AT,
+        "create-pool"
+      )
+    ).toBe("launchWsol");
+    expect(
+      launchStepAccount(
+        named(OLDEST.createPool),
+        CREATE_POOL_LAUNCH_WSOL_AT,
+        "create-pool"
+      )
+    ).toBe("launchWsol");
     expect(
       launchStepAccount(named(LAST.createPool), 2, "create-pool")
     ).toBeNull();

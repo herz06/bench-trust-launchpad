@@ -88,6 +88,7 @@ import {
 import { getDlmmSwapInstruction } from "./swap";
 import { constantOf } from "./test-interface";
 import {
+  VECTORS,
   afterTrade,
   fromHex,
   moved,
@@ -574,19 +575,67 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
     expect(inspectBenchPool(inputOf(before)).pool).not.toBeNull();
   });
 
-  test("what it refuses: a pool that holds nothing, before its launch and after a pull that put nothing back", () => {
+  test("between a launch's two steps the pool holds the launch's guard, and reads as a Bench pool: who asks knows from the launch record whether the token is live", () => {
+    // The first step leaves the guard in the position (the program's
+    // LAUNCH_GUARD_TOKENS: 1,000 tokens), so the pool is a Bench pool in
+    // every field this folder reads, with the guard's liquidity alone. It
+    // isn't a live token's: the trade page and the market take a token's
+    // pool from its launch record, which the second step writes
+    // (trade/chain.ts: loadTradeState, server/market-chain.ts).
+    const between = STATES.filter(({ at }) =>
+      at.endsWith("before dlmm_launch")
+    );
+    expect(between.map(({ at }) => at)).toEqual([
+      "calls[1] calls: before dlmm_launch",
+      "calls[6] calls-with-extension: before dlmm_launch",
+    ]);
+    const template = VECTORS.templates.find(
+      (candidate) =>
+        candidate.floorTick === TEMPLATE.floorTick &&
+        candidate.tickSpacing === TEMPLATE.tickSpacing
+    );
+    if (!template) throw new Error("the vectors have no such template");
+    for (const { at, vector } of between) {
+      const pool = poolOf(vector);
+      expect({
+        at,
+        liquidity: pool.liquidity,
+        activeLiquidity: pool.activeLiquidity,
+        sqrtPrice: pool.sqrtPrice,
+        tickCurrent: pool.tickCurrent,
+        position: decodeDlmmPositionArray(bytes(vector.position)).slots[0]
+          .unlockedLiquidity,
+      }).toEqual({
+        at,
+        liquidity: BigInt(template.guardLiquidity),
+        activeLiquidity: BigInt(template.guardLiquidity),
+        sqrtPrice: BigInt(TEMPLATE.floorSqrtPrice),
+        tickCurrent: TEMPLATE.floorTick,
+        position: BigInt(template.guardLiquidity),
+      });
+    }
+    // And a pool a stranger bought from since the first step: the guard's
+    // liquidity still, the price above the floor.
+    const bought = STATES.find(({ at }) =>
+      at.endsWith("before dlmm_launch, after a buy from the guard")
+    );
+    if (!bought) throw new Error("the record has no launch after a buy");
+    const pool = poolOf(bought.vector);
+    expect(pool.liquidity).toBe(BigInt(template.guardLiquidity));
+    expect(pool.sqrtPrice > BigInt(TEMPLATE.floorSqrtPrice)).toBe(true);
+  });
+
+  test("what it refuses: a pool that holds nothing, after a pull that put nothing back", () => {
     // A pool without liquidity has no range to read: its bitmap names no
     // tick array, its two ticks hold nothing and its position is empty.
-    // That is so between a launch's two steps, and again once a pull found
-    // too few tokens in the vault to make any liquidity (holders own all
-    // but a few base units). `benchPoolOf` hands out no pool for either,
-    // so there is no quote, no claimable figure and no "trusted with" from
-    // this folder for such a token.
+    // That is so once a pull found too few tokens in the vault to make any
+    // liquidity (holders own all but a few base units). `benchPoolOf` hands
+    // out no pool for it, so there is no quote, no claimable figure and no
+    // "trusted with" from this folder for such a token. (Until the launch's
+    // guard, 2026-12-11, a pool between a launch's two steps was empty too.)
     expect(refused.map(({ at, refusal }) => `${at}: ${refusal}`)).toEqual([
       "trades[28] thin: into a pool that holds nothing: other-liquidity",
       "pulls[10] thin: an empty pool: other-liquidity",
-      "calls[1] calls: before dlmm_launch: other-liquidity",
-      "calls[6] calls-with-extension: before dlmm_launch: other-liquidity",
     ]);
     for (const { at, vector } of refused) {
       const pool = decodeDlmmPool(bytes(vector.pool));

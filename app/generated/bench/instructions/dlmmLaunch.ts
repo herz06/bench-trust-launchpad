@@ -267,15 +267,25 @@ export type DlmmLaunchInput<
   launchRecord: TAccountLaunchRecord;
   mint: TAccountMint;
   wsolMint?: TAccountWsolMint;
-  /** The whole supply, until it goes into the position. */
+  /**
+   * The supply: all of it once the guard is back, until it goes into the
+   * position.
+   */
   tokenVault: TAccountTokenVault;
   /** The trusted sale's deposits. */
   saleVault: TAccountSaleVault;
   /** The tokens the trusted sale buys, until `payout` has handed them out. */
   payoutVault: TAccountPayoutVault;
-  /** Signs the buy; holds lamports only inside this instruction. */
+  /**
+   * Signs the buy, and a move of the price up onto the floor; holds
+   * lamports only inside this instruction.
+   */
   launchPayer: TAccountLaunchPayer;
-  /** The presale as wrapped SOL; closed again before the instruction ends. */
+  /**
+   * The presale as wrapped SOL: created by `dlmm_create_pool` (here, for a
+   * pool from before that step created it), closed before this
+   * instruction ends.
+   */
   launchWsol: TAccountLaunchWsol;
   pool: TAccountPool;
   oracle: TAccountOracle;
@@ -844,15 +854,25 @@ export type ParsedDlmmLaunchInstruction<
     launchRecord: TAccountMetas[3];
     mint: TAccountMetas[4];
     wsolMint: TAccountMetas[5];
-    /** The whole supply, until it goes into the position. */
+    /**
+     * The supply: all of it once the guard is back, until it goes into the
+     * position.
+     */
     tokenVault: TAccountMetas[6];
     /** The trusted sale's deposits. */
     saleVault: TAccountMetas[7];
     /** The tokens the trusted sale buys, until `payout` has handed them out. */
     payoutVault: TAccountMetas[8];
-    /** Signs the buy; holds lamports only inside this instruction. */
+    /**
+     * Signs the buy, and a move of the price up onto the floor; holds
+     * lamports only inside this instruction.
+     */
     launchPayer: TAccountMetas[9];
-    /** The presale as wrapped SOL; closed again before the instruction ends. */
+    /**
+     * The presale as wrapped SOL: created by `dlmm_create_pool` (here, for a
+     * pool from before that step created it), closed before this
+     * instruction ends.
+     */
     launchWsol: TAccountMetas[10];
     pool: TAccountMetas[11];
     oracle: TAccountMetas[12];

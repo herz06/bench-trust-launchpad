@@ -89,6 +89,7 @@ export type DlmmCreatePoolInstruction<
     "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountLaunchWsol extends string | AccountMeta<string> = string,
   TAccountEventAuthority extends string | AccountMeta<string> = string,
   TAccountProgram extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -125,7 +126,7 @@ export type DlmmCreatePoolInstruction<
         ? ReadonlyAccount<TAccountPoolCreator>
         : TAccountPoolCreator,
       TAccountTokenVault extends string
-        ? ReadonlyAccount<TAccountTokenVault>
+        ? WritableAccount<TAccountTokenVault>
         : TAccountTokenVault,
       TAccountPositionNftMint extends string
         ? WritableAccount<TAccountPositionNftMint>
@@ -175,6 +176,9 @@ export type DlmmCreatePoolInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountLaunchWsol extends string
+        ? WritableAccount<TAccountLaunchWsol>
+        : TAccountLaunchWsol,
       TAccountEventAuthority extends string
         ? ReadonlyAccount<TAccountEventAuthority>
         : TAccountEventAuthority,
@@ -257,6 +261,7 @@ export type DlmmCreatePoolAsyncInput<
     InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountLaunchWsol extends InstructionAccountInput = InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
@@ -285,7 +290,10 @@ export type DlmmCreatePoolAsyncInput<
    * it signs for the pool's creation.
    */
   poolCreator?: TAccountPoolCreator;
-  /** The whole supply, which goes in with `dlmm_launch`. */
+  /**
+   * The whole supply: the guard leaves it here, the rest goes in with
+   * `dlmm_launch`.
+   */
   tokenVault: TAccountTokenVault;
   /**
    * The position NFT's mint, a program address: created by DLMM Pro,
@@ -313,6 +321,17 @@ export type DlmmCreatePoolAsyncInput<
   token2022Program?: TAccountToken2022Program;
   associatedTokenProgram?: TAccountAssociatedTokenProgram;
   systemProgram?: TAccountSystemProgram;
+  /**
+   * The launch's wrapped-SOL account, created here and empty: DLMM Pro's
+   * add names a wrapped-SOL account even when it takes none. `dlmm_launch`
+   * wraps the presale in it and closes it. The last account, after the
+   * ones the step named before the guard (2026-12-11), which keep their
+   * places: a reader of a chain's history tells this step from every
+   * earlier build's by how many accounts it names and where the System
+   * Program stands among them (29 and 25 here; 28 and 25 before the
+   * guard; 29 and 26 in the oldest build on devnet).
+   */
+  launchWsol: TAccountLaunchWsol;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
   rentBudget: DlmmCreatePoolInstructionDataArgs["rentBudget"];
@@ -345,6 +364,7 @@ export async function getDlmmCreatePoolInstructionAsync<
   TAccountToken2022Program extends InstructionAccountInput,
   TAccountAssociatedTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountLaunchWsol extends InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
@@ -376,6 +396,7 @@ export async function getDlmmCreatePoolInstructionAsync<
     TAccountToken2022Program,
     TAccountAssociatedTokenProgram,
     TAccountSystemProgram,
+    TAccountLaunchWsol,
     TAccountEventAuthority,
     TAccountProgram
   >,
@@ -490,6 +511,10 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountSystemProgram>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountLaunchWsol,
+      InstructionAccountInputAddress<TAccountLaunchWsol>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountEventAuthority,
       InstructionAccountInputAddress<TAccountEventAuthority>
     >,
@@ -551,7 +576,7 @@ export async function getDlmmCreatePoolInstructionAsync<
     tokenVault: {
       value: input.tokenVault ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     positionNftMint: {
       value: input.positionNftMint ?? null,
@@ -624,6 +649,11 @@ export async function getDlmmCreatePoolInstructionAsync<
       value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    launchWsol: {
+      value: input.launchWsol ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     eventAuthority: {
       value: input.eventAuthority ?? null,
@@ -712,6 +742,7 @@ export async function getDlmmCreatePoolInstructionAsync<
       getAccountMeta("token2022Program", accounts.token2022Program),
       getAccountMeta("associatedTokenProgram", accounts.associatedTokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("launchWsol", accounts.launchWsol),
       getAccountMeta("eventAuthority", accounts.eventAuthority),
       getAccountMeta("program", accounts.program),
     ],
@@ -826,6 +857,10 @@ export async function getDlmmCreatePoolInstructionAsync<
       InstructionAccountInputAddress<TAccountSystemProgram>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountLaunchWsol,
+      InstructionAccountInputAddress<TAccountLaunchWsol>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountEventAuthority,
       InstructionAccountInputAddress<TAccountEventAuthority>
     >,
@@ -874,6 +909,7 @@ export type DlmmCreatePoolInput<
     InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountLaunchWsol extends InstructionAccountInput = InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
@@ -902,7 +938,10 @@ export type DlmmCreatePoolInput<
    * it signs for the pool's creation.
    */
   poolCreator: TAccountPoolCreator;
-  /** The whole supply, which goes in with `dlmm_launch`. */
+  /**
+   * The whole supply: the guard leaves it here, the rest goes in with
+   * `dlmm_launch`.
+   */
   tokenVault: TAccountTokenVault;
   /**
    * The position NFT's mint, a program address: created by DLMM Pro,
@@ -930,6 +969,17 @@ export type DlmmCreatePoolInput<
   token2022Program?: TAccountToken2022Program;
   associatedTokenProgram?: TAccountAssociatedTokenProgram;
   systemProgram?: TAccountSystemProgram;
+  /**
+   * The launch's wrapped-SOL account, created here and empty: DLMM Pro's
+   * add names a wrapped-SOL account even when it takes none. `dlmm_launch`
+   * wraps the presale in it and closes it. The last account, after the
+   * ones the step named before the guard (2026-12-11), which keep their
+   * places: a reader of a chain's history tells this step from every
+   * earlier build's by how many accounts it names and where the System
+   * Program stands among them (29 and 25 here; 28 and 25 before the
+   * guard; 29 and 26 in the oldest build on devnet).
+   */
+  launchWsol: TAccountLaunchWsol;
   eventAuthority: TAccountEventAuthority;
   program: TAccountProgram;
   rentBudget: DlmmCreatePoolInstructionDataArgs["rentBudget"];
@@ -962,6 +1012,7 @@ export function getDlmmCreatePoolInstruction<
   TAccountToken2022Program extends InstructionAccountInput,
   TAccountAssociatedTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountLaunchWsol extends InstructionAccountInput,
   TAccountEventAuthority extends InstructionAccountInput,
   TAccountProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
@@ -993,6 +1044,7 @@ export function getDlmmCreatePoolInstruction<
     TAccountToken2022Program,
     TAccountAssociatedTokenProgram,
     TAccountSystemProgram,
+    TAccountLaunchWsol,
     TAccountEventAuthority,
     TAccountProgram
   >,
@@ -1106,6 +1158,10 @@ export function getDlmmCreatePoolInstruction<
     InstructionAccountInputAddress<TAccountSystemProgram>
   >,
   ResolvedInstructionAccountMeta<
+    TAccountLaunchWsol,
+    InstructionAccountInputAddress<TAccountLaunchWsol>
+  >,
+  ResolvedInstructionAccountMeta<
     TAccountEventAuthority,
     InstructionAccountInputAddress<TAccountEventAuthority>
   >,
@@ -1166,7 +1222,7 @@ export function getDlmmCreatePoolInstruction<
     tokenVault: {
       value: input.tokenVault ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     positionNftMint: {
       value: input.positionNftMint ?? null,
@@ -1239,6 +1295,11 @@ export function getDlmmCreatePoolInstruction<
       value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    launchWsol: {
+      value: input.launchWsol ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     eventAuthority: {
       value: input.eventAuthority ?? null,
@@ -1321,6 +1382,7 @@ export function getDlmmCreatePoolInstruction<
       getAccountMeta("token2022Program", accounts.token2022Program),
       getAccountMeta("associatedTokenProgram", accounts.associatedTokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("launchWsol", accounts.launchWsol),
       getAccountMeta("eventAuthority", accounts.eventAuthority),
       getAccountMeta("program", accounts.program),
     ],
@@ -1435,6 +1497,10 @@ export function getDlmmCreatePoolInstruction<
       InstructionAccountInputAddress<TAccountSystemProgram>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountLaunchWsol,
+      InstructionAccountInputAddress<TAccountLaunchWsol>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountEventAuthority,
       InstructionAccountInputAddress<TAccountEventAuthority>
     >,
@@ -1475,7 +1541,10 @@ export type ParsedDlmmCreatePoolInstruction<
      * it signs for the pool's creation.
      */
     poolCreator: TAccountMetas[8];
-    /** The whole supply, which goes in with `dlmm_launch`. */
+    /**
+     * The whole supply: the guard leaves it here, the rest goes in with
+     * `dlmm_launch`.
+     */
     tokenVault: TAccountMetas[9];
     /**
      * The position NFT's mint, a program address: created by DLMM Pro,
@@ -1503,8 +1572,19 @@ export type ParsedDlmmCreatePoolInstruction<
     token2022Program: TAccountMetas[23];
     associatedTokenProgram: TAccountMetas[24];
     systemProgram: TAccountMetas[25];
-    eventAuthority: TAccountMetas[26];
-    program: TAccountMetas[27];
+    /**
+     * The launch's wrapped-SOL account, created here and empty: DLMM Pro's
+     * add names a wrapped-SOL account even when it takes none. `dlmm_launch`
+     * wraps the presale in it and closes it. The last account, after the
+     * ones the step named before the guard (2026-12-11), which keep their
+     * places: a reader of a chain's history tells this step from every
+     * earlier build's by how many accounts it names and where the System
+     * Program stands among them (29 and 25 here; 28 and 25 before the
+     * guard; 29 and 26 in the oldest build on devnet).
+     */
+    launchWsol: TAccountMetas[26];
+    eventAuthority: TAccountMetas[27];
+    program: TAccountMetas[28];
   };
   data: DlmmCreatePoolInstructionData;
 };
@@ -1517,12 +1597,12 @@ export function parseDlmmCreatePoolInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedDlmmCreatePoolInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 28) {
+  if (instruction.accounts.length < 29) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 28,
+        expectedAccountMetas: 29,
       }
     );
   }
@@ -1561,6 +1641,7 @@ export function parseDlmmCreatePoolInstruction<
       token2022Program: getNextAccount(),
       associatedTokenProgram: getNextAccount(),
       systemProgram: getNextAccount(),
+      launchWsol: getNextAccount(),
       eventAuthority: getNextAccount(),
       program: getNextAccount(),
     },

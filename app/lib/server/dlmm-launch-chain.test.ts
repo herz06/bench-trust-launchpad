@@ -23,11 +23,18 @@ import {
   getLaunchRecordEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
+  LAUNCH_GUARD_TOKENS,
   LAUNCH_SEED,
   LAUNCH_WSOL_SEED,
   SalePhase,
   TOKEN_VAULT_SEED,
 } from "../../generated/bench";
+import {
+  decodeDlmmTickArray,
+  DLMM_POSITION_ARRAY_HEADER_SIZE,
+  DLMM_TICK_ARRAY_HEADER_SIZE,
+  DLMM_TICK_SIZE,
+} from "../dlmm/accounts";
 import {
   findDlmmPoolAddress,
   findDlmmTickArrayAddress,
@@ -37,9 +44,14 @@ import {
   findDlmmLaunchAddresses,
   findDlmmPoolCreatorAddress,
 } from "../dlmm/bench-addresses";
-import { LAUNCH_ACCOUNTS, LAUNCH_STEP_ACCOUNTS } from "../dlmm/launch-steps";
+import { CREATE_POOL_ACCOUNTS, LAUNCH_ACCOUNTS } from "../dlmm/launch-steps";
 import { findFillBookAddress } from "./fill-chain";
-import { dlmmRangeTemplate } from "../dlmm/launch-template";
+import {
+  dlmmOpeningSqrtPrice,
+  dlmmPresaleTokens,
+  dlmmRangeTemplate,
+  dlmmTokensLiquidity,
+} from "../dlmm/launch-template";
 import { positionLamports } from "../dlmm/numbers";
 import { benchPoolOf } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS, POOL_TYPE_LAUNCH } from "../dlmm/program";
@@ -49,7 +61,7 @@ import {
   TOKEN_2022_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
-import { presaleFee } from "../launch-template";
+import { presaleFee, TOTAL_SUPPLY } from "../launch-template";
 import {
   buildDlmmCreatePoolInstruction,
   buildDlmmLaunchInstruction,
@@ -181,7 +193,7 @@ const poolOfRecord = (token: RecordedToken) =>
 
 describe("what a DLMM Pro launch may use and costs", () => {
   test("the budgets cover what the program's tests measured, with room", () => {
-    expect(DLMM_LAUNCH_COMPUTE_UNIT_LIMIT).toBe(500_000);
+    expect(DLMM_LAUNCH_COMPUTE_UNIT_LIMIT).toBe(600_000);
     expect(DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT).toBe(400_000);
     expect(DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT).toBe(300_000);
     expect(DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(8 * 1024 * 1024);
@@ -191,6 +203,15 @@ describe("what a DLMM Pro launch may use and costs", () => {
     expect(374_418).toBeLessThan(DLMM_LAUNCH_COMPUTE_UNIT_LIMIT);
     expect(281_299).toBeLessThan(DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT);
     expect(143_973).toBeLessThan(DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT);
+    // And with the launch's guard (2026-12-11): the same three, the launch
+    // alone on a pool a stranger traded in between the two steps. Each
+    // budget leaves a quarter of itself or more.
+    for (const [most, budget] of [
+      [429_605, DLMM_LAUNCH_COMPUTE_UNIT_LIMIT],
+      [285_926, DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT],
+      [214_682, DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT],
+    ])
+      expect(most * 4).toBeLessThanOrEqual(budget * 3);
   });
 
   test("the cost, the budget lent and what bench_payer must hold", () => {
@@ -210,34 +231,33 @@ describe("what a DLMM Pro launch may use and costs", () => {
     const dlmmProRent = 25_967_760n;
     const firstStep = rent(413n) + dlmmProRent;
     const secondStep = rent(191n) + rent(165n);
+    // The launch's wrapped-SOL account (165 bytes): the first step's payer
+    // pays its rent, and the second step, which closes it, gives it to its
+    // own payer.
+    const wrapped = rent(165n);
+    expect(wrapped).toBe(2_039_280n);
     // As the program's tests measured the two steps, each with its
     // 5,000-lamport fee, and both in one transaction.
-    expect(firstStep + 5_000n).toBe(29_738_120n);
-    expect(secondStep + 5_000n).toBe(4_264_520n);
+    expect(firstStep + wrapped + 5_000n).toBe(31_777_400n);
+    expect(secondStep - wrapped + 5_000n).toBe(2_225_240n);
     expect(firstStep + secondStep + 5_000n).toBe(33_997_640n);
     // The cost covers it sent in three transactions as well.
     expect(firstStep + secondStep + 3n * 5_000n).toBeLessThan(
       DLMM_LAUNCH_COST_LAMPORTS
     );
 
-    // The budget pays DLMM Pro's rent, with the rent of the two token
-    // accounts the first step shows DLMM Pro (165 bytes each), which the
-    // fee payer pays for itself and which the step closes into the address
-    // the budget went to.
-    const shown = 2n * rent(165n);
-    expect(shown).toBe(4_078_560n);
-    expect(dlmmProRent - shown).toBeLessThan(DLMM_LAUNCH_RENT_BUDGET_LAMPORTS);
+    // The budget pays DLMM Pro's rent.
     expect(dlmmProRent).toBeLessThan(DLMM_LAUNCH_RENT_BUDGET_LAMPORTS);
 
     // What the fee payer has paid out while the first step runs: the
-    // budget, the record and the two accounts. With the fee at its highest
-    // (0.001 SOL and the signature) on a transaction of both steps that
-    // failed on landing, and again on the pool's creation alone, that is
-    // the most a launch asks bench_payer to hold.
-    const peak = DLMM_LAUNCH_RENT_BUDGET_LAMPORTS + rent(413n) + shown;
-    expect(peak).toBe(57_843_920n);
+    // budget, the record and the launch's wrapped-SOL account. With the fee
+    // at its highest (0.001 SOL and the signature) on a transaction of both
+    // steps that failed on landing, and again on the pool's creation alone,
+    // that is the most a launch asks bench_payer to hold.
+    const peak = DLMM_LAUNCH_RENT_BUDGET_LAMPORTS + rent(413n) + wrapped;
+    expect(peak).toBe(55_804_640n);
     const fee = 5_000n + 1_000_000n;
-    expect(peak + 2n * fee).toBe(59_853_920n);
+    expect(peak + 2n * fee).toBe(57_814_640n);
     expect(peak + 2n * fee).toBeLessThan(DLMM_LAUNCH_MIN_PAYER_LAMPORTS);
     // And once everything is back, the payer's own account stays
     // rent-exempt after all three transactions.
@@ -319,8 +339,13 @@ describe("buildDlmmCreatePoolInstruction", () => {
       "initialize_pool_with_dynamic_config"
     );
     const open = recordedCall("calls", "dlmm_create_pool", "open_position");
-    // The second step's call that puts the supply in names the token vault.
-    const add = recordedCall("calls", "dlmm_launch", "add_liquidity_imbalance");
+    // The step's own call that puts the guard in names the token vault and
+    // the launch's wrapped-SOL account.
+    const add = recordedCall(
+      "calls",
+      "dlmm_create_pool",
+      "add_liquidity_imbalance"
+    );
     const payer = address(RECORDED.calls[0].payer);
     const instruction = await buildDlmmCreatePoolInstruction({
       payer,
@@ -345,8 +370,9 @@ describe("buildDlmmCreatePoolInstruction", () => {
       [init.payer, WRITABLE],
       // The program's PDA, which signs for the config inside the step.
       [init.pool_creator_authority, READONLY],
-      // The token vault, which holds the whole supply: the step only reads it.
-      [add.user_token_x, READONLY],
+      // The token vault, which holds the whole supply: the guard leaves it
+      // here for the pool.
+      [add.user_token_x, WRITABLE],
       [open.nft_mint, WRITABLE],
       [open.nft_account, WRITABLE],
       [open.position, WRITABLE],
@@ -363,10 +389,17 @@ describe("buildDlmmCreatePoolInstruction", () => {
       [open.token_program, READONLY],
       [open.associated_token_program, READONLY],
       [init.system_program, READONLY],
+      // The launch's wrapped-SOL account, which the step creates, empty:
+      // DLMM Pro's add names one. The second step's add names the same.
+      [add.user_token_y, WRITABLE],
       [BENCH_EVENT_AUTHORITY, READONLY],
       [BENCH_PROGRAM_ADDRESS, READONLY],
     ]);
-    expect(instruction.accounts).toHaveLength(LAUNCH_STEP_ACCOUNTS);
+    expect(instruction.accounts).toHaveLength(CREATE_POOL_ACCOUNTS);
+    expect(add.user_token_y).toBe(
+      recordedCall("calls", "dlmm_launch", "add_liquidity_imbalance")
+        .user_token_y
+    );
     // The recorded calls themselves: the token state created the pool and
     // owns the position, and both calls name the same launch payer.
     expect(init.creator).toBe(address(token.tokenState));
@@ -956,6 +989,152 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
       ok: false,
       failed: ["pool-presale"],
     });
+  });
+
+  test("the launch's liquidity: the whole supply's or as much less as the launch's guard can cost, and the sale's tokens are the curve's at what the position holds", async () => {
+    // A sale of 50 SOL: one large enough for the guard's liquidity to show
+    // in the tokens it buys.
+    const { chain, token, owner, mint, presale } =
+      await launchedChain("launch-5");
+    expect(presale).toBe(50_000_000_000n);
+    const template = dlmmRangeTemplate(
+      RECORDED.template.floorTick,
+      RECORDED.template.tickSpacing
+    );
+    const verify = () => verifyDlmmLaunch(chain.reader, { owner, mint });
+    const recordAt = await benchAddress(LAUNCH_SEED, mint);
+    const at = {
+      pool: address(token.pool),
+      floor: address(token.floorTickArray),
+      top: address(token.topTickArray),
+      position: address(token.position),
+    };
+    const original = new Map(
+      [...Object.values(at), recordAt].map((key) => [
+        key,
+        chain.accounts.get(key)!,
+      ])
+    );
+    const changed = (key: Address, change: (data: Uint8Array) => void) => {
+      const account = original.get(key)!;
+      const data = Uint8Array.from(account.data);
+      change(data);
+      chain.set({ ...account, data });
+    };
+    const u128 = (value: bigint) => getU128Encoder().encode(value);
+    // A tick's net liquidity is signed: the top's is the range's, negative.
+    const i128 = (value: bigint) => u128(BigInt.asUintN(128, value));
+    /** Where a tick array keeps `tick`. */
+    const tickAt = (key: Address, tick: number) =>
+      DLMM_TICK_ARRAY_HEADER_SIZE +
+      DLMM_TICK_SIZE *
+        decodeDlmmTickArray(original.get(key)!.data).ticks.findIndex(
+          (candidate) => candidate.tickId === tick
+        );
+    /** What the sale's buy gets, and where it leaves the price, on a range of `liquidity`. */
+    const curve = (liquidity: bigint) => ({
+      floorSqrtPrice: template.floorSqrtPrice,
+      launchLiquidity: liquidity,
+    });
+    /**
+     * The same launch with `range` of liquidity in the pool's two ticks and
+     * `position` in the program's position (dlmm/accounts.ts: the pool's
+     * active liquidity at 328, its price at 360, a tick's net and gross at
+     * 16 and 32, a position's first range at its header's end), the price
+     * where the sale's buy leaves it, and `tokensBought` in the launch
+     * record.
+     */
+    const launchedWith = (
+      range: bigint,
+      tokensBought = dlmmPresaleTokens(curve(range), presale),
+      position = range
+    ) => {
+      changed(at.pool, (data) => {
+        data.set(u128(range), 328);
+        data.set(u128(dlmmOpeningSqrtPrice(curve(range), presale)), 360);
+      });
+      changed(at.floor, (data) => {
+        const tick = tickAt(at.floor, template.floorTick);
+        data.set(i128(range), tick + 16);
+        data.set(u128(range), tick + 32);
+      });
+      changed(at.top, (data) => {
+        const tick = tickAt(at.top, template.topTick);
+        data.set(i128(-range), tick + 16);
+        data.set(u128(range), tick + 32);
+      });
+      changed(at.position, (data) =>
+        data.set(u128(position), DLMM_POSITION_ARRAY_HEADER_SIZE)
+      );
+      const record = original.get(recordAt)!;
+      chain.set({
+        ...record,
+        data: Uint8Array.from(
+          getLaunchRecordEncoder().encode({
+            ...getLaunchRecordDecoder().decode(record.data),
+            tokensBought,
+          })
+        ),
+      });
+      return verify();
+    };
+    const ok: Awaited<ReturnType<typeof verifyDlmmLaunch>> = { ok: true };
+    const most = template.launchLiquidity;
+    const least = dlmmTokensLiquidity(
+      template,
+      TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS
+    );
+    const wholeSupplys = dlmmPresaleTokens(template, presale);
+
+    // The launch as the real program left it: the whole supply's liquidity
+    // (the guard's way in and out cost this template nothing), and writing
+    // it again changes no byte.
+    expect(await verify()).toEqual(ok);
+    expect(await launchedWith(most)).toEqual(ok);
+    for (const key of [...Object.values(at), recordAt])
+      expect(chain.accounts.get(key)!.data).toEqual(original.get(key)!.data);
+
+    // One unit less, as the guard's way in and out costs 3 of the SDK's 25
+    // templates; and the least, a stranger having bought the whole guard
+    // between the two steps: the sale then bought fewer tokens for its SOL.
+    expect(await launchedWith(most - 1n)).toEqual(ok);
+    expect(await launchedWith(least)).toEqual(ok);
+    // About 109 tokens fewer for 50 SOL, beside the stranger's 1,000.
+    expect(wholeSupplys - dlmmPresaleTokens(curve(least), presale)).toBe(
+      108_866_903n
+    );
+
+    // Less than the supply without the guard makes, or more than the whole
+    // supply makes, is no launch's.
+    const notALaunchs: Awaited<ReturnType<typeof verifyDlmmLaunch>> = {
+      ok: false,
+      failed: ["pool-liquidity", "position-liquidity"],
+    };
+    expect(await launchedWith(least - 1n, wholeSupplys)).toEqual(notALaunchs);
+    expect(await launchedWith(most + 1n, wholeSupplys)).toEqual(notALaunchs);
+
+    // The tokens the record says the sale bought are held to the liquidity
+    // the position holds: neither the whole supply's figure on a range that
+    // holds less, nor the reverse, nor one base unit off.
+    const otherTokens: Awaited<ReturnType<typeof verifyDlmmLaunch>> = {
+      ok: false,
+      failed: ["tokens-bought"],
+    };
+    expect(await launchedWith(least, wholeSupplys)).toEqual(otherTokens);
+    expect(
+      await launchedWith(most, dlmmPresaleTokens(curve(least), presale))
+    ).toEqual(otherTokens);
+    expect(await launchedWith(most, wholeSupplys - 1n)).toEqual(otherTokens);
+
+    // And the position's liquidity is the range's own, to the unit: that is
+    // the `pool` check's (dlmm/pool.ts: other-position).
+    expect(
+      await launchedWith(
+        most,
+        dlmmPresaleTokens(curve(most - 1n), presale),
+        most - 1n
+      )
+    ).toEqual({ ok: false, failed: ["pool"] });
   });
 
   test("read as a DLMM Pro launch, a retired token's launch record fails launch-record alone", async () => {

@@ -64,6 +64,7 @@ import {
 import {
   dlmmPresaleTokens,
   dlmmRangeTemplate,
+  isDlmmLaunchLiquidity,
   type DlmmRangeTemplate,
 } from "../dlmm/launch-template";
 import { inspectBenchPool, slotLiquidity } from "../dlmm/pool";
@@ -102,28 +103,37 @@ import type { AccountReader, ChainAccount } from "./token-chain";
  * A DLMM Pro launch is two instructions, both permissionless and both for a
  * sale the owner has closed:
  * - `dlmm_create_pool` creates the pool of the token and wrapped SOL through
- *   Bench's config, empty and closed to everyone but the token state, opens
- *   the program's position from the floor to the top, and writes the
- *   token's DLMM Pro record (`["dlmm_pool", mint]`), which names every
- *   account of the pool from then on, and the config. The pool's address
- *   follows from the config and the two mints, and DLMM Pro creates a pool
- *   through the config only for its pool creator authority, the program's
- *   PDA, which nobody but the program signs for. (Before Bench had a config,
- *   its pools were launch pools: a token launched then keeps its launch
- *   pool, and its record names no config.)
- * - `dlmm_launch` puts the whole supply into the position and buys with the
- *   trusted sale, then sets the token live.
+ *   Bench's config, closed to everyone but the token state, opens the
+ *   program's position from the floor to the top, puts the launch's guard
+ *   into it (LAUNCH_GUARD_TOKENS of the supply: since DLMM Pro 0.2.0 a swap
+ *   moves an empty pool's price for nothing, up to the top, where DLMM Pro
+ *   opens the pool to everyone for good), and writes the token's DLMM Pro
+ *   record (`["dlmm_pool", mint]`), which names every account of the pool
+ *   from then on, and the config. It also creates the launch's wrapped-SOL
+ *   account, which DLMM Pro's add names and the second step closes. The
+ *   pool's address follows from the config and the two mints, and DLMM Pro
+ *   creates a pool through the config only for its pool creator authority,
+ *   the program's PDA, which nobody but the program signs for. (Before
+ *   Bench had a config, its pools were launch pools: a token launched then
+ *   keeps its launch pool, and its record names no config.)
+ * - `dlmm_launch` takes the guard out again, puts the price back on the
+ *   floor where a stranger's swap moved it since, puts the whole supply
+ *   into the position (less what a stranger bought of the guard) and buys
+ *   with the trusted sale, then sets the token live. What a stranger paid
+ *   for tokens of the guard goes to the token's SOL vault, the owner's.
  * Bench sends both in one transaction where they fit in its 64 calls, and
- * one after the other where they don't. Untouched, the two make 50 calls
- * (32 and 18). SOL sent beforehand to the addresses DLMM Pro creates in the
- * first step costs that step a call more for each, or two where it is less
- * than the account's rent (DLMM Pro then creates the account in three
- * calls). With every one of them funded above its rent, the two still fit
- * (59 calls with a fill in front of the launch, in the program's tests);
- * funded below it, they don't. SOL on the addresses Bench's own program
- * creates costs none: it creates an account that already holds lamports in
- * one call all the same. So the first step alone makes 50 calls at the
- * most, and fits.
+ * one after the other where they don't. Untouched, the two make 57 calls
+ * with a fill in front of the launch (37 and 19, and the fill). SOL sent
+ * beforehand to the addresses DLMM Pro creates in the first step costs that
+ * step a call more for each, or two where it is less than the account's
+ * rent (DLMM Pro then creates the account in three calls): 45 calls with
+ * every one of them funded above its rent, 55 below it. Either way the two
+ * no longer fit one transaction, and go one after the other. SOL on the
+ * addresses Bench's own program creates costs none: it creates an account
+ * that already holds lamports in one call all the same. So the first step
+ * alone makes 55 calls at the most, and fits. The second makes 19, and 25
+ * at the most where a stranger traded in the pool between the two (the
+ * guard out, two moves of the price, the supply in, the buy).
  *
  * Here: the two instructions with their budgets, how to tell the node's
  * "too many calls" from any other refusal, whether someone else has taken a
@@ -148,10 +158,17 @@ import type { AccountReader, ChainAccount } from "./token-chain";
  *   config, 207,770 with each funded above its rent and 220,740 below it;
  * - the launch alone: 122,062 to 143,973, whatever was sent beforehand
  *   (128,396 to 132,887 on 2026-12-10).
+ * And on 2026-12-11 with the launch's guard, against DLMM Pro 0.2.0
+ * (tests/dlmm_launch.rs, tests/dlmm_outsiders.rs):
+ * - both steps in one transaction: 389,819 to 429,605;
+ * - the pool's creation alone: 236,306, 263,749 with every address the
+ *   launch creates funded above its rent and 285,926 below it;
+ * - the launch alone: 153,440 to 160,545, and 214,682 at the most on a pool
+ *   a stranger traded in between the two steps.
  * The figures move with each token's addresses, by 1,500 for each address
  * search that takes one try more.
  */
-export const DLMM_LAUNCH_COMPUTE_UNIT_LIMIT = 500_000;
+export const DLMM_LAUNCH_COMPUTE_UNIT_LIMIT = 600_000;
 export const DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT = 400_000;
 export const DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT = 300_000;
 /**
@@ -163,7 +180,9 @@ export const DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
  * What the payer lends the first step for DLMM Pro's nine new accounts:
  * about 0.026 SOL of rent, a byte's rent more or less with the length of the
  * pool's address, which DLMM Pro writes into the name of the position's NFT.
- * The instruction gives back whatever isn't used, whatever its size.
+ * The instruction gives back whatever isn't used, whatever its size. (The
+ * rent of the launch's wrapped-SOL account, 0.00204 SOL, isn't part of it:
+ * the first step's payer pays it, and the second step's gets it back.)
  */
 export const DLMM_LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
 
@@ -178,9 +197,9 @@ export const DLMM_LAUNCH_COST_LAMPORTS = 35_000_000n;
 /**
  * What bench_payer must hold before a DLMM Pro launch is sent: what it costs,
  * and the 0.05 SOL it lends for DLMM Pro's rent, which the same instruction
- * gives back. Beside its fee the first step needs 0.0538 SOL at its peak:
- * the budget and the token's record (0.0038 SOL). With the highest priority
- * fee on both
+ * gives back. Beside its fee the first step needs 0.0558 SOL at its peak:
+ * the budget, the token's record (0.0038 SOL) and the launch's wrapped-SOL
+ * account (0.0020 SOL). With the highest priority fee on both
  * transactions a launch can have sent by then, that stays under 0.06 SOL, so
  * this also covers the fees and leaves the payer's own account rent-exempt.
  * The close relay asks for it too (close-sale-relay.ts).
@@ -258,6 +277,9 @@ export async function buildDlmmCreatePoolInstruction(
       reserveY: a.reserveY,
       tickArrayLower: a.tickArrayLower,
       tickArrayUpper: a.tickArrayUpper,
+      // The launch's wrapped-SOL account: the step creates it, empty, for
+      // the guard it leaves in the pool, and the second step closes it.
+      launchWsol: a.launchWsol,
       // The program writes its event by calling itself (emit_cpi!).
       eventAuthority: a.eventAuthority,
       program: programAddress,
@@ -472,17 +494,21 @@ const NOBODY = "11111111111111111111111111111111" as Address;
  *   counted in seconds, no fee for volatility;
  * - `pool-range`: from the floor's price, in the template's tick spacing,
  *   from the floor tick to the top tick;
- * - `pool-liquidity`: the range holds the template's launch liquidity;
+ * - `pool-liquidity`: the range holds a launch's liquidity
+ *   (`isDlmmLaunchLiquidity`: the template's, or as much less as the
+ *   launch's guard can cost), the same at its two ticks;
  * - `position`: DLMM Pro's position, this pool's, under the program's NFT
  *   mint `["dlmm_position_nft_mint", mint]`;
  * - `position-liquidity`: its first range is the floor to the top and holds
- *   all the launch liquidity, none of it locked or vesting, and no other
- *   range holds any (the pull and the claims read the first);
+ *   a launch's liquidity, none of it locked or vesting, and no other range
+ *   holds any (the pull and the claims read the first);
  * - `position-nft`: its NFT is held for the token state;
- * - `tokens-bought`: the presale bought exactly what the curve gives;
+ * - `tokens-bought`: the presale bought exactly what the curve gives at the
+ *   liquidity the launch left in the position (the template's where the
+ *   position holds no launch's);
  * - `pool-presale`: the position holds the presale, less the pool's fee on
  *   it and the 10 lamports the program tolerates, worked out from the curve
- *   at the pool's price.
+ *   at the pool's price and that liquidity.
  */
 export type DlmmLaunchCheck =
   | "token-live"
@@ -664,19 +690,23 @@ function isClosedTo(
 }
 
 /**
- * The SOL a range of the template's liquidity holds at `sqrtPrice`, in
- * lamports: `liquidity * (price - floor) / 2^64`, rounded down, nothing at
- * or below the floor and the whole range at or above the top. It is
- * dlmm/numbers.ts's `positionLamports`, worked out from the template and the
- * pool's price alone, so that it holds whatever else is wrong with the pool.
- * The pool's own SOL account isn't used: SOL sent to it beforehand sits
- * there, counted by nobody.
+ * The SOL a range of `liquidity` holds at `sqrtPrice`, in lamports:
+ * `liquidity * (price - floor) / 2^64`, rounded down, nothing at or below
+ * the floor and the whole range at or above the top. It is
+ * dlmm/numbers.ts's `positionLamports`, worked out from the template, the
+ * launch's liquidity and the pool's price alone, so that it holds whatever
+ * else is wrong with the pool. The pool's own SOL account isn't used: SOL
+ * sent to it beforehand sits there, counted by nobody.
  */
-function rangeLamports(template: DlmmRangeTemplate, sqrtPrice: bigint): bigint {
+function rangeLamports(
+  template: DlmmRangeTemplate,
+  liquidity: bigint,
+  sqrtPrice: bigint
+): bigint {
   if (sqrtPrice <= template.floorSqrtPrice) return 0n;
   const price =
     sqrtPrice < template.topSqrtPrice ? sqrtPrice : template.topSqrtPrice;
-  return (template.launchLiquidity * (price - template.floorSqrtPrice)) >> 64n;
+  return (liquidity * (price - template.floorSqrtPrice)) >> 64n;
 }
 
 /**
@@ -767,6 +797,16 @@ export async function verifyDlmmLaunch(
     : null;
   // The pull and the claims read the position's first range.
   const [first, ...others] = position?.slots ?? [];
+  // The liquidity the launch left: the position's, where it holds a
+  // launch's; else the template's, so that what the record and the pool's
+  // price say is still compared with something.
+  const launched =
+    template === null
+      ? null
+      : first !== undefined &&
+          isDlmmLaunchLiquidity(template, first.unlockedLiquidity)
+        ? first.unlockedLiquidity
+        : template.launchLiquidity;
 
   const checks: Record<DlmmLaunchCheck, boolean> = {
     "token-live": live,
@@ -823,10 +863,10 @@ export async function verifyDlmmLaunch(
       template !== null &&
       floorTick !== null &&
       topTick !== null &&
-      floorTick.liquidityGross === template.launchLiquidity &&
-      floorTick.liquidityNet === template.launchLiquidity &&
-      topTick.liquidityGross === template.launchLiquidity &&
-      topTick.liquidityNet === -template.launchLiquidity,
+      isDlmmLaunchLiquidity(template, floorTick.liquidityGross) &&
+      floorTick.liquidityNet === floorTick.liquidityGross &&
+      topTick.liquidityGross === floorTick.liquidityGross &&
+      topTick.liquidityNet === -floorTick.liquidityGross,
     position:
       dlmm !== null &&
       position !== null &&
@@ -837,7 +877,7 @@ export async function verifyDlmmLaunch(
       first !== undefined &&
       first.tickLowerId === template.floorTick &&
       first.tickUpperId === template.topTick &&
-      first.unlockedLiquidity === template.launchLiquidity &&
+      isDlmmLaunchLiquidity(template, first.unlockedLiquidity) &&
       first.permanentLockedLiquidity === 0n &&
       first.vestingLiquidity === 0n &&
       others.every((slot) => slotLiquidity(slot) === 0n),
@@ -850,14 +890,25 @@ export async function verifyDlmmLaunch(
     "tokens-bought":
       record !== null &&
       template !== null &&
+      launched !== null &&
       presale !== null &&
-      record.tokensBought === dlmmPresaleTokens(template, presale),
+      record.tokensBought ===
+        dlmmPresaleTokens(
+          {
+            floorSqrtPrice: template.floorSqrtPrice,
+            launchLiquidity: launched,
+          },
+          presale
+        ),
     "pool-presale":
       pool !== null &&
       template !== null &&
+      launched !== null &&
       presale !== null &&
       presale > 0n &&
-      rangeLamports(template, pool.sqrtPrice) + 1n + PRESALE_DUST_LAMPORTS >=
+      rangeLamports(template, launched, pool.sqrtPrice) +
+        1n +
+        PRESALE_DUST_LAMPORTS >=
         presale - presaleFee(presale),
   };
   const failed = (Object.keys(checks) as DlmmLaunchCheck[]).filter(

@@ -14,9 +14,13 @@
  * creator authority (the program's PDA `["dlmm_pool_creator"]`, which signs
  * inside the first step), and its partner is that PDA with no share, so
  * Meteora keeps a tenth of each trading fee and none of that tenth is a
- * partner's. The first step leaves Bench's vault alone. (A token whose pool
- * was created before Bench had its config keeps its launch pool: its record
- * names no config, the pool has no partner, and Meteora keeps a fifth.)
+ * partner's. The first step moves only the launch's guard out of Bench's
+ * vault, into the token's own position (LAUNCH_GUARD_TOKENS: since DLMM Pro
+ * 0.2.0 a swap moves an empty pool's price for free, so the pool is never
+ * empty between the two steps); the second takes it out again and puts in
+ * the supply. (A token whose pool was created before Bench had its config
+ * keeps its launch pool: its record names no config, the pool has no
+ * partner, and Meteora keeps a fifth.)
  *
  * The template a token is checked against is the one its pool was created
  * with, from its DLMM Pro record (floor tick and tick spacing): a pool keeps
@@ -28,8 +32,8 @@
  *
  * Also here: which way the launcher's DLMM Pro launch went (one transaction,
  * two, or the second step alone), how many calls each step made of the 64 a
- * transaction may make, whether the first step left Bench's vault alone, and
- * what the launch cost Bench's payer, to the lamport.
+ * transaction may make, whether the first step moved only the guard out of
+ * Bench's vault, and what the launch cost Bench's payer, to the lamport.
  *
  * Pure: no chain access beyond address math, no server-only code.
  */
@@ -44,6 +48,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   FILL_ORDERS_DISCRIMINATOR,
   FillPhase,
+  LAUNCH_GUARD_TOKENS,
   OPEN_FILL_BOOK_DISCRIMINATOR,
   REVEAL_ORDERS_DISCRIMINATOR,
   SalePhase,
@@ -96,6 +101,7 @@ import {
   dlmmOpeningSqrtPrice,
   dlmmPresaleTokens,
   dlmmRangeTemplate,
+  isDlmmLaunchLiquidity,
   type DlmmRangeTemplate,
 } from "../../app/lib/dlmm/launch-template";
 import { inspectBenchPool, slotLiquidity } from "../../app/lib/dlmm/pool";
@@ -350,8 +356,8 @@ export type DlmmLaunchInput = {
   /**
    * Whether either of the launch's two helper accounts is still there:
    * `["launch_payer", mint]`, which pays DLMM Pro's rent in the first step,
-   * and `["launch_wsol", mint]`, where the second step wraps the trusted
-   * sale's SOL.
+   * and `["launch_wsol", mint]`, which the first step creates and the second
+   * wraps the trusted sale's SOL in and closes.
    */
   helpersLeft: boolean;
 };
@@ -406,6 +412,22 @@ export function rangeTokens(
     ((liquidity << 64n) * (template.topSqrtPrice - price)) /
     (price * template.topSqrtPrice)
   );
+}
+
+/**
+ * The tokens (base units) one unit of liquidity of the range stands for at
+ * the floor, as a fraction: `2^64 * (top - floor) / (floor * top)`. DLMM Pro
+ * takes this many times the liquidity, rounded up, for a deposit at the
+ * floor, and pays out as many, rounded down (checked against the SDK's
+ * figures for every template in app/lib/dlmm/sdk-parity.vectors.json).
+ */
+function tokensPerUnit(
+  template: Pick<DlmmRangeTemplate, "floorSqrtPrice" | "topSqrtPrice">
+): { numerator: bigint; denominator: bigint } {
+  return {
+    numerator: (template.topSqrtPrice - template.floorSqrtPrice) << 64n,
+    denominator: template.floorSqrtPrice * template.topSqrtPrice,
+  };
 }
 
 /** The lamports a range of `liquidity` holds at `sqrtPrice`: `liquidity * (price - floor) / 2^64`, rounded down. */
@@ -475,6 +497,35 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
       : null;
   const [first, ...others] = position?.slots ?? [];
   const liquidity = first ? slotLiquidity(first) : 0n;
+  // The liquidity the launch left (`isDlmmLaunchLiquidity`: the whole
+  // supply's, or less by what the launch's guard cost): the position's
+  // where it holds a launch's, else the template's, so that the record and
+  // the price are still compared with something.
+  const launched =
+    template === null
+      ? null
+      : isDlmmLaunchLiquidity(template, liquidity)
+        ? liquidity
+        : template.launchLiquidity;
+  const curve =
+    template !== null && launched !== null
+      ? { floorSqrtPrice: template.floorSqrtPrice, launchLiquidity: launched }
+      : null;
+  // The tokens the liquidity falls short of the whole supply's, rounded
+  // down: none where the launch put in the whole supply; else what the
+  // guard's way in and out left in the pool (a liquidity unit's worth in
+  // some templates) and what someone bought of the guard before the launch.
+  const unit = template ? tokensPerUnit(template) : null;
+  const missing =
+    template && unit && launched !== null
+      ? ((template.launchLiquidity - launched) * unit.numerator) /
+        unit.denominator
+      : null;
+  /** Whether `tokens` is less than one unit of liquidity's tokens and `more` base units. */
+  const withinUnit = (tokens: bigint, more: bigint) =>
+    unit !== null &&
+    tokens >= 0n &&
+    tokens * unit.denominator < unit.numerator + more * unit.denominator;
   const bought = input.launchRecord?.tokensBought ?? null;
   const checks: Check[] = [];
 
@@ -657,17 +708,17 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
   );
   checks.push(
     check(
-      "the range runs from the floor tick to the top tick, with the launch liquidity",
+      "the range runs from the floor tick to the top tick, with a launch's liquidity",
       template !== null &&
         floorTick !== null &&
         topTick !== null &&
         topTick.sqrtPrice === template.topSqrtPrice &&
-        floorTick.liquidityGross === template.launchLiquidity &&
-        floorTick.liquidityNet === template.launchLiquidity &&
-        topTick.liquidityGross === template.launchLiquidity &&
-        topTick.liquidityNet === -template.launchLiquidity,
+        isDlmmLaunchLiquidity(template, floorTick.liquidityGross) &&
+        floorTick.liquidityNet === floorTick.liquidityGross &&
+        topTick.liquidityGross === floorTick.liquidityGross &&
+        topTick.liquidityNet === -floorTick.liquidityGross,
       template
-        ? `ticks ${template.floorTick} to ${template.topTick}, liquidity ${template.launchLiquidity}`
+        ? `ticks ${template.floorTick} to ${template.topTick}, liquidity ${floorTick?.liquidityGross ?? "?"} (the whole supply's ${template.launchLiquidity})`
         : ""
     )
   );
@@ -707,26 +758,26 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
   );
   checks.push(
     check(
-      "the position holds the launch liquidity from the floor to the top, none locked or vesting, no other range",
+      "the position holds a launch's liquidity from the floor to the top, none locked or vesting, no other range",
       template !== null &&
         first !== undefined &&
         first.tickLowerId === template.floorTick &&
         first.tickUpperId === template.topTick &&
-        first.unlockedLiquidity === template.launchLiquidity &&
+        isDlmmLaunchLiquidity(template, first.unlockedLiquidity) &&
         first.permanentLockedLiquidity === 0n &&
         first.vestingLiquidity === 0n &&
         others.every((slot) => slotLiquidity(slot) === 0n)
     )
   );
-  const expectedBought = template ? dlmmPresaleTokens(template, buy) : null;
+  const expectedBought = curve ? dlmmPresaleTokens(curve, buy) : null;
   checks.push(
     check(
-      "the trusted sale bought exactly what the curve gives",
+      "the trusted sale bought exactly what the curve gives at the position's liquidity",
       bought !== null && bought === expectedBought,
       `${bought ?? "?"} base units bought, ${expectedBought ?? "?"} expected`
     )
   );
-  const opening = template ? dlmmOpeningSqrtPrice(template, buy) : null;
+  const opening = curve ? dlmmOpeningSqrtPrice(curve, buy) : null;
   checks.push(
     check(
       "the opening price is the trusted sale's",
@@ -754,7 +805,8 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
   );
   // The supply's liquidity is rounded down, by less than one unit of
   // liquidity's tokens at the floor, and the buy and this reading each
-  // round once more: under that plus 2 base units.
+  // round once more: under that plus 2 base units, and one more for the
+  // rounding of what the guard cost.
   const inRange =
     pool && template ? rangeTokens(liquidity, pool.sqrtPrice, template) : null;
   const short =
@@ -763,14 +815,11 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
       : null;
   checks.push(
     check(
-      "the position holds the supply less what the trusted sale bought, less one unit of liquidity's rounding",
-      short !== null &&
-        template !== null &&
-        short >= 0n &&
-        short * template.floorSqrtPrice * template.topSqrtPrice <
-          ((template.topSqrtPrice - template.floorSqrtPrice) << 64n) +
-            2n * template.floorSqrtPrice * template.topSqrtPrice,
-      short === null ? "" : `${short} base units of rounding`
+      "the position holds the supply less what the trusted sale bought, less what the launch's guard cost and one unit of liquidity's rounding",
+      short !== null && missing !== null && withinUnit(short - missing, 3n),
+      short === null || missing === null
+        ? ""
+        : `${short} base units short of the supply: ${missing} of them what the liquidity falls short of the whole supply's, ${short - missing} of rounding`
     )
   );
   // Only while no depositor has been paid: the payout vault then holds
@@ -785,16 +834,36 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
       tokenAmountOf(input.reserveX?.data),
       tokenAmountOf(input.payoutVault?.data),
     ];
+    // What none of the three holds: what someone bought of the launch's
+    // guard between the two steps (at most the guard). Where the launch put
+    // the whole supply's liquidity in, nobody did, and it is none; else it
+    // is the tokens the liquidity falls short of the whole supply's, less
+    // what the guard's way in and out left in the pool, to within a unit of
+    // liquidity's tokens. (Someone left holding fewer base units of the
+    // guard than the supply's own rounding, a dozen or so, would show here
+    // as tokens unaccounted for.)
+    const outside =
+      vault !== null && reserve !== null && payout !== null
+        ? TOTAL_SUPPLY - vault - reserve - payout
+        : null;
     checks.push(
       check(
-        "every token is accounted for: Bench's vault keeps dust, the pool's reserve and the payout vault hold the rest, the payout vault what the sale bought",
+        "every token is accounted for: Bench's vault keeps dust, the pool's reserve and the payout vault hold the rest but what someone bought of the launch's guard before the launch, the payout vault what the sale bought",
         vault !== null &&
-          reserve !== null &&
-          payout !== null &&
-          vault + reserve + payout === TOTAL_SUPPLY &&
+          outside !== null &&
+          missing !== null &&
+          template !== null &&
           payout === bought &&
-          vault <= SUPPLY_DUST,
-        `${vault ?? "?"} base units in Bench's vault`
+          vault <= SUPPLY_DUST &&
+          outside >= 0n &&
+          (launched === template.launchLiquidity
+            ? outside === 0n
+            : outside <= LAUNCH_GUARD_TOKENS &&
+              withinUnit(
+                outside > missing ? outside - missing : missing - outside,
+                3n
+              )),
+        `${vault ?? "?"} base units in Bench's vault${outside ? `, ${outside} held by whoever bought them of the launch's guard` : ""}`
       )
     );
   }
@@ -836,8 +905,9 @@ export function dlmmSwapEventsOf(
  * (dlmm-devnet.ts: dlmmRunsOf): where this run created the pool, its
  * `DlmmPoolCreated` names the record's pool, position, range and floor
  * price; `Launched` names the pool and the position, the frozen amount, the
- * tokens bought, the launch liquidity and no anchor (docs/dlmm-pro.md,
- * section 2, item 7).
+ * tokens bought, the launch's liquidity (the whole supply's, or less by
+ * what the launch's guard cost), whose curve gives those tokens, and no
+ * anchor (docs/dlmm-pro.md, section 2, item 7).
  *
  * Since the fill (step 15) the launch buys with the fill's total, `buy`, and
  * its event says what it moved for the refunds: the rest of the frozen
@@ -882,7 +952,7 @@ export function dlmmLaunchEventChecks(input: {
     );
   checks.push(
     check(
-      "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, the launch liquidity, no anchor",
+      "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, a launch's liquidity and what it buys, no anchor",
       launched !== null &&
         record !== null &&
         template !== null &&
@@ -892,7 +962,15 @@ export function dlmmLaunchEventChecks(input: {
         launched.presaleTotal === input.buy &&
         launched.refunds === input.presale - input.buy &&
         launched.tokensBought === input.launchRecord?.tokensBought &&
-        launched.liquidity === template.launchLiquidity &&
+        isDlmmLaunchLiquidity(template, launched.liquidity) &&
+        launched.tokensBought ===
+          dlmmPresaleTokens(
+            {
+              floorSqrtPrice: template.floorSqrtPrice,
+              launchLiquidity: launched.liquidity,
+            },
+            input.buy
+          ) &&
         launched.anchorLiquidity === 0n,
       launched
         ? `${launched.tokensBought} base units bought for ${formatSol(launched.presaleTotal)} SOL, ${formatSol(launched.refunds)} SOL for the refunds`
@@ -1111,8 +1189,12 @@ const TOKEN_TRANSFERS: readonly {
   { tag: 12, sourceAt: 0, destinationAt: 2 },
 ];
 
-/** What some calls moved out of a token account and back into it, in base units. */
-export type VaultMoves = { out: bigint; back: bigint };
+/**
+ * What some calls moved out of a token account and back into it, in base
+ * units, and where what went out went, each account once, in the order
+ * the calls first named it.
+ */
+export type VaultMoves = { out: bigint; back: bigint; outTo: Address[] };
 
 /**
  * What `called` moved out of the token account `vault` and back into it:
@@ -1125,15 +1207,18 @@ export function vaultMovesOf(
   called: readonly WatchInstruction[],
   vault: Address
 ): VaultMoves | null {
-  const moves = { out: 0n, back: 0n };
+  const moves: VaultMoves = { out: 0n, back: 0n, outTo: [] };
   for (const { programAddress, accounts, data } of called) {
     if (programAddress !== TOKEN_PROGRAM_ADDRESS || !accounts.includes(vault))
       continue;
     const transfer = TOKEN_TRANSFERS.find(({ tag }) => data[0] === tag);
     if (!transfer || data.length < 9) return null;
     const amount = getU64Decoder().decode(data, 1);
-    if (accounts[transfer.sourceAt] === vault) moves.out += amount;
-    else if (accounts[transfer.destinationAt] === vault) moves.back += amount;
+    if (accounts[transfer.sourceAt] === vault) {
+      moves.out += amount;
+      const to = accounts[transfer.destinationAt];
+      if (!moves.outTo.includes(to)) moves.outTo.push(to);
+    } else if (accounts[transfer.destinationAt] === vault) moves.back += amount;
     else return null;
   }
   return moves;
@@ -1143,7 +1228,9 @@ export function vaultMovesOf(
  * The first step, where this run sent it, held to what it may do with the
  * token's supply (docs/creator-withdrawal-model.md, Access guarantees 1):
  * before it Bench's vault holds every token there is, and the step moves
- * none of it. So the vault held the whole supply when the step ended, also
+ * only the launch's guard out of it, into the pool's token reserve, for
+ * the token's own position (DLMM Pro takes what the guard's liquidity
+ * costs, at most LAUNCH_GUARD_TOKENS), and nothing back. That holds also
  * where the second step ran right behind it in the same transaction and no
  * state between the two was ever on the chain. Read from the step's own
  * calls as the node lists them (`ownInstructionsOf`, `vaultMovesOf`).
@@ -1153,6 +1240,8 @@ export function dlmmFirstStepChecks(input: {
   vaultBefore: bigint | null;
   /** What the first step's calls moved out of that vault and back; null where they couldn't be read. */
   moves: VaultMoves | null;
+  /** The pool's token reserve, as the token's DLMM Pro record names it. */
+  reserveX: Address;
 }): Check[] {
   const { vaultBefore, moves } = input;
   return [
@@ -1162,10 +1251,15 @@ export function dlmmFirstStepChecks(input: {
       `${vaultBefore ?? "?"} base units`
     ),
     check(
-      "the first step moved nothing out of Bench's vault or into it: the vault held the whole supply when the step ended",
-      moves !== null && moves.out === 0n && moves.back === 0n,
+      "the first step moved only the launch's guard out of Bench's vault, into the pool's token reserve, and nothing back",
+      moves !== null &&
+        moves.out > 0n &&
+        moves.out <= LAUNCH_GUARD_TOKENS &&
+        moves.back === 0n &&
+        moves.outTo.length === 1 &&
+        moves.outTo[0] === input.reserveX,
       moves
-        ? `${moves.out} base unit(s) out, ${moves.back} back`
+        ? `${moves.out} base unit(s) out${moves.outTo.length > 0 ? ` to ${moves.outTo.join(", ")}` : ""}, ${moves.back} back`
         : "the step's calls couldn't be read"
     ),
   ];
@@ -1174,25 +1268,42 @@ export function dlmmFirstStepChecks(input: {
 /**
  * What the first step left, read between the two steps: where the token's
  * pool was created earlier and its launch hasn't run yet. Bench's vault
- * holds the whole supply, and no token account of the launch's is there
- * yet: `["launch_wsol", mint]`, where the second step wraps the trusted
- * sale's SOL, is the second step's to create.
+ * holds the supply but for the launch's guard, which DLMM Pro took into
+ * the pool (at most LAUNCH_GUARD_TOKENS), and the launch's wrapped-SOL
+ * account `["launch_wsol", mint]` is there, the launch payer's, for the
+ * second step to wrap the trusted sale's SOL in and close. (Before the
+ * guard, 2026-12-11, the first step left the whole supply in the vault and
+ * no such account; no pool of that build waits between its steps.)
  */
 export function dlmmBetweenStepsChecks(input: {
   /** Base units in Bench's token vault; null if it couldn't be read. */
   vaultTokens: bigint | null;
-  /** Whether a token account is at `["launch_wsol", mint]`. */
-  wsolLeft: boolean;
+  /** What lies at `["launch_wsol", mint]`; null where nothing does. */
+  wsol: AccountData | null;
+  /** The launch's payer `["launch_payer", mint]`, whose the wrapped-SOL account is. */
+  launchPayer: Address;
 }): Check[] {
+  const { vaultTokens, wsol } = input;
+  const guard = vaultTokens === null ? null : TOTAL_SUPPLY - vaultTokens;
+  const wrapped = tokenAmountOf(wsol?.data);
   return [
     check(
-      "the first step left the whole supply in Bench's vault",
-      input.vaultTokens === TOTAL_SUPPLY,
-      `${input.vaultTokens ?? "?"} base units`
+      "the first step left the supply in Bench's vault but for the launch's guard, which it put into the pool",
+      guard !== null && guard > 0n && guard <= LAUNCH_GUARD_TOKENS,
+      `${vaultTokens ?? "?"} base units, ${guard ?? "?"} in the pool`
     ),
     check(
-      "the first step left no token account behind: the second step's wrapped-SOL account isn't there yet",
-      !input.wsolLeft
+      "the first step left the launch's wrapped-SOL account for the second step: a wrapped-SOL account of the launch's payer",
+      wsol !== null &&
+        wsol.owner === TOKEN_PROGRAM_ADDRESS &&
+        addressAt(wsol.data, 0) === WSOL_MINT_ADDRESS &&
+        addressAt(wsol.data, 32) === input.launchPayer &&
+        wrapped !== null,
+      wsol === null
+        ? "nothing there"
+        : wrapped
+          ? `${formatSol(wrapped)} SOL in it, sent there by someone: the second step hands it to its payer`
+          : ""
     ),
   ];
 }
@@ -1214,9 +1325,13 @@ export type Lamports = { before: bigint; after: bigint };
  *   came from the token's SOL vault, not from the payer, and what someone
  *   sent to its address beforehand counts against its rent;
  * - less what lay at the helper accounts (`launch_payer`, which pays DLMM
- *   Pro's rent in the first step, and `launch_wsol`, where the second step
- *   wraps the trusted sale's SOL), which exist only inside the launch and
- *   give everything to the payer;
+ *   Pro's rent in the first step, and `launch_wsol`, which the first step's
+ *   payer pays the rent of and the second step wraps the trusted sale's SOL
+ *   in), which the second step empties and closes, giving their lamports to
+ *   its payer: where the pool was created earlier, the payer gets the
+ *   wrapped-SOL account's rent back here. What someone paid into the pool
+ *   for tokens of the launch's guard goes to the token's SOL vault, not to
+ *   the payer;
  * - the close's fill book and orders (step 15), which the payer opened for
  *   the launch: what they gained, less the refunds the launch moved into the
  *   book from the token's SOL vault.

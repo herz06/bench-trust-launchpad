@@ -52,9 +52,9 @@
  *       wrapped SOL through the config the record names (Bench's, the one
  *       in the settings, where this run created it), created by the token
  *       state, its partner the program's PDA with no share, and closed to
- *       everyone but the token state; Bench's vault holding the whole
- *       supply all through the first step; the tokens the trusted sale
- *       bought; the launch's own events (from the program's calls to
+ *       everyone but the token state; the first step moving only the
+ *       launch's guard out of Bench's vault, into the pool; the tokens the
+ *       trusted sale bought; the launch's own events (from the program's calls to
  *       itself) and DLMM Pro's event of the trusted sale's buy, with
  *       Meteora's tenth of its fee; and what Bench's payer paid for it, to
  *       the lamport. A token whose pool was created before Bench had its
@@ -1300,8 +1300,8 @@ async function landedSince(mark: number) {
  * settings make them otherwise, through the config they name; and, for
  * what the launch costs, the accounts it leaves, the pool's SOL reserve,
  * and its two helpers (`launch_payer`, which pays DLMM Pro's rent, and
- * `launch_wsol`, where the second step wraps the trusted sale's SOL), which
- * exist only inside the launch.
+ * `launch_wsol`, which the first step creates and the second wraps the
+ * trusted sale's SOL in), which the second step closes.
  */
 async function dlmmLaunchAccounts(
   mint: Address,
@@ -1417,8 +1417,8 @@ async function launchSaleOnDlmm(
     report(
       dlmmBetweenStepsChecks({
         vaultTokens: vaultBefore,
-        wsolLeft:
-          before[costed.indexOf(a.launchWsol)]?.owner === TOKEN_PROGRAM_ADDRESS,
+        wsol: before[costed.indexOf(a.launchWsol)] ?? null,
+        launchPayer: a.launchPayer,
       })
     );
   const launcher = await launcherDependencies();
@@ -1469,6 +1469,7 @@ async function launchSaleOnDlmm(
       dlmmFirstStepChecks({
         vaultBefore,
         moves: firstStep ? vaultMovesOf(firstStep.called, a.tokenVault) : null,
+        reserveX: a.reserveX,
       })
     );
   }

@@ -32,6 +32,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   FILL_ORDERS_DISCRIMINATOR,
   FillPhase,
+  LAUNCH_GUARD_TOKENS,
   OPEN_FILL_BOOK_DISCRIMINATOR,
   REVEAL_ORDERS_DISCRIMINATOR,
   SalePhase,
@@ -48,12 +49,17 @@ import { findDlmmLaunchPoolAddress } from "../../app/lib/dlmm/addresses";
 import { findDlmmPoolCreatorAddress } from "../../app/lib/dlmm/bench-addresses";
 import { dlmmTemplateArguments } from "../../app/lib/dlmm/bench-settings";
 import {
+  dlmmOpeningSqrtPrice,
+  dlmmPresaleTokens,
+  dlmmTokensLiquidity,
+} from "../../app/lib/dlmm/launch-template";
+import {
   DLMM_PRO_PROGRAM_ADDRESS,
   EVENT_TAG,
   POOL_TYPE_LAUNCH,
   POOL_TYPE_STATIC,
 } from "../../app/lib/dlmm/program";
-import { sqrtPriceAtTick } from "../../app/lib/dlmm/ticks";
+import { sqrtPriceAtTick, tickAtSqrtPrice } from "../../app/lib/dlmm/ticks";
 import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
@@ -91,8 +97,12 @@ const ARGS = dlmmTemplateArguments({
   tickSpacing: vectors.template.tickSpacing,
 });
 const T = ARGS.template;
-/** What the launches left in Bench's token vault: the pulls right after them found 13 base units there. */
-const VAULT_DUST = 13n;
+/**
+ * What the launches left in Bench's token vault: the pulls right after them
+ * found 12 base units there (13 before the launch's guard, whose way into
+ * the pool and out again leaves one in the pool's reserve).
+ */
+const VAULT_DUST = 12n;
 
 const bytes = (base64: string) =>
   new Uint8Array(getBase64Encoder().encode(base64));
@@ -277,6 +287,62 @@ async function failing(
   return failedNames(dlmmLaunchChecks(change(await launchInput(index))));
 }
 
+/** DLMM Pro's tokens for `liquidity` at the floor, rounded up, as a deposit takes them. */
+const tokensIn = (liquidity: bigint) => {
+  const numerator = (liquidity << 64n) * (T.topSqrtPrice - T.floorSqrtPrice);
+  const denominator = T.floorSqrtPrice * T.topSqrtPrice;
+  return (numerator + denominator - 1n) / denominator;
+};
+
+/**
+ * The recorded launch `index` as it goes where someone bought `held` base
+ * units of the launch's guard between the two steps: the second step put in
+ * what the vault then held, the supply less those and less the base unit
+ * the guard's way in and out left in the pool, so the position holds that
+ * much less liquidity; the sale bought along that curve, the price opened
+ * where it left it, and the tokens are where DLMM Pro put them, but for the
+ * buyer's. Byte edits: the pool's active liquidity at 328, its price at 360
+ * and its tick at 560 (app/lib/dlmm/accounts.ts), the two ticks' net and
+ * gross at 16 and 32, the position's first range at 144.
+ */
+async function afterAGuardBuy(
+  index: number,
+  held: bigint
+): Promise<DlmmLaunchInput> {
+  const input = await launchInput(index);
+  const left = 1n;
+  const supply = TOTAL_SUPPLY - left - held;
+  const liquidity = dlmmTokensLiquidity(T, supply);
+  const deposited = tokensIn(liquidity);
+  const curve = {
+    floorSqrtPrice: T.floorSqrtPrice,
+    launchLiquidity: liquidity,
+  };
+  const bought = dlmmPresaleTokens(curve, input.buy);
+  const opening = dlmmOpeningSqrtPrice(curve, input.buy);
+  return {
+    ...input,
+    pool: edited(input.pool, (data) => {
+      setU128(data, 328, liquidity);
+      setU128(data, 360, opening);
+      view(data).setInt32(560, tickAtSqrtPrice(opening), true);
+    }),
+    floorTickArray: edited(input.floorTickArray, (data) => {
+      setI128(data, tickAt(data, T.floorTick) + 16, liquidity);
+      setU128(data, tickAt(data, T.floorTick) + 32, liquidity);
+    }),
+    topTickArray: edited(input.topTickArray, (data) => {
+      setI128(data, tickAt(data, T.topTick) + 16, -liquidity);
+      setU128(data, tickAt(data, T.topTick) + 32, liquidity);
+    }),
+    position: edited(input.position, (data) => setU128(data, 144, liquidity)),
+    launchRecord: { ...input.launchRecord!, tokensBought: bought },
+    tokenVault: tokenAccount(OTHER, input.mint, OTHER, supply - deposited),
+    reserveX: tokenAccount(OTHER, input.mint, OTHER, deposited + left - bought),
+    payoutVault: tokenAccount(OTHER, input.mint, OTHER, bought),
+  };
+}
+
 const LIVE = "the token is live, the frozen amount unchanged";
 const LAUNCH_RECORD =
   "the launch record names DLMM Pro, the pool and the position of the token's DLMM record, no restart owed";
@@ -298,20 +364,21 @@ const FEE_STEP = "the fee schedule is Bench's, with the template's step";
 const CLOSED =
   "the pool is closed to everyone but the token state, with the template's target, not reached";
 const RANGE =
-  "the range runs from the floor tick to the top tick, with the launch liquidity";
+  "the range runs from the floor tick to the top tick, with a launch's liquidity";
 const BENCH_POOL = "the app reads it as a Bench pool, with the position";
 const POSITION =
   "the position is the pool's, under Bench's NFT mint, its NFT held by the token state";
 const POSITION_LIQUIDITY =
-  "the position holds the launch liquidity from the floor to the top, none locked or vesting, no other range";
-const BOUGHT = "the trusted sale bought exactly what the curve gives";
+  "the position holds a launch's liquidity from the floor to the top, none locked or vesting, no other range";
+const BOUGHT =
+  "the trusted sale bought exactly what the curve gives at the position's liquidity";
 const OPENING = "the opening price is the trusted sale's";
 const SOL_HELD =
   "the position holds the trusted sale's SOL less the pool's 1.5% fee, to the lamport's rounding";
 const SUPPLY_HELD =
-  "the position holds the supply less what the trusted sale bought, less one unit of liquidity's rounding";
+  "the position holds the supply less what the trusted sale bought, less what the launch's guard cost and one unit of liquidity's rounding";
 const ACCOUNTED =
-  "every token is accounted for: Bench's vault keeps dust, the pool's reserve and the payout vault hold the rest, the payout vault what the sale bought";
+  "every token is accounted for: Bench's vault keeps dust, the pool's reserve and the payout vault hold the rest but what someone bought of the launch's guard before the launch, the payout vault what the sale bought";
 const HELPERS =
   "the launch's helper accounts are gone: its payer of rent, and its wrapped-SOL account";
 
@@ -894,6 +961,65 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
     ).toEqual([ACCOUNTED]);
   });
 
+  test("a launch after someone bought of the guard between the two steps: less liquidity, the sale's tokens along its curve, the buyer's tokens accounted for", async () => {
+    // About half the guard for 0.005 SOL, nearly all of it for 0.47 SOL,
+    // all but five thousandths of a token for 1,000 SOL
+    // (anchor/programs/bench/tests/dlmm_outsiders.rs), and the whole of it.
+    for (const held of [
+      508_374_626n,
+      989_816_947n,
+      999_995_151n,
+      LAUNCH_GUARD_TOKENS - 1n,
+    ]) {
+      const input = await afterAGuardBuy(5, held);
+      expect(
+        view(input.position!.data).getBigUint64(144, true) < T.launchLiquidity
+      ).toBe(true);
+      const checks = dlmmLaunchChecks(input);
+      expect({ held, failed: failedNames(checks) }).toEqual({
+        held,
+        failed: [],
+      });
+      const accounted = checks.find(({ name }) => name === ACCOUNTED)!;
+      expect(accounted.detail).toContain(
+        `${held} held by whoever bought them of the launch's guard`
+      );
+      // The sale bought fewer tokens than on the whole supply's liquidity.
+      expect(input.launchRecord!.tokensBought).toBeLessThan(
+        BigInt(vectors.launches[5].tokensBought)
+      );
+    }
+    // Tokens gone elsewhere as well: a hundred base units more than the
+    // liquidity says someone bought.
+    const input = await afterAGuardBuy(5, 508_374_626n);
+    expect(
+      failedNames(
+        dlmmLaunchChecks({
+          ...input,
+          reserveX: edited(input.reserveX, (data) =>
+            view(data).setBigUint64(
+              64,
+              view(data).getBigUint64(64, true) - 100n,
+              true
+            )
+          ),
+        })
+      )
+    ).toEqual([ACCOUNTED]);
+    // More than the guard bought: less liquidity than any launch leaves.
+    const beyond = await afterAGuardBuy(5, LAUNCH_GUARD_TOKENS + 10_000n);
+    // The SOL the position holds is still what its own liquidity and price
+    // say: that check reads no template.
+    expect(failedNames(dlmmLaunchChecks(beyond))).toEqual([
+      RANGE,
+      POSITION_LIQUIDITY,
+      BOUGHT,
+      OPENING,
+      SUPPLY_HELD,
+      ACCOUNTED,
+    ]);
+  });
+
   test("the payout vault short of what the sale bought, the supply adding up all the same", async () => {
     const bought = BigInt(vectors.launches[3].tokensBought);
     expect(
@@ -1123,6 +1249,8 @@ describe("the calls each step made", () => {
 describe("what the first step did with Bench's vault", () => {
   const VAULT = address(vectors.tokens[0].reserveX);
   const SHOWN = address(vectors.tokens[0].reserveY);
+  /** The pool's token reserve, where the launch's guard goes. */
+  const RESERVE = address(vectors.tokens[1].reserveX);
   const amount = (value: bigint) => [...getU64Encoder().encode(value)];
   /** SPL Token's Transfer (source, destination, authority) and TransferChecked (source, mint, destination, authority). */
   const transfer = (from: Address, to: Address, value: bigint) =>
@@ -1140,18 +1268,28 @@ describe("what the first step did with Bench's vault", () => {
     transfer(SHOWN, VAULT, 1n),
     ran(TOKEN_PROGRAM_ADDRESS, [SHOWN, OTHER, OTHER], [9]),
   ];
-  /** Today's first step: DLMM Pro's calls, none of the Token program's with the vault. */
+  /** What DLMM Pro takes of the vault for the launch's guard at the recorded template (tests/common/dlmm.rs: GUARD_TOKENS_IN). */
+  const GUARD_IN = 999_999_988n;
+  /** Today's first step: DLMM Pro's calls, the guard's tokens out of the vault into the pool's reserve among them. */
   const created = [
     ran(DLMM_PRO_PROGRAM_ADDRESS, [OTHER, MINT, OTHER], [149, 82, 72]),
     ran(TOKEN_PROGRAM_ADDRESS, [SHOWN, OTHER, OTHER], [9]),
+    ran(DLMM_PRO_PROGRAM_ADDRESS, [OTHER, VAULT, RESERVE], [55, 9, 7]),
+    transferChecked(VAULT, RESERVE, GUARD_IN),
   ];
+  /** The first step before the launch's guard: nothing out of the vault. */
+  const unguarded = created.slice(0, 2);
   const BEFORE = "before the launch Bench's vault held the whole supply";
   const UNIT =
-    "the first step moved nothing out of Bench's vault or into it: the vault held the whole supply when the step ended";
+    "the first step moved only the launch's guard out of Bench's vault, into the pool's token reserve, and nothing back";
 
-  test("what a step's calls moved out of the vault and back into it", () => {
-    expect(vaultMovesOf(proof, VAULT)).toEqual({ out: 1n, back: 1n });
-    expect(vaultMovesOf([], VAULT)).toEqual({ out: 0n, back: 0n });
+  test("what a step's calls moved out of the vault and back into it, and where to", () => {
+    expect(vaultMovesOf(proof, VAULT)).toEqual({
+      out: 1n,
+      back: 1n,
+      outTo: [SHOWN],
+    });
+    expect(vaultMovesOf([], VAULT)).toEqual({ out: 0n, back: 0n, outTo: [] });
     expect(
       vaultMovesOf(
         [
@@ -1161,14 +1299,24 @@ describe("what the first step did with Bench's vault", () => {
         ],
         VAULT
       )
-    ).toEqual({ out: 7n, back: 3n });
+    ).toEqual({ out: 7n, back: 3n, outTo: [SHOWN] });
+    expect(
+      vaultMovesOf(
+        [
+          transfer(VAULT, RESERVE, 5n),
+          transfer(VAULT, SHOWN, 2n),
+          transfer(VAULT, RESERVE, 1n),
+        ],
+        VAULT
+      )
+    ).toEqual({ out: 8n, back: 0n, outTo: [RESERVE, SHOWN] });
     // Transfers between other accounts, and another program naming the vault.
     expect(
       vaultMovesOf(
         [transfer(SHOWN, OTHER, 9n), ran(OTHER, [VAULT], [3, ...amount(9n)])],
         VAULT
       )
-    ).toEqual({ out: 0n, back: 0n });
+    ).toEqual({ out: 0n, back: 0n, outTo: [] });
   });
 
   test("nothing is said where the Token program did anything else with the vault", () => {
@@ -1182,54 +1330,115 @@ describe("what the first step did with Bench's vault", () => {
       expect(vaultMovesOf([...proof, other], VAULT)).toBeNull();
   });
 
-  test("the first step, where this run sent it: the whole supply before it, nothing out or in", () => {
+  test("the first step, where this run sent it: the whole supply before it, the guard out into the pool's reserve, nothing back", () => {
     const moves = vaultMovesOf(created, VAULT);
-    expect(moves).toEqual({ out: 0n, back: 0n });
-    const checks = dlmmFirstStepChecks({ vaultBefore: TOTAL_SUPPLY, moves });
+    expect(moves).toEqual({ out: GUARD_IN, back: 0n, outTo: [RESERVE] });
+    const checks = dlmmFirstStepChecks({
+      vaultBefore: TOTAL_SUPPLY,
+      moves,
+      reserveX: RESERVE,
+    });
     expect(checks.map(({ name }) => name)).toEqual([BEFORE, UNIT]);
     expect(failedNames(checks)).toEqual([]);
-    expect(checks[1].detail).toBe("0 base unit(s) out, 0 back");
-    const failed = (input: Parameters<typeof dlmmFirstStepChecks>[0]) =>
-      failedNames(dlmmFirstStepChecks(input));
+    expect(checks[1].detail).toBe(
+      `999999988 base unit(s) out to ${RESERVE}, 0 back`
+    );
+    const failed = (
+      input: Omit<Parameters<typeof dlmmFirstStepChecks>[0], "reserveX">
+    ) => failedNames(dlmmFirstStepChecks({ ...input, reserveX: RESERVE }));
     expect(failed({ vaultBefore: TOTAL_SUPPLY - 1n, moves })).toEqual([BEFORE]);
     expect(failed({ vaultBefore: null, moves })).toEqual([BEFORE]);
+    // The whole guard is the most it may take.
+    expect(
+      failed({
+        vaultBefore: TOTAL_SUPPLY,
+        moves: { out: LAUNCH_GUARD_TOKENS, back: 0n, outTo: [RESERVE] },
+      })
+    ).toEqual([]);
     for (const wrong of [
-      // A unit lent and put back, as before Bench's config; one kept; one
-      // put in; the calls unread.
+      // A unit lent and put back, as before Bench's config; nothing out, as
+      // before the guard; a unit more than the guard; the guard elsewhere,
+      // or partly; a unit put back; the calls unread.
       vaultMovesOf(proof, VAULT),
-      { out: 1n, back: 0n },
-      { out: 0n, back: 1n },
+      vaultMovesOf(unguarded, VAULT),
+      { out: LAUNCH_GUARD_TOKENS + 1n, back: 0n, outTo: [RESERVE] },
+      { out: GUARD_IN, back: 0n, outTo: [SHOWN] },
+      { out: GUARD_IN, back: 0n, outTo: [RESERVE, SHOWN] },
+      { out: GUARD_IN, back: 1n, outTo: [RESERVE] },
       null,
     ])
       expect(failed({ vaultBefore: TOTAL_SUPPLY, moves: wrong })).toEqual([
         UNIT,
       ]);
     expect(
-      dlmmFirstStepChecks({ vaultBefore: TOTAL_SUPPLY, moves: null })[1].detail
+      dlmmFirstStepChecks({
+        vaultBefore: TOTAL_SUPPLY,
+        moves: null,
+        reserveX: RESERVE,
+      })[1].detail
     ).toBe("the step's calls couldn't be read");
   });
 
-  test("between the steps, where the pool was created earlier: the whole supply in the vault, no token account left behind", () => {
-    const WHOLE = "the first step left the whole supply in Bench's vault";
-    const GONE =
-      "the first step left no token account behind: the second step's wrapped-SOL account isn't there yet";
-    const checks = dlmmBetweenStepsChecks({
-      vaultTokens: TOTAL_SUPPLY,
-      wsolLeft: false,
-    });
-    expect(checks.map(({ name }) => name)).toEqual([WHOLE, GONE]);
+  test("between the steps, where the pool was created earlier: the supply in the vault but for the guard, the launch's wrapped-SOL account there", () => {
+    const LEFT =
+      "the first step left the supply in Bench's vault but for the launch's guard, which it put into the pool";
+    const WSOL =
+      "the first step left the launch's wrapped-SOL account for the second step: a wrapped-SOL account of the launch's payer";
+    const PAYER = address(vectors.tokens[0].oracle);
+    const wsol = (
+      amount = 0n,
+      owner: Address = PAYER,
+      mint: Address = WSOL_MINT_ADDRESS
+    ) => tokenAccount(TOKEN_PROGRAM_ADDRESS, mint, owner, amount);
+    const between = (
+      vaultTokens: bigint | null,
+      account: AccountData | null = wsol()
+    ) =>
+      dlmmBetweenStepsChecks({
+        vaultTokens,
+        wsol: account,
+        launchPayer: PAYER,
+      });
+    const checks = between(TOTAL_SUPPLY - GUARD_IN);
+    expect(checks.map(({ name }) => name)).toEqual([LEFT, WSOL]);
     expect(failedNames(checks)).toEqual([]);
-    expect(
-      failedNames(
-        dlmmBetweenStepsChecks({
-          vaultTokens: TOTAL_SUPPLY - 1n,
-          wsolLeft: false,
-        })
-      )
-    ).toEqual([WHOLE]);
-    expect(
-      failedNames(dlmmBetweenStepsChecks({ vaultTokens: null, wsolLeft: true }))
-    ).toEqual([WHOLE, GONE]);
+    expect(checks[0].detail).toBe(
+      `${TOTAL_SUPPLY - GUARD_IN} base units, 999999988 in the pool`
+    );
+    expect(checks[1].detail).toBe("");
+    // Lamports someone sent to its address before the first step are
+    // wrapped SOL in it.
+    const sent = between(TOTAL_SUPPLY - GUARD_IN, wsol(12_345n));
+    expect(failedNames(sent)).toEqual([]);
+    expect(sent[1].detail).toContain("sent there by someone");
+    // The whole guard at the most.
+    expect(failedNames(between(TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS))).toEqual(
+      []
+    );
+    // The whole supply, as a first step from before the guard left it; more
+    // than the guard out; nothing read.
+    for (const vaultTokens of [
+      TOTAL_SUPPLY,
+      TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS - 1n,
+      null,
+    ])
+      expect(failedNames(between(vaultTokens))).toEqual([LEFT]);
+    // No account; someone else's; another mint's; another program's; an
+    // address that only holds lamports.
+    for (const account of [
+      null,
+      wsol(0n, OTHER),
+      wsol(0n, PAYER, MINT),
+      { ...wsol(), owner: DLMM_PRO_PROGRAM_ADDRESS },
+      // (The System Program's address is all zeroes, as is "no config".)
+      { owner: NO_CONFIG, data: new Uint8Array(0) },
+    ])
+      expect(failedNames(between(TOTAL_SUPPLY - GUARD_IN, account))).toEqual([
+        WSOL,
+      ]);
+    expect(between(TOTAL_SUPPLY - GUARD_IN, null)[1].detail).toBe(
+      "nothing there"
+    );
   });
 });
 
@@ -1388,7 +1597,7 @@ describe("what the launch wrote of itself", () => {
   const CREATED_EVENT =
     "the pool's creation wrote its event, from the program's call to itself: the record's pool, position, range and floor price";
   const LAUNCHED_EVENT =
-    "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, the launch liquidity, no anchor";
+    "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, a launch's liquidity and what it buys, no anchor";
   const BUY_EVENT =
     "DLMM Pro's event of the trusted sale's buy: what the launch bought with in, the tokens bought out, and of the pool's fee a tenth Meteora's, nothing a referral's or a partner's";
   const eventChecks = (
@@ -1531,7 +1740,14 @@ describe("what the launch wrote of itself", () => {
       { refunds: 1n },
       { presaleTotal: read.launched.presaleTotal - 1n },
       { tokensBought: read.launched.tokensBought + 1n },
+      // A launch's liquidity whose curve gives other tokens; more than the
+      // whole supply's; less than any launch leaves.
       { liquidity: T.launchLiquidity - 1n },
+      { liquidity: T.launchLiquidity + 1n },
+      {
+        liquidity:
+          dlmmTokensLiquidity(T, TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS) - 1n,
+      },
       { pool: OTHER },
     ])
       expect(

@@ -13,7 +13,12 @@
  * - the pool is closed to everyone but Bench's program by a target no swap
  *   reaches: the top's price, as basis points of the floor's;
  * - the whole supply goes in from the floor up, tokens only, and the
- *   trusted sale's SOL then buys along that curve.
+ *   trusted sale's SOL then buys along that curve. (Since the launch's
+ *   guard, 2026-12-11, the supply goes in in two steps: the guard first,
+ *   out again and in with the rest. Its way in and out can leave a base
+ *   unit in the pool, and a stranger can have bought some of it in between,
+ *   so a launched pool's liquidity is the template's or a little less:
+ *   `dlmmTokensLiquidity`.)
  *
  * The program works the same numbers out when the admin sets the template
  * and refuses any other. Integer math only. The tick prices are ticks.ts's,
@@ -23,6 +28,7 @@
  *
  * No server-only code: it runs in a browser.
  */
+import { LAUNCH_GUARD_TOKENS } from "../../generated/bench";
 import {
   FEE_FLOOR_MARKET_CAP,
   FEE_NUMBER_OF_PERIODS,
@@ -65,7 +71,10 @@ export type DlmmLaunchTemplate = {
   targetIncreaseBps: bigint;
   /** The fee schedule's `sqrtPriceStepBps`. */
   feeSqrtPriceStepBps: number;
-  /** The liquidity of the whole supply from the floor to the top, tokens only. */
+  /**
+   * The liquidity of the whole supply from the floor to the top, tokens
+   * only: the most a launch leaves in the position.
+   */
   launchLiquidity: bigint;
   /** The tick arrays of the floor and of the top. */
   floorTickArrayIndex: number;
@@ -170,10 +179,10 @@ export function dlmmRangeTemplate(
   const step = benchFeeStep(floorSqrtPrice);
   if (step === null)
     throw new Error("The starting market cap is at or above the fee's floor");
-  const launchLiquidity =
-    ((TOTAL_SUPPLY * floorSqrtPrice * topSqrtPrice) /
-      (topSqrtPrice - floorSqrtPrice)) >>
-    64n;
+  const launchLiquidity = dlmmTokensLiquidity(
+    { floorSqrtPrice, topSqrtPrice },
+    TOTAL_SUPPLY
+  );
   if (launchLiquidity <= 0n)
     throw new Error("The supply makes no liquidity at this price");
   return {
@@ -189,6 +198,51 @@ export function dlmmRangeTemplate(
     floorTickArrayIndex: tickArrayIndexOf(floorTick, tickSpacing),
     topTickArrayIndex: tickArrayIndexOf(topTick, tickSpacing),
   };
+}
+
+/**
+ * The liquidity `tokens` base units make from the floor to the top, tokens
+ * only: `floor(tokens * floor * top / (top - floor)) / 2^64`, rounded down
+ * again (the SDK's getLiquidityFromAmounts for a range above the price,
+ * which is what DLMM Pro deposits for them). The whole supply's is the
+ * template's `launchLiquidity`; the launch's guard's is what the pool holds
+ * between a launch's two steps.
+ */
+export function dlmmTokensLiquidity(
+  range: Pick<DlmmRangeTemplate, "floorSqrtPrice" | "topSqrtPrice">,
+  tokens: bigint
+): bigint {
+  return (
+    ((tokens * range.floorSqrtPrice * range.topSqrtPrice) /
+      (range.topSqrtPrice - range.floorSqrtPrice)) >>
+    64n
+  );
+}
+
+/**
+ * Whether `liquidity` is what a launch can have left in the position, from
+ * the floor to the top: what the whole supply makes at the most (the
+ * template's `launchLiquidity`), and what the supply less the launch's guard
+ * makes at the least. The first step puts the guard into the pool
+ * (the program's LAUNCH_GUARD_TOKENS); the second takes it out and puts in
+ * whatever the vault then holds. That is the supply less the base unit the
+ * guard's way in and out can leave in the pool (one unit of liquidity less
+ * in 3 of the SDK's 25 templates, none in today's), and less what a
+ * stranger bought of the guard between the two steps, which can be nearly
+ * all of it. A launch from before the guard put in the whole supply.
+ */
+export function isDlmmLaunchLiquidity(
+  template: Pick<
+    DlmmRangeTemplate,
+    "floorSqrtPrice" | "topSqrtPrice" | "launchLiquidity"
+  >,
+  liquidity: bigint
+): boolean {
+  return (
+    liquidity <= template.launchLiquidity &&
+    liquidity >=
+      dlmmTokensLiquidity(template, TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS)
+  );
 }
 
 /**
@@ -209,8 +263,9 @@ export function dlmmOpeningSqrtPrice(
 /**
  * The tokens (base units) a trusted sale of `presaleLamports` buys at
  * launch: `liquidity * 2^64 * (opening - floor) / (floor * opening)`,
- * rounded down. It is exactly what quote.ts quotes for that buy on the
- * pool as the launch's first step leaves it.
+ * rounded down. It is exactly what quote.ts quotes for that buy on a pool
+ * that holds `launchLiquidity` on its floor: the template's for a sale
+ * that hasn't launched, the position's own for one that has.
  */
 export function dlmmPresaleTokens(
   template: Pick<DlmmRangeTemplate, "floorSqrtPrice" | "launchLiquidity">,
