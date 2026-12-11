@@ -5,7 +5,8 @@
  * of test-history.ts swaps with these): `swap` with its accounts where
  * DLMM Pro's interface file has them (anchor/idls/dlmm_pro.json), its two
  * transfers, and the event it sends itself, laid out by that file's
- * `EvtSwap`. And Bench's own instructions on DLMM Pro, the two that swap
+ * `EvtSwap`; since DLMM Pro 0.2.0 also `swap_partial_fill`, as a trade and
+ * as a free move of the price. And Bench's own instructions on DLMM Pro, the two that swap
  * with the account each signs its swap with in its place, and the events
  * Bench's program writes by calling itself.
  *
@@ -61,12 +62,19 @@ const TRADERS_SOL = dlmmAddressOf(23, 1);
 
 type IdlType = string;
 const swapOfIdl = idl.instructions.find((entry) => entry.name === "swap")!;
-const swapEvent = idl.events.find((event) => event.name === "EvtSwap")!;
-const swapEventFields = (
-  idl.types.find((type) => type.name === "EvtSwap")!.type as {
-    fields: { name: string; type: IdlType }[];
-  }
-).fields;
+const swapPartialFillOfIdl = idl.instructions.find(
+  (entry) => entry.name === "swap_partial_fill"
+)!;
+const eventOfIdl = (name: string) => ({
+  discriminator: idl.events.find((event) => event.name === name)!.discriminator,
+  fields: (
+    idl.types.find((type) => type.name === name)!.type as {
+      fields: { name: string; type: IdlType }[];
+    }
+  ).fields,
+});
+const swapEvent = eventOfIdl("EvtSwap");
+const poolUpdateEvent = eventOfIdl("EvtPoolUpdate");
 
 /** A value of a plain IDL type as borsh writes it: integers little-endian. */
 function borsh(type: IdlType, value: unknown, out: number[]) {
@@ -130,7 +138,29 @@ export function dlmmSwapEventData(made: MadeDlmmEvent): Uint8Array {
     ...made.fields,
   };
   const out: number[] = [...EVENT_TAG, ...swapEvent.discriminator];
-  for (const field of swapEventFields)
+  for (const field of swapEvent.fields)
+    borsh(field.type, values[field.name], out);
+  return Uint8Array.from(out);
+}
+
+/**
+ * `EvtPoolUpdate` (DLMM Pro 0.2.0) as the instruction DLMM Pro reports it
+ * with: the event of a swap that moved the price and filled nothing.
+ */
+export function dlmmPoolUpdateEventData(made: {
+  pool: Address;
+  preTickId: number;
+  postTickId: number;
+}): Uint8Array {
+  const values: Record<string, unknown> = {
+    pool: made.pool,
+    pre_tick_id: made.preTickId,
+    post_tick_id: made.postTickId,
+    pre_sqrt_price: 1_273_057_583_493_198_633n,
+    post_sqrt_price: 1_209_000_000_000_000_000n,
+  };
+  const out: number[] = [...EVENT_TAG, ...poolUpdateEvent.discriminator];
+  for (const field of poolUpdateEvent.fields)
     borsh(field.type, values[field.name], out);
   return Uint8Array.from(out);
 }
@@ -159,18 +189,31 @@ export type MadeDlmmSwap = {
   reserveX?: Address;
   /** The price after the swap, as its event says it. Default: dlmmSwapEventData's. */
   postSqrtPrice?: bigint;
+  /**
+   * A `swap_partial_fill` (DLMM Pro 0.2.0) in place of a `swap`: what the
+   * trader offered, of which the swap took what they paid and left the
+   * rest with them, and the tick it was to stop at (null: none).
+   */
+  partialFill?: { offered: bigint; tickIdLimit: number | null };
 };
 
-/** `swap` with its accounts in the interface file's order, of `pool`, signed by `trader`. */
+/**
+ * `swap` with its accounts in the interface file's order, of `pool`, signed
+ * by `trader`; with a tick limit given (null too), `swap_partial_fill`,
+ * whose accounts are `swap`'s, for `amountIn` offered.
+ */
 export function dlmmSwapInstruction(
   made: Pick<
     MadeDlmmSwap,
     "side" | "trader" | "account" | "pool" | "mint" | "reserveX"
   > & {
     amountIn: bigint;
+    tickIdLimit?: number | null;
   }
 ): WatchInstruction {
   const buy = made.side === "buy";
+  const partial = made.tickIdLimit !== undefined;
+  const ofIdl = partial ? swapPartialFillOfIdl : swapOfIdl;
   const named: Record<string, Address> = {
     pool: made.pool,
     pool_authority: DLMM_SIDE.poolAuthority,
@@ -190,16 +233,30 @@ export function dlmmSwapInstruction(
     event_authority: DLMM_SIDE.eventAuthority,
     program: DLMM_PRO,
   };
+  // swap_partial_fill's parameters go on after swap's two amounts: the tick
+  // limit (an Option<i32>) and the three fee limits (Options, all None).
+  const limit: number[] = [];
+  if (partial) {
+    if (made.tickIdLimit === null || made.tickIdLimit === undefined)
+      limit.push(0);
+    else {
+      limit.push(1);
+      borsh("i32", made.tickIdLimit, limit);
+    }
+    limit.push(0, 0, 0);
+  }
   return {
     programAddress: DLMM_PRO,
     accounts: [
-      ...swapOfIdl.accounts.map((account) => named[account.name]),
+      ...ofIdl.accounts.map((account) => named[account.name]),
       DLMM_SIDE.tickArray,
     ],
     data: Uint8Array.from([
-      ...swapOfIdl.discriminator,
+      ...ofIdl.discriminator,
       ...u64(made.amountIn),
       ...u64(0n),
+      ...limit,
+      // No remaining accounts' slices.
       0,
       0,
       0,
@@ -223,7 +280,9 @@ const transferCheckedRan = (
 
 /**
  * A swap as DLMM Pro runs it and the node lists it: the instruction, its
- * two transfers, and the event it sends itself.
+ * two transfers, and the event it sends itself. A partial fill's transfers
+ * and event are of what it took; its event names the rest `amountLeft`
+ * (LiteSVM against DLMM Pro 0.2.0, 2026-12-11).
  */
 export function dlmmSwapRan(made: MadeDlmmSwap): WatchInstruction[] {
   const buy = made.side === "buy";
@@ -231,8 +290,15 @@ export function dlmmSwapRan(made: MadeDlmmSwap): WatchInstruction[] {
     ? [made.lamports, made.tokens]
     : [made.tokens, made.lamports];
   const reserveX = made.reserveX ?? DLMM_SIDE.reserveX;
+  const partial = made.partialFill;
+  if (partial && partial.offered < paid)
+    throw new Error("a partial fill takes no more than it was offered");
   return [
-    dlmmSwapInstruction({ ...made, amountIn: paid }),
+    dlmmSwapInstruction({
+      ...made,
+      amountIn: partial ? partial.offered : paid,
+      ...(partial ? { tickIdLimit: partial.tickIdLimit } : {}),
+    }),
     transferCheckedRan(
       buy ? TRADERS_SOL : made.account,
       buy ? DLMM_SIDE.reserveY : reserveX,
@@ -254,6 +320,33 @@ export function dlmmSwapRan(made: MadeDlmmSwap): WatchInstruction[] {
         amountIn: paid,
         amountOut: got,
         postSqrtPrice: made.postSqrtPrice,
+        ...(partial ? { fields: { amount_left: partial.offered - paid } } : {}),
+      })
+    ),
+  ];
+}
+
+/**
+ * A free move as DLMM Pro 0.2.0 runs it: a `swap_partial_fill` of one base
+ * unit through a stretch without liquidity, to `tickIdLimit`. It takes and
+ * pays nothing, so the node lists no transfer, and its only event is
+ * `EvtPoolUpdate` (LiteSVM, 2026-12-11). A move down ends in the tick below
+ * the limit, a move up in the limit's.
+ */
+export function dlmmFreeMoveRan(
+  made: Pick<MadeDlmmSwap, "side" | "trader" | "account" | "pool" | "mint"> & {
+    fromTickId: number;
+    tickIdLimit: number;
+  }
+): WatchInstruction[] {
+  return [
+    dlmmSwapInstruction({ ...made, amountIn: 1n }),
+    dlmmEventRan(
+      dlmmPoolUpdateEventData({
+        pool: made.pool,
+        preTickId: made.fromTickId,
+        postTickId:
+          made.side === "sell" ? made.tickIdLimit - 1 : made.tickIdLimit,
       })
     ),
   ];

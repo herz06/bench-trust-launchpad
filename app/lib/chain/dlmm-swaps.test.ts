@@ -23,6 +23,11 @@ import {
   parseDlmmLaunchInstruction,
   parseDlmmWithdrawAllInstruction,
 } from "../../generated/bench";
+import { decodeDlmmSwapEvent } from "../dlmm/accounts";
+import {
+  hasDiscriminator,
+  SWAP_PARTIAL_FILL_DISCRIMINATOR,
+} from "../dlmm/program";
 import { getDlmmSwapInstruction } from "../dlmm/swap";
 import { createAccountRan } from "../portfolio/test-history";
 import {
@@ -40,6 +45,7 @@ import {
   benchEventRan,
   dlmmAddressOf,
   dlmmEventRan,
+  dlmmFreeMoveRan,
   dlmmSwapEventData,
   dlmmSwapInstruction,
   dlmmSwapRan,
@@ -421,6 +427,146 @@ describe("what a transaction holds", () => {
     expect(
       placedTradesOf(transaction, address(recordedToken("thin").pool))
     ).toEqual([]);
+  });
+});
+
+describe("DLMM Pro 0.2.0's swap_partial_fill", () => {
+  // A buy offered 50 SOL that stopped at its price limit, and a sale of all
+  // it bought that stopped at its own: LiteSVM's figures against 0.2.0
+  // (2026-12-11), what each took and what it left with the trader.
+  const partialBuy = dlmmSwapRan({
+    side: "buy",
+    lamports: 343_304_158n,
+    tokens: 63_097_039_127n,
+    trader: WALLET,
+    account: ACCOUNT,
+    pool: POOL,
+    mint: MINT,
+    partialFill: { offered: 50_000_000_000n, tickIdLimit: -52_260 },
+  });
+  const partialSale = dlmmSwapRan({
+    side: "sell",
+    lamports: 167_332_385n,
+    tokens: 31_648_133_242n,
+    trader: WALLET,
+    account: ACCOUNT,
+    pool: POOL,
+    mint: MINT,
+    partialFill: { offered: 63_097_039_127n, tickIdLimit: -52_293 },
+  });
+
+  test("a partial fill is a trade of what it took, as its event says: what stayed with the trader is no part of it", () => {
+    const transaction = landed([...partialBuy, ...partialSale]);
+    const placed = placedTradesOf(transaction, POOL)!;
+    expect(
+      placed.map(({ trade, at }) => [
+        trade.ordinal,
+        trade.side,
+        trade.trader,
+        trade.lamports,
+        trade.tokens,
+        at,
+      ])
+    ).toEqual([
+      [0, "buy", WALLET, 343_304_158n, 63_097_039_127n, 3],
+      [1, "sell", WALLET, 167_332_385n, 31_648_133_242n, 7],
+    ]);
+    expect(poolPlacedTradesOf(transaction, POOL)).toEqual(placed);
+    // The swap is a swap_partial_fill for all that was offered; its event
+    // says what it took, and the rest as left.
+    const [swap, , , event] = partialBuy;
+    expect(hasDiscriminator(swap.data, SWAP_PARTIAL_FILL_DISCRIMINATOR)).toBe(
+      true
+    );
+    expect(
+      new DataView(swap.data.buffer, swap.data.byteOffset).getBigUint64(8, true)
+    ).toBe(50_000_000_000n);
+    expect(decodeDlmmSwapEvent(event.data)).toMatchObject({
+      amountIn: 343_304_158n,
+      amountLeft: 49_656_695_842n,
+      amountOut: 63_097_039_127n,
+    });
+    expect(decodeDlmmSwapEvent(partialSale[3].data)).toMatchObject({
+      amountIn: 31_648_133_242n,
+      amountLeft: 31_448_905_885n,
+      amountOut: 167_332_385n,
+    });
+  });
+
+  test("a partial fill that took all it was offered is the trade a swap of that amount is", () => {
+    const whole = (partialFill?: { offered: bigint; tickIdLimit: null }) =>
+      placedTradesOf(
+        landed(
+          dlmmSwapRan({
+            side: "buy",
+            lamports: 100_000_000n,
+            tokens: 18_362_524_041n,
+            trader: WALLET,
+            account: ACCOUNT,
+            pool: POOL,
+            mint: MINT,
+            ...(partialFill ? { partialFill } : {}),
+          })
+        ),
+        POOL
+      );
+    expect(whole({ offered: 100_000_000n, tickIdLimit: null })).toEqual(
+      whole()
+    );
+    expect(whole()).toHaveLength(1);
+  });
+
+  test("a free move is no trade: it sends no swap event, and a swap after it in the same transaction is a trade as ever", () => {
+    const move = dlmmFreeMoveRan({
+      side: "sell",
+      trader: STRANGER,
+      account: ACCOUNT,
+      pool: POOL,
+      mint: MINT,
+      fromTickId: -53_472,
+      tickIdLimit: -54_472,
+    });
+    expect(
+      hasDiscriminator(move[0].data, SWAP_PARTIAL_FILL_DISCRIMINATOR)
+    ).toBe(true);
+    expect(placedTradesOf(landed(move), POOL)).toEqual([]);
+    expect(poolPlacedTradesOf(landed(move), POOL)).toEqual([]);
+    // A buy right after it, from below the floor.
+    expect(
+      placedTradesOf(landed([...move, ...buyBy(WALLET)]), POOL)!.map(
+        ({ trade, at }) => [trade.side, trade.trader, at]
+      )
+    ).toEqual([["buy", WALLET, 5]]);
+  });
+
+  test("a launch's own free moves back to the floor are no trades: a launch after a buy from the guard holds none", () => {
+    const launch = landed([
+      benchDlmmRan("dlmm_launch", LAUNCH_PAYER),
+      // Down to the floor, the token state's tokens offered.
+      ...dlmmFreeMoveRan({
+        side: "sell",
+        trader: TOKEN_STATE,
+        account: ACCOUNT,
+        pool: POOL,
+        mint: MINT,
+        fromTickId: -53_440,
+        tickIdLimit: -53_472,
+      }),
+      // Up onto the floor's own tick, the launch payer's SOL offered.
+      ...dlmmFreeMoveRan({
+        side: "buy",
+        trader: LAUNCH_PAYER,
+        account: ACCOUNT,
+        pool: POOL,
+        mint: MINT,
+        fromTickId: -53_473,
+        tickIdLimit: -53_472,
+      }),
+      // The trusted sale's buy.
+      ...buyBy(LAUNCH_PAYER, 1_000_000_000n, 5n),
+    ]);
+    expect(placedTradesOf(launch, POOL)).toEqual([]);
+    expect(poolPlacedTradesOf(launch, POOL)).toEqual([]);
   });
 });
 
