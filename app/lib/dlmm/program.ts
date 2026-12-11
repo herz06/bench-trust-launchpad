@@ -5,7 +5,7 @@
  *
  * Everything here is copied from DLMM Pro's interface file
  * (anchor/idls/dlmm_pro.json, the one inside
- * @meteora-ag/dlmm-pro-sdk 0.1.3) or from that SDK's own constants, and
+ * @meteora-ag/dlmm-pro-sdk 0.2.0-rc.0) or from that SDK's own constants, and
  * program.test.ts holds every value against the file and against what the
  * SDK said (sdk-parity.vectors.json). Nothing is from memory.
  *
@@ -248,6 +248,15 @@ const ERRORS = [
   ["DelegatedAmountNonZero", "Delegated amount is not zero"],
   ["IncorrectATA", "Incorrect ATA"],
   ["InvalidLayoutVersion", "Position layout version mismatch"],
+  // Since DLMM Pro 0.2.0.
+  ["NothingFilled", "Swap partial fill without tick id limit filled nothing"],
+  ["InvalidRentReceiver", "Rent receiver must be the admin"],
+  ["ActionDisabled", "Action is disabled by the circuit breaker"],
+  ["PoolAuthorityMustBeReadOnly", "Pool authority must be read-only"],
+  [
+    "UnexpectedCircuitBreakerState",
+    "Circuit breaker changed since the transaction was built",
+  ],
 ] as const;
 
 export type DlmmProErrorName = (typeof ERRORS)[number][0];

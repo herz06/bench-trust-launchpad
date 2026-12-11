@@ -21,7 +21,7 @@
  *   many lands on the floor, and from there nobody can sell until someone
  *   buys.
  *
- * A port of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.1.3, which the app
+ * A port of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0, which the app
  * doesn't import: it needs web3.js v1): quote/index.ts, quoteExactIn;
  * quote/swap_step.ts, getSwapResultExactIn and
  * calculateFilledMarketMakingAmountExactIn; math/curve_math.ts; and

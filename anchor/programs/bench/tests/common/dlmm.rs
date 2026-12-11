@@ -1,12 +1,12 @@
 //! Shared harness for a token on Meteora DLMM Pro (`docs/dlmm-pro.md`):
-//! mainnet's DLMM Pro build (`tests/fixtures/README.md`), in which Bench's
+//! DLMM Pro's 0.2.0 build (`tests/fixtures/README.md`), in which Bench's
 //! pools are made through its dynamic config. The harness creates that
 //! config as Meteora did on mainnet and devnet: with DLMM Pro's own
 //! `create_dynamic_config`, number 3031 for the program's PDA, which gives
 //! it mainnet's address (`create_dynamic_config`, `load_dlmm_program`).
 //!
 //! Addresses, account layouts and instruction data follow Meteora's SDK
-//! (`@meteora-ag/dlmm-pro-sdk` 0.1.3: `src/helpers/pda.ts`, `layouts.ts`) and
+//! (`@meteora-ag/dlmm-pro-sdk` 0.2.0-rc.0: `src/helpers/pda.ts`, `layouts.ts`) and
 //! its interface file (`anchor/idls/dlmm_pro.json`), not the program under
 //! test: the tests hold the program against DLMM Pro, not against itself.
 
@@ -69,10 +69,10 @@ pub const POSITION_LEN: usize = 128;
 pub const TICK_ARRAY_HEADER: usize = 64;
 pub const TICK_LEN: usize = 160;
 
-/// DLMM Pro as the tests run it: mainnet's build (`fixtures/dlmm_pro.so`),
+/// DLMM Pro as the tests run it: the 0.2.0 build (`fixtures/dlmm_pro.so`),
 /// or the build that `DLMM_PRO_SO` names, to see whether Bench's program
-/// works against another cluster's DLMM Pro (devnet runs another build than
-/// mainnet: `docs/dlmm-pro.md`, section 2, item 6). The recorded vectors name
+/// works against another build of DLMM Pro, a cluster's own as dumped
+/// (`docs/dlmm-pro.md`, section 2, item 6). The recorded vectors name
 /// the fixture's hash, so `dlmm_vectors` fails under another build on purpose.
 pub fn dlmm_pro_bytes() -> &'static [u8] {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -911,7 +911,7 @@ impl Launchpad {
             program_id: DLMM_PRO,
             accounts,
             data: dlmm_pro::client::args::Swap {
-                parameters: dlmm_pro::types::SwapParameters { input_amount: amount, minimum_output_amount: minimum_output },
+                parameters: dlmm_pro::types::SwapExactInParameters { input_amount: amount, minimum_output_amount: minimum_output },
                 remaining_accounts_info: dlmm_pro::types::RemainingAccountsInfo { slices: vec![] },
             }
             .data(),

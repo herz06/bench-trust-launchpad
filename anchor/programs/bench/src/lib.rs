@@ -130,7 +130,7 @@ declare_id!("5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t");
 
 // Types, instruction data and account layouts of Meteora DLMM Pro, generated
 // from its interface file (`anchor/idls/dlmm_pro.json`: the file of Meteora's
-// SDK `@meteora-ag/dlmm-pro-sdk` 0.1.3, unchanged). The calls themselves are
+// SDK `@meteora-ag/dlmm-pro-sdk` 0.2.0-rc.0, unchanged). The calls themselves are
 // built in `instructions/dlmm/cpi.rs`.
 declare_program!(dlmm_pro);
 

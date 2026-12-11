@@ -1,7 +1,7 @@
 //! What anyone but the token state can do to a pool Bench's program created
 //! on Meteora DLMM Pro, and what its floor does (`docs/dlmm-pro.md`, sections
 //! 2 and 4; `docs/creator-withdrawal-model.md`, Access guarantees and
-//! Pull and restart), against mainnet's DLMM Pro build:
+//! Pull and restart), against DLMM Pro's 0.2.0 build:
 //! - nobody else can create a token's pool: the pool of the token and
 //!   wrapped SOL through Bench's config, which only the program's PDA can
 //!   create pools through; a launch pool of the pair, which someone holding
@@ -145,6 +145,7 @@ fn init_tick_array_ix(pad: &Launchpad, funder: &Pubkey, index: i32) -> Instructi
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::InitializeTickArray {
             pool: a.pool,
+            pool_authority: DLMM_POOL_AUTHORITY,
             tick_array: tick_array_pda(&a.pool, index),
             funder: *funder,
             system_program: SYSTEM_PROGRAM_ID,
@@ -161,6 +162,7 @@ fn grow_oracle_ix(pad: &Launchpad, payer: &Pubkey, by: u16) -> Instruction {
     Instruction {
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::IncreaseOracleLength {
+            pool_authority: DLMM_POOL_AUTHORITY,
             oracle: pad.dlmm_addresses().oracle,
             payer: *payer,
             system_program: SYSTEM_PROGRAM_ID,
@@ -389,6 +391,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::LockPermanentPosition {
             pool: a.pool,
+            pool_authority: DLMM_POOL_AUTHORITY,
             position: a.position,
             nft_account: a.position_nft_account,
             signer: w,
@@ -407,6 +410,7 @@ fn nobody_else_can_touch_the_program_s_position() {
     let delegate = Instruction {
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::UpdatePositionDelegatePermission {
+            pool_authority: DLMM_POOL_AUTHORITY,
             position: a.position,
             nft_account: a.position_nft_account,
             owner: w,
@@ -421,6 +425,7 @@ fn nobody_else_can_touch_the_program_s_position() {
     // Counting its fees, claiming them, taking its liquidity out.
     let mut accounts = dlmm_pro::client::accounts::RefreshFeesAndRewards {
         pool: a.pool,
+        pool_authority: DLMM_POOL_AUTHORITY,
         position: a.position,
         nft_account: a.position_nft_account,
         signer: w,
@@ -501,6 +506,7 @@ fn nobody_else_can_touch_the_program_s_position() {
     // Giving it more ranges.
     let mut accounts = dlmm_pro::client::accounts::ExpandPosition {
         pool: a.pool,
+        pool_authority: DLMM_POOL_AUTHORITY,
         position: a.position,
         nft_account: a.position_nft_account,
         signer: w,

@@ -134,7 +134,7 @@ import {
   type TickArray,
 } from "@meteora-ag/dlmm-pro-sdk";
 
-const SDK_VERSION = "0.1.3";
+const SDK_VERSION = "0.2.0-rc.0";
 
 const REPO = path.resolve(__dirname, "..", "..");
 const RECORD_NAME = "anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
@@ -1798,6 +1798,8 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
         args: { bitmap: "1" },
         accounts: {
           pool: shared.pool,
+          // Named since DLMM Pro 0.2.0.
+          pool_authority: shared.pool_authority,
           ...position,
           signer: recorded(k.tokenState),
           event_authority: shared.event_authority,

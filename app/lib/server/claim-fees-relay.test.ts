@@ -697,7 +697,7 @@ describe("prepare", () => {
     }
     expect(BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED).toBe(6028);
     expect(BENCH_ERROR__OWNER_HAS_DATA).toBe(6029);
-    // Within DLMM Pro's 6000 to 6050: without logs, or under another name,
+    // Within DLMM Pro's 6000 to 6055: without logs, or under another name,
     // the number is no proof it is Bench's.
     for (const code of [
       BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED,
@@ -719,7 +719,7 @@ describe("prepare", () => {
 
   test("the same numbers under another name are another program's: a failed simulation, with its logs", async () => {
     const s = await dlmmWorld();
-    // A claim calls DLMM Pro, whose errors run from 6000 to 6050 (its
+    // A claim calls DLMM Pro, whose errors run from 6000 to 6055 (its
     // interface file): Bench's numbers lie above them today, but a log is
     // read by the name it gives, never by the number alone.
     for (const code of [

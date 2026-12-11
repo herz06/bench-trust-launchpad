@@ -55,7 +55,8 @@ describe("DLMM Pro's refusals, in the page's words", () => {
       DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
       DLMM_AMOUNT_IS_ZERO,
     ];
-    expect(DLMM_PRO_ERRORS).toHaveLength(51);
+    // 56 since DLMM Pro 0.2.0 (6051 to 6055 are new).
+    expect(DLMM_PRO_ERRORS).toHaveLength(56);
     for (const { code } of DLMM_PRO_ERRORS)
       if (!worded.includes(code)) expect(dlmmRefusalOf(code)).toBeNull();
     // Nothing on the trade's way, swaps not open: the general sentence.
@@ -258,10 +259,10 @@ describe("nothing a member reads names an AMM", () => {
       }
   });
 
-  test("every error of DLMM Pro's, 6000 to 6050, through every way a trade can end", () => {
+  test("every error of DLMM Pro's, 6000 to 6055, through every way a trade can end", () => {
     const codes = DLMM_PRO_ERRORS.map(({ code }) => code);
     expect(codes[0]).toBe(6000);
-    expect(codes.at(-1)).toBe(6050);
+    expect(codes.at(-1)).toBe(6055);
     let said = 0;
     for (const failure of FAILURES)
       for (const programError of [...codes, 1, null])

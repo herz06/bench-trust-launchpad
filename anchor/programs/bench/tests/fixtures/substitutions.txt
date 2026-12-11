@@ -1101,7 +1101,8 @@ tick_array_lower (checked by DLMM Pro)
   another account (system_program, program): Bench: ConstraintMut [tick_array_lower]
   another account (dlmm_config, position, pool, oracle): DLMM Pro: AccountDiscriminatorMismatch
   another account (dlmm_settings, token_state, dlmm_pool, mint, wsol_mint, token_vault, position_nft_mint, position_nft_account, reserve_x, reserve_y, dlmm_program, token_program, token_2022_program, associated_token_program): DLMM Pro: AccountOwnedByWrongProgram
-  another account (payer, launch_payer, pool_creator, tick_array_upper, pool_authority, dlmm_event_authority, event_authority): DLMM Pro: InvalidTickArray
+  another account (payer, launch_payer, pool_creator, tick_array_upper, dlmm_event_authority, event_authority): DLMM Pro: InvalidTickArray
+  another account (pool_authority): DLMM Pro: PoolAuthorityMustBeReadOnly
 tick_array_upper (checked by DLMM Pro)
   the other token's: DLMM Pro: InvalidTickArray
   a fresh wallet: DLMM Pro: InvalidTickArray
@@ -1110,7 +1111,8 @@ tick_array_upper (checked by DLMM Pro)
   another account (system_program, program): Bench: ConstraintMut [tick_array_upper]
   another account (dlmm_config, position, pool, oracle): DLMM Pro: AccountDiscriminatorMismatch
   another account (dlmm_settings, token_state, dlmm_pool, mint, wsol_mint, token_vault, position_nft_mint, position_nft_account, reserve_x, reserve_y, dlmm_program, token_program, token_2022_program, associated_token_program): DLMM Pro: AccountOwnedByWrongProgram
-  another account (payer, launch_payer, pool_creator, tick_array_lower, pool_authority, dlmm_event_authority, event_authority): DLMM Pro: InvalidTickArray
+  another account (payer, launch_payer, pool_creator, tick_array_lower, dlmm_event_authority, event_authority): DLMM Pro: InvalidTickArray
+  another account (pool_authority): DLMM Pro: PoolAuthorityMustBeReadOnly
 pool_authority (checked by Bench)
   a fresh wallet: Bench: WrongDlmmAccount [pool_authority]
   the System program: Bench: WrongDlmmAccount [pool_authority]

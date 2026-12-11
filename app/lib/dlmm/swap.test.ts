@@ -215,7 +215,7 @@ describe("the swap against the interface file", () => {
       "remaining_accounts_info",
     ]);
     expect(
-      structLayout("SwapParameters").fields.map((field) => [
+      structLayout("SwapExactInParameters").fields.map((field) => [
         field.path,
         field.offset,
         field.kind,

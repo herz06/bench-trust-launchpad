@@ -110,7 +110,7 @@ type FailureKind =
  * Whether a simulation's logs carry this error of Bench's program, by its
  * name and its number as Anchor logs them. The number alone could one day be
  * another program's: these instructions call DLMM Pro, whose own errors are
- * numbered in the same range (6000 to 6050).
+ * numbered in the same range (6000 to 6055).
  */
 const refusedWith = (
   logs: readonly string[] | undefined,

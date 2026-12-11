@@ -1036,6 +1036,7 @@ fn cases() -> Vec<Case> {
                     accounts: anchor_lang::ToAccountMetas::to_account_metas(
                         &bench::dlmm_pro::client::accounts::InitializeTickBitmapExtension {
                             pool: a.pool,
+                            pool_authority: DLMM_POOL_AUTHORITY,
                             tick_array_bitmap_extension: a.bitmap_extension,
                             funder: funder.pubkey(),
                             system_program: SYSTEM_PROGRAM_ID,

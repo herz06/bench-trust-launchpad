@@ -11,7 +11,7 @@
  * counted, and is owed its liquidity times what it grew by since, on top
  * of what was pending then.
  *
- * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.1.3, which the app
+ * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0, which the app
  * doesn't import: it needs web3.js v1): helpers/position_fees.ts,
  * getFeeGrowthInside and getPendingFees, and services/position.ts,
  * claimableFees. claimable.test.ts holds them to what the SDK's own client

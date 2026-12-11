@@ -2,7 +2,7 @@
     "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
     "metadata": {
         "name": "dlmm_pro",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "spec": "0.1.0",
         "description": "Created with Anchor"
     },
@@ -27,6 +27,10 @@
                         "position",
                         "tick_array_bitmap_extension"
                     ]
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
                 },
                 {
                     "name": "position",
@@ -135,6 +139,10 @@
                     ]
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -239,6 +247,10 @@
                         "position",
                         "tick_array_bitmap_extension"
                     ]
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
                 },
                 {
                     "name": "position",
@@ -952,13 +964,8 @@
                 },
                 {
                     "name": "rent_receiver",
-                    "writable": true
-                },
-                {
-                    "name": "event_authority"
-                },
-                {
-                    "name": "program"
+                    "writable": true,
+                    "address": "3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r"
                 }
             ],
             "args": []
@@ -1173,12 +1180,6 @@
                 {
                     "name": "system_program",
                     "address": "11111111111111111111111111111111"
-                },
-                {
-                    "name": "event_authority"
-                },
-                {
-                    "name": "program"
                 }
             ],
             "args": [
@@ -1290,6 +1291,10 @@
                     ]
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -1366,6 +1371,10 @@
             ],
             "accounts": [
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "oracle",
                     "writable": true
                 },
@@ -1391,6 +1400,64 @@
                     "type": "u16"
                 }
             ]
+        },
+        {
+            "name": "initialize_circuit_breaker",
+            "discriminator": [
+                2,
+                213,
+                148,
+                179,
+                213,
+                119,
+                70,
+                142
+            ],
+            "accounts": [
+                {
+                    "name": "pool_authority",
+                    "docs": [
+                        "The circuit breaker is stored in the pool authority, which every swap, removal and claim",
+                        "already takes. Created with every action enabled"
+                    ],
+                    "writable": true,
+                    "pda": {
+                        "seeds": [
+                            {
+                                "kind": "const",
+                                "value": [
+                                    112,
+                                    111,
+                                    111,
+                                    108,
+                                    95,
+                                    97,
+                                    117,
+                                    116,
+                                    104
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "name": "operator"
+                },
+                {
+                    "name": "signer",
+                    "signer": true
+                },
+                {
+                    "name": "payer",
+                    "writable": true,
+                    "signer": true
+                },
+                {
+                    "name": "system_program",
+                    "address": "11111111111111111111111111111111"
+                }
+            ],
+            "args": []
         },
         {
             "name": "initialize_launch_pool",
@@ -2137,6 +2204,10 @@
                     "name": "pool"
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "tick_array",
                     "writable": true,
                     "pda": {
@@ -2208,6 +2279,10 @@
                     "writable": true
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "tick_array_bitmap_extension",
                     "writable": true,
                     "pda": {
@@ -2262,6 +2337,10 @@
                     ]
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -2311,6 +2390,10 @@
                     "relations": [
                         "position"
                     ]
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
                 },
                 {
                     "name": "position",
@@ -2754,6 +2837,10 @@
                     ]
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -3035,6 +3122,10 @@
                     ]
                 },
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -3067,6 +3158,52 @@
                             "name": "RemovePositionParameters"
                         }
                     }
+                }
+            ]
+        },
+        {
+            "name": "set_circuit_breaker",
+            "discriminator": [
+                135,
+                207,
+                46,
+                31,
+                152,
+                94,
+                123,
+                247
+            ],
+            "accounts": [
+                {
+                    "name": "pool_authority",
+                    "docs": [
+                        "The circuit breaker is stored in the pool authority"
+                    ],
+                    "writable": true,
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
+                    "name": "operator"
+                },
+                {
+                    "name": "signer",
+                    "signer": true
+                },
+                {
+                    "name": "event_authority"
+                },
+                {
+                    "name": "program"
+                }
+            ],
+            "args": [
+                {
+                    "name": "disabled_actions",
+                    "type": "u64"
+                },
+                {
+                    "name": "expected_nonce",
+                    "type": "u64"
                 }
             ]
         },
@@ -3124,6 +3261,10 @@
                 {
                     "name": "pool",
                     "writable": true
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
                 },
                 {
                     "name": "reward_vault",
@@ -3275,7 +3416,123 @@
                     "name": "parameters",
                     "type": {
                         "defined": {
-                            "name": "SwapParameters"
+                            "name": "SwapExactInParameters"
+                        }
+                    }
+                },
+                {
+                    "name": "remaining_accounts_info",
+                    "type": {
+                        "defined": {
+                            "name": "RemainingAccountsInfo"
+                        }
+                    }
+                }
+            ]
+        },
+        {
+            "name": "swap_partial_fill",
+            "discriminator": [
+                139,
+                73,
+                134,
+                66,
+                95,
+                129,
+                56,
+                200
+            ],
+            "accounts": [
+                {
+                    "name": "pool",
+                    "writable": true,
+                    "relations": [
+                        "tick_array_bitmap_extension",
+                        "oracle"
+                    ]
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
+                    "name": "tick_array_bitmap_extension",
+                    "writable": true,
+                    "optional": true
+                },
+                {
+                    "name": "reserve_x",
+                    "writable": true,
+                    "relations": [
+                        "pool"
+                    ]
+                },
+                {
+                    "name": "reserve_y",
+                    "writable": true,
+                    "relations": [
+                        "pool"
+                    ]
+                },
+                {
+                    "name": "user_token_in",
+                    "writable": true
+                },
+                {
+                    "name": "user_token_out",
+                    "writable": true
+                },
+                {
+                    "name": "referral",
+                    "writable": true,
+                    "optional": true
+                },
+                {
+                    "name": "token_x_mint",
+                    "relations": [
+                        "pool"
+                    ]
+                },
+                {
+                    "name": "token_y_mint",
+                    "relations": [
+                        "pool"
+                    ]
+                },
+                {
+                    "name": "oracle",
+                    "docs": [
+                        "oracle account"
+                    ],
+                    "writable": true
+                },
+                {
+                    "name": "user",
+                    "signer": true
+                },
+                {
+                    "name": "token_x_program"
+                },
+                {
+                    "name": "token_y_program"
+                },
+                {
+                    "name": "memo_program",
+                    "address": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+                },
+                {
+                    "name": "event_authority"
+                },
+                {
+                    "name": "program"
+                }
+            ],
+            "args": [
+                {
+                    "name": "parameters",
+                    "type": {
+                        "defined": {
+                            "name": "SwapPartialFillParameters"
                         }
                     }
                 },
@@ -3302,6 +3559,10 @@
                 22
             ],
             "accounts": [
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
                 {
                     "name": "limit_order",
                     "writable": true
@@ -3382,6 +3643,10 @@
             ],
             "accounts": [
                 {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+                },
+                {
                     "name": "position",
                     "writable": true
                 },
@@ -3425,6 +3690,10 @@
                 {
                     "name": "pool",
                     "writable": true
+                },
+                {
+                    "name": "pool_authority",
+                    "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
                 },
                 {
                     "name": "signer",
@@ -3528,6 +3797,19 @@
         }
     ],
     "accounts": [
+        {
+            "name": "CircuitBreaker",
+            "discriminator": [
+                123,
+                141,
+                226,
+                182,
+                3,
+                205,
+                19,
+                253
+            ]
+        },
         {
             "name": "DynamicConfig",
             "discriminator": [
@@ -3921,6 +4203,19 @@
             ]
         },
         {
+            "name": "EvtPoolUpdate",
+            "discriminator": [
+                19,
+                121,
+                132,
+                0,
+                53,
+                43,
+                8,
+                53
+            ]
+        },
+        {
             "name": "EvtRemoveLiquidity",
             "discriminator": [
                 87,
@@ -3944,6 +4239,19 @@
                 176,
                 181,
                 123
+            ]
+        },
+        {
+            "name": "EvtSetCircuitBreaker",
+            "discriminator": [
+                6,
+                170,
+                54,
+                175,
+                225,
+                190,
+                250,
+                7
             ]
         },
         {
@@ -4306,6 +4614,31 @@
             "code": 6050,
             "name": "InvalidLayoutVersion",
             "msg": "Position layout version mismatch"
+        },
+        {
+            "code": 6051,
+            "name": "NothingFilled",
+            "msg": "Swap partial fill without tick id limit filled nothing"
+        },
+        {
+            "code": 6052,
+            "name": "InvalidRentReceiver",
+            "msg": "Rent receiver must be the admin"
+        },
+        {
+            "code": 6053,
+            "name": "ActionDisabled",
+            "msg": "Action is disabled by the circuit breaker"
+        },
+        {
+            "code": 6054,
+            "name": "PoolAuthorityMustBeReadOnly",
+            "msg": "Pool authority must be read-only"
+        },
+        {
+            "code": 6055,
+            "name": "UnexpectedCircuitBreakerState",
+            "msg": "Circuit breaker changed since the transaction was built"
         }
     ],
     "types": [
@@ -4521,6 +4854,47 @@
                     {
                         "name": "min_amount_y",
                         "type": "u64"
+                    }
+                ]
+            }
+        },
+        {
+            "name": "CircuitBreaker",
+            "docs": [
+                "Global circuit breaker, stored in the pool authority ([crate::const_pool_authority::ID]). Every",
+                "user endpoint checks it, admin and operator endpoints don't."
+            ],
+            "serialization": "bytemuck",
+            "repr": {
+                "kind": "c"
+            },
+            "type": {
+                "kind": "struct",
+                "fields": [
+                    {
+                        "name": "disabled_actions",
+                        "docs": [
+                            "Bitmask of disabled [ActionGroup]s, a set bit disables the group. Zero enables everything"
+                        ],
+                        "type": "u64"
+                    },
+                    {
+                        "name": "nonce",
+                        "docs": [
+                            "Incremented by every `set_circuit_breaker`. An update must pass the current nonce, so a",
+                            "transaction built before any other update fails, even if the bitmask went back to the value",
+                            "it was built from"
+                        ],
+                        "type": "u64"
+                    },
+                    {
+                        "name": "padding",
+                        "type": {
+                            "array": [
+                                "u64",
+                                6
+                            ]
+                        }
                     }
                 ]
             }
@@ -5452,6 +5826,40 @@
             }
         },
         {
+            "name": "EvtPoolUpdate",
+            "docs": [
+                "Emitted by a swap that doesn't transfer any token: a swap_partial_fill that moves the price through a range",
+                "without liquidity, or a best-effort zero-fill that stops short (e.g. a tick array with liquidity before",
+                "tick_id_limit is not supplied), in which case pre and post are equal. Use EvtSwap to detect trades and compare",
+                "pre/post to detect a price move"
+            ],
+            "type": {
+                "kind": "struct",
+                "fields": [
+                    {
+                        "name": "pool",
+                        "type": "pubkey"
+                    },
+                    {
+                        "name": "pre_tick_id",
+                        "type": "i32"
+                    },
+                    {
+                        "name": "post_tick_id",
+                        "type": "i32"
+                    },
+                    {
+                        "name": "pre_sqrt_price",
+                        "type": "u128"
+                    },
+                    {
+                        "name": "post_sqrt_price",
+                        "type": "u128"
+                    }
+                ]
+            }
+        },
+        {
             "name": "EvtRemoveLiquidity",
             "type": {
                 "kind": "struct",
@@ -5539,6 +5947,33 @@
                                 }
                             }
                         }
+                    }
+                ]
+            }
+        },
+        {
+            "name": "EvtSetCircuitBreaker",
+            "type": {
+                "kind": "struct",
+                "fields": [
+                    {
+                        "name": "signer",
+                        "type": "pubkey"
+                    },
+                    {
+                        "name": "old_disabled_actions",
+                        "type": "u64"
+                    },
+                    {
+                        "name": "disabled_actions",
+                        "type": "u64"
+                    },
+                    {
+                        "name": "nonce",
+                        "docs": [
+                            "The nonce after the update, which the next update must pass"
+                        ],
+                        "type": "u64"
                     }
                 ]
             }
@@ -5810,6 +6245,32 @@
                             "defined": {
                                 "name": "DynamicFeeConfig"
                             }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "name": "FeeLimit",
+            "type": {
+                "kind": "struct",
+                "fields": [
+                    {
+                        "name": "max_transfer_fee_input_mint_bps",
+                        "type": {
+                            "option": "u16"
+                        }
+                    },
+                    {
+                        "name": "max_transfer_fee_output_mint_bps",
+                        "type": {
+                            "option": "u16"
+                        }
+                    },
+                    {
+                        "name": "max_trading_fee_numerator",
+                        "type": {
+                            "option": "u64"
                         }
                     }
                 ]
@@ -6832,7 +7293,7 @@
             }
         },
         {
-            "name": "SwapParameters",
+            "name": "SwapExactInParameters",
             "type": {
                 "kind": "struct",
                 "fields": [
@@ -6843,6 +7304,36 @@
                     {
                         "name": "minimum_output_amount",
                         "type": "u64"
+                    }
+                ]
+            }
+        },
+        {
+            "name": "SwapPartialFillParameters",
+            "type": {
+                "kind": "struct",
+                "fields": [
+                    {
+                        "name": "input_amount",
+                        "type": "u64"
+                    },
+                    {
+                        "name": "minimum_output_amount",
+                        "type": "u64"
+                    },
+                    {
+                        "name": "tick_id_limit",
+                        "type": {
+                            "option": "i32"
+                        }
+                    },
+                    {
+                        "name": "fee_limit",
+                        "type": {
+                            "defined": {
+                                "name": "FeeLimit"
+                            }
+                        }
                     }
                 ]
             }

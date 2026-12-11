@@ -10,7 +10,7 @@
  *   offsets out from that file and holds these to them.
  * - What follows the header, which the interface file doesn't describe: a
  *   pool's access rule, a position's slots, a tick array's ticks. Their
- *   layouts are the SDK's own (dlmm-pro-sdk 0.1.3, helpers/layouts.ts:
+ *   layouts are the SDK's own (dlmm-pro-sdk 0.2.0-rc.0, helpers/layouts.ts:
  *   POOL_ACTIVATION_LAYOUT, POSITION_LAYOUT, TICK_LAYOUT), and the test
  *   holds these to what the SDK's decoders read from the same bytes
  *   (sdk-parity.vectors.json).

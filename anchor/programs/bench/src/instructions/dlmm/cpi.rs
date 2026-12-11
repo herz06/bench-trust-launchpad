@@ -1,7 +1,7 @@
 //! The calls into Meteora DLMM Pro (`docs/dlmm-pro.md`).
 //!
 //! Every instruction's data comes from the types `declare_program!(dlmm_pro)`
-//! generates from Meteora's own interface file (SDK 0.1.3,
+//! generates from Meteora's own interface file (SDK 0.2.0-rc.0,
 //! `anchor/idls/dlmm_pro.json`): discriminator and Borsh-encoded arguments.
 //! The accounts are listed here in that file's order. Anchor's generated
 //! `cpi` functions are not used: they grow each call's account list one push
@@ -32,8 +32,8 @@ use crate::dlmm_pro::{
     types::{
         AddLiquidityImbalanceParameters, AddLiquidityImbalanceSlippage, CancelLimitOrderParameters,
         InitializePoolWithDynamicParameters, OpenLimitOrderParameters, OpenPositionParameters,
-        RemainingAccountsInfo, RemoveLiquidityByBpsParameters, SwapParameters, TickLimitOrderAmount,
-        TickRange,
+        RemainingAccountsInfo, RemoveLiquidityByBpsParameters, SwapExactInParameters,
+        TickLimitOrderAmount, TickRange,
     },
 };
 
@@ -249,6 +249,7 @@ impl<'a, 'info> Pool<'a, 'info> {
     ) -> Result<()> {
         let metas = vec![
             w(self.pool),
+            r(self.pool_authority),
             w(pos.position),
             r(pos.nft_account),
             self.bitmap_meta(),
@@ -280,9 +281,10 @@ impl<'a, 'info> Pool<'a, 'info> {
             remaining_account_info: no_hooks(),
         }
         .data();
-        let mut infos = Vec::with_capacity(16);
+        let mut infos = Vec::with_capacity(17);
         infos.extend_from_slice(&[
             self.pool.clone(),
+            self.pool_authority.clone(),
             pos.position.clone(),
             pos.nft_account.clone(),
             user_token_x.clone(),
@@ -343,7 +345,7 @@ impl<'a, 'info> Pool<'a, 'info> {
             metas.push(w(array));
         }
         let data = args::Swap {
-            parameters: SwapParameters {
+            parameters: SwapExactInParameters {
                 input_amount: input,
                 minimum_output_amount: minimum_output,
             },
@@ -389,6 +391,7 @@ impl<'a, 'info> Pool<'a, 'info> {
     ) -> Result<()> {
         let metas = vec![
             w(self.pool),
+            r(self.pool_authority),
             w(pos.position),
             r(pos.nft_account),
             rs(signer),
@@ -403,6 +406,7 @@ impl<'a, 'info> Pool<'a, 'info> {
             data,
             &[
                 self.pool.clone(),
+                self.pool_authority.clone(),
                 pos.position.clone(),
                 pos.nft_account.clone(),
                 signer.clone(),

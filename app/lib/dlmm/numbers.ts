@@ -68,7 +68,7 @@ export function positionLamports(pool: DlmmBenchPool): bigint {
  * too, SOL already waiting for them in the token's SOL vault, and what the
  * pull costs them to send.
  *
- * Ports of Meteora's SDK (dlmm-pro-sdk 0.1.3): helpers/liquidity.ts,
+ * Ports of Meteora's SDK (dlmm-pro-sdk 0.2.0-rc.0): helpers/liquidity.ts,
  * getAmountsFromLiquidity for a removal; quote/swap_step.ts,
  * calculateFilledLimitOrderAmountExactIn and tickGetAmountOut;
  * math/fee_sharing_math.ts, getExcludedFeeAmount and splitFees.

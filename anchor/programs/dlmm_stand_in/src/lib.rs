@@ -194,7 +194,7 @@ pub mod dlmm_stand_in {
             token_program.ok_or_else(|| ProgramError::NotEnoughAccountKeys.into())
         };
         match tag {
-            // pool, position, nft_account, signer, ...
+            // pool, pool_authority, position, nft_account, signer, ...
             REFRESH_FEES_AND_REWARDS => {
                 if mode == REFRESH_MOVES_THE_PRICE {
                     let price = read_u128(pool, SQRT_PRICE_OFFSET)?;
@@ -348,20 +348,20 @@ pub mod dlmm_stand_in {
                 Ok(())
             }
             CLOSE_LIMIT_ORDER => Ok(()),
-            // pool, position, nft_account, bitmap extension, user_token_x (4),
-            // user_token_y (5), reserve_x (6), reserve_y (7), the mints,
-            // signer (10), ...; the arguments start with the tokens offered,
-            // as an option.
+            // pool, pool_authority, position, nft_account, bitmap extension,
+            // user_token_x (5), user_token_y (6), reserve_x (7), reserve_y (8),
+            // the mints, signer (11), ...; the arguments start with the
+            // tokens offered, as an option.
             ADD_LIQUIDITY_IMBALANCE => {
                 if mode == ADD_TAKES_WRAPPED_SOL {
-                    transfer(token()?, account(5)?, account(7)?, account(10)?, 1)?;
+                    transfer(token()?, account(6)?, account(8)?, account(11)?, 1)?;
                 }
                 if mode >= LAUNCH {
                     require!(data.get(8) == Some(&1), StandInError::NoAmount);
-                    transfer(token()?, account(4)?, account(6)?, account(10)?, amount_at(9)?)?;
+                    transfer(token()?, account(5)?, account(7)?, account(11)?, amount_at(9)?)?;
                 }
                 if mode == LAUNCH_ADD_APPROVES_A_DELEGATE {
-                    approve(token()?, account(4)?, pool, account(10)?)?;
+                    approve(token()?, account(5)?, pool, account(11)?)?;
                 }
                 Ok(())
             }

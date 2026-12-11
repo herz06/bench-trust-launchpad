@@ -99,7 +99,7 @@ import {
   type QuoteExactInResult,
 } from "@meteora-ag/dlmm-pro-sdk";
 
-const SDK_VERSION = "0.1.3";
+const SDK_VERSION = "0.2.0-rc.0";
 /** Every random choice below comes from this. */
 const SEED = "bench dlmm vectors 2026-11-20";
 

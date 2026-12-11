@@ -1,6 +1,6 @@
 //! What the real DLMM Pro did, written down for everything else that must
 //! agree with it (step 11, part 4): Bench's program and Meteora's DLMM Pro
-//! itself (mainnet's build, `tests/fixtures/dlmm_pro.so`) in LiteSVM.
+//! itself (the 0.2.0 build, `tests/fixtures/dlmm_pro.so`) in LiteSVM.
 //!
 //! `tests/fixtures/dlmm.vectors.json` holds, for pools Bench's program
 //! created:
@@ -597,6 +597,7 @@ fn vectors() -> Value {
             program_id: DLMM_PRO,
             accounts: dlmm_pro::client::accounts::InitializeTickBitmapExtension {
                 pool: a.pool,
+                pool_authority: DLMM_POOL_AUTHORITY,
                 tick_array_bitmap_extension: a.bitmap_extension,
                 funder: funder.pubkey(),
                 system_program: SYSTEM_PROGRAM_ID,
@@ -618,7 +619,7 @@ fn vectors() -> Value {
     }
 
     json!({
-        "about": "What Meteora's DLMM Pro (mainnet's build) did for pools Bench's program created, in LiteSVM. \
+        "about": "What Meteora's DLMM Pro (the 0.2.0 build whose hash dlmmProgram names) did for pools Bench's program created, in LiteSVM. \
             Amounts are decimal strings; accounts are base64 and are the pool, the tick arrays of its floor and \
             its top, and the program's position, as they stood just before the trade, the claim or the pull (a \
             launch's: right after it). tokens: each token's addresses. launches: a trusted sale's lamports and \

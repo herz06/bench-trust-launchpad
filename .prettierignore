@@ -11,7 +11,8 @@ app/generated
 agent
 pnpm-workspace.yaml
 spike/results
-# Meteora's DLMM Pro interface file: kept byte-identical to SDK 0.1.3's
+# Meteora's DLMM Pro interface file: kept byte-identical to the SDK's (0.2.0-rc.0;
+# the spike's test program of 2026-11-20 keeps 0.1.3's)
 spike/dlmm-program/idls
 anchor/idls/dlmm_pro.json
 # Phase 1's database package and wallet-crypto.ts: kept byte-identical to phase 1

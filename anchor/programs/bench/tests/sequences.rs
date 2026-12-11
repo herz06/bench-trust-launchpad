@@ -2,7 +2,7 @@
 //! after every step (step 10, part 2). The plan's fallback for Anchor's
 //! fuzzer: Crucible 0.2 can't load Bench's SBPF v3 build (spike, 2026-11-13).
 //!
-//! A world: Bench's program, Meteora's DLMM Pro (mainnet's build) and
+//! A world: Bench's program, Meteora's DLMM Pro (the 0.2.0 build) and
 //! Metaplex in LiteSVM, and two tokens, each with its owner (with a
 //! registered passkey), depositors and traders; and an attacker. A sequence
 //! of actions, all of it drawn from one seed, runs against that world:

@@ -322,7 +322,7 @@ npx ts-node scripts/22-dlmm-vectors.ts           # writes both files
 npx ts-node scripts/22-dlmm-vectors.ts --check   # writes nothing; fails if a committed file isn't what it would write
 ```
 
-It stops if the installed SDK isn't the pinned 0.1.3, or if `anchor/idls/dlmm_pro.json` isn't the SDK's own interface file, byte for byte. When the pin moves: run it, and let the program's and the app's tests say what changed.
+It stops if the installed SDK isn't the pinned 0.2.0-rc.0 (0.1.3 until step 58), or if `anchor/idls/dlmm_pro.json` isn't the SDK's own interface file, byte for byte. When the pin moves: run it, and let the program's and the app's tests say what changed.
 
 ## What the real DLMM Pro did, held against the SDK (script 23)
 

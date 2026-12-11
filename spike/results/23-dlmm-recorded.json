@@ -1,8 +1,8 @@
 {
   "script": "23-dlmm-recorded",
-  "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
+  "sdk": "@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0",
   "record": "anchor/programs/bench/tests/fixtures/dlmm.vectors.json",
-  "dlmmProgramSha256": "b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823",
+  "dlmmProgramSha256": "f5772ba1320cb9aa633c2f73081d7650656443d1f3773b5ac0e7125e97153a95",
   "vectors": {
     "tokens": 13,
     "launches": 9,
@@ -12,7 +12,7 @@
     "instructions": 8,
     "calls": 28
   },
-  "passed": 1337,
+  "passed": 1346,
   "failed": 0,
   "groups": [
     {
@@ -162,7 +162,7 @@
     {
       "part": "6b",
       "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
-      "passed": 329,
+      "passed": 338,
       "failed": 0
     },
     {
@@ -200,7 +200,7 @@
     {
       "part": "6c",
       "where": "calls[6] calls-with-extension, dlmm_launch, call 0 (add_liquidity_imbalance)",
-      "what": "account 3 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+      "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
     },
     {
       "part": "6c",
@@ -220,7 +220,7 @@
     {
       "part": "6c",
       "where": "calls[7] calls-with-extension, dlmm_withdraw_all, call 7 (add_liquidity_imbalance)",
-      "what": "account 3 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+      "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
     }
   ],
   "refusedTrades": [

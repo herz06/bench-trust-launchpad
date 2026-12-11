@@ -5,7 +5,7 @@
  * position and a limit order from the mint of their NFT, and the token
  * account that holds that NFT; and the two addresses every pool shares.
  *
- * The seeds are the SDK's own (@meteora-ag/dlmm-pro-sdk 0.1.3,
+ * The seeds are the SDK's own (@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0,
  * helpers/pda.ts and helpers/token.ts: findNftAccount), which the app
  * doesn't import because it needs web3.js v1. addresses.test.ts holds every
  * one to what the SDK derived (sdk-parity.vectors.json).

@@ -1,6 +1,6 @@
 //! The pull of a token on Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
 //! item 4; `docs/creator-withdrawal-model.md`, Requirement 2 and Pull and
-//! restart), against the real program (mainnet's build, see
+//! restart), against the real program (the 0.2.0 build, see
 //! `tests/fixtures/README.md`).
 //!
 //! What a pull moved is taken from the accounts (the owner's wallet, Bench's
@@ -1153,6 +1153,7 @@ fn a_bitmap_extension_someone_else_paid_for_changes_nothing() {
         accounts: anchor_lang::ToAccountMetas::to_account_metas(
             &dlmm_pro::client::accounts::InitializeTickBitmapExtension {
                 pool: a.pool,
+                pool_authority: DLMM_POOL_AUTHORITY,
                 tick_array_bitmap_extension: a.bitmap_extension,
                 funder: someone.pubkey(),
                 system_program: SYSTEM_PROGRAM_ID,

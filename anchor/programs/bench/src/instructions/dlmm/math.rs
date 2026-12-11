@@ -8,7 +8,7 @@
 //!
 //! Nothing here is from memory. `sqrt_price_at_tick` is a port of
 //! `getSqrtPriceFromTickId` in Meteora's SDK (`@meteora-ag/dlmm-pro-sdk`
-//! 0.1.3, `src/math/tick_math.ts`), constant for constant; the grid's limits
+//! 0.2.0-rc.0, `src/math/tick_math.ts`), constant for constant; the grid's limits
 //! are the SDK's and the interface file's constants. The tests below hold
 //! every function against the SDK's own results
 //! (`tests/fixtures/dlmm_math.vectors.json`, written by
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn the_vectors_are_for_the_interface_file_the_program_is_built_from() {
         let v = vectors();
-        assert_eq!(v["sdk"], "@meteora-ag/dlmm-pro-sdk 0.1.3");
+        assert_eq!(v["sdk"], "@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0");
         assert_eq!(v["program"].as_str().unwrap(), dlmm_pro::ID.to_string());
         let c = &v["constants"];
         assert_eq!(number(&c["minTickId"]), i64::from(MIN_TICK));

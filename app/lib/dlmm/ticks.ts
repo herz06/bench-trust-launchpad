@@ -8,7 +8,7 @@
  * them: liquidity begins and ends on those, and they are kept in tick
  * arrays of 128 usable ticks each.
  *
- * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.1.3), which the app
+ * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0), which the app
  * doesn't import because it needs web3.js v1:
  * - `sqrtPriceAtTick`: math/tick_math.ts, getSqrtPriceFromTickId;
  * - `tickAtSqrtPrice`: what tickIdFromSqrtPrice returns, found another way;

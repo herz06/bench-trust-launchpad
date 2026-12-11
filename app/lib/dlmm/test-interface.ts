@@ -2,7 +2,7 @@
  * Meteora DLMM Pro's interface file for this folder's tests: where every
  * field of one of its structs sits, worked out from the file alone
  * (anchor/idls/dlmm_pro.json, the one inside
- * @meteora-ag/dlmm-pro-sdk 0.1.3). The tests hold the app's hand-written
+ * @meteora-ag/dlmm-pro-sdk 0.2.0-rc.0). The tests hold the app's hand-written
  * offsets and constants against it.
  *
  * The file's accounts are zero-copy structs, so a field begins where the

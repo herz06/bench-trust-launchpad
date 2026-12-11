@@ -1,7 +1,7 @@
 /**
  * Everything program.ts copies from Meteora DLMM Pro, held against where it
  * was copied from: the interface file (anchor/idls/dlmm_pro.json, the one
- * inside @meteora-ag/dlmm-pro-sdk 0.1.3) and, for
+ * inside @meteora-ag/dlmm-pro-sdk 0.2.0-rc.0) and, for
  * what that file doesn't say, the SDK's own constants as
  * spike/scripts/22-dlmm-vectors.ts wrote them down. No network:
  *   bun test --conditions=react-server app/lib/dlmm
@@ -54,7 +54,7 @@ import { INTERFACE_FILE, constantOf, discriminatorOf } from "./test-interface";
 import { VECTORS, fromHex } from "./test-pools";
 
 describe("what program.ts copies from DLMM Pro's interface file", () => {
-  test("the vectors were written from this interface file, by SDK 0.1.3", () => {
+  test("the vectors were written from this interface file, by SDK 0.2.0-rc.0", () => {
     // The script that wrote them checked that the file is the SDK's own,
     // byte for byte, and wrote its hash down.
     const file = readFileSync(
@@ -63,7 +63,7 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     expect(createHash("sha256").update(file).digest("hex")).toBe(
       VECTORS.interfaceFileSha256
     );
-    expect(VECTORS.sdk).toBe("@meteora-ag/dlmm-pro-sdk 0.1.3");
+    expect(VECTORS.sdk).toBe("@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0");
     expect(VECTORS.program).toBe(INTERFACE_FILE.address);
   });
 
@@ -226,11 +226,13 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
         message: error.msg,
       })) as typeof DLMM_PRO_ERRORS
     );
-    expect(DLMM_PRO_ERRORS).toHaveLength(51);
+    // 51 before DLMM Pro 0.2.0, which added 6051 to 6055.
+    expect(DLMM_PRO_ERRORS).toHaveLength(56);
     for (const error of INTERFACE_FILE.errors)
       expect(dlmmProErrorName(error.code) as string).toBe(error.name);
+    expect(dlmmProErrorName(6053)).toBe("ActionDisabled");
     expect(dlmmProErrorName(5999)).toBeNull();
-    expect(dlmmProErrorName(6051)).toBeNull();
+    expect(dlmmProErrorName(6056)).toBeNull();
     expect(dlmmProErrorName(0)).toBeNull();
   });
 

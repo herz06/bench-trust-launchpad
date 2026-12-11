@@ -1,4 +1,4 @@
-//! The launch on Meteora DLMM Pro, against the real program (mainnet's build,
+//! The launch on Meteora DLMM Pro, against the real program (the 0.2.0 build,
 //! see `tests/fixtures/README.md`): each token's pool is the pool of the
 //! token and wrapped SOL through Bench's dynamic config, which only the
 //! program's PDA can create pools through (`docs/dlmm-pro.md`, section 2,
@@ -798,6 +798,7 @@ fn a_bitmap_extension_someone_else_paid_for_changes_nothing() {
         accounts: anchor_lang::ToAccountMetas::to_account_metas(
             &dlmm_pro::client::accounts::InitializeTickBitmapExtension {
                 pool: a.pool,
+                pool_authority: DLMM_POOL_AUTHORITY,
                 tick_array_bitmap_extension: a.bitmap_extension,
                 funder: someone.pubkey(),
                 system_program: SYSTEM_PROGRAM_ID,

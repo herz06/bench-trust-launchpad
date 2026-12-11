@@ -7,7 +7,7 @@
 //!
 //! Every offset is DLMM Pro's own layout, never a remembered one:
 //! - a pool's header, a position's, a tick array's and an oracle's are the
-//!   interface file's types (`anchor/idls/dlmm_pro.json`, SDK 0.1.3), read
+//!   interface file's types (`anchor/idls/dlmm_pro.json`, SDK 0.2.0-rc.0), read
 //!   through `declare_program!`'s structs and pinned at build time below;
 //! - what follows a header isn't in the interface file. A pool's access
 //!   extension and a tick array's ticks are laid out as the SDK decodes them

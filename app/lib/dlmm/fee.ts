@@ -4,7 +4,7 @@
  * bytes as a pool stores them, the fee at a price, and who gets which part
  * of a trade's fee.
  *
- * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.1.3), which the app
+ * Ports of Meteora's SDK (@meteora-ag/dlmm-pro-sdk 0.2.0-rc.0), which the app
  * doesn't import because it needs web3.js v1:
  * - the bytes: base_fee/market_cap_scheduler_base_fee.ts,
  *   encodeMarketCapSchedulerBaseFeeData and its decoder;

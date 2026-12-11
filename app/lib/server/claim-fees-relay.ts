@@ -462,9 +462,9 @@ function customError(err: unknown): number | null {
  * other refusal in simulation ("simulation_failed": nothing was sent),
  * never as "claims_ended", which only the relay's own read of the pool says.
  * A claim calls DLMM Pro, the SPL Token program and the System Program. DLMM
- * Pro's own errors end at 6050 (its interface file), and the other two's are
- * far below, so today these numbers are Bench's; a later AMM could reach
- * them. So where the simulation's logs are there, they must also name the
+ * Pro's own errors end at 6055 (its interface file; at 6050 before DLMM Pro
+ * 0.2.0), and the other two's are far below, so today these numbers (6071
+ * and 6072) are Bench's; a later version or AMM could reach them. So where the simulation's logs are there, they must also name the
  * error as Anchor logs Bench's.
  *
  * A wallet that isn't plain any more (`OwnerNotSystemOwned`, 6028, and
