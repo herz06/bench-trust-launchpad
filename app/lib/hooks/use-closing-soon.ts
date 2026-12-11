@@ -12,6 +12,9 @@ import { retryWithNextPoll } from "./use-market";
  * opens and when the tab comes back into view: only the owner's own press
  * starts one, and the page knows its answer (`set`), and the time ends it,
  * which the box works out itself.
+ *
+ * The same read says whether Bench has paused closing for everyone
+ * (`allClosesPaused`; close-sale/paused.ts): null while it isn't read.
  */
 export function useClosingSoon(enabled: boolean, owner: string | null) {
   const { data, error, mutate } = useSWR(
@@ -21,12 +24,19 @@ export function useClosingSoon(enabled: boolean, owner: string | null) {
   );
   const set = useCallback(
     (until: number | null) => {
-      void mutate({ until }, { revalidate: false });
+      void mutate(
+        (current) => ({
+          until,
+          allClosesPaused: current?.allClosesPaused ?? false,
+        }),
+        { revalidate: false }
+      );
     },
     [mutate]
   );
   return {
     until: data === undefined ? undefined : data.until,
+    allClosesPaused: data === undefined ? null : data.allClosesPaused,
     failed: Boolean(error),
     set,
     refresh: useCallback(() => mutate(), [mutate]),

@@ -510,6 +510,16 @@ const runtimeEnvSchema = z
      * setting that gets lost never shows them. Read once, at start.
      */
     TRIAL_TOKENS_SHOWN: optionalString.transform((value) => value === "1"),
+    /**
+     * `1` while closing a Trusted Sale is paused: the close's two routes
+     * refuse (close-sale-handlers.ts), "closing soon" can't be announced
+     * (closing-soon-handlers.ts), and My Token says so in place of both
+     * buttons. For the days between a change at Meteora that a close's
+     * launch depends on and Bench's own update for it: a sale closed then
+     * couldn't launch. Open sales, deposits and withdrawals go on. Anything
+     * else, or unset, pauses nothing. Read once, at start.
+     */
+    CLOSES_PAUSED: optionalString.transform((value) => value === "1"),
   })
   .transform((env, context) => {
     const built = builtNodeEnvFor.current;
@@ -860,6 +870,7 @@ const runtimeEnvSchema = z
       FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
       TRIAL_X_USER_IDS: env.TRIAL_X_USER_IDS,
       TRIAL_TOKENS_SHOWN: env.TRIAL_TOKENS_SHOWN,
+      CLOSES_PAUSED: env.CLOSES_PAUSED,
       /** Null where it isn't set: production then doesn't start (client-address.ts). */
       CLIENT_ADDRESS: clientAddress === "invalid" ? null : clientAddress,
       NODE_ENV: env.NODE_ENV,

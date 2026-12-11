@@ -939,6 +939,19 @@ describe("the trial's two settings (docs/docs-index.md, steps 19 and 26)", () =>
         .TRIAL_TOKENS_SHOWN
     ).toBe(true);
   });
+
+  test("CLOSES_PAUSED pauses closing with `1` alone: nothing is paused without it, in production too", () => {
+    expect(parseServerEnv(base).CLOSES_PAUSED).toBe(false);
+    expect(parseServerEnv(production).CLOSES_PAUSED).toBe(false);
+    for (const other of ["", "0", "true", "yes", "on", "11"])
+      expect([
+        other,
+        parseServerEnv({ ...base, CLOSES_PAUSED: other }).CLOSES_PAUSED,
+      ]).toEqual([other, false]);
+    expect(
+      parseServerEnv({ ...production, CLOSES_PAUSED: "1" }).CLOSES_PAUSED
+    ).toBe(true);
+  });
 });
 
 describe("who gets the alerts (ALERT_EMAILS; docs/docs-index.md, step 26)", () => {

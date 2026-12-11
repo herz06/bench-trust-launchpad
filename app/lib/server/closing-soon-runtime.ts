@@ -180,6 +180,8 @@ export function closingSoonDependencies(
     saleOf?: ClosingSoonHandlerDependencies["saleOf"];
     mailer?: () => Promise<BulkMailer>;
     now?: () => number;
+    /** Whether closing is paused for everyone. Default: the server's CLOSES_PAUSED. */
+    closesPaused?: () => boolean;
   } = {}
 ): ClosingSoonHandlerDependencies {
   const database = on.database ?? db;
@@ -214,5 +216,6 @@ export function closingSoonDependencies(
       appUrl: serverEnv.APP_ORIGIN,
     }),
     now,
+    closesPaused: on.closesPaused ?? (() => serverEnv.CLOSES_PAUSED),
   };
 }

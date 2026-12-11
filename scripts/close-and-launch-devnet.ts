@@ -944,6 +944,8 @@ async function closeThroughRelay(
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
     allow: () => true,
+    // The script's own closes on devnet: the site's pause isn't theirs.
+    closesPaused: () => false,
     dependencies: () => createCloseSaleDependencies(() => true),
   };
   // The browser's requests, as the routes take them. A request's own time

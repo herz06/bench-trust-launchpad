@@ -107,6 +107,7 @@ function deps(
       rereads.push(stillOpen);
     },
     now: () => NOW_MS,
+    closesPaused: () => false,
     ...overrides,
   };
 }
@@ -131,7 +132,7 @@ describe("GET /api/my-token/closing-soon", () => {
     expect(await answer(await handleClosingSoon(deps()))).toEqual({
       status: 200,
       // Rounded up: the page counts it as over only once a press is taken again.
-      body: { until: NOW_S + 3601 },
+      body: { until: NOW_S + 3601, allClosesPaused: false },
     });
     // The limit before the network's database read (the second review's H-14).
     expect(asked).toEqual([
@@ -146,8 +147,21 @@ describe("GET /api/my-token/closing-soon", () => {
     const response = await handleClosingSoon(deps({ until: async () => null }));
     expect(await answer(response)).toEqual({
       status: 200,
-      body: { until: null },
+      body: { until: null, allClosesPaused: false },
     });
+  });
+
+  test("while Bench has paused closing for everyone, the read says so, with the signal as it is", async () => {
+    const paused = { closesPaused: () => true };
+    expect(await answer(await handleClosingSoon(deps(paused)))).toEqual({
+      status: 200,
+      body: { until: NOW_S + 3601, allClosesPaused: true },
+    });
+    expect(
+      await answer(
+        await handleClosingSoon(deps({ ...paused, until: async () => null }))
+      )
+    ).toEqual({ status: 200, body: { until: null, allClosesPaused: true } });
   });
 
   test("nobody signed in, outside the network, past the limit: refused before the signal is read", async () => {
@@ -388,6 +402,38 @@ describe("POST /api/my-token/closing-soon/announce", () => {
       expect(asked.some((step) => step.startsWith("press"))).toBe(false);
       expect(mailed).toEqual([]);
     }
+  });
+
+  test("while Bench has paused closing for everyone, no press is taken: refused before the chain is read, nothing stored or mailed", async () => {
+    const { status, body } = await answer(
+      await handleAnnounceClosingSoon(
+        press(),
+        deps({ closesPaused: () => true })
+      )
+    );
+    expect({ status, code: body.error.code }).toEqual({
+      status: 409,
+      code: "all_closes_paused",
+    });
+    expect(body.error.message).toBe(
+      "Closing is paused right now, so a close can't be announced"
+    );
+    // After who asks and what they sent, before the wallet and the chain.
+    expect(asked).toEqual(["origin", "member", "allow:announce", "network"]);
+    expect(mailed).toEqual([]);
+    expect(errors).toEqual([]);
+    // Who asks is still checked first: a press from elsewhere learns nothing.
+    asked = [];
+    const elsewhere = await answer(
+      await handleAnnounceClosingSoon(
+        press({}, "https://elsewhere.example"),
+        deps({ closesPaused: () => true })
+      )
+    );
+    expect({
+      status: elsewhere.status,
+      code: elsewhere.body.error.code,
+    }).toEqual({ status: 403, code: "forbidden" });
   });
 
   test("the chain or the database failing: 503, one fixed line, nothing pressed or mailed after it", async () => {

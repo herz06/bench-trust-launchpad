@@ -398,6 +398,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         isNetworkMember: async () => true,
         acceptedTerms: async () => true,
         allow: () => true,
+        closesPaused: () => false,
         dependencies: async () => depsFor(path),
       };
       return path.endsWith("/prepare")
