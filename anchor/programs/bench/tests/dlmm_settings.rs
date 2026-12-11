@@ -65,6 +65,20 @@ fn the_tests_template_is_the_sdk_s() {
     assert_eq!(text(&planned["targetIncreaseBps"]), TARGET_BPS.to_string());
     assert_eq!(planned["feeSqrtPriceStepBps"], u64::from(DLMM_FEE_STEP));
     assert_eq!(text(&planned["launchLiquidity"]), DLMM_LIQUIDITY.to_string());
+    // The launch's guard: what the first step offers, the liquidity it
+    // makes, what the add takes and the removal gives back. On this template
+    // the supply less the base unit left in the pool makes the liquidity the
+    // whole supply makes.
+    assert_eq!(text(&v["constants"]["launchGuardTokens"]), GUARD_TOKENS.to_string());
+    assert_eq!(text(&planned["guardLiquidity"]), GUARD_LIQUIDITY.to_string());
+    assert_eq!(text(&planned["guardTokensIn"]), GUARD_TOKENS_IN.to_string());
+    assert_eq!(text(&planned["guardTokensOut"]), GUARD_TOKENS_OUT.to_string());
+    assert_eq!(GUARD_LEFT_IN_POOL, 1);
+    assert_eq!(text(&planned["launchLiquidityAfterGuard"]), DLMM_LIQUIDITY.to_string());
+    // What the launch's add takes of the supply; 12 base units stay in the
+    // token's vault.
+    assert_eq!(text(&planned["launchTokensIn"]), DLMM_TOKENS_IN.to_string());
+    assert_eq!(DLMM_VAULT_DUST, 12);
     assert_eq!(planned["floorTickArrayIndex"], i64::from(FLOOR_ARRAY));
     assert_eq!(planned["topTickArrayIndex"], i64::from(TOP_ARRAY));
     // The fee step is the floor's, worked out from the market cap on the

@@ -31,9 +31,9 @@ use crate::dlmm_pro::{
     client::args,
     types::{
         AddLiquidityImbalanceParameters, AddLiquidityImbalanceSlippage, CancelLimitOrderParameters,
-        InitializePoolWithDynamicParameters, OpenLimitOrderParameters, OpenPositionParameters,
-        RemainingAccountsInfo, RemoveLiquidityByBpsParameters, SwapExactInParameters,
-        TickLimitOrderAmount, TickRange,
+        FeeLimit, InitializePoolWithDynamicParameters, OpenLimitOrderParameters,
+        OpenPositionParameters, RemainingAccountsInfo, RemoveLiquidityByBpsParameters,
+        SwapExactInParameters, SwapPartialFillParameters, TickLimitOrderAmount, TickRange,
     },
 };
 
@@ -306,12 +306,12 @@ impl<'a, 'info> Pool<'a, 'info> {
         call(metas, data, &infos, seeds)
     }
 
-    /// `swap`, exact in: `input` from `user_token_in`; the direction follows
-    /// `user_token_out`'s mint. `tick_arrays` in the order the swap passes
-    /// them.
+    /// The accounts of `swap` and of `swap_partial_fill`, one list in the
+    /// interface file, then `tick_arrays` in the order the swap passes them;
+    /// and every account of the call once.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    pub fn swap(
+    fn swap_accounts(
         &self,
         oracle: &AccountInfo<'info>,
         memo_program: &AccountInfo<'info>,
@@ -319,10 +319,7 @@ impl<'a, 'info> Pool<'a, 'info> {
         user_token_out: &AccountInfo<'info>,
         user: &AccountInfo<'info>,
         tick_arrays: &[&AccountInfo<'info>],
-        input: u64,
-        minimum_output: u64,
-        seeds: &[&[&[u8]]],
-    ) -> Result<()> {
+    ) -> (Vec<AccountMeta>, Vec<AccountInfo<'info>>) {
         let mut metas = Vec::with_capacity(17 + tick_arrays.len());
         metas.push(w(self.pool));
         metas.push(r(self.pool_authority));
@@ -344,14 +341,6 @@ impl<'a, 'info> Pool<'a, 'info> {
         for array in tick_arrays {
             metas.push(w(array));
         }
-        let data = args::Swap {
-            parameters: SwapExactInParameters {
-                input_amount: input,
-                minimum_output_amount: minimum_output,
-            },
-            remaining_accounts_info: no_hooks(),
-        }
-        .data();
         let mut infos = Vec::with_capacity(15 + tick_arrays.len());
         infos.extend_from_slice(&[
             self.pool.clone(),
@@ -375,6 +364,79 @@ impl<'a, 'info> Pool<'a, 'info> {
         if let Some(extension) = self.bitmap_extension {
             infos.push(extension.clone());
         }
+        (metas, infos)
+    }
+
+    /// `swap`, exact in: `input` from `user_token_in`; the direction follows
+    /// `user_token_out`'s mint. `tick_arrays` in the order the swap passes
+    /// them.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn swap(
+        &self,
+        oracle: &AccountInfo<'info>,
+        memo_program: &AccountInfo<'info>,
+        user_token_in: &AccountInfo<'info>,
+        user_token_out: &AccountInfo<'info>,
+        user: &AccountInfo<'info>,
+        tick_arrays: &[&AccountInfo<'info>],
+        input: u64,
+        minimum_output: u64,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let (metas, infos) =
+            self.swap_accounts(oracle, memo_program, user_token_in, user_token_out, user, tick_arrays);
+        let data = args::Swap {
+            parameters: SwapExactInParameters {
+                input_amount: input,
+                minimum_output_amount: minimum_output,
+            },
+            remaining_accounts_info: no_hooks(),
+        }
+        .data();
+        call(metas, data, &infos, seeds)
+    }
+
+    /// `swap_partial_fill` (DLMM Pro 0.2.0) with a tick limit, one base unit
+    /// of `user_token_in` offered and no tick array: through a stretch that
+    /// holds no liquidity it moves the pool's price to the price of
+    /// `tick_limit` and takes and pays nothing. The direction follows
+    /// `user_token_out`'s mint, as for `swap`. After a move down the pool
+    /// counts its price in the tick below `tick_limit`, after a move up in
+    /// `tick_limit` itself; where the pool's tick is already past the limit
+    /// in that direction, nothing moves (the SDK's `quotePartialFill`).
+    ///
+    /// That the stretch is empty is the caller's to know, and where the
+    /// price ended and that nothing left its accounts the caller's to check:
+    /// with liquidity on the way and its tick arrays named, this call would
+    /// be a trade of one base unit.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn move_price(
+        &self,
+        oracle: &AccountInfo<'info>,
+        memo_program: &AccountInfo<'info>,
+        user_token_in: &AccountInfo<'info>,
+        user_token_out: &AccountInfo<'info>,
+        user: &AccountInfo<'info>,
+        tick_limit: i32,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let (metas, infos) = self.swap_accounts(oracle, memo_program, user_token_in, user_token_out, user, &[]);
+        let data = args::SwapPartialFill {
+            parameters: SwapPartialFillParameters {
+                input_amount: 1,
+                minimum_output_amount: 0,
+                tick_id_limit: Some(tick_limit),
+                fee_limit: FeeLimit {
+                    max_transfer_fee_input_mint_bps: None,
+                    max_transfer_fee_output_mint_bps: None,
+                    max_trading_fee_numerator: None,
+                },
+            },
+            remaining_accounts_info: no_hooks(),
+        }
+        .data();
         call(metas, data, &infos, seeds)
     }
 

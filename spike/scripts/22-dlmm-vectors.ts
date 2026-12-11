@@ -300,6 +300,11 @@ const CLOCK = {
 
 /** Every Bench token: 21,000,000 tokens of 6 decimals. */
 const SUPPLY = 21_000_000_000_000n;
+/**
+ * What the launch's first step leaves in the position until the second takes
+ * it out again: 1,000 tokens (the program's LAUNCH_GUARD_TOKENS).
+ */
+const LAUNCH_GUARD_TOKENS = 1_000_000_000n;
 /** docs/fee-schedule.md: the fee reaches its floor at 98,240 SOL of market cap. */
 const FEE_FLOOR_MARKET_CAP = 98_240n * SOL;
 /** Bench's fee schedule: 1.5% falling by 0.06% in each of 19 steps, for good. */
@@ -324,6 +329,19 @@ interface Template {
   targetIncreaseBps: bigint;
   feeSqrtPriceStepBps: number;
   launchLiquidity: bigint;
+  /**
+   * The launch's guard, by the SDK: the liquidity LAUNCH_GUARD_TOKENS make
+   * from the floor to the top; the tokens an add of that liquidity takes
+   * (rounded up) and a removal of it gives back (rounded down); and the
+   * liquidity the supply makes once the guard has been in and out, which is
+   * the supply less what that rounding left in the pool.
+   */
+  guardLiquidity: bigint;
+  guardTokensIn: bigint;
+  guardTokensOut: bigint;
+  launchLiquidityAfterGuard: bigint;
+  /** The tokens an add of launchLiquidityAfterGuard takes (rounded up). */
+  launchTokensIn: bigint;
   floorTickArrayIndex: number;
   topTickArrayIndex: number;
 }
@@ -347,6 +365,48 @@ function template(startingMarketCap: bigint, tickSpacing: number): Template {
   const feeTop = isqrt((FEE_FLOOR_MARKET_CAP * 100_000_000n) / snapped);
   const step = (feeTop - 10_000n) / BigInt(FEE.numberOfPeriod);
   check(step >= 1n && step <= 0xffff_ffffn, "the fee step isn't a u32");
+  const guardLiquidity = liquidityOf(
+    LAUNCH_GUARD_TOKENS,
+    floorTick,
+    topTick,
+    floorTick,
+    floorSqrtPrice
+  );
+  const tokensFor = (liquidity: BN) =>
+    big(
+      getAmountsFromLiquidity({
+        tickCurrentId: floorTick,
+        tickLowerId: floorTick,
+        tickUpperId: topTick,
+        currentSqrtPrice: bn(floorSqrtPrice),
+        liquidity,
+      }).amountX
+    );
+  // Positive liquidity is a deposit, which the SDK rounds up; negative is a
+  // withdrawal, which it rounds down.
+  const guardTokensIn = tokensFor(bn(guardLiquidity));
+  const guardTokensOut = tokensFor(bn(guardLiquidity).neg());
+  check(
+    guardLiquidity > 0n &&
+      guardTokensIn <= LAUNCH_GUARD_TOKENS &&
+      guardTokensOut <= guardTokensIn &&
+      guardTokensIn - guardTokensOut <= 1n,
+    "the guard's tokens aren't what an add takes and a removal returns"
+  );
+  const supplyAfterGuard = SUPPLY - (guardTokensIn - guardTokensOut);
+  const launchLiquidityAfterGuard = liquidityOf(
+    supplyAfterGuard,
+    floorTick,
+    topTick,
+    floorTick,
+    floorSqrtPrice
+  );
+  const launchTokensIn = tokensFor(bn(launchLiquidityAfterGuard));
+  check(
+    launchTokensIn <= supplyAfterGuard &&
+      supplyAfterGuard - launchTokensIn <= 1_000n,
+    "the launch's add doesn't take the supply, a few base units aside"
+  );
   return {
     startingMarketCap,
     tickSpacing,
@@ -366,6 +426,11 @@ function template(startingMarketCap: bigint, tickSpacing: number): Template {
       floorTick,
       floorSqrtPrice
     ),
+    guardLiquidity,
+    guardTokensIn,
+    guardTokensOut,
+    launchLiquidityAfterGuard,
+    launchTokensIn,
     floorTickArrayIndex: tickIndexFromId(floorTick, s),
     topTickArrayIndex: tickIndexFromId(topTick, s),
   };
@@ -499,6 +564,11 @@ function templateJson(note: string, t: Template) {
     targetIncreaseBps: t.targetIncreaseBps.toString(),
     feeSqrtPriceStepBps: t.feeSqrtPriceStepBps,
     launchLiquidity: t.launchLiquidity.toString(),
+    guardLiquidity: t.guardLiquidity.toString(),
+    guardTokensIn: t.guardTokensIn.toString(),
+    guardTokensOut: t.guardTokensOut.toString(),
+    launchLiquidityAfterGuard: t.launchLiquidityAfterGuard.toString(),
+    launchTokensIn: t.launchTokensIn.toString(),
     floorTickArrayIndex: t.floorTickArrayIndex,
     topTickArrayIndex: t.topTickArrayIndex,
     tickArraysInsidePoolBitmap:
@@ -781,6 +851,10 @@ function tokenOnlyLiquidity() {
       rng.upTo(1_000n),
       rng.upTo(SUPPLY),
       rng.upTo(SUPPLY),
+      // The launch's guard, and the supply less the base unit the guard's
+      // way in and out can leave in the pool.
+      LAUNCH_GUARD_TOKENS,
+      SUPPLY - 1n,
     ];
     for (const tokens of amounts) {
       // Too few tokens to make any liquidity the SDK refuses; the program's
@@ -1907,12 +1981,13 @@ function rustFile(
   ];
   return {
     about:
-      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the pool Bench creates, as the SDK's client creates one, first as Bench created it before it had a config, a launch pool (pool.initializeLaunchPool): the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole of initialize_launch_pool for the pool of mint and wrapped SOL whose creator is closedTo, the one address its access rule lets add and remove liquidity: instructionData (8 bytes of discriminator, then the parameters) and instructionAccounts, its accounts in order under the interface file's names. An account the call leaves out is DLMM Pro's own address, read-only. Only payer signs; userTokenX and userTokenY are the payer's two token accounts that prove it holds some of both tokens, named to the SDK so that it builds this one instruction and nothing around it. launchPool is where the pool is (deriveLaunchPool); highestTargetTheSdkTakes is the highest target the SDK's own check lets through. Then the same pool through Bench's config, as Bench creates every pool since 2026-12-10 (pool.initializePoolWithDynamicConfig): config is Bench's (deriveDynamicConfig of poolCreatorAuthority, the program's PDA of the seed dlmm_pool_creator, and constants.benchConfigIndex; the script holds it to the address Meteora gave it); configPool is where that pool is (derivePool); configInstructionData and configInstructionAccounts are the whole of initialize_pool_with_dynamic_config, whose parameters are the launch pool's byte for byte; payer and poolCreatorAuthority sign. constants.poolTypeDynamic is the SDK's PoolType.Dynamic, the pool_type of a pool through a dynamic config. launchPoolAddresses: deriveLaunchPool for a mint and wrapped SOL, for mints that sort before wrapped SOL as bytes, as every Bench mint does, and after it; each is the program address of constants.launchPoolSeed, the larger of the two mints and the smaller, under DLMM Pro, which the script checks. constants.poolTypeLaunchPool is the SDK's PoolType.LaunchPool, its name for the pool_type of a launch pool's account. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price; guardLiquidity is the same for constants.launchGuardTokens, the base units the launch's first step offers for the position and its second step takes out again (the program's LAUNCH_GUARD_TOKENS); guardTokensIn is what an add of that liquidity takes and guardTokensOut what its removal gives back (the SDK's getAmountsFromLiquidity, which rounds a deposit up and, with the liquidity negative, a withdrawal down); launchLiquidityAfterGuard is launchLiquidity for the supply less the difference of those two, which stays in the pool: what the second step's add makes, and launchTokensIn the tokens that add takes (rounded up; the rest stays in the token's vault). pools: for the two planned templates, the pool Bench creates, as the SDK's client creates one, first as Bench created it before it had a config, a launch pool (pool.initializeLaunchPool): the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole of initialize_launch_pool for the pool of mint and wrapped SOL whose creator is closedTo, the one address its access rule lets add and remove liquidity: instructionData (8 bytes of discriminator, then the parameters) and instructionAccounts, its accounts in order under the interface file's names. An account the call leaves out is DLMM Pro's own address, read-only. Only payer signs; userTokenX and userTokenY are the payer's two token accounts that prove it holds some of both tokens, named to the SDK so that it builds this one instruction and nothing around it. launchPool is where the pool is (deriveLaunchPool); highestTargetTheSdkTakes is the highest target the SDK's own check lets through. Then the same pool through Bench's config, as Bench creates every pool since 2026-12-10 (pool.initializePoolWithDynamicConfig): config is Bench's (deriveDynamicConfig of poolCreatorAuthority, the program's PDA of the seed dlmm_pool_creator, and constants.benchConfigIndex; the script holds it to the address Meteora gave it); configPool is where that pool is (derivePool); configInstructionData and configInstructionAccounts are the whole of initialize_pool_with_dynamic_config, whose parameters are the launch pool's byte for byte; payer and poolCreatorAuthority sign. constants.poolTypeDynamic is the SDK's PoolType.Dynamic, the pool_type of a pool through a dynamic config. launchPoolAddresses: deriveLaunchPool for a mint and wrapped SOL, for mints that sort before wrapped SOL as bytes, as every Bench mint does, and after it; each is the program address of constants.launchPoolSeed, the larger of the two mints and the smaller, under DLMM Pro, which the script checks. constants.poolTypeLaunchPool is the SDK's PoolType.LaunchPool, its name for the pool_type of a launch pool's account. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
     sdk: `@meteora-ag/dlmm-pro-sdk ${SDK_VERSION}`,
     interfaceFileSha256,
     program: DLMM_PRO_PROGRAM_ID.toBase58(),
     constants: {
       supply: SUPPLY.toString(),
+      launchGuardTokens: LAUNCH_GUARD_TOKENS.toString(),
       minTickId: MIN_TICK_ID,
       maxTickId: MAX_TICK_ID,
       minSqrtPrice: MIN_SQRT_PRICE.toString(),
@@ -3686,6 +3761,7 @@ async function appFile(
     program: DLMM_PRO_PROGRAM_ID.toBase58(),
     constants: {
       supply: SUPPLY.toString(),
+      launchGuardTokens: LAUNCH_GUARD_TOKENS.toString(),
       minTickId: MIN_TICK_ID,
       maxTickId: MAX_TICK_ID,
       minSqrtPrice: MIN_SQRT_PRICE.toString(),

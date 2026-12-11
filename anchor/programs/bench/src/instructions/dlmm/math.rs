@@ -254,6 +254,7 @@ mod tests {
 
     use super::*;
     use crate::dlmm_pro;
+    use crate::LAUNCH_GUARD_TOKENS;
     use super::super::layout::BASE_FEE_MARKET_CAP_LINEAR;
     use crate::fee_schedule::{is_fee_step, FEE_FLOOR_MARKET_CAP};
     use serde_json::Value;
@@ -442,7 +443,25 @@ mod tests {
                 "{}",
                 t["startingMarketCap"]
             );
+            // The launch's guard: the liquidity the first step must find in
+            // the pool, and the supply's once the guard has been in and out
+            // (what its rounding left in the pool is all that is missing).
+            assert_eq!(
+                token_only_liquidity(LAUNCH_GUARD_TOKENS, floor, top),
+                Some(big(&t["guardLiquidity"])),
+                "{}",
+                t["startingMarketCap"]
+            );
+            let left_in_pool = (big(&t["guardTokensIn"]) - big(&t["guardTokensOut"])) as u64;
+            assert!(left_in_pool <= 1 && big(&t["guardTokensIn"]) <= u128::from(LAUNCH_GUARD_TOKENS));
+            assert_eq!(
+                token_only_liquidity(TOTAL_SUPPLY - left_in_pool, floor, top),
+                Some(big(&t["launchLiquidityAfterGuard"])),
+                "{}",
+                t["startingMarketCap"]
+            );
         }
+        assert_eq!(big(&v["constants"]["launchGuardTokens"]), u128::from(LAUNCH_GUARD_TOKENS));
         // Any number of tokens, on the floor. Where they are too few to make
         // any liquidity the SDK refuses; here that is 0.
         let cases = v["tokenOnlyLiquidity"].as_array().unwrap();

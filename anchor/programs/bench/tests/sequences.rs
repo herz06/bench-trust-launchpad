@@ -11,7 +11,11 @@
 //! buys and sells, fee claims and collections, pulls, the treasury sweep,
 //! time passing (a closed sale lapses after 7 days), and the attacker's
 //! instructions: eleven of Bench's, with every signer the attacker's own and
-//! up to two other accounts swapped for any account of the world. Now and
+//! up to two other accounts swapped for any account of the world; and the
+//! attacker's swaps in a token's pool from its first step on, with a wallet
+//! of their own: DLMM Pro 0.2.0's `swap_partial_fill`, which moves a price
+//! for nothing where the pool holds nothing, or a plain swap, either way,
+//! any amount, to any tick, through any of the pool's tick arrays. Now and
 //! then an owner or a depositor makes their wallet something else than a
 //! plain one (handed to another program, given data, made a nonce account),
 //! as one signature can (the audit's finding S003, 2026-11-26).
@@ -19,18 +23,23 @@
 //! After every step:
 //! - each mint's 21,000,000 tokens are all in token accounts, and its supply
 //!   is unchanged; no token reaches an owner or the attacker;
-//! - before the launch, every token is in the program's vault; while the sale
-//!   isn't live, the sale vault holds its rent plus what is deposited, the
-//!   tickets add up to that, and the depositors are counted right;
+//! - before the launch's first step, every token is in the program's vault,
+//!   and from then until the second all but the guard, which the first step
+//!   put into the pool; while the sale isn't live, the sale vault holds its
+//!   rent plus what is deposited, the tickets add up to that, and the
+//!   depositors are counted right;
 //! - a token is live exactly once it has a launch record, which names DLMM
 //!   Pro and owes no restart; its pool is created, and it goes live, only out
 //!   of a closed sale whose close hasn't lapsed, whoever sends the launch;
 //! - payouts never exceed what the launch bought, and the payout vault plus
 //!   what was paid out is all of it;
 //! - a token's pool, from the launch's first step on, is closed to everyone
-//!   but the token state and never below its floor. Until the second step it
-//!   is empty, on its floor, and nobody can buy from it (tried on a copy of
-//!   the world);
+//!   but the token state, its target not reached, and holds nothing active
+//!   wherever its price is below its floor. Until the second step its
+//!   position holds the guard and nothing else;
+//! - **a closed sale can launch**, whatever anyone did in its pool, until
+//!   its close lapses (tried on a copy of the world: both steps in one
+//!   transaction before the first step, the second step after it);
 //! - **the owner of a live token can pull** (tried on a copy of the world);
 //! - a wallet that isn't plain any more holds exactly what it held then:
 //!   Bench pays nothing into it, whoever sends what.
@@ -44,7 +53,9 @@
 //! - each way to send a closed sale's launch lands exactly when its step is
 //!   due, and none lands once the close has lapsed;
 //! - each depositor's payout lands and is exactly their share, rounded down;
-//!   a refund to a wallet that isn't plain waits in its ticket instead;
+//!   a refund to a wallet that isn't plain waits in its ticket instead, and
+//!   the tokens of a wallet handed to another program wait in the payout
+//!   vault, which the launch record counts;
 //! - a pull lands: with everything out of the position and the price on the
 //!   floor, or, where the position holds less than twice the pull's order,
 //!   leaving it where it was. The record counts it;
@@ -62,7 +73,8 @@
 //! - around every transaction, the SOL of the whole world falls by exactly its
 //!   fee (by nothing for one refused before it runs);
 //! - the attacker lands only instructions anyone may send, and never ends a
-//!   step with more SOL.
+//!   step with more SOL. (The wallet their swaps come from trades like
+//!   anyone's: what it pays the pool for, it holds.)
 //!
 //! And now and then, on a copy of the world: while a sale is open, every
 //! depositor whose wallet is plain can take their whole deposit back; at the
@@ -149,6 +161,12 @@ struct Side {
     refunded: u64,
     /// Refunds that wait in their tickets, for wallets that aren't plain.
     waiting: u64,
+    /// Tokens that wait in the payout vault, for wallets handed to another
+    /// program (`claim_tokens` would pay them once the wallet is plain again).
+    parked: u64,
+    /// The wallet the attacker's swaps in this token's pool come from, with
+    /// its token and wrapped-SOL accounts, once it has sent one.
+    shover: Option<Trader>,
 }
 
 struct World {
@@ -280,6 +298,8 @@ impl Side {
             paid: 0,
             refunded: 0,
             waiting: 0,
+            parked: 0,
+            shover: None,
         }
     }
 }
@@ -348,10 +368,15 @@ fn step(world: &mut World) -> String {
     let t = world.rng.index(world.sides.len());
     let phase = world.phase(t);
     let roll = world.rng.below(100);
+    // From the launch's first step on there is a pool to swap in: often
+    // while it waits for the second step, now and then once it is live.
+    let created = world.on(t, |pad| pad.dlmm_record().is_some());
     match phase {
         _ if roll < 6 => advance(world),
         _ if roll < 14 => attack(world, t),
         _ if roll < 16 => hand_away(world, t),
+        SalePhase::Closed if created && roll < 46 => shove(world, t),
+        SalePhase::Live if roll < 22 => shove(world, t),
         SalePhase::Open => match roll {
             14..=55 => deposit(world, t),
             56..=72 => withdraw(world, t),
@@ -590,6 +615,15 @@ fn launch(world: &mut World, t: usize) -> String {
             false
         }
     });
+    // Whether anyone traded in the pool or moved its price since the first
+    // step left the guard in it, on its floor.
+    let disturbed = created
+        && world.on(t, |pad| {
+            let a = pad.dlmm_addresses();
+            let (pool, _) = pad.dlmm_pool();
+            (pool.sqrt_price, pool.tick_current_id) != (FLOOR_SQRT_PRICE, FLOOR_TICK)
+                || (pad.token_amount(&a.reserve_x), pad.token_amount(&a.reserve_y)) != (GUARD_TOKENS_IN, 0)
+        });
     let (what, due, result) = match world.rng.below(3) {
         0 => (
             "the launch's first step",
@@ -611,7 +645,8 @@ fn launch(world: &mut World, t: usize) -> String {
         _ => {}
     }
     let after = if split { ", after a fill in steps" } else { "" };
-    format!("token {t}: {what}{after}: {}", outcome(&result))
+    let on = if disturbed && result.is_ok() { ", on a pool someone traded in or moved" } else { "" };
+    format!("token {t}: {what}{after}{on}: {}", outcome(&result))
 }
 
 /// The fill in calls of at most `step` orders each, until it is done.
@@ -666,8 +701,21 @@ fn payout_batch(world: &mut World, t: usize) -> String {
     }
     let after: Vec<u64> = pairs.iter().map(|(_, _, to)| world.pad.token_amount(to)).collect();
     for i in 0..pairs.len() {
-        let (tokens, refund) = owed[i];
+        let (share, refund) = owed[i];
         let got = after[i] - before[i];
+        // Tokens never go to the account of a wallet that was handed to
+        // another program, whose signers could then move them: they wait in
+        // the payout vault, and the ticket says how many.
+        let handed = world.pad.env.svm.get_account(&unpaid[i].pubkey()).is_some_and(|wallet| wallet.owner != SYSTEM_PROGRAM_ID);
+        let parked = if handed { share } else { 0 };
+        let tokens = share - parked;
+        if parked > 0 {
+            let ticket = world.on(t, |pad| pad.ticket(&unpaid[i].pubkey()));
+            if ticket.and_then(|ticket| ticket.tokens_waiting()) != Some(parked) {
+                world.fail(format!("token {t}: the {parked} tokens of a wallet handed to another program don't wait in its ticket"));
+            }
+            world.sides[t].parked += parked;
+        }
         if got != tokens {
             world.fail(format!("token {t}: a depositor was paid {got} tokens, their share is {tokens}"));
         }
@@ -676,7 +724,8 @@ fn payout_batch(world: &mut World, t: usize) -> String {
         if world.not_plain.contains_key(&unpaid[i].pubkey()) {
             // Nothing into a wallet that isn't plain: the refund waits.
             let ticket = world.on(t, |pad| pad.ticket(&unpaid[i].pubkey()));
-            let waits = ticket.is_some_and(|ticket| ticket.seal == REFUND_WAITING && ticket.amount == refund);
+            let waits = ticket
+                .is_some_and(|ticket| (ticket.seal == REFUND_WAITING || ticket.tokens_waiting().is_some()) && ticket.amount == refund);
             if back != 0 || refund > 0 && !waits {
                 world.fail(format!("token {t}: a wallet that isn't plain got {back} lamports back of a refund of {refund}"));
             }
@@ -874,8 +923,9 @@ fn pull(world: &mut World, t: usize) -> String {
         // The SOL the position holds: what DLMM Pro pays for taking it out,
         // `liquidity * (price - floor) / 2^64`, rounded down (the SDK's
         // `getAmountsFromLiquidity`).
+        // (Nothing where someone pushed the pool below its floor.)
         let liquidity = pad.dlmm_position().unlocked_liquidity;
-        let product = U256::mul_u128(liquidity, before.price - FLOOR_SQRT_PRICE);
+        let product = U256::mul_u128(liquidity, before.price.saturating_sub(FLOOR_SQRT_PRICE));
         let held = u64::try_from((product.hi << 64) | (product.lo >> 64)).unwrap();
         (held, pad.dlmm_record().unwrap().order_lamports, pad.record().unwrap().pulls)
     });
@@ -948,6 +998,87 @@ fn sweep(world: &mut World) -> String {
         world.fail(format!("a sweep left bench_fees {}", world.pad.env.balance(&bench_fees_pda())));
     }
     format!("sweep: {}", outcome(&result))
+}
+
+/// The attacker swaps in token `t`'s pool, from a wallet of their own that
+/// holds what it buys: `swap_partial_fill` or `swap`, up or down, any amount
+/// (one base unit, all it holds, thousands of SOL), to any tick or none,
+/// through any of the pool's tick arrays or none. Nothing is expected of the
+/// swap itself: it trades like anyone's, and where the pool holds nothing it
+/// moves the price for nothing. What must hold is checked after the step,
+/// like after every other: above all that a closed sale can still launch
+/// and the owner of a live token can still pull.
+fn shove(world: &mut World, t: usize) -> String {
+    if world.sides[t].shover.is_none() {
+        let trader = world.on(t, |pad| pad.trader());
+        world.sides[t].shover = Some(trader);
+    }
+    let trader = clone_trader(world.sides[t].shover.as_ref().unwrap());
+    let up = world.rng.chance(50);
+    let held = world.pad.token_amount(&trader.tokens);
+    let amount = match (up, world.rng.below(4)) {
+        (_, 0) => 1,
+        (true, 1) => world.rng.amount(1, SOL / 100),
+        (true, 2) => world.rng.amount(SOL / 100, SOL),
+        (true, _) => world.rng.amount(SOL, 2_000 * SOL),
+        (false, 1) => held.max(1),
+        (false, _) => world.rng.amount(1, held.max(1)),
+    };
+    let limit = match world.rng.below(8) {
+        0 => None,
+        1 => Some(FLOOR_TICK),
+        2 => Some(LOWEST_TICK),
+        3 => Some(TOP_TICK),
+        4 => Some(TOP_TICK - 1),
+        5 => Some(FLOOR_TICK - 1 - world.rng.below(5_000) as i32),
+        _ => Some(FLOOR_TICK + world.rng.below(200_000) as i32),
+    };
+    let partial = world.rng.chance(75);
+    let named = world.rng.below(6);
+    if up {
+        // The wrapped SOL to spend appears from nowhere, before the world's
+        // SOL is counted.
+        world.on(t, |pad| pad.fund_wsol(&trader, amount));
+    }
+    let result = world.sent(|w| {
+        w.on(t, |pad| {
+            let a = pad.dlmm_addresses();
+            let arrays = match named {
+                0 => vec![],
+                1 => vec![a.tick_array_lower],
+                2 => vec![a.tick_array_upper],
+                3 => vec![a.tick_array_lower, a.tick_array_upper],
+                4 => vec![a.tick_array_upper, a.tick_array_lower],
+                _ => pad.dlmm_swap_arrays(!up),
+            };
+            let (input, output) = if up { (trader.wsol, trader.tokens) } else { (trader.tokens, trader.wsol) };
+            let ix = if partial {
+                pad.dlmm_partial_fill_ix(&trader, input, output, amount, limit, &arrays)
+            } else {
+                pad.dlmm_swap_ix(&trader, input, output, amount, 0, &arrays)
+            };
+            send_v1(pad, &trader.wallet, &[ix])
+        })
+    });
+    let (price, tick, active) = world.on(t, |pad| {
+        let (pool, _) = pad.dlmm_pool();
+        (pool.sqrt_price, pool.tick_current_id, pool.liquidity)
+    });
+    let how = if partial { format!("a partial fill to {limit:?}") } else { "a swap".to_string() };
+    let stands = match price.cmp(&FLOOR_SQRT_PRICE) {
+        std::cmp::Ordering::Less => "below its floor",
+        std::cmp::Ordering::Equal if tick < FLOOR_TICK => "on its floor's price in the tick below",
+        std::cmp::Ordering::Equal => "on its floor",
+        std::cmp::Ordering::Greater => "above its floor",
+    };
+    let live = world.phase(t) == SalePhase::Live;
+    format!(
+        "token {t}: the attacker swaps {} {}: {}, {amount} offered in {how} through arrays {named}; the pool stands {stands} with {active} active, its wallet holds {}",
+        if up { "up" } else { "down" },
+        if live { "in a live pool" } else { "before the second step" },
+        outcome(&result),
+        world.pad.token_amount(&trader.tokens)
+    )
 }
 
 /// Bench's instructions anyone may send: the only ones the attacker may land.
@@ -1056,7 +1187,7 @@ fn world_accounts(world: &World) -> Vec<Pubkey> {
             accounts.push(ticket_pda(&side.mint, &wallet.pubkey()));
         }
         accounts.extend(side.destinations.values());
-        accounts.extend(side.traders.iter().flat_map(|trader| [trader.wallet.pubkey(), trader.tokens, trader.wsol]));
+        accounts.extend(side.traders.iter().chain(&side.shover).flat_map(|trader| [trader.wallet.pubkey(), trader.tokens, trader.wsol]));
     }
     accounts
 }
@@ -1122,10 +1253,13 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
         }
 
         if state.phase != SalePhase::Live {
-            // Before the launch, every token is in the vault.
+            // Before the launch's first step every token is in the vault;
+            // from then until the second, all but the guard the first step
+            // put into the pool, whatever anyone did there since.
             let vault = world.pad.token_amount(&token_vault_pda(&mint));
-            if vault != TOTAL_SUPPLY {
-                world.fail(format!("token {t} before its launch: the vault holds {vault}"));
+            let expected = if dlmm_record.is_some() { TOTAL_SUPPLY - GUARD_TOKENS_IN } else { TOTAL_SUPPLY };
+            if vault != expected {
+                world.fail(format!("token {t} before its launch: the vault holds {vault}, not {expected}"));
             }
             // The sale vault holds its rent and the deposits; the tickets add up.
             let sale_vault = world.pad.env.balance(&sale_vault_pda(&mint));
@@ -1148,8 +1282,20 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
             if paid > bought || paid + in_vault > bought {
                 world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {bought} bought"));
             }
-            if world.pad.exists(&payout_vault) && paid + in_vault != bought {
+            // Until the last payout the vault holds all that isn't paid yet;
+            // the last one sends the flooring's dust to the token vault and
+            // leaves only the tokens that wait for wallets handed to another
+            // program, which the record counts.
+            let all_paid = record.as_ref().unwrap().unpaid_tickets == 0;
+            let parked = world.sides[t].parked;
+            if world.pad.exists(&payout_vault) && !all_paid && paid + in_vault != bought {
                 world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {bought} bought"));
+            }
+            if record.as_ref().unwrap().parked_tokens != parked || parked > in_vault || all_paid && in_vault != parked {
+                world.fail(format!(
+                    "token {t}: {parked} tokens wait, the record counts {} and the vault holds {in_vault} (everyone paid: {all_paid})",
+                    record.as_ref().unwrap().parked_tokens
+                ));
             }
             // The sale is all accounted for (step 15): what the launch bought
             // with, the refunds paid, and those still owed, which the fill book
@@ -1177,8 +1323,32 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
             }
         }
 
+        // A closed sale can launch, now, until its close lapses: both steps
+        // in one transaction while it has no pool, the second step once it
+        // has, whatever anyone did in that pool since the first.
+        let payer = world.pad.env.payer.insecure_clone();
+        if state.phase == SalePhase::Closed && world.effective_phase(t) == Some(SalePhase::Closed) {
+            let created = dlmm_record.is_some();
+            let result = world.on_a_copy(t, |pad| {
+                if created {
+                    try_dlmm_launch(pad, &payer)
+                } else {
+                    try_dlmm_launch_in_one(pad, &payer, DLMM_RENT_BUDGET)
+                }
+            });
+            if let Err(failed) = &result {
+                world.fail(format!(
+                    "token {t}: its closed sale can't launch (its pool created: {created}): {:?}\n{}",
+                    failed.err,
+                    failed.meta.logs.join("\n")
+                ));
+            }
+        }
+
         // Its pool, from the launch's first step on: closed to everyone but
-        // the token state, and never below its floor.
+        // the token state, its target not reached, and with nothing active
+        // wherever its price is below its floor (a price moves there only
+        // through nothing, for nothing).
         if dlmm_record.is_none() {
             continue;
         }
@@ -1186,9 +1356,13 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
         let (pool, access) = world.on(t, |pad| pad.dlmm_pool());
         let closed = access.whitelisted_add_liquidity == token_state
             && access.whitelisted_remove_liquidity == token_state
-            && access.whitelisted_swap == Pubkey::default();
-        if !closed || pool.sqrt_price < FLOOR_SQRT_PRICE || pool.init_sqrt_price != FLOOR_SQRT_PRICE {
-            world.fail(format!("token {t}: its pool is open to others or below its floor"));
+            && access.whitelisted_swap == Pubkey::default()
+            && access.slots[1].1[0] == 0;
+        if !closed || pool.init_sqrt_price != FLOOR_SQRT_PRICE {
+            world.fail(format!("token {t}: its pool is open to others"));
+        }
+        if pool.sqrt_price < FLOOR_SQRT_PRICE && pool.liquidity != 0 {
+            world.fail(format!("token {t}: its pool is below its floor with {} active", pool.liquidity));
         }
         if state.phase == SalePhase::Live {
             // The owner can pull, now.
@@ -1197,17 +1371,14 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
                 world.fail(format!("token {t}: the owner can't pull: {:?}\n{}", failed.err, failed.meta.logs.join("\n")));
             }
         } else {
-            // Between the launch's two steps: empty, on its floor, and nobody
-            // can buy.
-            if pool.liquidity != 0 || pool.sqrt_price != FLOOR_SQRT_PRICE {
-                world.fail(format!("token {t}: its pool isn't empty on its floor before the launch's second step"));
-            }
-            let bought = world.on_a_copy(t, |pad| {
-                let trader = pad.trader();
-                pad.try_dlmm_buy(&trader, SOL)
-            });
-            if bought.is_ok() {
-                world.fail(format!("token {t}: someone bought from its pool before the launch's second step"));
+            // Between the launch's two steps the position holds the guard,
+            // all of it: nobody but the token state takes liquidity out.
+            let position = world.on(t, |pad| pad.dlmm_position());
+            if position.unlocked_liquidity != GUARD_LIQUIDITY {
+                world.fail(format!(
+                    "token {t}: its position holds {} before the launch's second step, not the guard",
+                    position.unlocked_liquidity
+                ));
             }
         }
     }
@@ -1266,8 +1437,8 @@ fn every_depositor_can_withdraw(world: &mut World, t: usize) {
 }
 
 /// The depositors still owed a payout: their ticket holds a deposit, not a
-/// refund that waits. (A paid ticket closes; LiteSVM still answers for its
-/// address, with no data.)
+/// refund that waits or tokens that do. (A paid ticket closes; LiteSVM still
+/// answers for its address, with no data.)
 fn unpaid(world: &mut World, t: usize) -> Vec<Keypair> {
     let depositors: Vec<Keypair> = world.sides[t].depositors.iter().map(|wallet| wallet.insecure_clone()).collect();
     depositors
@@ -1275,14 +1446,14 @@ fn unpaid(world: &mut World, t: usize) -> Vec<Keypair> {
         .filter(|wallet| {
             world
                 .on(t, |pad| pad.ticket(&wallet.pubkey()))
-                .is_some_and(|ticket| ticket.amount > 0 && ticket.seal != REFUND_WAITING)
+                .is_some_and(|ticket| ticket.amount > 0 && ticket.seal != REFUND_WAITING && ticket.tokens_waiting().is_none())
         })
         .collect()
 }
 
 /// After a launch, everyone not yet paid can be: on a copy of the world, batches of
-/// five pay them all, the payout vault closes, and so do the fill book and its
-/// orders, every refund paid.
+/// five pay them all, the payout vault closes unless tokens wait in it, and
+/// the fill book and its orders close, every refund paid.
 fn everyone_can_be_paid(world: &mut World, t: usize) {
     if world.phase(t) != SalePhase::Live {
         return;
@@ -1307,9 +1478,12 @@ fn everyone_can_be_paid(world: &mut World, t: usize) {
     }
     let closed = !world.pad.exists(&payout_vault_pda(&mint));
     let book_closed = !world.pad.exists(&book) && !world.pad.exists(&orders);
+    // Tokens that wait for a wallet handed to another program keep the
+    // payout vault open, until that wallet's own claim.
+    let waiting = world.on(t, |pad| pad.record().unwrap().parked_tokens);
     world.pad.env.svm = saved;
-    if !closed {
-        world.fail(format!("token {t}: everyone was paid, and the payout vault is still open"));
+    if closed != (waiting == 0) {
+        world.fail(format!("token {t}: everyone was paid, {waiting} tokens wait, and the payout vault is closed: {closed}"));
     }
     if !book_closed {
         world.fail(format!("token {t}: everyone was paid, and the fill book is still open"));
@@ -1363,6 +1537,8 @@ fn random_sequences_keep_every_invariant() {
                 *landed.entry(kind).or_default() += 1;
             }
             for (how, what) in [
+                ("stands below its floor", "the attacker's swaps that left a pool below its floor"),
+                ("in the tick below", "the attacker's swaps that left a pool on its floor's price in the tick below"),
                 ("wallet is made", "wallets made something else than plain"),
                 ("and stays", "pulls that left a position below twice the order"),
                 ("nothing in the position", "pulls that found nothing in the position"),

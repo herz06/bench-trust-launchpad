@@ -38,11 +38,17 @@ const SIGNATURE_FEE: u64 = 5_000;
 /// more when it moves refunds into the fill book), and all three in one
 /// transaction. Pinned: a new build of Bench's or of Meteora's that needs
 /// more must be noticed here, not on a launch. Through Bench's config the
-/// first step makes ten calls fewer than a launch pool's did (42), which
-/// leaves one transaction 13 calls of room (12 with refunds).
-const FIRST_STEP_CALLS: usize = 32;
+/// first step made ten calls fewer than a launch pool's did (32 for 42).
+/// Since step 58 it also creates the wrapped-SOL account and puts the guard
+/// into the position (five calls more), and the second step takes the guard
+/// out before it puts the supply in but no longer creates that account (one
+/// more), which leaves one transaction 7 calls of room (6 with refunds).
+const FIRST_STEP_CALLS: usize = 37;
 const FILL_CALLS: usize = 1;
-const SECOND_STEP_CALLS: usize = 18;
+const SECOND_STEP_CALLS: usize = 19;
+/// A token account's size: the wrapped-SOL account the first step creates
+/// and the second closes.
+const TOKEN_ACCOUNT_LEN: usize = 165;
 
 /// Positions of the first step's accounts, for the tests that swap one out.
 mod first {
@@ -59,6 +65,10 @@ mod first {
     pub const DLMM_EVENT_AUTHORITY: usize = 20;
     pub const DLMM_PROGRAM: usize = 21;
     pub const ASSOCIATED_TOKEN_PROGRAM: usize = 24;
+    pub const SYSTEM_PROGRAM: usize = 25;
+    /// The last of the step's own: after the accounts it named before the
+    /// guard, which keep their places.
+    pub const LAUNCH_WSOL: usize = 26;
 }
 
 /// Positions of the second step's accounts.
@@ -80,9 +90,6 @@ mod second {
     pub const DLMM_PROGRAM: usize = 22;
     pub const MEMO_PROGRAM: usize = 23;
 }
-
-/// DLMM Pro's errors the tests meet (`anchor/idls/dlmm_pro.json`).
-const DLMM_LIQUIDITY_IS_ZERO: u32 = 6023;
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("fixtures/dlmm_math.vectors.json")).unwrap()
@@ -121,7 +128,9 @@ fn rent_of(pad: &Launchpad, addresses: &[Pubkey]) -> u64 {
         .sum()
 }
 
-/// The accounts the first step creates and the fee payer pays the rent of.
+/// The accounts the first step creates for good and the fee payer pays the
+/// rent of. It also creates the wrapped-SOL account, whose rent
+/// (`wsol_rent`) its payer lends until the second step closes the account.
 fn created_by_the_first_step(a: &DlmmAddresses) -> Vec<Pubkey> {
     vec![
         a.dlmm_pool,
@@ -140,6 +149,12 @@ fn created_by_the_first_step(a: &DlmmAddresses) -> Vec<Pubkey> {
 /// The accounts the second step creates and keeps.
 fn created_by_the_second_step(a: &DlmmAddresses) -> Vec<Pubkey> {
     vec![a.launch_record, a.payout_vault]
+}
+
+/// The rent of the wrapped-SOL account: the first step's payer pays it, the
+/// second step's payer gets it.
+fn wsol_rent(pad: &Launchpad) -> u64 {
+    pad.env.rent_exempt(TOKEN_ACCOUNT_LEN)
 }
 
 /// The first step with the account at `position` replaced by `address`.
@@ -181,13 +196,16 @@ fn assert_launched(pad: &Launchpad, presale: u64, depositors: u32) {
     assert_eq!(record.reserved, [0u8; 34]);
 
     // The whole supply went into the position, rounding aside, and the
-    // trusted sale's buy took its tokens out of the pool again.
+    // trusted sale's buy took its tokens out of the pool again. The pool's
+    // token account holds the position's tokens and the one base unit the
+    // guard's way in and out left there.
     let dust = pad.token_amount(&token_vault_pda(&pad.mint));
-    assert!(dust <= 1_000, "{dust} base units stayed in the vault");
+    assert_eq!(dust, DLMM_VAULT_DUST, "base units in the vault");
     let bought = pad.token_amount(&a.payout_vault);
     assert!(bought > 0);
     assert_eq!(record.tokens_bought, bought);
     assert_eq!(pad.token_amount(&a.reserve_x), SUPPLY - dust - bought);
+    assert_eq!(pad.token_amount(&a.reserve_x), DLMM_TOKENS_IN + GUARD_LEFT_IN_POOL - bought);
     assert_eq!(pad.token_owner(&a.payout_vault), token_state);
 
     // The buy is the curve's, to the base unit: 1.5% of the presale is the
@@ -245,24 +263,35 @@ fn the_two_steps_launch_in_two_transactions() {
     let token_state = token_state_pda(&pad.owner.pubkey());
     let payer = pad.env.payer.insecure_clone();
 
-    // The first step: the pool and the program's position exist, empty.
+    // The first step: the pool and the program's position exist, and the
+    // position holds the guard, on the floor.
     let first = send_dlmm_create_pool(&mut pad, &payer);
     assert_eq!(first.trace, FIRST_STEP_CALLS);
-    assert_eq!(first.payer_spent, rent_of(&pad, &created_by_the_first_step(&a)) + SIGNATURE_FEE);
+    // The fee payer paid the rent of what the step created and one
+    // signature. The wrapped-SOL account's rent is among it, and comes back
+    // with the second step.
+    let wsol_rent = wsol_rent(&pad);
+    assert_eq!(first.payer_spent, rent_of(&pad, &created_by_the_first_step(&a)) + wsol_rent + SIGNATURE_FEE);
     assert_eq!(pad.state().phase, SalePhase::Closed);
     assert!(pad.record().is_none());
     assert!(!pad.exists(&a.payout_vault));
-    // The whole supply is still in the vault, and the program created no
-    // account of its own but the record: no wrapped SOL yet.
-    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-    assert!(!pad.exists(&a.launch_wsol));
+    // The guard left the vault: what DLMM Pro took of the 1,000 tokens the
+    // step offered, and nothing else. No SOL moved: the wrapped-SOL account,
+    // which DLMM Pro's add names, holds its rent and is the program's.
+    assert_eq!(GUARD_TOKENS, 1_000 * 1_000_000);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY - GUARD_TOKENS_IN);
+    assert_eq!((pad.token_amount(&a.launch_wsol), pad.env.balance(&a.launch_wsol)), (0, wsol_rent));
+    assert_eq!(pad.token_owner(&a.launch_wsol), a.launch_payer);
     assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0) + presale);
     assert_eq!(pad.env.balance(&a.launch_payer), 0);
     let (pool, access) = pad.dlmm_pool();
-    assert_eq!((pool.sqrt_price, pool.liquidity), (FLOOR_SQRT_PRICE, 0));
+    assert_eq!(
+        (pool.sqrt_price, pool.tick_current_id, pool.liquidity),
+        (FLOOR_SQRT_PRICE, FLOOR_TICK, GUARD_LIQUIDITY)
+    );
     assert_eq!(access.whitelisted_add_liquidity, token_state);
-    assert_eq!(pad.dlmm_position().unlocked_liquidity, 0);
-    assert_eq!((pad.token_amount(&a.reserve_x), pad.token_amount(&a.reserve_y)), (0, 0));
+    assert_eq!(pad.dlmm_position().unlocked_liquidity, GUARD_LIQUIDITY);
+    assert_eq!((pad.token_amount(&a.reserve_x), pad.token_amount(&a.reserve_y)), (GUARD_TOKENS_IN, 0));
 
     // What the program recorded: the accounts every later instruction is
     // held against, and the template the pool was created with.
@@ -295,10 +324,12 @@ fn the_two_steps_launch_in_two_transactions() {
         a.position_nft_mint
     );
 
-    // The second step, seconds later.
+    // The second step, seconds later: its payer pays the rent of what it
+    // creates and one signature, and gets the wrapped-SOL account's rent.
     pad.env.advance(7);
     let second = send_dlmm_second_step(&mut pad, &payer);
-    assert_eq!(second.payer_spent, rent_of(&pad, &created_by_the_second_step(&a)) + SIGNATURE_FEE);
+    assert_eq!(second.trace, SECOND_STEP_CALLS);
+    assert_eq!(second.payer_spent + wsol_rent, rent_of(&pad, &created_by_the_second_step(&a)) + SIGNATURE_FEE);
     assert_launched(&pad, presale, 3);
     assert_eq!(pad.record().unwrap().launched_at, NOW + 7);
     assert_eq!(pad.record().unwrap().position_nft_mint_bump, record.position_nft_mint_bump);
@@ -473,9 +504,9 @@ fn trusted_sales_of_every_size_launch_on_the_curve() {
 
 /// A template the program accepts must launch: DLMM Pro takes the tick
 /// spacing, the floor's price and the fee step the program worked out, makes
-/// the SDK's liquidity of the supply, and the trusted sale buys along that
-/// template's curve, to the base unit. (The SDK's numbers:
-/// `fixtures/dlmm_math.vectors.json`, as in `dlmm_settings.rs`.)
+/// the SDK's liquidity of the guard and then of the supply, and the trusted
+/// sale buys along that template's curve, to the base unit. (The SDK's
+/// numbers: `fixtures/dlmm_math.vectors.json`, as in `dlmm_settings.rs`.)
 #[test]
 fn a_token_launches_on_whatever_template_the_program_accepted() {
     let v = vectors();
@@ -494,7 +525,15 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
         let floor_tick = template["floorTick"].as_i64().unwrap() as i32;
         let step = template["feeSqrtPriceStepBps"].as_u64().unwrap() as u32;
         let floor_sqrt_price: u128 = text(&template["floorSqrtPrice"]).parse().unwrap();
-        let liquidity: u128 = text(&template["launchLiquidity"]).parse().unwrap();
+        // The guard's liquidity, what its add takes and its removal gives
+        // back; then the liquidity of the supply less what that left in the
+        // pool (on three of these templates one less than the whole
+        // supply's), and the tokens its add takes.
+        let guard_liquidity: u128 = text(&template["guardLiquidity"]).parse().unwrap();
+        let guard_in: u64 = text(&template["guardTokensIn"]).parse().unwrap();
+        let guard_out: u64 = text(&template["guardTokensOut"]).parse().unwrap();
+        let liquidity: u128 = text(&template["launchLiquidityAfterGuard"]).parse().unwrap();
+        let tokens_in: u64 = text(&template["launchTokensIn"]).parse().unwrap();
         let label = format!("{m0} lamports at tick spacing {tick_spacing}");
 
         let mut pad = Launchpad::before_launches(number);
@@ -514,11 +553,25 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
         );
         let payer = pad.env.payer.insecure_clone();
         pad.prepare_fill();
-        let ixs = [
-            pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &addresses),
-            pad.fill_orders_ix(u32::MAX),
-            pad.dlmm_launch_ix_with(&payer.pubkey(), &addresses),
-        ];
+        let first = pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &addresses);
+
+        // The first step alone, on a copy of the world: DLMM Pro makes the
+        // SDK's liquidity of the guard, on the floor, and takes the SDK's
+        // tokens for it.
+        let world = pad.env.svm.clone();
+        ok(send_v1(&mut pad, &payer, std::slice::from_ref(&first)));
+        let (pool, _) = read_pool(&pad.env, &addresses.pool);
+        assert_eq!(
+            (pool.sqrt_price, pool.tick_current_id, pool.liquidity),
+            (floor_sqrt_price, floor_tick, guard_liquidity),
+            "{label}"
+        );
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY - guard_in, "{label}");
+        assert_eq!(pad.token_amount(&addresses.reserve_x), guard_in, "{label}");
+        pad.env.svm = world;
+
+        // Both steps in one transaction.
+        let ixs = [first, pad.fill_orders_ix(u32::MAX), pad.dlmm_launch_ix_with(&payer.pubkey(), &addresses)];
         let meta = ok(send_v1(&mut pad, &payer, &ixs));
         assert_eq!(pad.state().phase, SalePhase::Live, "{label}");
 
@@ -533,9 +586,12 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
         let expected = dlmm_curve_tokens_from(floor_sqrt_price, liquidity, presale - dlmm_presale_fee(presale));
         assert_eq!(bought, expected, "{label}");
         assert_eq!(pad.record().unwrap().tokens_bought, bought, "{label}");
-        // The whole supply went into the position.
+        // The whole supply went into the position, but for what the SDK
+        // says its add leaves in the vault and what the guard's way in and
+        // out left in the pool (a base unit at the most).
         let left = pad.token_amount(&token_vault_pda(&pad.mint));
-        assert!(left <= 1_000, "{label}: {left} base units stayed in the vault");
+        assert_eq!(left, SUPPLY - (guard_in - guard_out) - tokens_in, "{label}");
+        assert!(left <= 1_000 && guard_in - guard_out <= 1, "{label}");
         assert_eq!(pad.token_amount(&addresses.reserve_x), SUPPLY - left - bought, "{label}");
         assert_eq!(pad.token_amount(&addresses.reserve_y), presale, "{label}");
         launched += 1;
@@ -601,38 +657,27 @@ fn assert_launched_despite_the_lamports(pad: &Launchpad, presale: u64, sent: u64
 fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
     let presale = 5 * SOL;
 
-    // A clean launch makes 51 of the 64 calls a transaction may make, the
+    // A clean launch makes 57 of the 64 calls a transaction may make, the
     // fill included (`both_steps_launch_in_one_transaction`). Lamports on the
-    // addresses DLMM Pro creates cost it a call more each when they are more
-    // than the account's rent, and two more when they are less (the least an
-    // address can be sent: the rent of an empty account). Above, both steps
-    // still fit one transaction; below, they don't ...
+    // eight addresses DLMM Pro creates cost it a call more each when they are
+    // more than the account's rent, and two more when they are less (the
+    // least an address can be sent: the rent of an empty account). Either
+    // way both steps no longer fit one transaction (before step 58, with six
+    // calls fewer, they still did above the rent) ...
     let least = Launchpad::new().env.rent_exempt(0);
-    for (sent, label, calls_in_one) in [(SOL / 5, "above", Some(59)), (least, "below", None)] {
+    for (sent, label) in [(SOL / 5, "above"), (least, "below")] {
         let mut pad = closed_with_every_future_address_funded(presale, sent);
         let payer = pad.env.payer.insecure_clone();
-        let in_one = match calls_in_one {
-            Some(calls) => {
-                let cost = send_dlmm_launch(&mut pad, &payer);
-                assert_launched_despite_the_lamports(&pad, presale, sent);
-                assert_eq!(cost.trace, calls, "{label}");
-                format!("{} CU, {} calls", cost.compute_units, cost.trace)
-            }
-            None => {
-                let failed =
-                    try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
-                assert_eq!(
-                    failed.err,
-                    TransactionError::InstructionError(2, InstructionError::MaxInstructionTraceLengthExceeded),
-                    "{}",
-                    failed.meta.logs.join("\n")
-                );
-                assert_eq!(pad.state().phase, SalePhase::Closed);
-                assert!(pad.dlmm_record().is_none());
-                assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-                "more than 64 calls".to_string()
-            }
-        };
+        let failed = try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
+        assert_eq!(
+            failed.err,
+            TransactionError::InstructionError(2, InstructionError::MaxInstructionTraceLengthExceeded),
+            "{label}: {}",
+            failed.meta.logs.join("\n")
+        );
+        assert_eq!(pad.state().phase, SalePhase::Closed);
+        assert!(pad.dlmm_record().is_none());
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
 
         // ... and one after the other they land either way. The first step
         // alone stays under the limit, and the second makes no more calls
@@ -641,22 +686,27 @@ fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
         let a = pad.dlmm_addresses();
         let payer = pad.env.payer.insecure_clone();
         let first = send_dlmm_create_pool(&mut pad, &payer);
-        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
-        // The first step leaves the wrapped-SOL account's address alone.
-        assert_eq!(pad.env.balance(&a.launch_wsol), sent);
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY - GUARD_TOKENS_IN);
+        // The first step creates the wrapped-SOL account at its address,
+        // whatever was sent there: what is above the account's rent counts
+        // as wrapped SOL in it from then on, and the launch leaves it alone.
+        let rent = wsol_rent(&pad);
+        assert_eq!(pad.env.balance(&a.launch_wsol), sent.max(rent), "{label}");
+        assert_eq!(pad.token_amount(&a.launch_wsol), sent.saturating_sub(rent), "{label}");
         let second = send_dlmm_second_step(&mut pad, &payer);
         assert_launched_despite_the_lamports(&pad, presale, sent);
         println!(
-            "every address funded {label} its rent: both steps {in_one}; first step {} CU, {} calls; second step {} CU, {} calls",
+            "every address funded {label} its rent: first step {} CU, {} calls; second step {} CU, {} calls",
             first.compute_units, first.trace, second.compute_units, second.trace
         );
         assert!(first.trace <= MAX_TRACE);
         assert_eq!(second.trace, SECOND_STEP_CALLS);
 
         // The fee payer got what was sent to the one account that only
-        // exists inside the first step (`launch_payer`), and paid no rent but
-        // for the two ticks the position adds to its tick arrays: DLMM Pro
-        // charges for an account's growth whatever the account already holds.
+        // exists inside the first step (`launch_payer`), and paid no rent,
+        // the wrapped-SOL account's neither, but for the two ticks the
+        // position adds to its tick arrays: DLMM Pro charges for an
+        // account's growth whatever the account already holds.
         if sent > pad.env.rent_exempt(TICK_ARRAY_HEADER + 2 * TICK_LEN) {
             let ticks =
                 2 * (pad.env.rent_exempt(TICK_ARRAY_HEADER + TICK_LEN) - pad.env.rent_exempt(TICK_ARRAY_HEADER));
@@ -668,36 +718,59 @@ fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
 #[test]
 fn lamports_on_the_wrapped_sol_account_stay_out_of_the_buy() {
     let presale = SOL;
-    // The second step alone, after `gift` lamports were sent to the address
-    // of the wrapped-SOL account it creates. (Sent before the first step,
-    // they would be gone by the second: the first step uses the same
-    // address and empties it.)
-    let second_step_after_gift = |gift: u64| {
+    // Both steps, each in its own transaction and from its own payer, with
+    // `gift` lamports sent to the wrapped-SOL account's address before the
+    // first step, which creates the account there, or between the two.
+    // Returns what each step cost its payer (less than nothing where the
+    // payer ended with more) and the tokens bought.
+    let launch_after_gift = |gift: u64, before_the_first_step: bool| {
         let (mut pad, _) = closed(&[presale]);
         let a = pad.dlmm_addresses();
         let payer = pad.env.payer.insecure_clone();
-        send_dlmm_create_pool(&mut pad, &payer);
-        if gift > 0 {
+        if gift > 0 && before_the_first_step {
+            pad.env.send_lamports(&a.launch_wsol, gift);
+        }
+        let first = send_dlmm_create_pool(&mut pad, &payer);
+        if gift > 0 && !before_the_first_step {
             pad.env.send_lamports(&a.launch_wsol, gift);
         }
         let someone = stranger(&mut pad);
-        let cost = send_dlmm_second_step(&mut pad, &someone);
+        let second = send_dlmm_second_step(&mut pad, &someone);
         // The pool got the presale, exactly; the sale vault keeps its rent.
         assert_eq!(pad.token_amount(&a.reserve_y), presale);
         assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0));
         assert!(!pad.exists(&a.launch_wsol));
         assert_eq!(pad.env.balance(&a.launch_payer), 0);
-        (cost.payer_spent, pad.token_amount(&a.payout_vault), pad.env.rent_exempt(165))
+        let net = |cost: &Cost| i128::from(cost.payer_spent) - i128::from(cost.payer_gained);
+        (net(&first), net(&second), pad.token_amount(&a.payout_vault), wsol_rent(&pad))
     };
-    let (usual, bought, token_account_rent) = second_step_after_gift(0);
+    let (first, second, bought, rent) = launch_after_gift(0, false);
     assert_eq!(bought, dlmm_curve_tokens(DLMM_LIQUIDITY, presale - dlmm_presale_fee(presale)));
-    // Someone sends more than the account's rent beforehand: the surplus
-    // counts as wrapped SOL, but the buy takes only the presale, and the
-    // gift ends up with whoever pays for the launch.
-    let gift = token_account_rent + 12_345;
-    let (spent, bought_after_gift, _) = second_step_after_gift(gift);
-    assert_eq!(bought_after_gift, bought);
-    assert_eq!(spent, usual - gift);
+
+    // Someone sends more than the account's rent between the steps: the
+    // surplus counts as wrapped SOL once the second step wraps the presale,
+    // but the buy takes only the presale, and the gift ends up with whoever
+    // pays for the second step.
+    let gift = rent + 12_345;
+    let (first_after, second_after, bought_after, _) = launch_after_gift(gift, false);
+    assert_eq!(bought_after, bought);
+    assert_eq!((first_after, second_after), (first, second - i128::from(gift)));
+
+    // The same sent before the first step: the first step's payer no longer
+    // lends the account's rent, and the second step's payer gets the rest.
+    // And less than the rent: it spares the first step's payer that much.
+    for gift in [rent + 12_345, rent, rent - 1, pad_rent_of_nothing()] {
+        let (first_after, second_after, bought_after, _) = launch_after_gift(gift, true);
+        assert_eq!(bought_after, bought, "{gift} lamports");
+        assert_eq!(first_after, first - i128::from(gift.min(rent)), "{gift} lamports");
+        assert_eq!(second_after, second - i128::from(gift.saturating_sub(rent)), "{gift} lamports");
+    }
+}
+
+/// The least anyone can send an address that holds nothing: the rent of an
+/// account without data.
+fn pad_rent_of_nothing() -> u64 {
+    Launchpad::new().env.rent_exempt(0)
 }
 
 #[test]
@@ -718,7 +791,8 @@ fn anyone_can_send_both_steps_and_gets_the_lent_rent_back() {
 #[test]
 fn the_rent_budget_is_lent_not_spent() {
     // A budget ten times as large costs the fee payer the same: the rent of
-    // what the first step created and one signature. Each world is held to
+    // what the first step created (the wrapped-SOL account's comes back with
+    // the second step) and one signature. Each world is held to
     // its own accounts, not to the other's: DLMM Pro names the position's
     // NFT "Meteora Pool: " and the pool's address in base 58, which is 43 or
     // 44 characters long, so the NFT's mint is a byte smaller for about one
@@ -730,7 +804,11 @@ fn the_rent_budget_is_lent_not_spent() {
         let before = pad.env.balance(&payer.pubkey());
         ok(try_dlmm_create_pool(&mut pad, &payer, budget));
         let spent = before - pad.env.balance(&payer.pubkey());
-        assert_eq!(spent, rent_of(&pad, &created_by_the_first_step(&a)) + SIGNATURE_FEE, "a budget of {budget}");
+        assert_eq!(
+            spent,
+            rent_of(&pad, &created_by_the_first_step(&a)) + wsol_rent(&pad) + SIGNATURE_FEE,
+            "a budget of {budget}"
+        );
         assert_eq!(pad.env.balance(&a.launch_payer), 0);
     }
 
@@ -757,30 +835,9 @@ fn the_rent_budget_is_lent_not_spent() {
 
 // ------------------------------------------------------------------ between the steps
 
-#[test]
-fn nobody_can_trade_in_the_pool_before_the_second_step() {
-    let presale = 3 * SOL;
-    let (mut pad, _) = closed(&[presale]);
-    let a = pad.dlmm_addresses();
-    let payer = pad.env.payer.insecure_clone();
-    send_dlmm_create_pool(&mut pad, &payer);
-
-    // A buy needs liquidity, and only the token state may add any. Whatever
-    // tick arrays the buyer names, DLMM Pro refuses and the price stays.
-    let trader = pad.trader();
-    for arrays in [vec![a.tick_array_lower, a.tick_array_upper], vec![a.tick_array_lower], vec![a.tick_array_upper], vec![]] {
-        pad.fund_wsol(&trader, SOL);
-        let ix = pad.dlmm_swap_ix(&trader, trader.wsol, trader.tokens, SOL, 0, &arrays);
-        let wallet = trader.wallet.insecure_clone();
-        fails_with(send_v1(&mut pad, &wallet, &[ix]), 0, DLMM_LIQUIDITY_IS_ZERO);
-        let (pool, _) = pad.dlmm_pool();
-        assert_eq!((pool.sqrt_price, pool.liquidity, pool.tick_current_id), (FLOOR_SQRT_PRICE, 0, FLOOR_TICK));
-    }
-
-    // So the second step finds the pool as the first left it.
-    send_dlmm_second_step(&mut pad, &payer);
-    assert_launched(&pad, presale, 1);
-}
+// What anyone can do in the pool between the two steps (buy from the guard,
+// move the price where the pool holds nothing), and that the second step
+// launches all the same: `dlmm_outsiders.rs`.
 
 #[test]
 fn a_bitmap_extension_someone_else_paid_for_changes_nothing() {
@@ -1069,8 +1126,9 @@ fn neither_step_runs_for_a_sale_that_isn_t_closed_even_with_launches_never_opene
     assert_eq!(pad.state().phase, SalePhase::Open);
     assert!(pad.record().is_none());
     assert!(!pad.exists(&a.payout_vault));
-    assert_eq!(pad.dlmm_pool().0.liquidity, 0);
-    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+    // The pool still holds the guard and nothing else.
+    assert_eq!(pad.dlmm_pool().0.liquidity, GUARD_LIQUIDITY);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY - GUARD_TOKENS_IN);
     assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), sale_vault);
 }
 
@@ -1161,9 +1219,11 @@ fn the_first_step_takes_only_this_token_s_and_dlmm_pro_s_own_accounts() {
     let (mut pad, _) = closed(&[SOL]);
     let a = pad.dlmm_addresses();
 
-    // 28 accounts, the global settings not among them: the mint is account 4.
+    // 29 accounts, the global settings not among them.
     let ix = pad.dlmm_create_pool_ix(&pad.env.payer.pubkey(), DLMM_RENT_BUDGET);
-    assert_eq!(ix.accounts.len(), 28);
+    assert_eq!(ix.accounts.len(), 29);
+    assert_eq!(ix.accounts[first::LAUNCH_WSOL].pubkey, a.launch_wsol);
+    assert_eq!(ix.accounts[first::SYSTEM_PROGRAM].pubkey, SYSTEM_PROGRAM_ID);
     assert_eq!(ix.accounts[first::MINT].pubkey, pad.mint);
     assert!(ix.accounts.iter().all(|meta| meta.pubkey != global_pda()));
 
@@ -1184,6 +1244,8 @@ fn the_first_step_takes_only_this_token_s_and_dlmm_pro_s_own_accounts() {
         (first::DLMM_SETTINGS, "dlmm_settings"),
         // The config is the one the settings name.
         (first::DLMM_CONFIG, "dlmm_config"),
+        // The wrapped-SOL account DLMM Pro's add names: the token's own.
+        (first::LAUNCH_WSOL, "launch_wsol"),
         (first::POOL_CREATOR, "pool_creator"),
         (first::TOKEN_VAULT, "token_vault"),
         (first::POSITION_NFT_MINT, "position_nft_mint"),
@@ -1335,7 +1397,9 @@ fn the_launch_stays_within_the_transaction_limits() {
     let cost = send_dlmm_launch(&mut pad, &payer);
     println!("both steps: {} CU, {} of {MAX_TRACE} calls", cost.compute_units, cost.trace);
     assert!(cost.trace <= MAX_TRACE);
-    assert!(cost.compute_units < 400_000, "{} CU", cost.compute_units);
+    // The app sends both steps with a limit of 600,000 compute units and
+    // the fill's own (`app/lib/server/dlmm-launch-chain.ts`).
+    assert!(cost.compute_units < 500_000, "{} CU", cost.compute_units);
 }
 
 // ------------------------------------------------------------------ the fee schedule and the clock

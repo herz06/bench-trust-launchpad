@@ -245,8 +245,9 @@ fn the_launch_buys_once_with_the_fill_s_total() {
         "launch with the fill between its steps: {} calls, {} CU",
         cost.trace, cost.compute_units
     );
-    // The first step, the fill and the second step with its refund move.
-    assert_eq!(cost.trace, 32 + 1 + 19);
+    // The first step, the fill and the second step with its refund move
+    // (`dlmm_launch.rs` pins each step's calls).
+    assert_eq!(cost.trace, 37 + 1 + 20);
 }
 
 // ------------------------------------------------------------------ the reveal

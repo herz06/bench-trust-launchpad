@@ -1,10 +1,10 @@
 //! The first step of a launch on Meteora DLMM Pro (`docs/dlmm-pro.md`,
 //! section 2, item 2; `docs/creator-withdrawal-model.md`, Presale and launch
-//! 3): the token's pool, empty and closed to everyone but the token state,
-//! with the program's empty position from the floor to the top. For anyone
-//! who pays the fee, with no parameter that changes the outcome: the program
-//! builds every parameter of the pool itself from the template
-//! (`set_dlmm_template`).
+//! 3): the token's pool, closed to everyone but the token state, with the
+//! program's position from the floor to the top, which holds the launch's
+//! guard (`LAUNCH_GUARD_TOKENS`) and nothing else. For anyone who pays the
+//! fee, with no parameter that changes the outcome: the program builds every
+//! parameter of the pool itself from the template (`set_dlmm_template`).
 //!
 //! The pool is made through Bench's dynamic config (`set_dlmm_config`,
 //! decided 2026-12-10), whose pool creator authority is this program's PDA
@@ -16,10 +16,17 @@
 //! pool was created before keep their launch pool (`DlmmPool`'s `config` is
 //! all zeros there).
 //!
-//! Nothing can happen in the pool until the second step (`dlmm_launch`) puts
-//! the supply in and makes the trusted sale's buy: only the token state may
-//! add liquidity or place an order there, and DLMM Pro refuses a swap into a
-//! pool without liquidity.
+//! The pool is never empty between this step and the second (`dlmm_launch`,
+//! which puts the supply in and makes the trusted sale's buy). Only the token
+//! state may add liquidity or place an order there, but anyone may swap, and
+//! since DLMM Pro 0.2.0 a swap moves the price for free wherever no liquidity
+//! lies: in an empty pool up to the top of the range, where DLMM Pro opens a
+//! pool to everyone for good and `dlmm_launch` would refuse it for good. So
+//! this step leaves the guard in the position. With it there, a stranger can
+//! buy some of the guard's tokens at a price that climbs steeply, sell them
+//! back, or push the price below the floor, where nothing lies. The second
+//! step takes the guard out, puts the price back on the floor and launches
+//! from there; what a stranger paid goes to the token's owner.
 //!
 //! How DLMM Pro's calls are fed:
 //! - `launch_payer`, a program address without data, pays the rent of DLMM
@@ -41,12 +48,12 @@ use anchor_spl::token_2022::Token2022;
 
 use super::cpi::{Pool, Position};
 use super::layout::{
-    check_nft_account, check_oracle, check_position, check_tick_array, tick_price, token_amount,
-    BenchPool,
+    balances, check_nft_account, check_oracle, check_position, check_tick_array, position_liquidity,
+    tick_price, took_at_most, BenchPool,
     ACTIVATION_BONDING_CURVE, ACTIVATION_OPEN, ACTIVATION_TIMESTAMP, BASE_FEE_MARKET_CAP_LINEAR,
     COLLECT_FEE_ONLY_Y, DLMM_EVENT_AUTHORITY, DLMM_POOL_AUTHORITY, EXTENSION_ACTIVATION_ACCESS,
 };
-use super::math::base_fee_data;
+use super::math::{base_fee_data, sqrt_price_at_tick, token_only_liquidity};
 use crate::dlmm_pro::{
     self,
     types::{
@@ -59,8 +66,8 @@ use crate::events::DlmmPoolCreated;
 use crate::state::{DlmmPool, DlmmSettings, SalePhase, TokenState};
 use crate::{
     ASSOCIATED_TOKEN_PROGRAM, DLMM_CONFIG_POOL_SEED, DLMM_ORDER_NFT_MINT_SEED, DLMM_POOL_CREATOR_SEED,
-    DLMM_POOL_SEED, DLMM_POSITION_NFT_MINT_SEED, DLMM_SETTINGS_SEED, LAUNCH_PAYER_SEED,
-    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
+    DLMM_POOL_SEED, DLMM_POSITION_NFT_MINT_SEED, DLMM_SETTINGS_SEED, LAUNCH_GUARD_TOKENS,
+    LAUNCH_PAYER_SEED, LAUNCH_WSOL_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 /// The parameters of a Bench pool on DLMM Pro, every one of them:
@@ -134,16 +141,17 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     require!(a.token_state.presale_total > 0, BenchError::EmptySale);
 
     let mint = a.token_state.mint;
+    let owner = a.token_state.owner;
     let token_state_key = a.token_state.key();
     let pool_key = a.pool.key();
     let config_key = a.dlmm_config.key();
     let pool_creator_key = a.pool_creator.key();
     let nft_mint_key = a.position_nft_mint.key();
+    let state_bump = [a.token_state.bump];
+    let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
     let payer_seeds: &[&[u8]] = &[LAUNCH_PAYER_SEED, mint.as_ref(), &payer_bump];
     let creator_seeds: &[&[u8]] = &[DLMM_POOL_CREATOR_SEED, &creator_bump];
     let nft_seeds: &[&[u8]] = &[DLMM_POSITION_NFT_MINT_SEED, mint.as_ref(), &nft_bump];
-    // The whole supply: none of it leaves the vault here.
-    let supply = a.token_vault.amount;
 
     let tick_spacing = a.dlmm_settings.tick_spacing;
     let floor_tick = a.dlmm_settings.floor_tick;
@@ -156,8 +164,16 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     let order_sale_tokens = a.dlmm_settings.order_sale_tokens;
     let fee_step = a.dlmm_settings.fee_sqrt_price_step_bps;
     let parameters = pool_parameters(token_state_key, tick_spacing, floor_sqrt_price, target, fee_step);
+    // The liquidity the guard makes from the floor to the top, by DLMM Pro's
+    // own steps (`math::token_only_liquidity`): what the pool must hold when
+    // this step is done. A template under which the guard makes none can't
+    // launch.
+    let top_sqrt_price = sqrt_price_at_tick(top_tick).ok_or(BenchError::Overflow)?;
+    let guard_liquidity =
+        token_only_liquidity(LAUNCH_GUARD_TOKENS, floor_sqrt_price, top_sqrt_price).ok_or(BenchError::Overflow)?;
+    require!(guard_liquidity > 0, BenchError::InvalidDlmmTemplate);
 
-    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 5.
+    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 6.
     system_program::transfer(
         CpiContext::new(
             a.system_program.key(),
@@ -177,6 +193,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     let config = a.dlmm_config.to_account_info();
     let pool_creator = a.pool_creator.to_account_info();
     let token_vault = a.token_vault.to_account_info();
+    let launch_wsol = a.launch_wsol.to_account_info();
     let position_nft_mint = a.position_nft_mint.to_account_info();
     let nft_account = a.position_nft_account.to_account_info();
     let position_info = a.position.to_account_info();
@@ -211,6 +228,11 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         nft_account: &nft_account,
     };
 
+    // What Bench's token vault and the launch's wrapped-SOL account hold
+    // before DLMM Pro is called. Of its three calls here only the last has
+    // the token state's signature, and it may take the guard, no more.
+    let before = balances(&token_vault, &launch_wsol, &token_state_key)?;
+
     // 2. The pool through Bench's config: the token state its creator,
     //    `launch_payer` its payer, the program's PDA its pool creator
     //    authority, which signs.
@@ -226,7 +248,6 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     )?;
 
     // 3. The position, owned by the token state, from the floor to the top.
-    //    Empty: the supply goes in with the trusted sale's buy.
     pool.open_position(
         &position_nft_mint,
         &position,
@@ -243,12 +264,31 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         &[payer_seeds, nft_seeds],
     )?;
 
-    // 4. What DLMM Pro created, read back before it is recorded: the pool is
+    // 4. The guard into the position, tokens only, from the floor up: the
+    //    call `dlmm_launch` makes for the whole supply. The pool is never
+    //    empty from here on (this file's head). Over the whole step at most
+    //    the guard has left the vault, and no SOL the launch's wrapped-SOL
+    //    account, which holds none and is here because DLMM Pro's add names
+    //    one.
+    pool.add_tokens_only(
+        &position,
+        &token_vault,
+        &launch_wsol,
+        &token_state,
+        [&lower, &upper],
+        LAUNCH_GUARD_TOKENS,
+        &[state_seeds],
+    )?;
+    let after = balances(&token_vault, &launch_wsol, &token_state_key)?;
+    took_at_most(before, after, LAUNCH_GUARD_TOKENS, 0)?;
+
+    // 5. What DLMM Pro created, read back before it is recorded: the pool is
     //    this token's, made through Bench's config with no partner share, with
     //    the fees and the activation Bench asked for (the outside audit's
-    //    F-16), at the floor, empty, and closed to everyone but the token
-    //    state; the position, its NFT, the tick arrays and the oracle are this
-    //    pool's. And the vault still holds the whole supply.
+    //    F-16), on the floor's price and tick, holding the guard's liquidity
+    //    and no other, and closed to everyone but the token state; the
+    //    position, its NFT, the tick arrays and the oracle are this pool's,
+    //    and the position holds what the pool does.
     let created = BenchPool::read(&pool_info)?;
     require!(
         created.token_x_mint == mint
@@ -264,7 +304,8 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
             && i64::try_from(created.activation_point).is_ok_and(|point| point <= now)
             && created.init_sqrt_price == floor_sqrt_price
             && created.sqrt_price == floor_sqrt_price
-            && created.liquidity == 0
+            && created.tick_current_id == floor_tick
+            && created.liquidity == guard_liquidity
             && created.tick_spacing == tick_spacing
             && created.collect_fee_mode == COLLECT_FEE_ONLY_Y
             && !created.has_bitmap_extension
@@ -273,6 +314,10 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         BenchError::UnexpectedDlmmPool
     );
     check_position(&position_info, &pool_key, &nft_mint_key)?;
+    require!(
+        position_liquidity(&position_info)? == guard_liquidity,
+        BenchError::UnexpectedDlmmPool
+    );
     check_nft_account(&nft_account, &nft_mint_key, &token_state_key)?;
     check_tick_array(&lower, &pool_key, floor_array_index)?;
     check_tick_array(&upper, &pool_key, top_array_index)?;
@@ -284,9 +329,8 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         tick_price(&lower, floor_tick)? == Some(floor_sqrt_price),
         BenchError::UnexpectedDlmmPool
     );
-    require!(token_amount(&token_vault)? == supply, BenchError::DlmmTookTooMuch);
 
-    // 5. Every lamport `launch_payer` still holds goes back to the fee payer.
+    // 6. Every lamport `launch_payer` still holds goes back to the fee payer.
     let rest = launch_payer.lamports();
     if rest > 0 {
         system_program::transfer(
@@ -302,7 +346,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         )?;
     }
 
-    // 6. The token's DLMM Pro record: from here on these are its accounts.
+    // 7. The token's DLMM Pro record: from here on these are its accounts.
     let record = &mut a.dlmm_pool;
     record.mint = mint;
     record.pool = pool_key;
@@ -385,8 +429,10 @@ pub struct DlmmCreatePool<'info> {
     /// CHECK: its address is held to its seeds.
     #[account(seeds = [DLMM_POOL_CREATOR_SEED], bump)]
     pub pool_creator: UncheckedAccount<'info>,
-    /// The whole supply, which goes in with `dlmm_launch`.
+    /// The whole supply: the guard leaves it here, the rest goes in with
+    /// `dlmm_launch`.
     #[account(
+        mut,
         seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
         bump = token_state.token_vault_bump,
         // Whole: the token state's, with no delegate and no close authority
@@ -459,6 +505,24 @@ pub struct DlmmCreatePool<'info> {
     #[account(address = ASSOCIATED_TOKEN_PROGRAM @ BenchError::WrongDlmmAccount)]
     pub associated_token_program: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
+    /// The launch's wrapped-SOL account, created here and empty: DLMM Pro's
+    /// add names a wrapped-SOL account even when it takes none. `dlmm_launch`
+    /// wraps the presale in it and closes it. The last account, after the
+    /// ones the step named before the guard (2026-12-11), which keep their
+    /// places: a reader of a chain's history tells this step from every
+    /// earlier build's by how many accounts it names and where the System
+    /// Program stands among them (29 and 25 here; 28 and 25 before the
+    /// guard; 29 and 26 in the oldest build on devnet).
+    #[account(
+        init,
+        payer = payer,
+        seeds = [LAUNCH_WSOL_SEED, token_state.mint.as_ref()],
+        bump,
+        token::mint = wsol_mint,
+        token::authority = launch_payer,
+        token::token_program = token_program
+    )]
+    pub launch_wsol: Box<Account<'info, TokenAccount>>,
 }
 
 #[cfg(test)]

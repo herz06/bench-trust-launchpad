@@ -41,6 +41,8 @@ pub const FEE_STEP_100: u32 = 15_970;
 pub const TICK_SPACING: u16 = 32;
 pub const FLOOR_TICK: i32 = -53_472;
 pub const TOP_TICK: i32 = 443_616;
+/// DLMM Pro's lowest tick: the lowest limit a swap can name.
+pub const LOWEST_TICK: i32 = -443_636;
 pub const FLOOR_SQRT_PRICE: u128 = 1_273_057_583_493_198_633;
 pub const TOP_SQRT_PRICE: u128 = 79_147_490_399_132_107_131_205_632_025;
 /// The starting market cap on the grid: 100.017 SOL.
@@ -49,6 +51,22 @@ pub const TARGET_BPS: u64 = 621_711_786_060_421;
 pub const DLMM_FEE_STEP: u32 = 15_968;
 /// The SDK's `getLiquidityFromAmounts` for the whole supply, tokens only.
 pub const DLMM_LIQUIDITY: u128 = 1_449_264_387_631;
+/// The launch's guard on this template, by the SDK (the template's `guard…`
+/// values in the vectors): the tokens the first step offers DLMM Pro, the
+/// liquidity they make, what the add takes of them (rounded up) and what the
+/// second step's removal gives back (rounded down). The one base unit
+/// between the two stays in the pool, and the supply less that unit makes
+/// the same liquidity as the whole supply (`launchLiquidityAfterGuard`).
+pub const GUARD_TOKENS: u64 = bench::LAUNCH_GUARD_TOKENS;
+pub const GUARD_LIQUIDITY: u128 = 69_012_589;
+pub const GUARD_TOKENS_IN: u64 = 999_999_988;
+pub const GUARD_TOKENS_OUT: u64 = 999_999_987;
+/// What the guard's way in and out leaves in the pool's token account.
+pub const GUARD_LEFT_IN_POOL: u64 = GUARD_TOKENS_IN - GUARD_TOKENS_OUT;
+/// What the launch's add of `DLMM_LIQUIDITY` takes of the supply, by the SDK
+/// (`launchTokensIn`), and what that leaves in the token's vault.
+pub const DLMM_TOKENS_IN: u64 = 20_999_999_999_987;
+pub const DLMM_VAULT_DUST: u64 = SUPPLY - GUARD_LEFT_IN_POOL - DLMM_TOKENS_IN;
 pub const FLOOR_ARRAY: i32 = -14;
 pub const TOP_ARRAY: i32 = 108;
 /// The pull's temporary buy order in the tests, and half of what it takes at
@@ -357,11 +375,14 @@ impl DlmmAddresses {
         ]
     }
 
-    /// The addresses that don't exist before the first step.
+    /// The addresses that don't exist before the first step. The first step
+    /// creates them all but `launch_payer`, which only ever holds lamports
+    /// inside a step; `launch_wsol` lasts until the second step closes it.
     pub fn future_of_the_pool(&self) -> Vec<(&'static str, Pubkey)> {
         vec![
             ("dlmm pool record", self.dlmm_pool),
             ("launch payer", self.launch_payer),
+            ("launch wsol", self.launch_wsol),
             ("position nft mint", self.position_nft_mint),
             ("position nft account", self.position_nft_account),
             ("position", self.position),
@@ -374,13 +395,12 @@ impl DlmmAddresses {
         ]
     }
 
-    /// The addresses that don't exist before the second step.
+    /// The addresses the second step creates, and `launch_payer` again.
     pub fn future_of_the_launch(&self) -> Vec<(&'static str, Pubkey)> {
         vec![
             ("launch record", self.launch_record),
             ("payout vault", self.payout_vault),
             ("launch payer", self.launch_payer),
-            ("launch wsol", self.launch_wsol),
         ]
     }
 }
@@ -652,6 +672,7 @@ impl Launchpad {
                 mint: self.mint,
                 wsol_mint: WSOL,
                 launch_payer: a.launch_payer,
+                launch_wsol: a.launch_wsol,
                 pool_creator: a.pool_creator,
                 token_vault: token_vault_pda(&self.mint),
                 position_nft_mint: a.position_nft_mint,
@@ -884,6 +905,54 @@ impl Launchpad {
         minimum_output: u64,
         arrays: &[Pubkey],
     ) -> Instruction {
+        Instruction {
+            program_id: DLMM_PRO,
+            accounts: self.dlmm_swap_accounts(trader, input, output, arrays),
+            data: dlmm_pro::client::args::Swap {
+                parameters: dlmm_pro::types::SwapExactInParameters { input_amount: amount, minimum_output_amount: minimum_output },
+                remaining_accounts_info: dlmm_pro::types::RemainingAccountsInfo { slices: vec![] },
+            }
+            .data(),
+        }
+    }
+
+    /// DLMM Pro 0.2.0's other swap, `swap_partial_fill`, as anyone can send
+    /// it: up to `amount` of `input`, stopping where the price reaches
+    /// `tick_limit` (the SDK's `swapPartialFill`; no limits on the fee). It
+    /// takes the accounts `swap` takes. Through a stretch that holds no
+    /// liquidity it moves the price and takes nothing.
+    pub fn dlmm_partial_fill_ix(
+        &self,
+        trader: &Trader,
+        input: Pubkey,
+        output: Pubkey,
+        amount: u64,
+        tick_limit: Option<i32>,
+        arrays: &[Pubkey],
+    ) -> Instruction {
+        Instruction {
+            program_id: DLMM_PRO,
+            accounts: self.dlmm_swap_accounts(trader, input, output, arrays),
+            data: dlmm_pro::client::args::SwapPartialFill {
+                parameters: dlmm_pro::types::SwapPartialFillParameters {
+                    input_amount: amount,
+                    minimum_output_amount: 0,
+                    tick_id_limit: tick_limit,
+                    fee_limit: dlmm_pro::types::FeeLimit {
+                        max_transfer_fee_input_mint_bps: None,
+                        max_transfer_fee_output_mint_bps: None,
+                        max_trading_fee_numerator: None,
+                    },
+                },
+                remaining_accounts_info: dlmm_pro::types::RemainingAccountsInfo { slices: vec![] },
+            }
+            .data(),
+        }
+    }
+
+    /// The accounts of either swap: `swap_partial_fill` names exactly what
+    /// `swap` names (`anchor/idls/dlmm_pro.json`).
+    fn dlmm_swap_accounts(&self, trader: &Trader, input: Pubkey, output: Pubkey, arrays: &[Pubkey]) -> Vec<AccountMeta> {
         let a = self.dlmm_addresses();
         let (pool, _) = self.dlmm_pool();
         let mut accounts = dlmm_pro::client::accounts::Swap {
@@ -907,15 +976,7 @@ impl Launchpad {
         }
         .to_account_metas(None);
         accounts.extend(arrays.iter().map(|array| AccountMeta::new(*array, false)));
-        Instruction {
-            program_id: DLMM_PRO,
-            accounts,
-            data: dlmm_pro::client::args::Swap {
-                parameters: dlmm_pro::types::SwapExactInParameters { input_amount: amount, minimum_output_amount: minimum_output },
-                remaining_accounts_info: dlmm_pro::types::RemainingAccountsInfo { slices: vec![] },
-            }
-            .data(),
-        }
+        accounts
     }
 
     /// The trader's buy with `lamports`, as sent; the swap is instruction 0.

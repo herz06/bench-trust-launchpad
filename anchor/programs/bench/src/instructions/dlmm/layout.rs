@@ -88,6 +88,7 @@ const POOL_LIQUIDITY: usize = 8 + offset_of!(Pool, liquidity);
 const POOL_INIT_SQRT_PRICE: usize = 8 + offset_of!(Pool, init_sqrt_price);
 const POOL_SQRT_PRICE: usize = 8 + offset_of!(Pool, sqrt_price);
 const POOL_ACTIVATION_POINT: usize = 8 + offset_of!(Pool, activation_point);
+const POOL_TICK_CURRENT_ID: usize = 8 + offset_of!(Pool, tick_current_id);
 const POOL_TICK_SPACING: usize = 8 + offset_of!(Pool, tick_spacing);
 const POOL_PARTNER_FEE_BPS: usize = 8 + offset_of!(Pool, partner_fee_bps);
 const POOL_TYPE: usize = 8 + offset_of!(Pool, pool_type);
@@ -110,6 +111,7 @@ const _: () = assert!(POOL_LIQUIDITY == 328);
 const _: () = assert!(POOL_INIT_SQRT_PRICE == 344);
 const _: () = assert!(POOL_SQRT_PRICE == 360);
 const _: () = assert!(POOL_ACTIVATION_POINT == 536);
+const _: () = assert!(POOL_TICK_CURRENT_ID == 560);
 const _: () = assert!(POOL_TICK_SPACING == 564);
 const _: () = assert!(POOL_PARTNER_FEE_BPS == 568);
 const _: () = assert!(POOL_TYPE == 570);
@@ -227,6 +229,11 @@ pub(super) struct BenchPool {
     pub sqrt_price: u128,
     /// When the pool opened, in the unit of `activation_type`.
     pub activation_point: u64,
+    /// The tick the pool counts its price in. On a tick's own price it is
+    /// that tick after a move up to it and the one below after a move down,
+    /// and only in the first does a range that begins there count as in range
+    /// (the SDK's `swapWithPool`).
+    pub tick_current_id: i32,
     pub tick_spacing: u16,
     pub partner_fee_bps: u16,
     pub pool_type: u8,
@@ -276,6 +283,7 @@ impl BenchPool {
             init_sqrt_price: u128_at(&data, POOL_INIT_SQRT_PRICE),
             sqrt_price: u128_at(&data, POOL_SQRT_PRICE),
             activation_point: u64_at(&data, POOL_ACTIVATION_POINT),
+            tick_current_id: i32_at(&data, POOL_TICK_CURRENT_ID),
             tick_spacing: u16::from_le_bytes(spacing),
             partner_fee_bps: u16::from_le_bytes(partner_fee),
             pool_type: data[POOL_TYPE],

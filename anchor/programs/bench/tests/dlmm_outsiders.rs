@@ -13,7 +13,20 @@
 //! - nobody can sell a pool below its floor, whatever tick arrays they name;
 //! - a holder with spare tokens can sell a pulled pool exactly back onto its
 //!   floor, which leaves it with nothing active; it trades on, and claims
-//!   and pulls land.
+//!   and pulls land;
+//! - between the launch's two steps, where the pool holds the guard: a
+//!   stranger can move the price down for free and buy tokens of the guard,
+//!   and the second step launches all the same; what they paid is the
+//!   owner's; the price reaches the top, which would open the pool for good,
+//!   only by buying the whole guard; what a buyer of the guard can sell for
+//!   after the launch;
+//! - a pool the build from before the guard left empty still launches,
+//!   unless someone moved it to the top, which cost nothing there;
+//! - a live pool that stands on its floor can be pushed below it for free,
+//!   and no trade, claim, collection or pull is any different for it;
+//! - Meteora's global switch (the circuit breaker): which of Bench's
+//!   instructions each of its groups stops, and that they land again once
+//!   it is on.
 //!
 //! The outsiders' instructions are built from DLMM Pro's interface file
 //! (`declare_program!`), as a wallet would send them.
@@ -21,17 +34,19 @@
 mod common;
 
 use anchor_lang::error::ErrorCode;
-use anchor_lang::{InstructionData, ToAccountMetas};
-use bench::{dlmm_pro, Pulled};
+use anchor_lang::{Discriminator, InstructionData, ToAccountMetas};
+use bench::{dlmm_pro, BenchError, Pulled, SUPPLY_DUST};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::{send_v1, ATA_PROGRAM};
 use common::pulls::*;
 use common::*;
 use solana_sdk::{
+    account::Account,
     instruction::{AccountMeta, Instruction},
     pubkey::Pubkey,
     signature::{Keypair, Signer},
+    transaction::TransactionError,
 };
 
 const SOL: u64 = LAMPORTS_PER_SOL;
@@ -40,6 +55,7 @@ const PULL_FEE: u64 = 15_000;
 
 /// DLMM Pro's errors (`anchor/idls/dlmm_pro.json`).
 const NOT_CONSUMING_FULL_AMOUNT_IN: u32 = 6020;
+const LIQUIDITY_IS_ZERO: u32 = 6023;
 const INVALID_TOKEN_OWNER_PROOF: u32 = 6007;
 const INVALID_POOL_CREATOR_AUTHORITY: u32 = 6046;
 const INVALID_PARAMETERS: u32 = 6037;
@@ -323,7 +339,7 @@ fn nobody_else_can_create_a_token_s_pool() {
     send_dlmm_create_pool(&mut pad, &payer);
     assert_eq!(pad.dlmm_pool().0.creator, token_state);
     assert_eq!(pad.dlmm_record().unwrap().pool, a.pool);
-    assert_eq!(pad.token_amount(&vault), SUPPLY);
+    assert_eq!(pad.token_amount(&vault), SUPPLY - GUARD_TOKENS_IN);
 
     // Once the token is live, Bench's address is in use, by Bench's pool,
     // and stays as it is.
@@ -380,6 +396,23 @@ fn nobody_else_can_add_liquidity_or_place_an_order() {
 #[test]
 fn nobody_else_can_touch_the_program_s_position() {
     let (mut pad, trader) = bought(5 * SOL);
+    nobody_else_touches_the_position(&mut pad, &trader);
+    // The owner's pull lands.
+    pad.dlmm_pull();
+
+    // Between the launch's two steps the position holds the guard, which
+    // keeps the price from being moved to the top for nothing: nobody else
+    // can take it out, lock it or name themselves its delegate there either.
+    let (mut pad, payer) = between_the_steps(SOL);
+    let stranger = pad.trader();
+    nobody_else_touches_the_position(&mut pad, &stranger);
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK, GUARD_LIQUIDITY));
+    send_dlmm_second_step(&mut pad, &payer);
+}
+
+/// Everything DLMM Pro offers on a position, tried on the program's by
+/// `trader`: each is refused, and the position is byte for byte what it was.
+fn nobody_else_touches_the_position(pad: &mut Launchpad, trader: &Trader) {
     let a = pad.dlmm_addresses();
     let wallet = trader.wallet.insecure_clone();
     let w = wallet.pubkey();
@@ -404,7 +437,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         }
         .data(),
     };
-    fails_on_account(send_v1(&mut pad, &wallet, &[lock]), 0, ErrorCode::ConstraintRaw, "nft_account");
+    fails_on_account(send_v1(pad, &wallet, &[lock]), 0, ErrorCode::ConstraintRaw, "nft_account");
 
     // Naming themselves a delegate of it.
     let delegate = Instruction {
@@ -420,7 +453,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         .to_account_metas(None),
         data: dlmm_pro::client::args::UpdatePositionDelegatePermission { permission: u32::MAX }.data(),
     };
-    fails_with(send_v1(&mut pad, &wallet, &[delegate]), 0, anchor_code(ErrorCode::ConstraintTokenOwner));
+    fails_with(send_v1(pad, &wallet, &[delegate]), 0, anchor_code(ErrorCode::ConstraintTokenOwner));
 
     // Counting its fees, claiming them, taking its liquidity out.
     let mut accounts = dlmm_pro::client::accounts::RefreshFeesAndRewards {
@@ -439,7 +472,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         accounts,
         data: dlmm_pro::client::args::RefreshFeesAndRewards { bitmap: 1 }.data(),
     };
-    fails_with(send_v1(&mut pad, &wallet, &[refresh]), 0, INVALID_AUTHORITY);
+    fails_with(send_v1(pad, &wallet, &[refresh]), 0, INVALID_AUTHORITY);
     let claim = Instruction {
         program_id: DLMM_PRO,
         accounts: dlmm_pro::client::accounts::ClaimFee {
@@ -464,7 +497,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         data: dlmm_pro::client::args::ClaimFee { min_amount_x: 0, min_amount_y: 0, remaining_account_info: no_hooks() }
             .data(),
     };
-    fails_with(send_v1(&mut pad, &wallet, &[claim]), 0, INVALID_AUTHORITY);
+    fails_with(send_v1(pad, &wallet, &[claim]), 0, INVALID_AUTHORITY);
     let mut accounts = dlmm_pro::client::accounts::RemoveLiquidityByBps {
         pool: a.pool,
         pool_authority: DLMM_POOL_AUTHORITY,
@@ -501,7 +534,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         }
         .data(),
     };
-    fails_with(send_v1(&mut pad, &wallet, &[remove]), 0, INVALID_AUTHORITY);
+    fails_with(send_v1(pad, &wallet, &[remove]), 0, INVALID_AUTHORITY);
 
     // Giving it more ranges.
     let mut accounts = dlmm_pro::client::accounts::ExpandPosition {
@@ -530,11 +563,10 @@ fn nobody_else_can_touch_the_program_s_position() {
         }
         .data(),
     };
-    fails_with(send_v1(&mut pad, &wallet, &[expand]), 0, INVALID_AUTHORITY);
+    fails_with(send_v1(pad, &wallet, &[expand]), 0, INVALID_AUTHORITY);
 
-    // The position is byte for byte what it was, and the owner's pull lands.
+    // The position is byte for byte what it was.
     assert_eq!(pad.env.svm.get_account(&a.position).unwrap().data, position_before);
-    pad.dlmm_pull();
 }
 
 // ------------------------------------------------------------------ what anyone can pay for
@@ -773,4 +805,845 @@ fn a_holder_can_sell_a_pulled_pool_exactly_onto_its_floor_and_it_trades_on() {
     assert_eq!((price, tick), (FLOOR_SQRT_PRICE, FLOOR_TICK));
     assert_eq!(active, pad.dlmm_position().unlocked_liquidity);
     assert!(active > 0);
+}
+
+// ------------------------------------------------------------------ between the launch's two steps
+//
+// The first step leaves the guard (`LAUNCH_GUARD_TOKENS`) in the program's
+// position, and anyone may send the two steps apart. Whatever a stranger does
+// in the pool in between, with `swap` or with DLMM Pro 0.2.0's
+// `swap_partial_fill`, the second step launches.
+
+/// DLMM Pro's errors that came with 0.2.0.
+const NOTHING_FILLED: u32 = 6051;
+const ACTION_DISABLED: u32 = 6053;
+/// The token program's "insufficient funds".
+const INSUFFICIENT_FUNDS: u32 = 1;
+
+/// A closed sale of `presale` lamports whose first step has landed, in a
+/// transaction of its own, and whose orders are filled: the pool holds the
+/// guard, on its floor, and waits for the second step.
+fn between_the_steps(presale: u64) -> (Launchpad, Keypair) {
+    let mut pad = Launchpad::new();
+    pad.deposit(presale);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.prepare_fill();
+    pad.fill_all();
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK, GUARD_LIQUIDITY));
+    (pad, payer)
+}
+
+/// Whether DLMM Pro has marked the pool's target as reached, which opens it
+/// to everyone for good (the first data byte of the access extension's
+/// second slot).
+fn target_reached(pad: &Launchpad) -> bool {
+    pad.dlmm_pool().1.slots[1].1[0] != 0
+}
+
+/// `swap_partial_fill` as `stranger` sends it: up to `amount` of their SOL
+/// for tokens if `up`, of their tokens for SOL if not, to stop at `limit`.
+fn partial_fill(
+    pad: &mut Launchpad,
+    stranger: &Trader,
+    up: bool,
+    amount: u64,
+    limit: Option<i32>,
+    arrays: &[Pubkey],
+) -> TxResult {
+    let (input, output) = if up { (stranger.wsol, stranger.tokens) } else { (stranger.tokens, stranger.wsol) };
+    let ix = pad.dlmm_partial_fill_ix(stranger, input, output, amount, limit, arrays);
+    send_v1(pad, &stranger.wallet.insecure_clone(), &[ix])
+}
+
+/// Everything a launch leaves that Bench, a trade or a page reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Launch {
+    /// DLMM Pro's accounts, byte for byte: the pool, the program's position,
+    /// the two tick arrays, the oracle.
+    accounts: Vec<Vec<u8>>,
+    /// Tokens and wrapped SOL in the pool.
+    reserves: (u64, u64),
+    /// What stays in the token vault, and what the sale bought.
+    vault: u64,
+    tokens_bought: u64,
+    /// Lamports in the sale's vault above its rent: the owner's with their
+    /// first claim or pull.
+    waiting: u64,
+}
+
+fn launch_of(pad: &Launchpad) -> Launch {
+    let a = pad.dlmm_addresses();
+    Launch {
+        accounts: [a.pool, a.position, a.tick_array_lower, a.tick_array_upper, a.oracle]
+            .iter()
+            .map(|address| pad.env.svm.get_account(address).unwrap().data)
+            .collect(),
+        reserves: (pad.token_amount(&a.reserve_x), pad.token_amount(&a.reserve_y)),
+        vault: pad.token_amount(&token_vault_pda(&pad.mint)),
+        tokens_bought: pad.record().unwrap().tokens_bought,
+        waiting: pad.waiting(),
+    }
+}
+
+#[test]
+fn a_free_move_between_the_launch_s_steps_changes_nothing() {
+    let presale = 1_000 * SOL;
+    let (mut pad, payer) = between_the_steps(presale);
+    let a = pad.dlmm_addresses();
+    let world = pad.env.svm.clone();
+
+    // Nobody in between: the twin every launch below is held against.
+    let untouched = send_dlmm_second_step(&mut pad, &payer);
+    let twin = launch_of(&pad);
+    assert_eq!(pool_at(&pad).2, DLMM_LIQUIDITY);
+    assert_eq!((twin.reserves.1, twin.vault, twin.waiting), (presale, DLMM_VAULT_DUST, 0));
+
+    // The guard starts on the floor, so below it the pool holds nothing, and
+    // DLMM Pro 0.2.0 moves a price through nothing for nothing: a swap that
+    // offers one base unit, from an account that holds none, with a tick to
+    // stop at. It ends on that tick's price, in the tick below it.
+    let lower = [a.tick_array_lower];
+    for (limit, ends_in) in
+        [(FLOOR_TICK, FLOOR_TICK - 1), (FLOOR_TICK - 1_000, FLOOR_TICK - 1_001), (LOWEST_TICK, LOWEST_TICK - 1)]
+    {
+        pad.env.svm = world.clone();
+        let stranger = pad.trader();
+        ok(partial_fill(&mut pad, &stranger, false, 1, Some(limit), &lower));
+        let (price, tick, active) = pool_at(&pad);
+        assert_eq!((tick, active), (ends_in, 0), "limit {limit}");
+        assert!(price <= FLOOR_SQRT_PRICE);
+        assert_eq!(price == FLOOR_SQRT_PRICE, limit == FLOOR_TICK, "limit {limit}");
+        // Nothing was taken or given, the guard is still in the position,
+        // and the pool isn't opened.
+        assert_eq!((pad.token_amount(&stranger.tokens), pad.token_amount(&stranger.wsol)), (0, 0));
+        assert_eq!(pad.dlmm_position().unlocked_liquidity, GUARD_LIQUIDITY);
+        assert_eq!((pad.token_amount(&a.reserve_x), pad.token_amount(&a.reserve_y)), (GUARD_TOKENS_IN, 0));
+        assert!(!target_reached(&pad));
+
+        // The second step takes the guard out, moves the price up onto the
+        // floor (one call into DLMM Pro, and that call's event) and
+        // launches: every account is the twin's, byte for byte, the oracle
+        // too, and the payer paid the same.
+        let moved = send_dlmm_second_step(&mut pad, &payer);
+        assert_eq!(launch_of(&pad), twin, "limit {limit}");
+        assert_eq!(moved.trace, untouched.trace + 2);
+        assert_eq!(moved.payer_spent, untouched.payer_spent);
+        println!(
+            "pushed to tick {limit}: the second step takes {} calls and {} compute units ({} and {} untouched)",
+            moved.trace, moved.compute_units, untouched.trace, untouched.compute_units
+        );
+    }
+
+    // Such a swap moves nothing without the floor's tick array, and without
+    // a limit DLMM Pro refuses one that fills nothing.
+    pad.env.svm = world.clone();
+    let stranger = pad.trader();
+    let pool_before = pad.env.svm.get_account(&a.pool).unwrap().data;
+    ok(partial_fill(&mut pad, &stranger, false, 1, Some(LOWEST_TICK), &[]));
+    fails_with(partial_fill(&mut pad, &stranger, false, 1, None, &lower), 0, NOTHING_FILLED);
+    // Up, the guard is in the way: without the tick arrays to buy from it,
+    // a swap up moves nothing and takes nothing either.
+    pad.fund_wsol(&stranger, 1);
+    ok(partial_fill(&mut pad, &stranger, true, 1, Some(TOP_TICK), &[]));
+    assert_eq!(pad.env.svm.get_account(&a.pool).unwrap().data, pool_before);
+    assert_eq!((pad.token_amount(&stranger.tokens), pad.token_amount(&stranger.wsol)), (0, 1));
+    send_dlmm_second_step(&mut pad, &payer);
+    assert_eq!(launch_of(&pad), twin);
+}
+
+/// Anyone can create a pool's bitmap extension by paying its rent
+/// (`dlmm_launch.rs` holds that alone against a launch).
+fn init_bitmap_extension_ix(pad: &Launchpad, funder: &Pubkey) -> Instruction {
+    let a = pad.dlmm_addresses();
+    Instruction {
+        program_id: DLMM_PRO,
+        accounts: dlmm_pro::client::accounts::InitializeTickBitmapExtension {
+            pool: a.pool,
+            pool_authority: DLMM_POOL_AUTHORITY,
+            tick_array_bitmap_extension: a.bitmap_extension,
+            funder: *funder,
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: dlmm_pro::client::args::InitializeTickBitmapExtension {}.data(),
+    }
+}
+
+/// What a stranger does in the pool between the steps.
+type Act = fn(&mut Launchpad, &Trader);
+
+#[test]
+fn a_buy_from_the_guard_goes_to_the_owner_and_the_launch_lands() {
+    let presale = 1_000 * SOL;
+    let (mut pad, payer) = between_the_steps(presale);
+    let a = pad.dlmm_addresses();
+    let world = pad.env.svm.clone();
+
+    // The twin: nobody in between, and the owner's first claim.
+    let untouched = send_dlmm_second_step(&mut pad, &payer);
+    let twin = launch_of(&pad);
+    let twin_access = pad.dlmm_pool().1;
+    pad.set_owner_balance(SOL);
+    let twin_claim = pad.dlmm_claim();
+
+    // The guard is 1,000 tokens over the whole range, so its price climbs
+    // steeply: 0.005 SOL buys about half of it and leaves the price at four
+    // times the floor's, 0.47 SOL buys 99%, and 1,000 SOL leave five
+    // thousandths of a token. What each act leaves the stranger holding, in
+    // base units; `sold` where they also sold.
+    let acts: [(&str, Act, u64, bool); 7] = [
+        (
+            "one lamport, offered up to the top's tick",
+            |pad, stranger| {
+                let a = pad.dlmm_addresses();
+                pad.fund_wsol(stranger, 1);
+                ok(partial_fill(pad, stranger, true, 1, Some(TOP_TICK), &[a.tick_array_lower, a.tick_array_upper]));
+            },
+            0,
+            false,
+        ),
+        (
+            "a buy for 0.005 SOL",
+            |pad, stranger| {
+                pad.dlmm_buy(stranger, SOL / 200);
+                let price = pool_at(pad).0;
+                assert!(price > 2 * FLOOR_SQRT_PRICE && price < 21 * FLOOR_SQRT_PRICE / 10, "four times the floor's price");
+            },
+            508_374_626,
+            false,
+        ),
+        (
+            "a buy for 0.47 SOL",
+            |pad, stranger| {
+                pad.dlmm_buy(stranger, 47 * SOL / 100);
+            },
+            989_816_947,
+            false,
+        ),
+        (
+            "1,000 SOL, offered up to the top's tick",
+            |pad, stranger| {
+                let a = pad.dlmm_addresses();
+                pad.fund_wsol(stranger, 1_000 * SOL);
+                let arrays = [a.tick_array_lower, a.tick_array_upper];
+                ok(partial_fill(pad, stranger, true, 1_000 * SOL, Some(TOP_TICK), &arrays));
+                // All of it was taken, and the price is far below the top.
+                assert_eq!(pad.token_amount(&stranger.wsol), 0);
+                assert!(pool_at(pad).1 < TOP_TICK / 2);
+            },
+            999_995_151,
+            false,
+        ),
+        (
+            "a buy for 0.47 SOL, all of it sold back",
+            |pad, stranger| {
+                let tokens = pad.dlmm_buy(stranger, 47 * SOL / 100);
+                pad.dlmm_sell(stranger, tokens);
+                // The pool keeps the rounding of both: a hair above the
+                // floor, in the floor's tick.
+                let (price, tick, active) = pool_at(pad);
+                assert!(price > FLOOR_SQRT_PRICE);
+                assert_eq!((tick, active), (FLOOR_TICK, GUARD_LIQUIDITY));
+            },
+            0,
+            true,
+        ),
+        (
+            "pushed to the lowest tick first, then a buy for 0.005 SOL",
+            |pad, stranger| {
+                let a = pad.dlmm_addresses();
+                ok(partial_fill(pad, stranger, false, 1, Some(LOWEST_TICK), &[a.tick_array_lower]));
+                // The way back up to the floor is free too, and the guard
+                // sells from the floor as before: no token is any cheaper.
+                pad.dlmm_buy(stranger, SOL / 200);
+            },
+            508_374_626,
+            false,
+        ),
+        (
+            "a bitmap extension, tick arrays, room in the oracle, lamports sent ahead, then a buy for 0.47 SOL",
+            |pad, stranger| {
+                let a = pad.dlmm_addresses();
+                let wallet = stranger.wallet.insecure_clone();
+                let mut ixs = vec![init_bitmap_extension_ix(pad, &wallet.pubkey()), grow_oracle_ix(pad, &wallet.pubkey(), 10)];
+                ixs.extend([FLOOR_ARRAY - 1, FLOOR_ARRAY + 1, 0, TOP_ARRAY - 1].map(|index| init_tick_array_ix(pad, &wallet.pubkey(), index)));
+                for ix in ixs {
+                    ok(send_v1(pad, &wallet, &[ix]));
+                }
+                let rent = pad.env.rent_exempt(0);
+                for (_, address) in a.future_of_the_launch() {
+                    pad.env.send_lamports(&address, rent);
+                }
+                pad.env.send_lamports(&a.launch_wsol, 12_345);
+                pad.dlmm_buy(stranger, 47 * SOL / 100);
+            },
+            989_816_947,
+            false,
+        ),
+    ];
+
+    let (mut most_calls, mut most_units) = (0, 0);
+    for (what, act, holds, sold) in acts {
+        pad.env.svm = world.clone();
+        let stranger = pad.trader();
+        act(&mut pad, &stranger);
+        // The pool held no SOL: what it holds now is what the stranger paid,
+        // less what a sale back gave them.
+        let paid = pad.token_amount(&a.reserve_y);
+        let held = pad.token_amount(&stranger.tokens);
+        assert_eq!(held, holds, "{what}");
+        assert_eq!(pad.token_amount(&a.reserve_x), GUARD_TOKENS_IN - held, "{what}");
+        assert!(!target_reached(&pad), "{what}");
+
+        // The second step: the guard's rest and the stranger's SOL out, the
+        // price down to the floor and into its tick, the supply in, the
+        // sale's buy.
+        let cost = send_dlmm_second_step(&mut pad, &payer);
+        most_calls = cost.trace.max(most_calls);
+        most_units = cost.compute_units.max(most_units);
+        // (Lamports sent ahead to the launch's addresses come back to the
+        // payer: `dlmm_launch.rs` holds the amounts.)
+        assert!(cost.payer_spent <= untouched.payer_spent, "{what}");
+        let launch = launch_of(&pad);
+        let (price, _, liquidity) = pool_at(&pad);
+
+        // Still closed to everyone but the token state, the target not
+        // reached.
+        assert_eq!(pad.dlmm_pool().1, twin_access, "{what}");
+        // Every token is in the pool, with the sale's buyers, with the
+        // stranger, or dust in the vault.
+        assert_eq!(launch.reserves.0 + launch.tokens_bought + held + launch.vault, SUPPLY, "{what}");
+        assert!(launch.vault <= SUPPLY_DUST, "{what}");
+        // The pool is the twin's less what the stranger's tokens would have
+        // been in it: the same liquidity to the digit where they hold none.
+        assert_eq!(pad.dlmm_position().unlocked_liquidity, liquidity, "{what}");
+        let missing = GUARD_LIQUIDITY * u128::from(held) / u128::from(GUARD_TOKENS_IN);
+        assert!((DLMM_LIQUIDITY - liquidity).abs_diff(missing) <= 1, "{what}: liquidity {liquidity}");
+        // The sale bought from the floor, as on any pool of that liquidity.
+        assert_eq!(launch.tokens_bought, dlmm_curve_tokens(liquidity, presale - dlmm_presale_fee(presale)), "{what}");
+        if held == 0 {
+            assert_eq!((launch.tokens_bought, price), (twin.tokens_bought, pool_at_twin(&twin)), "{what}");
+        } else {
+            assert!(launch.tokens_bought < twin.tokens_bought, "{what}");
+        }
+
+        // Every lamport the stranger paid is in the pool, as the fee on
+        // their trades, or waits in the sale's vault for the owner: all but
+        // the fee (1.5%), less a lamport of rounding, where they only bought.
+        assert_eq!(launch.reserves.1 - presale + launch.waiting, paid, "{what}");
+        if !sold {
+            let net = paid - dlmm_presale_fee(paid);
+            assert!(launch.waiting <= net && launch.waiting + 1 >= net, "{what}: {} of {net}", launch.waiting);
+        }
+        // It reaches the owner with their first claim, beside their half of
+        // the fees, which now include their half of the stranger's.
+        pad.set_owner_balance(SOL);
+        let claim = pad.dlmm_claim();
+        assert_eq!(claim.bench_gained, claim.pool_paid / 2, "{what}");
+        assert_eq!(claim.owner_gained, claim.pool_paid - claim.pool_paid / 2 + launch.waiting, "{what}");
+        assert!(claim.pool_paid >= twin_claim.pool_paid, "{what}");
+        assert_eq!(pad.waiting(), 0, "{what}");
+        println!(
+            "{what}: paid {paid} lamports, holds {held} base units; {} lamports to the owner; the second step: {} calls, {} compute units",
+            launch.waiting, cost.trace, cost.compute_units
+        );
+    }
+    // The most a second step takes on a pool someone traded in: six calls
+    // more than on an untouched one, within the limit Bench sends it with
+    // (`DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT`, 300,000).
+    assert_eq!(most_calls, untouched.trace + 6);
+    assert!(most_units < 250_000, "{most_units} compute units");
+    println!(
+        "a second step after a stranger: at most {most_calls} calls and {most_units} compute units ({} and {} untouched)",
+        untouched.trace, untouched.compute_units
+    );
+}
+
+/// The twin pool's price, read from its bytes.
+fn pool_at_twin(twin: &Launch) -> u128 {
+    let pool: dlmm_pro::accounts::Pool = bytemuck::pod_read_unaligned(&twin.accounts[0][8..POOL_HEADER]);
+    pool.sqrt_price
+}
+
+#[test]
+fn only_buying_the_whole_guard_opens_a_pool_before_its_launch() {
+    // DLMM Pro opens a pool to everyone, for good, once its price reaches
+    // the top of Bench's range, and the second step refuses an opened pool.
+    // With the guard in the range, the price gets there only by buying every
+    // token of it: the guard's liquidity times the way from the floor to the
+    // top (prices as square roots with 64 fractional bits), 296 million SOL
+    // for 1,000 tokens, and DLMM Pro's fee on top.
+    let (mut pad, payer) = between_the_steps(1_000 * SOL);
+    let a = pad.dlmm_addresses();
+    let both = [a.tick_array_lower, a.tick_array_upper];
+    let to_the_top = u64::try_from((GUARD_LIQUIDITY * (TOP_SQRT_PRICE - FLOOR_SQRT_PRICE)).div_ceil(1 << 64)).unwrap();
+    assert_eq!(to_the_top / SOL, 296_105_003);
+
+    // A hundred million SOL don't get there: the pool stays closed, the
+    // launch lands, and the SOL is the owner's.
+    let world = pad.env.svm.clone();
+    let stranger = pad.trader();
+    pad.fund_wsol(&stranger, 100_000_000 * SOL);
+    ok(partial_fill(&mut pad, &stranger, true, 100_000_000 * SOL, Some(TOP_TICK), &both));
+    assert_eq!(pad.token_amount(&stranger.wsol), 0);
+    assert!(!target_reached(&pad));
+    send_dlmm_second_step(&mut pad, &payer);
+    let net = 100_000_000 * SOL - dlmm_presale_fee(100_000_000 * SOL);
+    assert!(pad.waiting() <= net && pad.waiting() + 1 >= net);
+
+    // The whole of it does: 300.6 million SOL with the fee.
+    pad.env.svm = world;
+    let stranger = pad.trader();
+    let offered = 400_000_000 * SOL;
+    pad.fund_wsol(&stranger, offered);
+    ok(partial_fill(&mut pad, &stranger, true, offered, Some(TOP_TICK), &both));
+    let paid = offered - pad.token_amount(&stranger.wsol);
+    assert_eq!(paid, to_the_top + dlmm_presale_fee(paid));
+    assert_eq!(paid / SOL, 300_614_217);
+    assert_eq!(pool_at(&pad), (TOP_SQRT_PRICE, TOP_TICK, 0));
+    assert_eq!(pad.token_amount(&stranger.tokens), GUARD_TOKENS_OUT);
+    assert!(target_reached(&pad));
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+
+    // Selling it all back at once returns most of it, and the pool stays
+    // opened: what it costs to stop one launch is what DLMM Pro's fees keep
+    // of 300 million SOL, 5.5 million.
+    let returned = pad.dlmm_sell(&stranger, GUARD_TOKENS_OUT);
+    assert_eq!((paid - returned) / SOL, 5_575_191);
+    assert!(target_reached(&pad));
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+}
+
+#[test]
+fn a_buyer_of_the_guard_can_sell_after_the_launch_for_no_more_than_the_guard_s_worth_there() {
+    // Tokens bought from the guard are real tokens, bought below the sale's
+    // price: after the launch they sell at the opening's. What that brings
+    // is bounded by the guard's size: its tokens at the opening price, which
+    // grows with the sale (the figures this prints are in `docs/dlmm-pro.md`).
+    for presale in [100 * SOL, 1_000 * SOL, 10_000 * SOL] {
+        let (mut pad, payer) = between_the_steps(presale);
+        let world = pad.env.svm.clone();
+        send_dlmm_second_step(&mut pad, &payer);
+        let opening = pool_at(&pad).0;
+        let price = (opening as f64 / 2f64.powi(64)).powi(2);
+        let worth = GUARD_TOKENS as f64 * price;
+
+        // The buyer does best by buying up to the opening price: the guard's
+        // liquidity times the way there from the floor, and the fee on top.
+        pad.env.svm = world;
+        let net = u64::try_from((GUARD_LIQUIDITY * (opening - FLOOR_SQRT_PRICE)) >> 64).unwrap();
+        let spend = net + dlmm_presale_fee(net) + 1;
+        let stranger = pad.trader();
+        let held = pad.dlmm_buy(&stranger, spend);
+        send_dlmm_second_step(&mut pad, &payer);
+        let sold_for = pad.dlmm_sell(&stranger, held);
+        assert!(sold_for > spend, "a {} SOL sale: {sold_for} for {spend}", presale / SOL);
+        assert!((sold_for as f64) < worth, "a {} SOL sale: {sold_for} of {worth}", presale / SOL);
+        println!(
+            "a {} SOL sale: {} base units of the guard for {spend} lamports sell for {sold_for} after the launch, \
+             {} more; the guard's tokens at the opening price: {:.0} lamports",
+            presale / SOL,
+            held,
+            sold_for - spend,
+            worth
+        );
+    }
+}
+
+// ------------------------------------------------------------------ a pool from before the guard
+
+/// Bench's program as devnet ran it from 11 December 2026 until the guard:
+/// built for DLMM Pro 0.2.0, with a first step that left the pool empty
+/// (`fixtures/README.md`).
+const BEFORE_THE_GUARD: &[u8] = include_bytes!("fixtures/bench_before_the_guard.so");
+
+/// A closed sale whose first step that build ran: an empty pool on its
+/// floor, the whole supply in the vault, and no wrapped-SOL account of the
+/// launch. Today's build is loaded again for everything after.
+fn an_empty_pool_between_the_steps(presale: u64) -> (Launchpad, Keypair) {
+    let mut pad = Launchpad::new();
+    pad.deposit(presale);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    pad.env.svm.add_program(PROGRAM_ID, BEFORE_THE_GUARD).unwrap();
+    // That build's first step took today's accounts without the launch's
+    // wrapped-SOL account.
+    let wsol = pad.dlmm_addresses().launch_wsol;
+    let mut ix = pad.dlmm_create_pool_ix(&payer.pubkey(), DLMM_RENT_BUDGET);
+    let at = ix.accounts.iter().position(|meta| meta.pubkey == wsol).unwrap();
+    ix.accounts.remove(at);
+    ok(send_v1(&mut pad, &payer, &[ix]));
+    pad.env.svm.add_program(PROGRAM_ID, program_bytes()).unwrap();
+    pad.prepare_fill();
+    pad.fill_all();
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK, 0));
+    assert_eq!(pad.dlmm_position().unlocked_liquidity, 0);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+    assert!(!pad.exists(&wsol));
+    (pad, payer)
+}
+
+#[test]
+fn a_pool_from_before_the_guard_still_launches_unless_someone_opened_it() {
+    let presale = 1_000 * SOL;
+    let (mut pad, payer) = an_empty_pool_between_the_steps(presale);
+    let world = pad.env.svm.clone();
+
+    // Untouched: the second step creates the wrapped-SOL account itself,
+    // finds nothing to take out and nothing to move, and launches. The pool
+    // is a guarded launch's but for the one base unit a guard's way in and
+    // out leaves in it, which is dust in the vault here.
+    let untouched = send_dlmm_second_step(&mut pad, &payer);
+    let twin = launch_of(&pad);
+    assert_eq!(pool_at(&pad).2, DLMM_LIQUIDITY);
+    assert_eq!((twin.vault, twin.waiting), (DLMM_VAULT_DUST + GUARD_LEFT_IN_POOL, 0));
+    let (mut guarded, guarded_payer) = between_the_steps(presale);
+    send_dlmm_second_step(&mut guarded, &guarded_payer);
+    let with_guard = launch_of(&guarded);
+    assert_eq!(pool_at(&pad), pool_at(&guarded));
+    assert_eq!(twin.tokens_bought, with_guard.tokens_bought);
+    assert_eq!(twin.reserves, (with_guard.reserves.0 - GUARD_LEFT_IN_POOL, with_guard.reserves.1));
+
+    // An empty pool's price moves anywhere for nothing, with no tick array
+    // named. Wherever a stranger left it short of the top, the second step
+    // moves it back (down onto the floor's price, then up into its tick) and
+    // launches: every account is the twin's, byte for byte.
+    let moves: [(&str, &[(bool, i32)], i32, usize); 5] = [
+        ("up 5,000 ticks", &[(true, FLOOR_TICK + 5_000)], FLOOR_TICK + 5_000, 4),
+        ("up to the tick below the top's", &[(true, TOP_TICK - 1)], TOP_TICK - 1, 4),
+        ("down to the lowest tick", &[(false, LOWEST_TICK)], LOWEST_TICK - 1, 2),
+        ("down onto the floor's tick", &[(false, FLOOR_TICK)], FLOOR_TICK - 1, 2),
+        ("up, and down onto the floor's tick", &[(true, FLOOR_TICK + 5_000), (false, FLOOR_TICK)], FLOOR_TICK - 1, 2),
+    ];
+    for (what, swaps, ends_in, more_calls) in moves {
+        pad.env.svm = world.clone();
+        let stranger = pad.trader();
+        pad.fund_wsol(&stranger, 1);
+        for (up, limit) in swaps {
+            ok(partial_fill(&mut pad, &stranger, *up, 1, Some(*limit), &[]));
+        }
+        assert_eq!((pool_at(&pad).1, pool_at(&pad).2), (ends_in, 0), "{what}");
+        assert_eq!((pad.token_amount(&stranger.tokens), pad.token_amount(&stranger.wsol)), (0, 1), "{what}");
+        assert!(!target_reached(&pad), "{what}");
+        let moved = send_dlmm_second_step(&mut pad, &payer);
+        assert_eq!(launch_of(&pad), twin, "{what}");
+        assert_eq!(moved.trace, untouched.trace + more_calls, "{what}");
+        assert_eq!(moved.payer_spent, untouched.payer_spent, "{what}");
+    }
+
+    // To the top's tick: DLMM Pro marks the target as reached, for nothing,
+    // and the pool is open to everyone for good. The second step refuses it,
+    // moved back or not: this is what the guard is in the pool against.
+    pad.env.svm = world;
+    let stranger = pad.trader();
+    pad.fund_wsol(&stranger, 1);
+    ok(partial_fill(&mut pad, &stranger, true, 1, Some(TOP_TICK), &[]));
+    assert_eq!(pool_at(&pad), (TOP_SQRT_PRICE, TOP_TICK, 0));
+    assert_eq!(pad.token_amount(&stranger.wsol), 1);
+    assert!(target_reached(&pad));
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+    ok(partial_fill(&mut pad, &stranger, false, 1, Some(FLOOR_TICK), &[]));
+    ok(partial_fill(&mut pad, &stranger, true, 1, Some(FLOOR_TICK), &[]));
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK, 0));
+    assert!(target_reached(&pad));
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+}
+
+// ------------------------------------------------------------------ a live pool on its floor
+
+/// What a claim, a collection or a pull did: the owner's and Bench's gains,
+/// or the error it was refused with.
+fn paid_out(pad: &mut Launchpad, send: fn(&mut Launchpad) -> TxResult) -> Result<(u64, u64), TransactionError> {
+    let owner = pad.owner.pubkey();
+    let before = (pad.env.balance(&owner), pad.env.balance(&bench_fees_pda()));
+    match send(pad) {
+        Ok(_) => Ok((pad.env.balance(&owner) - before.0, pad.env.balance(&bench_fees_pda()) - before.1)),
+        Err(failed) => Err(failed.err),
+    }
+}
+
+#[test]
+fn a_live_pool_on_its_floor_can_be_pushed_below_it_and_nothing_is_different() {
+    let (mut pad, holder) = bought(5 * SOL);
+    let a = pad.dlmm_addresses();
+    let lower = [a.tick_array_lower];
+    let nobody = pad.trader();
+
+    // Above its floor a pool's price moves only for tokens: someone who
+    // holds none can't move it, and a swap up with a limit is a buy like any
+    // other, which reaches the top only by buying the whole supply.
+    let above = pool_at(&pad);
+    for limit in [Some(FLOOR_TICK), Some(LOWEST_TICK), None] {
+        for amount in [1, 1_000_000_000_000] {
+            fails_with(partial_fill(&mut pad, &nobody, false, amount, limit, &lower), 0, INSUFFICIENT_FUNDS);
+        }
+    }
+    assert_eq!(pool_at(&pad), above);
+    let buyer = pad.trader();
+    let world = pad.env.svm.clone();
+    let plain = pad.dlmm_buy(&buyer, 1_000 * SOL);
+    let after_plain = pool_at(&pad);
+    pad.env.svm = world.clone();
+    pad.fund_wsol(&buyer, 1_000 * SOL);
+    ok(partial_fill(&mut pad, &buyer, true, 1_000 * SOL, Some(TOP_TICK), &[a.tick_array_upper]));
+    assert_eq!((pad.token_amount(&buyer.tokens), pool_at(&pad)), (plain, after_plain));
+    assert!(!target_reached(&pad));
+
+    // Two ways a live pool stands on its floor's price: right after a pull,
+    // in the floor's tick with the restart's liquidity active; and after a
+    // holder sold it exactly back onto the floor, in the tick below with
+    // nothing active, and fees to claim.
+    pad.env.svm = world;
+    pad.dlmm_pull();
+    let after_a_pull = pad.env.svm.clone();
+    let liquidity = pad.dlmm_position().unlocked_liquidity;
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK, liquidity));
+    let second = pad.trader();
+    pad.dlmm_buy(&second, SOL);
+    let most = largest_sale(&mut pad, &holder);
+    pad.dlmm_sell(&holder, most);
+    assert_eq!(pool_at(&pad), (FLOOR_SQRT_PRICE, FLOOR_TICK - 1, 0));
+    let sold_onto_the_floor = pad.env.svm.clone();
+
+    for (stand, world) in [("after a pull", after_a_pull), ("sold onto the floor", sold_onto_the_floor)] {
+        // What a pool gives from where it stands: a buy; and a claim, a
+        // collection and a pull, each from this same start and each
+        // followed by a buy of its own.
+        let outcomes = |pad: &mut Launchpad| {
+            let start = pad.env.svm.clone();
+            let buyer = pad.trader();
+            let bought = pad.dlmm_buy(&buyer, SOL / 2);
+            let after_the_buy = pool_at(pad);
+            let mut paid = Vec::new();
+            for send in [Launchpad::try_dlmm_claim, Launchpad::try_dlmm_collect, Launchpad::try_dlmm_pull] {
+                pad.env.svm = start.clone();
+                pad.set_owner_balance(SOL);
+                let result = paid_out(pad, send);
+                let buyer = pad.trader();
+                let then = pad.dlmm_buy(&buyer, SOL / 2);
+                paid.push((result, then, pool_at(pad)));
+            }
+            pad.env.svm = start;
+            (bought, after_the_buy, paid)
+        };
+        pad.env.svm = world.clone();
+        let twin = outcomes(&mut pad);
+        assert!(twin.2[2].0.is_ok(), "{stand}: the pull lands");
+
+        // From there anyone moves the price down for nothing, to any tick,
+        // with one base unit offered from an account that holds none.
+        for limit in [FLOOR_TICK, FLOOR_TICK - 1_000, LOWEST_TICK] {
+            pad.env.svm = world.clone();
+            let before = pool_at(&pad);
+            let result = partial_fill(&mut pad, &nobody, false, 1, Some(limit), &lower);
+            // (From the tick below the floor's, a limit on the floor's tick
+            // is no way down: nothing is filled, which DLMM Pro lets pass.)
+            ok(result);
+            let (price, tick, active) = pool_at(&pad);
+            if before.1 == FLOOR_TICK - 1 && limit == FLOOR_TICK {
+                assert_eq!((price, tick, active), before, "{stand}, limit {limit}");
+            } else {
+                assert_eq!((tick, active), (limit - 1, 0), "{stand}, limit {limit}");
+                assert_eq!(price == FLOOR_SQRT_PRICE, limit == FLOOR_TICK, "{stand}, limit {limit}");
+            }
+            assert_eq!(pad.token_amount(&nobody.wsol), 0);
+            assert_eq!(pad.dlmm_position().unlocked_liquidity, liquidity, "{stand}, limit {limit}");
+            assert!(!target_reached(&pad));
+            // Still nobody can sell, whatever tick arrays they name: there is
+            // nothing below to sell into. DLMM Pro says so in two ways: the
+            // swap can't use what it was given or, at the lowest price there
+            // is, the liquidity is zero.
+            let refusal = if limit == LOWEST_TICK { LIQUIDITY_IS_ZERO } else { NOT_CONSUMING_FULL_AMOUNT_IN };
+            fails_with(pad.try_dlmm_sell(&holder, 1), 0, refusal);
+            for arrays in [vec![], vec![a.tick_array_lower, a.tick_array_upper], vec![a.tick_array_upper]] {
+                let ix = pad.dlmm_swap_ix(&holder, holder.tokens, holder.wsol, 1, 0, &arrays);
+                fails_with(send_v1(&mut pad, &holder.wallet.insecure_clone(), &[ix]), 0, refusal);
+            }
+            // The next buy gets the same tokens to the base unit and leaves
+            // the same pool. A claim, a collection and a pull pay the same
+            // as on the untouched pool, and so does the buy after each,
+            // which ends in the same pool. (The pull itself leaves a pushed
+            // pool below its floor's tick with nothing active, where the
+            // untouched one's ends in the floor's tick: until that buy.)
+            let pushed = outcomes(&mut pad);
+            assert_eq!((pushed.0, pushed.1), (twin.0, twin.1), "{stand}, limit {limit}");
+            for (index, name) in ["the claim", "the collection", "the pull"].iter().enumerate() {
+                assert_eq!(pushed.2[index], twin.2[index], "{stand}, limit {limit}: {name}");
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Meteora's switch
+
+/// The groups of DLMM Pro's instructions its operator can switch off for
+/// every pool at once: the bits of the circuit breaker's `disabled_actions`
+/// (`ActionGroup` in the SDK's `types.d.ts`).
+const GROUPS: [&str; 11] = [
+    "swap",
+    "add liquidity",
+    "remove liquidity",
+    "open limit order",
+    "close limit order",
+    "claim fee",
+    "claim reward",
+    "position management",
+    "reward management",
+    "create pool",
+    "maintenance",
+];
+
+/// A stand-in for Meteora's operator: a key with the permission to set the
+/// circuit breaker (bit 6 of `Operator.permission`; `OperatorPermission` in
+/// the SDK), its operator account written as DLMM Pro would have created it.
+fn breaker_operator(pad: &mut Launchpad) -> (Keypair, Pubkey) {
+    let key = Keypair::new();
+    pad.env.svm.airdrop(&key.pubkey(), 10 * SOL).unwrap();
+    let operator = pda(&[b"operator", key.pubkey().as_ref()], &DLMM_PRO);
+    let mut data = dlmm_pro::accounts::Operator::DISCRIMINATOR.to_vec();
+    data.extend_from_slice(key.pubkey().as_ref());
+    data.extend_from_slice(&(1u128 << 6).to_le_bytes());
+    let lamports = pad.env.rent_exempt(data.len());
+    pad.env
+        .svm
+        .set_account(operator, Account { lamports, data, owner: DLMM_PRO, executable: false, rent_epoch: u64::MAX })
+        .unwrap();
+    (key, operator)
+}
+
+/// The circuit breaker, which lives in DLMM Pro's pool authority once the
+/// operator has initialized it: the groups switched off, and the nonce the
+/// next change must name.
+fn breaker(pad: &Launchpad) -> Option<(u64, u64)> {
+    let account = pad.env.svm.get_account(&DLMM_POOL_AUTHORITY)?;
+    if account.owner != DLMM_PRO {
+        return None;
+    }
+    let state: dlmm_pro::accounts::CircuitBreaker = read_dlmm(&pad.env, &DLMM_POOL_AUTHORITY);
+    Some((state.disabled_actions, state.nonce))
+}
+
+/// The operator switches off exactly the groups in `disabled`.
+fn set_breaker(pad: &mut Launchpad, key: &Keypair, operator: Pubkey, disabled: u64) {
+    let (_, nonce) = breaker(pad).expect("initialized");
+    let ix = Instruction {
+        program_id: DLMM_PRO,
+        accounts: dlmm_pro::client::accounts::SetCircuitBreaker {
+            pool_authority: DLMM_POOL_AUTHORITY,
+            operator,
+            signer: key.pubkey(),
+            event_authority: dlmm_event_authority(),
+            program: DLMM_PRO,
+        }
+        .to_account_metas(None),
+        data: dlmm_pro::client::args::SetCircuitBreaker { disabled_actions: disabled, expected_nonce: nonce }.data(),
+    };
+    ok(send_v1(pad, key, &[ix]));
+    assert_eq!(breaker(pad), Some((disabled, nonce + 1)));
+}
+
+#[test]
+fn meteora_s_switch_stops_exactly_what_needs_the_group_it_names() {
+    // Until Meteora's operator initializes the circuit breaker, the pool
+    // authority is an address that holds nothing, and everything is on.
+    let mut pad = Launchpad::new();
+    pad.deposit(10 * SOL);
+    pad.close();
+    pad.prepare_fill();
+    let payer = pad.env.payer.insecure_clone();
+    assert_eq!(breaker(&pad), None);
+    let (key, operator) = breaker_operator(&mut pad);
+    let init = Instruction {
+        program_id: DLMM_PRO,
+        accounts: dlmm_pro::client::accounts::InitializeCircuitBreaker {
+            pool_authority: DLMM_POOL_AUTHORITY,
+            operator,
+            signer: key.pubkey(),
+            payer: key.pubkey(),
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: dlmm_pro::client::args::InitializeCircuitBreaker {}.data(),
+    };
+    ok(send_v1(&mut pad, &key, &[init]));
+    assert_eq!(breaker(&pad), Some((0, 0)));
+    let stranger = pad.trader();
+
+    // Four stands, each with the breaker initialized and everything on: a
+    // closed sale; its pool between the steps; that pool pushed below its
+    // floor; the token live, bought from, with fees to claim.
+    let closed = pad.env.svm.clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.fill_all();
+    let between = pad.env.svm.clone();
+    let lower = [pad.dlmm_addresses().tick_array_lower];
+    ok(partial_fill(&mut pad, &stranger, false, 1, Some(FLOOR_TICK - 100), &lower));
+    let pushed = pad.env.svm.clone();
+    pad.env.svm = between.clone();
+    send_dlmm_second_step(&mut pad, &payer);
+    let trader = pad.trader();
+    pad.dlmm_buy(&trader, 5 * SOL);
+    pad.set_owner_balance(SOL);
+    let live = pad.env.svm.clone();
+
+    // What each of Bench's instructions, and a trade, calls in DLMM Pro, by
+    // group: the instruction is refused, with DLMM Pro's `ActionDisabled`,
+    // exactly while one of its groups is off. The pull is instruction 1 of
+    // its transaction, after the passkey's check.
+    type Send = fn(&mut Launchpad, &Keypair, &Trader) -> TxResult;
+    let actions: [(&str, &litesvm::LiteSVM, u8, &[&str], Send); 8] = [
+        ("the first step", &closed, 0, &["add liquidity", "create pool"], |pad, payer, _| {
+            try_dlmm_create_pool(pad, payer, DLMM_RENT_BUDGET)
+        }),
+        ("the second step", &between, 0, &["swap", "add liquidity", "remove liquidity"], |pad, payer, _| {
+            try_dlmm_launch(pad, payer)
+        }),
+        (
+            "the second step on a pool pushed below its floor",
+            &pushed,
+            0,
+            &["swap", "add liquidity", "remove liquidity"],
+            |pad, payer, _| try_dlmm_launch(pad, payer),
+        ),
+        ("a buy", &live, 0, &["swap"], |pad, _, trader| pad.try_dlmm_buy(trader, SOL)),
+        ("a sale", &live, 0, &["swap"], |pad, _, trader| pad.try_dlmm_sell(trader, 1_000_000)),
+        ("the owner's claim", &live, 0, &["claim fee", "maintenance"], |pad, _, _| pad.try_dlmm_claim()),
+        ("Bench's collection", &live, 0, &["claim fee", "maintenance"], |pad, _, _| pad.try_dlmm_collect()),
+        (
+            "the pull",
+            &live,
+            1,
+            &["swap", "add liquidity", "remove liquidity", "open limit order", "close limit order", "claim fee", "maintenance"],
+            |pad, _, _| pad.try_dlmm_pull(),
+        ),
+    ];
+    for (bit, group) in GROUPS.iter().enumerate() {
+        for (action, world, index, needs, send) in &actions {
+            pad.env.svm = (*world).clone();
+            set_breaker(&mut pad, &key, operator, 1 << bit);
+            let result = send(&mut pad, &payer, &trader);
+            if needs.contains(group) {
+                fails_with(result, *index, ACTION_DISABLED);
+                // Switched on again, it lands.
+                set_breaker(&mut pad, &key, operator, 0);
+                ok(send(&mut pad, &payer, &trader));
+            } else {
+                assert!(result.is_ok(), "{action} with `{group}` off: {:?}", result.err().map(|failed| failed.err));
+            }
+        }
+    }
+    // With a group off nobody moves a price either: the free move is a swap.
+    pad.env.svm = between.clone();
+    set_breaker(&mut pad, &key, operator, 1);
+    fails_with(partial_fill(&mut pad, &stranger, false, 1, Some(FLOOR_TICK), &lower), 0, ACTION_DISABLED);
+    // Everything off at once, and on again.
+    for (action, world, index, _, send) in &actions {
+        pad.env.svm = (*world).clone();
+        set_breaker(&mut pad, &key, operator, (1 << GROUPS.len()) - 1);
+        fails_with(send(&mut pad, &payer, &trader), *index, ACTION_DISABLED);
+        set_breaker(&mut pad, &key, operator, 0);
+        assert!(send(&mut pad, &payer, &trader).is_ok(), "{action}");
+    }
 }

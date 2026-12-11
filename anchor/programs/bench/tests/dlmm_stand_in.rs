@@ -28,14 +28,17 @@ use common::*;
 // The crate by its full path: it also exports a module of its own name.
 use ::dlmm_stand_in::{
     ADD_TAKES_WRAPPED_SOL, CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL, CLAIM_APPROVES_A_DELEGATE,
-    CLAIM_HANDS_THE_VAULT_AWAY, CLAIM_SETS_A_CLOSE_AUTHORITY, CLAIM_TAKES_A_TOKEN, FEES, HONEST,
-    LAUNCH_ADD_APPROVES_A_DELEGATE, REMOVAL_APPROVES_A_DELEGATE,
-    INIT_SQRT_PRICE_OFFSET, LAUNCH, LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_PAYS_NOTHING, LAUNCH_BUY_TAKES_HALF,
-    LIQUIDITY_OFFSET, MODE_OFFSET, ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA, ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER,
-    ORDER_TAKES_A_LAMPORT_MORE, ORDER_TAKES_THE_PAYER_S_ACCOUNT, PAID_OUT, REFRESH_CHANGES_THE_LIQUIDITY,
-    REFRESH_MOVES_THE_PRICE, REMOVAL_PAYS_NOTHING, REMOVAL_TAKES_A_TOKEN, SALE_ENDS_ABOVE_THE_FLOOR,
-    SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE, SALE_TAKES_WRAPPED_SOL,
-    SQRT_PRICE_OFFSET,
+    CLAIM_HANDS_THE_VAULT_AWAY, CLAIM_SETS_A_CLOSE_AUTHORITY, CLAIM_TAKES_A_TOKEN, FEES, GUARD_ADD_APPROVES_A_DELEGATE,
+    GUARD_ADD_TAKES_A_TOKEN_MORE, HONEST, INIT_SQRT_PRICE_OFFSET, LAUNCH, LAUNCH_ADD_APPROVES_A_DELEGATE,
+    LAUNCH_ADD_TAKES_NOTHING, LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_PAYS_NOTHING, LAUNCH_BUY_TAKES_HALF,
+    LAUNCH_MOVE_APPROVES_A_DELEGATE, LAUNCH_MOVE_ENDS_IN_THE_TICK_BELOW, LAUNCH_MOVE_LEAVES_THE_PRICE,
+    LAUNCH_MOVE_TAKES_A_TOKEN, LAUNCH_MOVE_TAKES_WRAPPED_SOL, LAUNCH_REMOVAL_APPROVES_A_DELEGATE,
+    LAUNCH_REMOVAL_LEAVES_THE_POOL, LAUNCH_REMOVAL_LEAVES_THE_POSITION, LAUNCH_REMOVAL_TAKES_A_TOKEN, LIQUIDITY_OFFSET,
+    MODE_OFFSET, ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA, ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER, ORDER_TAKES_A_LAMPORT_MORE,
+    ORDER_TAKES_THE_PAYER_S_ACCOUNT, PAID_OUT, POSITION_LIQUIDITY_OFFSET, REFRESH_CHANGES_THE_LIQUIDITY,
+    REFRESH_MOVES_THE_PRICE, REMOVAL_APPROVES_A_DELEGATE, REMOVAL_PAYS_NOTHING, REMOVAL_TAKES_A_TOKEN,
+    SALE_ENDS_ABOVE_THE_FLOOR, SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE,
+    SALE_TAKES_WRAPPED_SOL, SQRT_PRICE_OFFSET, TICK_CURRENT_ID_OFFSET,
 };
 use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair, signer::Signer};
 
@@ -322,6 +325,8 @@ fn a_fee_count_that_moves_the_pool_is_refused() {
 
 #[test]
 fn a_stand_in_that_takes_what_it_is_offered_lets_the_launch_land() {
+    // The stand-in is wired right: it gives the guard back, takes the supply
+    // it is offered and sells one base unit for the trusted sale.
     let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH);
     ok(try_dlmm_launch(&mut pad, &payer));
     assert_eq!(pad.state().phase, bench::SalePhase::Live);
@@ -333,9 +338,99 @@ fn a_stand_in_that_takes_what_it_is_offered_lets_the_launch_land() {
 
 #[test]
 fn a_launch_whose_supply_isn_t_in_the_pool_is_refused() {
-    // The add takes nothing: the supply is still in Bench's vault.
-    let (mut pad, payer) = stand_in_before_the_second_step(HONEST);
+    // The guard comes back, but the add takes nothing: the supply is still
+    // in Bench's vault.
+    let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH_ADD_TAKES_NOTHING);
     fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::SupplyNotInPool);
+    assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+}
+
+#[test]
+fn a_removal_of_the_guard_that_cheats_is_refused() {
+    for (mode, refusal) in [
+        // It gives nothing back and takes a token from Bench's vault.
+        (LAUNCH_REMOVAL_TAKES_A_TOKEN, BenchError::DlmmTookTooMuch),
+        // It pays, but the position or the pool still counts the guard: the
+        // supply would go in on top of liquidity Bench didn't put there.
+        (LAUNCH_REMOVAL_LEAVES_THE_POSITION, BenchError::UnexpectedDlmmPool),
+        (LAUNCH_REMOVAL_LEAVES_THE_POOL, BenchError::UnexpectedDlmmPool),
+        // It leaves a foothold on Bench's vault.
+        (LAUNCH_REMOVAL_APPROVES_A_DELEGATE, BenchError::VaultNotIntact),
+    ] {
+        let (mut pad, payer) = stand_in_before_the_second_step(mode);
+        eprintln!("mode {mode}");
+        fails_bench(try_dlmm_launch(&mut pad, &payer), 0, refusal);
+        assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+        assert!(pad.record().is_none());
+    }
+}
+
+/// Where a test leaves the pool before the second step, as only DLMM Pro
+/// could: its price and the tick it counts the price in.
+type Stands = (&'static str, u128, i32);
+/// The three ways a pool can stand off its floor once the guard is out:
+/// above it (someone bought from the guard), below it (someone moved the
+/// price where the pool holds nothing), and on its price but counted in the
+/// tick below, where a sale that ends exactly on the floor leaves a pool.
+const OFF_THE_FLOOR: [Stands; 3] = [
+    ("above the floor", FLOOR_SQRT_PRICE + 1_000, FLOOR_TICK),
+    ("below the floor", FLOOR_SQRT_PRICE - 1_000, FLOOR_TICK - 1),
+    ("on the floor's price, in the tick below", FLOOR_SQRT_PRICE, FLOOR_TICK - 1),
+];
+
+fn write_price(pad: &mut Launchpad, sqrt_price: u128, tick: i32) {
+    write_pool(pad, |pool| {
+        write_u128(pool, SQRT_PRICE_OFFSET, sqrt_price);
+        pool.data[TICK_CURRENT_ID_OFFSET..TICK_CURRENT_ID_OFFSET + 4].copy_from_slice(&tick.to_le_bytes());
+    });
+}
+
+#[test]
+fn a_stand_in_that_moves_the_price_as_asked_lets_the_launch_land() {
+    // The stand-in is wired right here too: from wherever the pool stands,
+    // the launch moves its price onto the floor and into the floor's tick.
+    for (what, sqrt_price, tick) in OFF_THE_FLOOR {
+        let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH);
+        write_price(&mut pad, sqrt_price, tick);
+        eprintln!("{what}");
+        ok(try_dlmm_launch(&mut pad, &payer));
+        assert_eq!(pad.state().phase, bench::SalePhase::Live);
+        let (pool, _) = pad.dlmm_pool();
+        assert_eq!((pool.sqrt_price, pool.tick_current_id), (FLOOR_SQRT_PRICE, FLOOR_TICK));
+    }
+}
+
+#[test]
+fn a_move_of_the_price_that_cheats_is_refused() {
+    const ABOVE: Stands = OFF_THE_FLOOR[0];
+    for (mode, stands, refusal) in [
+        // The move down, which only a pool above its floor gets: it takes
+        // the token it was offered, or leaves a foothold on Bench's vault.
+        (LAUNCH_MOVE_TAKES_A_TOKEN, &[ABOVE][..], BenchError::DlmmTookTooMuch),
+        (LAUNCH_MOVE_APPROVES_A_DELEGATE, &[ABOVE][..], BenchError::VaultNotIntact),
+        // The move up, which every pool off its floor gets (after the move
+        // down too: that one ends in the tick below): it takes the lamport
+        // it was offered from the wrapped presale ...
+        (LAUNCH_MOVE_TAKES_WRAPPED_SOL, &OFF_THE_FLOOR[..], BenchError::DlmmTookTooMuch),
+        // ... or the price isn't the floor's afterwards, or it is but still
+        // counted in the tick below, where the supply would be out of range.
+        (LAUNCH_MOVE_LEAVES_THE_PRICE, &OFF_THE_FLOOR[..], BenchError::UnexpectedDlmmPool),
+        (LAUNCH_MOVE_ENDS_IN_THE_TICK_BELOW, &OFF_THE_FLOOR[..], BenchError::UnexpectedDlmmPool),
+    ] {
+        for (what, sqrt_price, tick) in stands.iter().copied() {
+            let (mut pad, payer) = stand_in_before_the_second_step(mode);
+            write_price(&mut pad, sqrt_price, tick);
+            eprintln!("mode {mode}, {what}");
+            fails_bench(try_dlmm_launch(&mut pad, &payer), 0, refusal);
+            assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+            assert!(pad.record().is_none());
+        }
+        // A pool on its floor gets no move at all: there the same stand-in
+        // has nothing to cheat in.
+        let (mut pad, payer) = stand_in_before_the_second_step(mode);
+        ok(try_dlmm_launch(&mut pad, &payer));
+        assert_eq!(pad.state().phase, bench::SalePhase::Live);
+    }
 }
 
 #[test]
@@ -516,13 +611,12 @@ fn a_position_that_isn_t_dlmm_pro_s_position_any_more_isn_t_pulled() {
     }
 }
 
+/// Where its price stands and what it holds no longer stop a launch (the
+/// second step takes the guard out and moves the price back, above); what
+/// makes a pool no longer the token's does, before anything is called.
 #[test]
-fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
-    let moved: [Change; 2] = [
-        ("the price isn't the floor's", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
-        ("the pool isn't empty", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),
-    ];
-    for (what, change) in NOT_BENCH_S_POOL.iter().chain(moved.iter()) {
+fn a_pool_that_isn_t_the_one_the_first_step_made_doesn_t_launch() {
+    for (what, change) in NOT_BENCH_S_POOL.iter() {
         let mut pad = Launchpad::new();
         pad.deposit(SOL);
         pad.close();
@@ -530,7 +624,10 @@ fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
         send_dlmm_create_pool(&mut pad, &payer);
         write_pool(&mut pad, change);
         eprintln!("{what}");
-        fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+        let failed = try_dlmm_launch(&mut pad, &payer);
+        let logs = failed.as_ref().err().map(|failed| failed.meta.logs.join("\n")).unwrap_or_default();
+        fails_bench(failed, 0, BenchError::UnexpectedDlmmPool);
+        assert!(!logs.contains(&format!("Program {DLMM_PRO} invoke")), "{what}: DLMM Pro was called\n{logs}");
         assert_eq!(pad.state().phase, bench::SalePhase::Closed);
     }
 }
@@ -656,7 +753,16 @@ fn a_first_step_refuses_a_pool_that_isn_t_what_bench_asked_for() {
         }),
         ("a starting price that isn't the floor", |pool| write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
         ("a price that isn't the floor", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
-        ("liquidity before the supply went in", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),
+        // The guard's liquidity, to the digit, counted in the floor's tick.
+        ("no liquidity: the guard isn't in the pool", |pool| write_u128(pool, LIQUIDITY_OFFSET, 0)),
+        ("one more than the guard's liquidity", |pool| write_u128(pool, LIQUIDITY_OFFSET, GUARD_LIQUIDITY + 1)),
+        ("one less than the guard's liquidity", |pool| write_u128(pool, LIQUIDITY_OFFSET, GUARD_LIQUIDITY - 1)),
+        ("the price counted in the tick below the floor's", |pool| {
+            pool.data[TICK_CURRENT_ID_OFFSET..TICK_CURRENT_ID_OFFSET + 4].copy_from_slice(&(FLOOR_TICK - 1).to_le_bytes())
+        }),
+        ("the price counted in the tick above the floor's", |pool| {
+            pool.data[TICK_CURRENT_ID_OFFSET..TICK_CURRENT_ID_OFFSET + 4].copy_from_slice(&(FLOOR_TICK + 1).to_le_bytes())
+        }),
         ("another tick spacing", |pool| pool.data[POOL_TICK_SPACING] ^= 1),
         ("fees in both tokens", |pool| pool.data[POOL_COLLECT_FEE_MODE] = 0),
         ("a bitmap extension from the start", |pool| pool.data[POOL_HAS_BITMAP_EXTENSION] = 1),
@@ -721,6 +827,51 @@ fn a_first_step_refuses_a_position_tick_arrays_or_an_oracle_that_aren_t_the_pool
         let (result, pad, _) = first_step_reading(which, change);
         fails_bench(result, 0, error);
         assert!(pad.dlmm_record().is_none());
+    }
+}
+
+#[test]
+fn a_first_step_refuses_a_guard_that_isn_t_in_the_position_or_took_more_than_offered() {
+    // The position holds what the pool counts: the guard, none of it locked.
+    let positions: &[(&str, fn(&mut Account))] = &[
+        ("the position holds nothing", |a| write_u128(a, POSITION_LIQUIDITY_OFFSET, 0)),
+        ("the position holds one less than the pool counts", |a| {
+            write_u128(a, POSITION_LIQUIDITY_OFFSET, GUARD_LIQUIDITY - 1)
+        }),
+        ("the position holds one more than the pool counts", |a| {
+            write_u128(a, POSITION_LIQUIDITY_OFFSET, GUARD_LIQUIDITY + 1)
+        }),
+        ("some of the position is locked for good", |a| write_u128(a, POSITION_LOCKED, 1)),
+        ("some of the position is vesting", |a| write_u128(a, POSITION_VESTING, 1)),
+    ];
+    for (what, change) in positions.iter().copied() {
+        eprintln!("{what}");
+        let (result, pad, _) = first_step_reading("position", change);
+        fails_bench(result, 0, BenchError::UnexpectedDlmmPool);
+        assert!(pad.dlmm_record().is_none());
+    }
+
+    // The add itself: one token more than the guard it was offered, or a
+    // foothold on Bench's vault. (The stand-in's mode is a byte of the
+    // written pool.)
+    let adds: &[(&str, fn(&mut Account), BenchError)] = &[
+        (
+            "the add takes a token more than the guard",
+            |pool| pool.data[MODE_OFFSET] = GUARD_ADD_TAKES_A_TOKEN_MORE,
+            BenchError::DlmmTookTooMuch,
+        ),
+        (
+            "the add approves a delegate on the vault",
+            |pool| pool.data[MODE_OFFSET] = GUARD_ADD_APPROVES_A_DELEGATE,
+            BenchError::VaultNotIntact,
+        ),
+    ];
+    for (what, change, refusal) in adds.iter().copied() {
+        eprintln!("{what}");
+        let (result, pad, _) = first_step_reading("pool", change);
+        fails_bench(result, 0, refusal);
+        assert!(pad.dlmm_record().is_none());
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
     }
 }
 

@@ -281,10 +281,29 @@ pub const PAYOUT_VAULT_SEED: &[u8] = b"payout_vault";
 #[constant]
 pub const LAUNCH_PAYER_SEED: &[u8] = b"launch_payer";
 /// Seed of the wrapped-SOL account of the launch, followed by the mint: the
-/// presale SOL passes through it in `dlmm_launch`. It exists only inside that
-/// instruction.
+/// presale SOL passes through it in `dlmm_launch`. `dlmm_create_pool` creates
+/// it, empty, because DLMM Pro's add names a wrapped-SOL account even when it
+/// takes none; `dlmm_launch` closes it. Between the two it holds its rent and
+/// nothing Bench counts on.
 #[constant]
 pub const LAUNCH_WSOL_SEED: &[u8] = b"launch_wsol";
+/// What `dlmm_create_pool` leaves in the pool's position until `dlmm_launch`
+/// takes it out again: 1,000 tokens, in base units, of the 21 million.
+///
+/// A pool must never stand empty between the launch's two steps. Since DLMM
+/// Pro 0.2.0 a swap moves the price for free through any stretch that holds
+/// no liquidity, and a pool whose price reaches the top of Bench's range is
+/// opened to everyone for good, which `dlmm_launch` refuses: one free swap
+/// would leave a member's only token unlaunchable. With these tokens in the
+/// range, the price reaches the top only by buying them all, which costs
+/// their number times the square root of the floor's price times the top's:
+/// about 296 million SOL for a starting market cap of 100 SOL
+/// (`tests/dlmm_outsiders.rs` works it out from the pool). (A plain literal,
+/// as for `CLOSE_LAPSE`.)
+#[constant]
+pub const LAUNCH_GUARD_TOKENS: u64 = 1_000_000_000;
+const _: () = assert!(LAUNCH_GUARD_TOKENS == 1_000 * 10u64.pow(TOKEN_DECIMALS as u32));
+const _: () = assert!(LAUNCH_GUARD_TOKENS < TOTAL_SUPPLY);
 /// A close lapses this long after it if the token hasn't launched: 7 days, in
 /// seconds. (A plain literal, because the IDL carries the constant's source text.)
 #[constant]
