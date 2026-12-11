@@ -42,10 +42,13 @@
  *   here from the accounts before (the position's liquidity taken out, the
  *   order placed);
  * - the token vault, and the size of the trusted sale behind a recorded
- *   launch call: six calls take an amount or tick arrays that only the
- *   instruction's own run decides. For those the SDK's instruction is built
- *   with the call's own amount and tick arrays, and counted apart from the
- *   22 built from the record alone.
+ *   launch call: ten calls take an amount or tick arrays that only the
+ *   instruction's own run decides (a pull's sale and its add again, a
+ *   launch's add once the guard is out, and its buy). For those the SDK's
+ *   instruction is built with the call's own amount and tick arrays, and
+ *   counted apart from the 26 built from the record alone. The guard's own
+ *   calls (since step 58: its add in the first step, its removal and the
+ *   free moves back to the floor in the second) are among those 26.
  *
  * It prints one line for each group of checks and writes the same counts to
  * spike/results/23-dlmm-recorded.json, which is the same on every run (no
@@ -320,6 +323,12 @@ const BENCH_CONFIG_ADDRESS = new PublicKey(
 
 /** Every Bench token: 21,000,000 tokens of 6 decimals, all in its vault until its launch. */
 const SUPPLY = 21_000_000_000_000n;
+/**
+ * What a launch's first step puts into the pool from the vault and its
+ * second takes out again, since step 58: 1,000 tokens (the program's
+ * LAUNCH_GUARD_TOKENS; script 22 holds it too).
+ */
+const LAUNCH_GUARD_TOKENS = 1_000_000_000n;
 /** Bench's fee schedule (docs/fee-schedule.md): 1.5% falling by 0.06% in each of 19 steps, for good. */
 const FEE = {
   baseFeeMode: 3,
@@ -1673,10 +1682,14 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
   const named = (ext: PublicKey | null | undefined) =>
     ext === undefined ? {} : { tickArrayBitmapExtension: ext };
 
-  /** `add_liquidity_imbalance` into slot 0, tokens only. */
+  /**
+   * `add_liquidity_imbalance` into slot 0, tokens only; an amount of null
+   * is one only the instruction's own run decides, for the reason given.
+   */
   const addTokens = (
     userTokenY: PublicKey,
-    amount: bigint | null
+    amount: bigint | null,
+    why = "its amount is what the vault holds once the order is cancelled"
   ): ExpectedCall => ({
     name: "add_liquidity_imbalance",
     args: {
@@ -1698,10 +1711,7 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
       signer: recorded(k.tokenState),
     },
     tickArrays: rangeArrays,
-    inside:
-      amount === null
-        ? "its amount is what the vault holds once the order is cancelled"
-        : null,
+    inside: amount === null ? why : null,
     build: async (world, ext, own) =>
       only(
         (
@@ -1719,6 +1729,110 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
         ).tx.instructions
       ),
   });
+
+  /** `remove_liquidity_by_bps`: all of slot 0, tokens to the vault and SOL to `userTokenY`. */
+  const removeAll = (userTokenY: PublicKey): ExpectedCall => ({
+    name: "remove_liquidity_by_bps",
+    args: {
+      parameters: {
+        minAmountX: "0",
+        minAmountY: "0",
+        expectedLayoutVersion: null,
+        bps: 10_000,
+        bitmap: "1",
+      },
+      remainingAccountInfo: noHooks,
+    },
+    accounts: {
+      ...shared,
+      ...position,
+      tick_array_bitmap_extension: extension,
+      user_token_x: seeded(b.tokenVault),
+      user_token_y: seeded(userTokenY),
+      signer: recorded(k.tokenState),
+    },
+    tickArrays: rangeArrays,
+    inside: null,
+    build: async (world, ext) =>
+      only(
+        (
+          await world.client.position.removeLiquidityByBps({
+            ...forPosition(userTokenY),
+            ...named(ext),
+            parameters: {
+              minAmountX: new BN(0),
+              minAmountY: new BN(0),
+              expectedLayoutVersion: null,
+              bps: 10_000,
+              bitmap: SLOT_0,
+            },
+          })
+        ).tx.instructions
+      ),
+  });
+
+  /**
+   * `swap_partial_fill` (DLMM Pro 0.2.0) of one base unit to the floor's
+   * tick, with no tick array and no fee limit: a launch's free move back to
+   * the floor once the guard is out (the program's `move_price`).
+   */
+  const freeMove = (
+    from: PublicKey,
+    to: PublicKey,
+    user: Expected,
+    sale: boolean
+  ): ExpectedCall => {
+    const feeLimit = {
+      maxTransferFeeInputMintBps: null,
+      maxTransferFeeOutputMintBps: null,
+      maxTradingFeeNumerator: null,
+    };
+    return {
+      name: "swap_partial_fill",
+      args: {
+        parameters: {
+          inputAmount: "1",
+          minimumOutputAmount: "0",
+          tickIdLimit: T.floorTick,
+          feeLimit,
+        },
+        remainingAccountsInfo: noHooks,
+      },
+      accounts: {
+        ...shared,
+        tick_array_bitmap_extension: extension,
+        user_token_in: seeded(from),
+        user_token_out: seeded(to),
+        referral: none,
+        oracle: sdk(deriveOracle(pool)),
+        user,
+      },
+      tickArrays: [],
+      inside: null,
+      build: async (world, ext) =>
+        only(
+          (
+            await world.client.pool.swapPartialFill({
+              pool,
+              tokenXMint: k.mint,
+              tokenYMint: NATIVE_MINT,
+              user: user.address,
+              userTokenIn: from,
+              userTokenOut: to,
+              swapForY: sale,
+              tickArrays: [],
+              ...named(ext),
+              parameters: {
+                inputAmount: new BN(1),
+                minimumOutputAmount: new BN(0),
+                tickIdLimit: T.floorTick,
+                feeLimit,
+              },
+            })
+          ).tx.instructions
+        ),
+    };
+  };
 
   /** `swap` between two of Bench's token accounts. */
   const swap = (
@@ -1931,12 +2045,41 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
               ).tx.instructions
             ),
         },
+        // The guard (since step 58): tokens only, from the vault, so that
+        // the pool is never empty between the launch's two steps.
+        addTokens(b.launchWsol, LAUNCH_GUARD_TOKENS),
       ];
     }
     case "dlmm_launch":
+    case "dlmm_launch, after a buy from the guard": {
+      if (!before) throw new Error("a launch of a pool that isn't recorded");
+      // The guard out (all of the position), then back to the floor for
+      // free where a buy from the guard moved the price (the program's
+      // back_on_the_floor): down if above it, the
+      // vault's tokens offered by the token state; then up onto the floor's
+      // own tick wherever the price isn't both on the floor and in its
+      // tick, the launch payer's wrapped SOL offered. A removal moves no
+      // price.
+      const floorPrice = new BN(T.floorSqrtPrice);
+      const down = before.pool.sqrtPrice.gt(floorPrice);
+      const up =
+        down ||
+        !before.pool.sqrtPrice.eq(floorPrice) ||
+        before.pool.tickCurrentId !== T.floorTick;
       return [
-        // The whole supply: what the vault holds until the launch.
-        addTokens(b.launchWsol, SUPPLY),
+        removeAll(b.launchWsol),
+        ...(down
+          ? [freeMove(b.tokenVault, b.launchWsol, recorded(k.tokenState), true)]
+          : []),
+        ...(up
+          ? [freeMove(b.launchWsol, b.tokenVault, seeded(b.launchPayer), false)]
+          : []),
+        // The supply: what the vault holds once the guard is out.
+        addTokens(
+          b.launchWsol,
+          null,
+          "its amount is what the vault holds once the guard is out: the supply less the guard, and the guard's tokens the removal returned, which the record doesn't hold (and the SDK's getAmountsFromLiquidity doesn't give to the base unit)"
+        ),
         // The trusted sale's buy, for at least one base unit, through the
         // floor's tick array and the top's.
         swap(
@@ -1950,6 +2093,7 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
           "its amount is the trusted sale's size, which the record's calls don't hold, and its tick arrays follow from the pool once the supply is in"
         ),
       ];
+    }
     case "dlmm_collect_fees":
     case "dlmm_claim_fees":
     case "dlmm_withdraw_all, on the floor":
@@ -1974,45 +2118,7 @@ function expectedCalls(vector: Calls, before: Decoded | null): ExpectedCall[] {
           : null;
       return [
         ...claim(),
-        {
-          name: "remove_liquidity_by_bps",
-          args: {
-            parameters: {
-              minAmountX: "0",
-              minAmountY: "0",
-              expectedLayoutVersion: null,
-              bps: 10_000,
-              bitmap: "1",
-            },
-            remainingAccountInfo: noHooks,
-          },
-          accounts: {
-            ...shared,
-            ...position,
-            tick_array_bitmap_extension: extension,
-            user_token_x: seeded(b.tokenVault),
-            user_token_y: seeded(b.pullWsol),
-            signer: recorded(k.tokenState),
-          },
-          tickArrays: rangeArrays,
-          inside: null,
-          build: async (world, ext) =>
-            only(
-              (
-                await world.client.position.removeLiquidityByBps({
-                  ...forPosition(b.pullWsol),
-                  ...named(ext),
-                  parameters: {
-                    minAmountX: new BN(0),
-                    minAmountY: new BN(0),
-                    expectedLayoutVersion: null,
-                    bps: 10_000,
-                    bitmap: SLOT_0,
-                  },
-                })
-              ).tx.instructions
-            ),
-        },
+        removeAll(b.pullWsol),
         {
           name: "open_limit_order",
           args: {

@@ -113,7 +113,7 @@ Script 21 has Meteora DLMM Pro driven by a program instead of a wallet: `bench_d
 | Not on a checklist: the pull on Meteora DLMM Pro    | `20-dlmm-pro-pull.ts`      | Done (67 PASS on devnet, 66 on a fork of mainnet)    | `results/20-dlmm-pro-pull.json`      |
 | Not on a checklist: DLMM Pro from a program         | `21-dlmm-pro-program.ts`   | Done (76 PASS on devnet, 228 on a fork of mainnet)   | `results/21-dlmm-pro-program.json`   |
 | Not on a checklist: the SDK's numbers for Bench     | `22-dlmm-vectors.ts`       | Writes two vector files; reaches no chain, no key    | See "The SDK's numbers" below        |
-| Not on a checklist: the record against the SDK      | `23-dlmm-recorded.ts`      | Done (1,336 checks; reaches no chain, no key)        | `results/23-dlmm-recorded.json`      |
+| Not on a checklist: the record against the SDK      | `23-dlmm-recorded.ts`      | Done (1,525 checks; reaches no chain, no key)        | `results/23-dlmm-recorded.json`      |
 | Not on a checklist: a local chain against the SDK   | `24-dlmm-surfnet.ts`       | Done (3,849 checks; simulates, sends nothing)        | `results/24-dlmm-surfnet.json`       |
 
 ## Notes from setup
@@ -333,9 +333,9 @@ Script 22 asks the SDK about pools it made up. This one asks it about what the r
 - what the SDK says a position can claim is what the pool paid (5 claims);
 - a launch's buy is the SDK's quote on the fresh pool (9 launches);
 - a pull took what the SDK says the position holds, less Meteora's half of the fee on the pull's own sale (11 pulls);
-- each of the 28 recorded calls is the instruction the SDK builds for it, byte for byte: 22 from the record alone, 6 given the call's own amount and tick arrays (a swap's arrays and the last deposit's amount follow from the pool in the middle of the instruction).
+- each of the 36 recorded calls is the instruction the SDK builds for it, byte for byte: 26 from the record alone, 10 given the call's own amount and tick arrays (a swap's arrays and the last deposit's amount follow from the pool in the middle of the instruction). Since step 58 (DLMM Pro 0.2.0, 2026-12-11) the record holds the launch's guard: its add in the first step, its removal in the second and, after a buy from the guard, the second step's two free moves back to the floor (`swap_partial_fill`, built by the SDK's `swapPartialFill`); all are among the 26. The SDK's `getAmountsFromLiquidity` puts the guard's removal 12 base units below what DLMM Pro paid, so the launch's add counts among the 10.
 
-1,336 checks. Two differences are known, and it prints them in full: into a pool that holds nothing the tests name two tick arrays where the SDK names none; and Bench names a pool's bitmap extension in every call that takes one, where the SDK's builders for liquidity and orders name it only for a tick array outside the pool's own bitmap (told to name it, the SDK builds the same bytes).
+1,525 checks (on SDK 0.2.0-rc.0). Two differences are known, and it prints them in full: into a pool that holds nothing the tests name two tick arrays where the SDK names none; and Bench names a pool's bitmap extension in every call that takes one, where the SDK's builders for liquidity and orders name it only for a tick array outside the pool's own bitmap (told to name it, the SDK builds the same bytes).
 
 It reaches no chain and reads no key. `app/lib/dlmm/recorded.test.ts` holds the app's own code against the same record.
 

@@ -4,45 +4,45 @@
   "record": "anchor/programs/bench/tests/fixtures/dlmm.vectors.json",
   "dlmmProgramSha256": "f5772ba1320cb9aa633c2f73081d7650656443d1f3773b5ac0e7125e97153a95",
   "vectors": {
-    "tokens": 13,
+    "tokens": 14,
     "launches": 9,
     "trades": 29,
     "claims": 5,
     "pulls": 11,
-    "instructions": 8,
-    "calls": 28
+    "instructions": 9,
+    "calls": 36
   },
-  "passed": 1346,
+  "passed": 1525,
   "failed": 0,
   "groups": [
     {
       "part": "1",
       "checks": "tokens: every address is the one the SDK derives (the pool is the pair's pool through Bench's config)",
-      "passed": 144,
+      "passed": 155,
       "failed": 0
     },
     {
       "part": "1",
       "checks": "tokens: Bench's own addresses are the ones its seeds give",
-      "passed": 39,
+      "passed": 42,
       "failed": 0
     },
     {
       "part": "1",
       "checks": "accounts: each decodes with the SDK's decoders, as the token's own",
-      "passed": 244,
+      "passed": 248,
       "failed": 0
     },
     {
       "part": "1",
       "checks": "accounts: the pool is the one Bench creates (through Bench's config, the PDA its partner without a share; mints, access rule, fee schedule, floor)",
-      "passed": 61,
+      "passed": 62,
       "failed": 0
     },
     {
       "part": "1",
       "checks": "accounts: one range, the position's, from the floor's tick to the top's",
-      "passed": 61,
+      "passed": 62,
       "failed": 0
     },
     {
@@ -150,37 +150,37 @@
     {
       "part": "6a",
       "checks": "calls: each of Bench's instructions makes the calls it should, in order (the SDK's interface names them)",
-      "passed": 8,
+      "passed": 9,
       "failed": 0
     },
     {
       "part": "6a",
       "checks": "calls: each call's arguments, decoded with the SDK's interface",
-      "passed": 28,
+      "passed": 36,
       "failed": 0
     },
     {
       "part": "6b",
       "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
-      "passed": 338,
+      "passed": 448,
       "failed": 0
     },
     {
       "part": "6b",
       "checks": "calls: every other account is Bench's own (its seeds) or the record's (mint, token state, payer)",
-      "passed": 94,
+      "passed": 126,
       "failed": 0
     },
     {
       "part": "6c",
       "checks": "calls: the SDK's own instruction, built from the record alone, is the call byte for byte",
-      "passed": 22,
+      "passed": 26,
       "failed": 0
     },
     {
       "part": "6c",
       "checks": "calls decided inside an instruction: the SDK's instruction, given the call's own amount and tick arrays, is the call byte for byte",
-      "passed": 6,
+      "passed": 10,
       "failed": 0
     },
     {
@@ -199,7 +199,12 @@
     },
     {
       "part": "6c",
-      "where": "calls[6] calls-with-extension, dlmm_launch, call 0 (add_liquidity_imbalance)",
+      "where": "calls[6] calls-with-extension, dlmm_launch, call 0 (remove_liquidity_by_bps)",
+      "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    },
+    {
+      "part": "6c",
+      "where": "calls[6] calls-with-extension, dlmm_launch, call 1 (add_liquidity_imbalance)",
       "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
     },
     {
@@ -370,7 +375,7 @@
       "liquidityLamports": "328333332",
       "difference": "0",
       "rule": "everything, less Meteora's part of the sale's fee",
-      "tokensSold": "6",
+      "tokensSold": "5",
       "saleProtocolFee": "0",
       "saleLimitOrderFee": "0"
     },
@@ -400,6 +405,10 @@
         {
           "name": "open_position",
           "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
         }
       ]
     },
@@ -409,8 +418,12 @@
       "instruction": "dlmm_launch",
       "calls": [
         {
-          "name": "add_liquidity_imbalance",
+          "name": "remove_liquidity_by_bps",
           "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is what the vault holds once the guard is out: the supply less the guard, and the guard's tokens the removal returned, which the record doesn't hold (and the SDK's getAmountsFromLiquidity doesn't give to the base unit)"
         },
         {
           "name": "swap",
@@ -508,8 +521,12 @@
       "instruction": "dlmm_launch",
       "calls": [
         {
-          "name": "add_liquidity_imbalance",
+          "name": "remove_liquidity_by_bps",
           "comparedWithTheSdksInstruction": "built from the record alone, with the pool's bitmap extension named to the SDK"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the pool's bitmap extension named to the SDK: its amount is what the vault holds once the guard is out: the supply less the guard, and the guard's tokens the removal returned, which the record doesn't hold (and the SDK's getAmountsFromLiquidity doesn't give to the base unit)"
         },
         {
           "name": "swap",
@@ -553,6 +570,33 @@
         {
           "name": "add_liquidity_imbalance",
           "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the pool's bitmap extension named to the SDK: its amount is what the vault holds once the order is cancelled"
+        }
+      ]
+    },
+    {
+      "vector": "calls[8]",
+      "token": "calls-after-a-buy",
+      "instruction": "dlmm_launch, after a buy from the guard",
+      "calls": [
+        {
+          "name": "remove_liquidity_by_bps",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "swap_partial_fill",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "swap_partial_fill",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is what the vault holds once the guard is out: the supply less the guard, and the guard's tokens the removal returned, which the record doesn't hold (and the SDK's getAmountsFromLiquidity doesn't give to the base unit)"
+        },
+        {
+          "name": "swap",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is the trusted sale's size, which the record's calls don't hold, and its tick arrays follow from the pool once the supply is in"
         }
       ]
     }
