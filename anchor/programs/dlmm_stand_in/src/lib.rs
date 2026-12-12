@@ -70,6 +70,9 @@ pub const INIT_SQRT_PRICE_OFFSET: usize = 344;
 pub const SQRT_PRICE_OFFSET: usize = 360;
 /// Where the pool keeps the tick it counts its price in.
 pub const TICK_CURRENT_ID_OFFSET: usize = 560;
+/// Where the pool keeps whether its access rule's target was reached: the
+/// byte that opens it to everyone.
+pub const TARGET_REACHED_OFFSET: usize = 761;
 /// Where the pool keeps its token's mint.
 const TOKEN_X_MINT_OFFSET: usize = 8;
 /// Where a position array keeps its first position's liquidity (after the
@@ -173,13 +176,18 @@ pub const GUARD_ADD_TAKES_A_TOKEN_MORE: u8 = 39;
 /// A launch's first step whose add takes the guard and approves a delegate
 /// on Bench's token vault.
 pub const GUARD_ADD_APPROVES_A_DELEGATE: u8 = 40;
+/// The launch's moves of the price end where they should, but open the pool
+/// to everyone, as DLMM Pro does once a swap reaches the access rule's target.
+pub const LAUNCH_MOVE_OPENS_THE_POOL: u8 = 41;
 
 /// The modes of a launch's second step: there the removal is the guard's,
 /// the add the supply's and the swap the trusted sale's buy.
 pub const fn in_a_launch(mode: u8) -> bool {
     matches!(
         mode,
-        LAUNCH..=LAUNCH_BUY_TAKES_HALF | LAUNCH_ADD_APPROVES_A_DELEGATE..=LAUNCH_MOVE_APPROVES_A_DELEGATE
+        LAUNCH..=LAUNCH_BUY_TAKES_HALF
+            | LAUNCH_ADD_APPROVES_A_DELEGATE..=LAUNCH_MOVE_APPROVES_A_DELEGATE
+            | LAUNCH_MOVE_OPENS_THE_POOL
     )
 }
 
@@ -463,6 +471,9 @@ pub mod dlmm_stand_in {
                     let tick = if below { limit.wrapping_sub(1) } else { limit };
                     write_i32(pool, TICK_CURRENT_ID_OFFSET, tick)?;
                 }
+                if mode == LAUNCH_MOVE_OPENS_THE_POOL {
+                    write_byte(pool, TARGET_REACHED_OFFSET, 1)?;
+                }
                 Ok(())
             }
             // pool, pool_authority, position, nft_account, bitmap extension,
@@ -545,6 +556,13 @@ fn write_i32(pool: &AccountInfo, offset: usize, value: i32) -> Result<()> {
     data.get_mut(offset..offset + 4)
         .ok_or(ProgramError::AccountDataTooSmall)?
         .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+/// Writes one byte of the pool, as `write_u128` its prices.
+fn write_byte(pool: &AccountInfo, offset: usize, value: u8) -> Result<()> {
+    let mut data = pool.try_borrow_mut_data()?;
+    *data.get_mut(offset).ok_or(ProgramError::AccountDataTooSmall)? = value;
     Ok(())
 }
 

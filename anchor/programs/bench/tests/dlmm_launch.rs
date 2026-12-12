@@ -722,7 +722,9 @@ fn lamports_on_the_wrapped_sol_account_stay_out_of_the_buy() {
     // `gift` lamports sent to the wrapped-SOL account's address before the
     // first step, which creates the account there, or between the two.
     // Returns what each step cost its payer (less than nothing where the
-    // payer ended with more) and the tokens bought.
+    // payer ended with more) and the tokens bought. The first step's without
+    // the rent of the position's NFT, whose size follows the pool's address
+    // (`the_rent_budget_is_lent_not_spent`) and so differs between launches.
     let launch_after_gift = |gift: u64, before_the_first_step: bool| {
         let (mut pad, _) = closed(&[presale]);
         let a = pad.dlmm_addresses();
@@ -742,7 +744,8 @@ fn lamports_on_the_wrapped_sol_account_stay_out_of_the_buy() {
         assert!(!pad.exists(&a.launch_wsol));
         assert_eq!(pad.env.balance(&a.launch_payer), 0);
         let net = |cost: &Cost| i128::from(cost.payer_spent) - i128::from(cost.payer_gained);
-        (net(&first), net(&second), pad.token_amount(&a.payout_vault), wsol_rent(&pad))
+        let nft = i128::from(rent_of(&pad, &[a.position_nft_mint]));
+        (net(&first) - nft, net(&second), pad.token_amount(&a.payout_vault), wsol_rent(&pad))
     };
     let (first, second, bought, rent) = launch_after_gift(0, false);
     assert_eq!(bought, dlmm_curve_tokens(DLMM_LIQUIDITY, presale - dlmm_presale_fee(presale)));
