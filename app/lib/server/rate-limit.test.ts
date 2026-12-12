@@ -7,6 +7,7 @@ import {
   allowPullKeyRelay,
   allowTrustedSaleApproval,
   allowTrustedSaleRelay,
+  createAtOnce,
   createInFlight,
   createRateLimiter,
   createRefusalCap,
@@ -319,6 +320,73 @@ describe("one request per key at a time", () => {
     expect(trustedSaleRelayInFlight.begin(member)).toBe(false);
     pullKeyRelayInFlight.end(member);
     trustedSaleRelayInFlight.end(member);
+  });
+});
+
+describe("at most so many tasks at once", () => {
+  class Full extends Error {}
+  const gate = (limit: number, holdMs = 60_000) =>
+    createAtOnce({ limit: () => limit, holdMs, refuse: () => new Full() });
+  /** A task that runs until `end` or `fail` is called. */
+  function openTask() {
+    let end!: (value: string) => void;
+    let fail!: (error: Error) => void;
+    const promise = new Promise<string>((resolve, reject) => {
+      end = resolve;
+      fail = reject;
+    });
+    return { run: () => promise, end, fail };
+  }
+
+  test("one more isn't started; a place is free again when a task ends, well or not", async () => {
+    const run = gate(2);
+    const [first, second] = [openTask(), openTask()];
+    const firstRun = run(first.run);
+    const secondRun = run(second.run);
+    let started = false;
+    const third = async () => {
+      started = true;
+      return "in";
+    };
+    await expect(run(third)).rejects.toBeInstanceOf(Full);
+    expect(started).toBe(false);
+
+    first.end("done");
+    expect(await firstRun).toBe("done");
+    expect(await run(third)).toBe("in");
+
+    const failed = new Error("the task's own");
+    second.fail(failed);
+    await expect(secondRun).rejects.toBe(failed);
+    // Both places are free again, and no more than both.
+    const again = [openTask(), openTask()];
+    const runs = again.map((task) => run(task.run));
+    await expect(run(third)).rejects.toBeInstanceOf(Full);
+    for (const task of again) task.end("done");
+    await Promise.all(runs);
+  });
+
+  test("a task nobody answers keeps its place for holdMs alone, and its late end frees nobody else's", async () => {
+    const run = gate(1, 20);
+    const hung = openTask();
+    const hungRun = run(hung.run);
+    await expect(run(async () => "in")).rejects.toBeInstanceOf(Full);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(await run(async () => "in")).toBe("in");
+
+    const patient = gate(2, 20);
+    const [late, next] = [openTask(), openTask()];
+    const lateRun = patient(late.run);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const nextRun = patient(next.run);
+    late.end("late");
+    expect(await lateRun).toBe("late");
+    // One place taken, one free: the late end didn't free `next`'s as well.
+    const other = openTask();
+    const otherRun = patient(other.run);
+    await expect(patient(async () => "in")).rejects.toBeInstanceOf(Full);
+    for (const task of [hung, next, other]) task.end("done");
+    await Promise.all([hungRun, nextRun, otherRun]);
   });
 });
 

@@ -5,17 +5,22 @@ import {
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
-import { parseServerEnv } from "./env";
+import { parseServerEnv, serverEnv } from "./env";
 import {
   allowPasskeyRoute,
   clientKey,
   clientOf,
   PASSKEY_LIMITS,
+  passkeyRouteDependencies,
   SIGN_INS_PER_MINUTE,
+  xSignInGate,
+  xSignInsAtOnce,
 } from "./passkey-runtime";
 import { limitersFollowSystemTime } from "./test-clock";
+import { TurnkeyBusyError } from "./turnkey-throttle";
 
 /**
  * The passkey routes' limits and who counts as one browser
@@ -217,5 +222,40 @@ describe("the limits", () => {
     expect(allowPasskeyRoute("credential-b", "stopCredential")).toBe(true);
     setSystemTime(new Date("2026-12-01T13:10:00Z"));
     expect(allowPasskeyRoute("credential-a", "stopCredential")).toBe(true);
+  });
+});
+
+describe("X sign-ins at once", () => {
+  test("as many as X's codes can wait for: 15 at two of Turnkey's requests a second, never none", () => {
+    expect([2, 3, 1, 0.5, 0.1].map(xSignInsAtOnce)).toEqual([15, 22, 7, 3, 1]);
+  });
+
+  test("one more is told to wait before anything is asked of Turnkey, and gets in once another ends", async () => {
+    const atOnce = xSignInsAtOnce(serverEnv.TURNKEY_SERVER_REQUESTS_PER_SECOND);
+    const ends: (() => void)[] = [];
+    const running = Array.from({ length: atOnce }, () =>
+      xSignInGate(() => new Promise<void>((end) => ends.push(end)))
+    );
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        passkeyRouteDependencies().beginXSignIn({
+          code: "a-code",
+          codeVerifier: "a-verifier",
+          publicKey: "a-key",
+        })
+      ).rejects.toBeInstanceOf(TurnkeyBusyError);
+      // The gate's own line, and none of a step asked of Turnkey.
+      expect(log.mock.calls).toEqual([
+        ["[passkeys] too many X sign-ins at once"],
+      ]);
+      ends[0]();
+      await running[0];
+      expect(await xSignInGate(async () => "in")).toBe("in");
+    } finally {
+      log.mockRestore();
+      for (const end of ends) end();
+      await Promise.all(running);
+    }
   });
 });

@@ -161,6 +161,33 @@ export function createInFlight() {
 }
 
 /**
+ * At most `limit()` tasks at once, per server instance, like the limits: one
+ * more isn't started, and fails with what `refuse` gives. A place is free
+ * again when its task ends, however it ends, and after `holdMs` at the
+ * latest, so a request nobody answers can't keep it.
+ */
+export function createAtOnce(options: {
+  limit: () => number;
+  holdMs: number;
+  refuse: () => Error;
+}) {
+  const places = new Set<object>();
+  return async function run<T>(task: () => Promise<T>): Promise<T> {
+    if (places.size >= options.limit()) throw options.refuse();
+    const place = {};
+    places.add(place);
+    const timer = setTimeout(() => places.delete(place), options.holdMs);
+    timer.unref();
+    try {
+      return await task();
+    } finally {
+      clearTimeout(timer);
+      places.delete(place);
+    }
+  };
+}
+
+/**
  * A cap on what landed refused, per key and per server instance, like the
  * limits. A relay notes each transaction of a member's that landed and that
  * the program refused, at Bench's fee, and sends that member no more once

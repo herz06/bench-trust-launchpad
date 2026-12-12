@@ -43,10 +43,15 @@ import {
   signInCookieName,
   signInCookieOptions,
 } from "./pending-sign-in";
-import { createRateLimiter, type RateLimiter } from "./rate-limit";
+import {
+  createAtOnce,
+  createRateLimiter,
+  type RateLimiter,
+} from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { createSession, getSessionUser } from "./session";
 import { turnkeyServer } from "./turnkey-server";
+import { TurnkeyBusyError } from "./turnkey-throttle";
 import { beginXSignIn } from "./x-sign-in";
 
 /**
@@ -68,7 +73,8 @@ import { beginXSignIn } from "./x-sign-in";
  *   up while it lasts: accepted on 2026-12-03, when the bot check that kept
  *   it out (Cloudflare Turnstile, R-H-01) was removed because it turned
  *   real people away. Those calls go through the server's Turnkey
- *   throttle, sign-ins first (turnkey-throttle.ts).
+ *   throttle, sign-ins first (turnkey-throttle.ts). And at most 15 at once
+ *   (`xSignInsAtOnce`): X's code runs out while it waits in a longer queue.
  * - `step`: 60 per browser in 10 minutes (a step's answers and reloads).
  * - `recovery`: 20 per browser in 10 minutes.
  * - `stopPage`: 20 per browser in 10 minutes. No count of everyone's: a
@@ -103,6 +109,37 @@ export const PASSKEY_LIMITS: Record<
 
 /** X sign-ins in all, per minute (only those whose body is one count). */
 export const SIGN_INS_PER_MINUTE = 60;
+
+/**
+ * How long X's code may wait for its turns among Turnkey's requests: half of
+ * the 30 seconds it lives (docs.x.com, OAuth 2.0 Authorization Code Flow).
+ * The other half is for the requests themselves, and for those of sign-ins
+ * past their X step, which wait in the same line.
+ */
+const X_CODE_WAIT_SECONDS = 15;
+
+/**
+ * How many X sign-ins may be under way at once, at so many Turnkey requests a
+ * second: 15 at the default 2. Each waits with one request at a time, so none
+ * has more than this many ahead of it, and X's code waits for two turns
+ * (x-oauth.ts: exchangeXCode). Without it, 27 to 34 codes of 60 sign-ins in
+ * one minute ran out (simulated with the real throttle, 2026-12-12).
+ */
+export const xSignInsAtOnce = (requestsPerSecond: number): number =>
+  Math.max(1, Math.floor((X_CODE_WAIT_SECONDS * requestsPerSecond) / 2));
+
+/** Longer than Cloudflare keeps a browser waiting (125 s): a sign-in still running then reaches nobody. */
+const X_SIGN_IN_HOLD_MS = 130_000;
+
+/** Runs an X sign-in, or refuses it at once, its code unused, where too many are under way. */
+export const xSignInGate = createAtOnce({
+  limit: () => xSignInsAtOnce(serverEnv.TURNKEY_SERVER_REQUESTS_PER_SECOND),
+  holdMs: X_SIGN_IN_HOLD_MS,
+  refuse: () => {
+    console.error("[passkeys] too many X sign-ins at once");
+    return new TurnkeyBusyError();
+  },
+});
 
 const limiters = Object.fromEntries(
   Object.entries(PASSKEY_LIMITS).map(([route, { limit, windowMs }]) => [
@@ -255,9 +292,10 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
     async createSession(userId, expiresAt) {
       await createSession(userId, expiresAt, { endOthers: true });
     },
-    async beginXSignIn(input) {
-      return beginXSignIn(await turnkeyServer("sign-in"), input);
-    },
+    beginXSignIn: (input) =>
+      xSignInGate(async () =>
+        beginXSignIn(await turnkeyServer("sign-in"), input)
+      ),
     startStep: async (start, publicKey, replaces) =>
       startSignInStep(await deps(), start, publicKey, replaces),
     currentStep: async (token) => currentSignInStep(await deps(), token),
