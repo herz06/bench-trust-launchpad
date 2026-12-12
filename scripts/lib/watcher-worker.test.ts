@@ -427,13 +427,14 @@ describe("Turnkey's deliveries, the watcher's copy", () => {
     expect(t.mails[1].text).toContain(
       "Turnkey: parent organization: CREATE_API_KEYS (refused, an attempt), in Bench's parent organization."
     );
-    // Quiet: a member's signature, a login under Bench's profile, the parent's own two.
+    // Quiet: a member's signature, a login under Bench's profile, the parent's own three.
     for (const quiet of [
       activity("ACTIVITY_TYPE_SIGN_TRANSACTION_V2", "sub-org-1"),
       activity("ACTIVITY_TYPE_OAUTH_LOGIN", "sub-org-1", {
         intent: { oauthLoginIntent: { sessionProfileId: PROFILE } },
       }),
-      activity("ACTIVITY_TYPE_OAUTH2_AUTHENTICATE", PARENT),
+      activity("ACTIVITY_TYPE_INIT_OAUTH2_AUTHENTICATE", PARENT),
+      activity("ACTIVITY_TYPE_OAUTH2_AUTHENTICATE_V2", PARENT),
       activity("ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V7", PARENT),
     ])
       expect(await t.deliver(quiet)).toBe(200);

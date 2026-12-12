@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   PHASE_DEVELOPMENT_SERVER,
   PHASE_PRODUCTION_BUILD,
@@ -22,6 +22,14 @@ const PHASES = [
   PHASE_PRODUCTION_BUILD,
   PHASE_PRODUCTION_SERVER,
 ];
+
+/** A build's config sets NODE_OPTIONS for its type check: never past a test. */
+const nodeOptions = process.env.NODE_OPTIONS;
+const setNodeOptions = (value: string | undefined) => {
+  if (value === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = value;
+};
+afterEach(() => setNodeOptions(nodeOptions));
 
 /** Pages, routes, dev pages, Next's own files, and what is found nowhere. */
 const PATHS = [
@@ -110,5 +118,35 @@ describe("no other site may frame Bench's", () => {
     expect(config(PHASE_PRODUCTION_BUILD).serverExternalPackages).toEqual([
       "ws",
     ]);
+  });
+});
+
+describe("a build's type check may use 4 GB", () => {
+  const optionsAfter = (phase: string, before: string | undefined) => {
+    setNodeOptions(before);
+    config(phase);
+    return process.env.NODE_OPTIONS;
+  };
+
+  test("a build says so to the processes it starts, beside what is set", () => {
+    expect(optionsAfter(PHASE_PRODUCTION_BUILD, undefined)).toBe(
+      "--max-old-space-size=4096"
+    );
+    expect(optionsAfter(PHASE_PRODUCTION_BUILD, "--no-warnings")).toBe(
+      "--no-warnings --max-old-space-size=4096"
+    );
+  });
+
+  test("a limit somebody set stays", () => {
+    for (const set of [
+      "--max-old-space-size=3000",
+      "--max_old_space_size=3000",
+    ])
+      expect(optionsAfter(PHASE_PRODUCTION_BUILD, set)).toBe(set);
+  });
+
+  test("the running server's and the dev server's limit isn't touched", () => {
+    for (const phase of [PHASE_PRODUCTION_SERVER, PHASE_DEVELOPMENT_SERVER])
+      expect(optionsAfter(phase, undefined)).toBeUndefined();
   });
 });

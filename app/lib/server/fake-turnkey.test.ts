@@ -5,7 +5,7 @@
  * server can verify, stamps checked against registered session keys, and
  * `sign_transaction` adding only the wallet's signature.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +29,7 @@ import {
   type Instruction,
 } from "@solana/kit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { generateP256KeyPair } from "@turnkey/crypto";
 import { TEST_APP_ORIGIN } from "./test-env";
 import { FAKE_SESSION_PROFILE_ID, serverEnv } from "./env";
 import {
@@ -48,6 +49,7 @@ import { sealDevWallet } from "./dev-wallets.dev";
 import { checkWalletWithTurnkey, WalletMismatchError } from "./turnkey-wallet";
 import { openWallet, walletLookupHash } from "./wallet-crypto";
 import { profileDifferences } from "./session-profile";
+import type { XLoginBundle } from "./turnkey-server";
 import { createBrowserSession } from "./turnkey-session";
 import { completeXLogin, sessionKeyNonce } from "./x-oauth";
 import { pkcePair, testSessionKey, type TestSessionKey } from "./test-turnkey";
@@ -274,6 +276,90 @@ describe("the fake X login", () => {
     expect(() =>
       xCode("lena", pkce.challenge, "https://evil.example/callback")
     ).toThrow("callback");
+  });
+
+  test("an exchange's key works once, for 5 minutes, for Bench's own login: anything else is refused in Turnkey's words", async () => {
+    const credential = {
+      organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+      oauth2CredentialId: serverEnv.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
+    };
+    const encryptionSuite = "TRANSPORT_ENCRYPTION_SUITE_ENCLAVE_ENCRYPT_V2";
+    const newKey = async () =>
+      (
+        await turnkey.api.initOauth2Authenticate({
+          ...credential,
+          encryptionSuite,
+        })
+      ).enclaveTargetMessage;
+    /** One exchange of a new X code: `change` in the login, `key` for a new one, `message` for the encrypted one. */
+    const exchange = async (
+      change: Partial<XLoginBundle> = {},
+      key?: string,
+      message?: string
+    ) => {
+      const pkce = pkcePair();
+      const encrypted = await turnkey.encryptXLogin(
+        {
+          ...credential,
+          clientId: FAKE_X_CLIENT_ID,
+          provider: "OAUTH2_PROVIDER_X",
+          authCode: xCode("lena", pkce.challenge),
+          codeVerifier: pkce.verifier,
+          redirectUri: serverEnv.X_REDIRECT_URI,
+          nonce: sessionKeyNonce(testSessionKey().publicKey),
+          bearerTokenTargetPublicKey:
+            generateP256KeyPair().publicKeyUncompressed,
+          ...change,
+        },
+        key ?? (await newKey())
+      );
+      return turnkey.api.oauth2Authenticate({
+        ...credential,
+        ...encrypted,
+        ...(message ? { encryptedMessage: message } : {}),
+      });
+    };
+
+    const once = await newKey();
+    expect((await exchange({}, once)).oidcToken).toEqual(expect.any(String));
+    await expect(exchange({}, once)).rejects.toThrow("internal server error");
+
+    const old = await newKey();
+    setSystemTime(new Date(Date.now() + 5 * 60_000));
+    try {
+      await expect(exchange({}, old)).rejects.toThrow(
+        "ingress target has expired"
+      );
+      // A new one works on.
+      await exchange();
+    } finally {
+      setSystemTime();
+    }
+
+    for (const [change, words] of [
+      [{ clientId: "another-app" }, "credential configuration mismatch"],
+      [{ provider: "OAUTH2_PROVIDER_DISCORD" }, "configuration mismatch"],
+      [{ nonce: "not-a-hash" }, "invalid OAuth nonce"],
+      [{ codeVerifier: "short" }, "invalid OAuth PKCE verifier"],
+      [{ oauth2CredentialId: "another-credential" }, "failed to decrypt"],
+    ] as const)
+      await expect(exchange(change)).rejects.toThrow(words);
+    await expect(
+      exchange({}, undefined, '{"encappedPublic":"00","ciphertext":"00"}')
+    ).rejects.toThrow("failed to decrypt");
+
+    // No key for another organization or another X app.
+    for (const another of [
+      { organizationId: "another" },
+      { oauth2CredentialId: "another" },
+    ])
+      await expect(
+        turnkey.api.initOauth2Authenticate({
+          ...credential,
+          ...another,
+          encryptionSuite,
+        })
+      ).rejects.toThrow("Unknown organization or OAuth 2.0 credential");
   });
 });
 

@@ -37,7 +37,7 @@
  *   activities, each as the watcher reads a delivery
  *   (app/lib/server/turnkey-watch.ts), and what it would say.
  * - N (--narrow, a second X login; R-H-07's planned fix): a non-root user of
- *   the parent, allowed only OAUTH2_AUTHENTICATE and OAUTH_LOGIN under
+ *   the parent, allowed only the X exchange's two steps and OAUTH_LOGIN under
  *   Bench's profile, gets a token, and its attested stamp is tried again;
  *   its OAUTH_LOGIN without the profile must be refused. First (N0), whether
  *   such a user reads a member's record with no policy at all, as the
@@ -62,7 +62,12 @@ import {
   activityOfDelivery,
   classifyActivity,
 } from "../../../app/lib/server/turnkey-watch";
+import { encryptXLogin } from "../../../app/lib/server/turnkey-server";
 import { assertOnlyBenchCredentials } from "../../../app/lib/server/turnkey-wallet";
+import {
+  exchangeXCode,
+  sessionKeyNonce,
+} from "../../../app/lib/server/x-oauth";
 import {
   attestedStamper,
   client,
@@ -97,8 +102,6 @@ const settled: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 
 const base64url = (bytes: Buffer) => bytes.toString("base64url");
-const sha256Hex = (text: string) =>
-  createHash("sha256").update(text, "utf8").digest("hex");
 
 /** One X login of the user's own: an X code, for a token bound to `key` by the parent's (or `asker`'s) key. */
 async function xLoginToken(
@@ -151,18 +154,21 @@ async function xLoginToken(
     code = back.searchParams.get("code") ?? "";
   }
   if (!code) throw new Error("No X code was pasted");
-  const bearer = generateP256KeyPair();
-  const result = await asker.oauth2Authenticate({
-    organizationId,
-    oauth2CredentialId: credentialId,
-    authCode: code,
-    codeVerifier: verifier,
-    redirectUri,
-    nonce: sha256Hex(key.publicKey),
-    bearerTokenTargetPublicKey: bearer.publicKeyUncompressed,
-  });
-  if (!result.oidcToken) throw new Error("Turnkey returned no token");
-  return result.oidcToken;
+  // As a sign-in of Bench's does it (completeXLogin), with the key asked about.
+  return exchangeXCode(
+    { api: asker, encryptXLogin },
+    {
+      organizationId,
+      oauth2CredentialId: credentialId,
+      clientId: xClientId,
+      provider: "OAUTH2_PROVIDER_X",
+      authCode: code,
+      codeVerifier: verifier,
+      redirectUri,
+      nonce: sessionKeyNonce(key.publicKey),
+      bearerTokenTargetPublicKey: generateP256KeyPair().publicKeyUncompressed,
+    }
+  );
 }
 
 /** "done: …" or "refused: …" for one attested request. */
@@ -442,7 +448,7 @@ async function main() {
     for (const [name, condition] of [
       [
         "round3 narrow: the X exchange",
-        "activity.type == 'ACTIVITY_TYPE_OAUTH2_AUTHENTICATE'",
+        "activity.type in ['ACTIVITY_TYPE_INIT_OAUTH2_AUTHENTICATE', 'ACTIVITY_TYPE_OAUTH2_AUTHENTICATE_V2']",
       ],
       [
         "round3 narrow: logins under Bench's profile",

@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
-import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
+import {
+  PHASE_DEVELOPMENT_SERVER,
+  PHASE_PRODUCTION_BUILD,
+} from "next/constants";
 import { agentDocsRewrites } from "./app/lib/docs/agent-request";
 
 /**
@@ -159,7 +162,25 @@ function docsExportConfig(): NextConfig {
   };
 }
 
+/**
+ * The memory a build's type check may use, in MB. Next runs `tsc` as a
+ * process of its own, and that takes its limit from the environment. Left
+ * alone, Node stops it at about 2 GB on a machine with 8 (CI's, a laptop),
+ * and since 2026-12 the types need 2.5: `@turnkey/core` and
+ * `@turnkey/sdk-server` bring a copy of `@turnkey/http` each, whose type
+ * files are 17 and 20 MB. A limit somebody set stays as it is.
+ */
+const TYPE_CHECK_MEMORY_MB = 4096;
+
+function giveTypeCheckMemory() {
+  const options = process.env.NODE_OPTIONS ?? "";
+  if (/max[-_]old[-_]space[-_]size/.test(options)) return;
+  process.env.NODE_OPTIONS =
+    `${options} --max-old-space-size=${TYPE_CHECK_MEMORY_MB}`.trim();
+}
+
 export default function config(phase: string): NextConfig {
+  if (phase === PHASE_PRODUCTION_BUILD) giveTypeCheckMemory();
   if (process.env.DOCS_EXPORT === "1") return docsExportConfig();
   return {
     ...appConfig(phase !== PHASE_DEVELOPMENT_SERVER),

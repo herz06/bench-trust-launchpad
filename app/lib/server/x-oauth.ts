@@ -4,7 +4,7 @@ import { decryptCredentialBundle, generateP256KeyPair } from "@turnkey/crypto";
 import { z } from "zod";
 import { xHandleSchema } from "@/app/lib/x-handle";
 import { serverEnv } from "./env";
-import type { TurnkeyServer } from "./turnkey-server";
+import type { TurnkeyApi, TurnkeyServer, XLoginBundle } from "./turnkey-server";
 
 /**
  * Sign in with X through Turnkey's OAuth 2.0 proxy (phase 1's x-oauth.ts, the
@@ -13,6 +13,9 @@ import type { TurnkeyServer } from "./turnkey-server";
  * Turnkey holds the X app's client secret, exchanges the code and returns an
  * OIDC token carrying the X bearer token, encrypted to a key made per request.
  * The bearer token is used once, to read the X profile.
+ *
+ * The exchange is Turnkey's second version, in two steps (`exchangeXCode`):
+ * the first one, which took the code as it is, ends on 2027-01-23.
  *
  * The token's nonce binds the sign-in to the browser's session key: Turnkey's
  * `oauthLogin` accepts only that key with this token (turnkey-session.ts).
@@ -68,15 +71,88 @@ export function identityTokenExpiry(token: string): Date | null {
   }
 }
 
+/**
+ * Runs one step of the exchange. A failed one is logged by its name and
+ * Turnkey's error number, or the error's kind, and nothing else: X's code and
+ * its verifier are secrets, and a message could repeat them. Turnkey's 7 says
+ * that Bench's key may not do this step; 13 is its answer to a code X refused.
+ */
+async function exchangeStep<T>(name: string, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    console.error(
+      `[x-login] ${name} failed: ${
+        typeof code === "number"
+          ? `Turnkey error ${code}`
+          : error instanceof Error
+            ? error.name
+            : "unknown error"
+      }`
+    );
+    throw error;
+  }
+}
+
+/**
+ * Exchanges an X login for Turnkey's identity token, in two steps: Turnkey's
+ * enclave hands out a key made for this one exchange, good for 5 minutes, and
+ * takes the login encrypted to it. A step that fails ends the sign-in: never
+ * the old exchange instead.
+ *
+ * - X's code runs out after 30 seconds, and both steps wait for their turn
+ *   among Turnkey's requests: passkey-runtime.ts holds back what wouldn't
+ *   make it in time.
+ * - Turnkey answers two requests with the same body as one, and the first
+ *   step's body is the same for every member but for its time, in
+ *   milliseconds. Two sent in the same one would share a key that works once:
+ *   the throttle keeps them apart (turnkey-throttle.ts), so never call this
+ *   past it.
+ */
+export async function exchangeXCode(
+  turnkey: Pick<TurnkeyServer, "encryptXLogin"> & {
+    api: Pick<TurnkeyApi, "initOauth2Authenticate" | "oauth2Authenticate">;
+  },
+  login: XLoginBundle
+): Promise<string> {
+  const { organizationId } = login;
+  // Turnkey takes the id in lower case alone, and the encryption is bound to it.
+  const oauth2CredentialId = login.oauth2CredentialId.toLowerCase();
+  const target = await exchangeStep("asking Turnkey for a key", async () => {
+    const { enclaveTargetMessage } = await turnkey.api.initOauth2Authenticate({
+      organizationId,
+      oauth2CredentialId,
+      encryptionSuite: "TRANSPORT_ENCRYPTION_SUITE_ENCLAVE_ENCRYPT_V2",
+    });
+    if (!enclaveTargetMessage) throw new Error("Turnkey handed out no key");
+    return enclaveTargetMessage;
+  });
+  const encrypted = await exchangeStep("encrypting the login", () =>
+    turnkey.encryptXLogin({ ...login, oauth2CredentialId }, target)
+  );
+  return exchangeStep("exchanging the code", async () => {
+    const { oidcToken } = await turnkey.api.oauth2Authenticate({
+      organizationId,
+      oauth2CredentialId,
+      ...encrypted,
+    });
+    if (!oidcToken) throw new Error("X did not return an identity token");
+    return oidcToken;
+  });
+}
+
 /** Exchanges the X authorization code through Turnkey and reads the X profile. */
 export async function completeXLogin(
   turnkey: TurnkeyServer,
   input: { code: string; codeVerifier: string; publicKey: string }
 ): Promise<XIdentity> {
   const bearerKeys = generateP256KeyPair();
-  const result = await turnkey.api.oauth2Authenticate({
+  const oidcToken = await exchangeXCode(turnkey, {
     organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
     oauth2CredentialId: serverEnv.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
+    clientId: serverEnv.TURNKEY_X_CLIENT_ID,
+    provider: "OAUTH2_PROVIDER_X",
     authCode: input.code,
     codeVerifier: input.codeVerifier,
     // Bench's own setting, never the browser's: X checks it against the app.
@@ -84,11 +160,8 @@ export async function completeXLogin(
     nonce: sessionKeyNonce(input.publicKey),
     bearerTokenTargetPublicKey: bearerKeys.publicKeyUncompressed,
   });
-  if (!result.oidcToken) throw new Error("X did not return an identity token");
 
-  const encryptedBearerToken = readClaims(
-    result.oidcToken
-  ).encrypted_bearer_token;
+  const encryptedBearerToken = readClaims(oidcToken).encrypted_bearer_token;
   if (typeof encryptedBearerToken !== "string" || !encryptedBearerToken) {
     throw new Error("Turnkey did not return an X bearer token");
   }
@@ -104,6 +177,6 @@ export async function completeXLogin(
     name: me.name?.trim() || null,
     // X serves 48px "_normal" avatars by default; ask for the 200px version.
     avatarUrl: me.profile_image_url?.replace("_normal.", "_200x200.") ?? null,
-    oidcToken: result.oidcToken,
+    oidcToken,
   };
 }

@@ -53,10 +53,22 @@ describe("what the watcher makes of an activity", () => {
       kind: "signature",
       organizationId: SUB,
     });
-    for (const type of ["OAUTH2_AUTHENTICATE", "CREATE_SUB_ORGANIZATION_V7"])
-      expect(
-        classifyActivity(activity(type, { organizationId: PARENT }), bench)
-      ).toEqual({ kind: "quiet" });
+    // The X exchange's two steps, refused too: a code X didn't take.
+    for (const type of [
+      "INIT_OAUTH2_AUTHENTICATE",
+      "OAUTH2_AUTHENTICATE_V2",
+      "CREATE_SUB_ORGANIZATION_V7",
+    ])
+      for (const status of [
+        "ACTIVITY_STATUS_COMPLETED",
+        "ACTIVITY_STATUS_FAILED",
+      ])
+        expect(
+          classifyActivity(
+            activity(type, { organizationId: PARENT, status }),
+            bench
+          )
+        ).toEqual({ kind: "quiet" });
     // Not done yet, or a refused signature: nothing to say.
     for (const status of ["ACTIVITY_STATUS_CREATED", "ACTIVITY_STATUS_PENDING"])
       expect(
@@ -118,6 +130,17 @@ describe("what the watcher makes of an activity", () => {
     expect(
       what(activity("ENABLE_AUTH_PROXY", { organizationId: PARENT }))
     ).toEqual(["parent organization", "ENABLE_AUTH_PROXY", "done"]);
+    // The X exchange's first version, which Bench's server left in 2026-12.
+    expect(
+      what(activity("OAUTH2_AUTHENTICATE", { organizationId: PARENT }))
+    ).toEqual([
+      "the old X exchange, which ends on 2027-01-23",
+      "OAUTH2_AUTHENTICATE",
+      "done",
+    ]);
+    // In a member's organization, neither step is anything of Bench's.
+    for (const type of ["INIT_OAUTH2_AUTHENTICATE", "OAUTH2_AUTHENTICATE_V2"])
+      expect(what(activity(type))[0]).toBe("an activity Bench never makes");
     // Without Bench's profile set, no login is Bench's.
     expect(
       classifyActivity(activity("OAUTH_LOGIN", { sessionProfileId: "" }), {

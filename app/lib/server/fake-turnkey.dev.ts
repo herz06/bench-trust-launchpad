@@ -12,7 +12,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  encryptOauth2ToBundle,
+  generateP256KeyPair,
+  hpkeDecrypt,
   hpkeEncrypt,
+  oauth2AuthenticatePurposeBinding,
   verifySessionJwtSignature,
   verifyStampSignature,
 } from "@turnkey/crypto";
@@ -54,8 +58,10 @@ import {
  * and browser signing run locally with the real `@turnkey/core` library:
  *
  * - Bench's server calls it in-process, as `TurnkeyServer` (turnkey-server.ts):
- *   the X login (`oauth2Authenticate`, with the X bearer token HPKE-encrypted
- *   to the server's key as Turnkey does), sub-organization and wallet lookups,
+ *   the X login in Turnkey's two steps (`initOauth2Authenticate` hands out a
+ *   signed key for one exchange, `oauth2Authenticate` takes the login
+ *   encrypted to it, and gives the X bearer token HPKE-encrypted to the
+ *   server's key, all as Turnkey does), sub-organization and wallet lookups,
  *   the session profiles (Bench's own, under the fake's id), and
  *   `oauthLogin`, which enforces Turnkey's nonce rule and returns a session
  *   token signed with the fake's own notarizer key.
@@ -182,6 +188,8 @@ type FakeState = {
   sessions: Map<string, FakeSession>;
   /** Authorization codes already exchanged: X codes work once. */
   usedCodes: Set<string>;
+  /** The keys handed out for an X login's exchange, by public key, until they are used. */
+  exchangeKeys: Map<string, { privateKey: string; expiresAt: number }>;
   /**
    * Which X account each sub-organization belongs to: the X accounts seen in
    * OIDC tokens, plus those registered with registerFakeTurnkeyAccounts.
@@ -205,16 +213,18 @@ const state: FakeState = (globalFake.benchFakeTurnkey ??= (() => {
   const fresh: FakeState = {
     sessions: new Map(),
     usedCodes: new Set(),
+    exchangeKeys: new Map(),
     organizations: new Map(),
   };
   if (SESSIONS_FILE) loadSessionsInto(fresh, SESSIONS_FILE);
   return fresh;
 })());
 
-/** Forgets every session, used code and known X account (tests). */
+/** Forgets every session, used code, exchange key and known X account (tests). */
 export function resetFakeTurnkey() {
   state.sessions.clear();
   state.usedCodes.clear();
+  state.exchangeKeys.clear();
   state.organizations.clear();
 }
 
@@ -350,11 +360,11 @@ function open(kind: string, token: string): Record<string, unknown> {
   return payload;
 }
 
-// ---------------------------------------------------------------- the notarizer key
+// ---------------------------------------------------------------- the fake's signing keys
 
-/** The fake's P-256 key for session tokens, derived like everything else. */
-const notarizer = (() => {
-  const d = hmac("notarizer");
+/** A P-256 key of the fake's, derived like everything else. */
+function signingKey(label: string) {
+  const d = hmac(label);
   const ecdh = createECDH("prime256v1");
   ecdh.setPrivateKey(d);
   const publicKey = ecdh.getPublicKey(); // uncompressed, 65 bytes
@@ -369,7 +379,11 @@ const notarizer = (() => {
     format: "jwk",
   });
   return { key, publicKeyHex: publicKey.toString("hex") };
-})();
+}
+/** Signs session tokens. */
+const notarizer = signingKey("notarizer");
+/** Signs the keys X logins are encrypted to. */
+const tlsFetcher = signingKey("tls-fetcher");
 
 const P256_N = BigInt(
   "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
@@ -523,34 +537,131 @@ async function accountRecord(xUserId: string, withWalletDetails = false) {
   };
 }
 
+/** Both steps of an X login name Bench's organization and its X credential. */
+function checkXCredential(input: {
+  organizationId?: string;
+  oauth2CredentialId: string;
+}) {
+  if (
+    input.organizationId !== FAKE_TURNKEY_ORGANIZATION_ID ||
+    input.oauth2CredentialId !== FAKE_X_CREDENTIAL_ID
+  )
+    throw new FakeTurnkeyError(
+      5,
+      "Unknown organization or OAuth 2.0 credential"
+    );
+}
+
+/**
+ * The X login inside an exchange's encrypted message, checked as Turnkey
+ * checks it and refused in its words (asked on the test organization,
+ * 2026-12-12). A key works for one exchange, whatever comes of it: used
+ * again, it gets Turnkey's general refusal.
+ */
+function openXLogin(input: Input<"oauth2Authenticate">) {
+  const key = state.exchangeKeys.get(input.targetPublicKey);
+  state.exchangeKeys.delete(input.targetPublicKey);
+  if (!key) throw new FakeTurnkeyError(13, "internal server error");
+  if (key.expiresAt <= Date.now())
+    throw new FakeTurnkeyError(3, "ingress target has expired");
+  let login: Record<string, unknown>;
+  try {
+    const { encappedPublic, ciphertext } = JSON.parse(input.encryptedMessage);
+    login = JSON.parse(
+      new TextDecoder().decode(
+        hpkeDecrypt({
+          ciphertextBuf: hexToBytes(ciphertext),
+          encappedKeyBuf: hexToBytes(encappedPublic),
+          receiverPriv: key.privateKey,
+          purposeBinding: oauth2AuthenticatePurposeBinding(
+            input.oauth2CredentialId
+          ),
+        })
+      )
+    );
+  } catch {
+    throw new FakeTurnkeyError(
+      3,
+      "failed to decrypt encrypted ingress message"
+    );
+  }
+  if (
+    login.organization_id !== input.organizationId ||
+    login.oauth2_credential_id !== input.oauth2CredentialId ||
+    login.client_id !== FAKE_X_CLIENT_ID ||
+    login.provider !== "OAUTH2_PROVIDER_X"
+  )
+    throw new FakeTurnkeyError(
+      3,
+      "OAuth authentication credential configuration mismatch"
+    );
+  const text = (name: string) => String(login[name] ?? "");
+  const nonce = text("nonce");
+  if (!/^[0-9a-f]{64}$/.test(nonce))
+    throw new FakeTurnkeyError(3, "invalid OAuth nonce");
+  const codeVerifier = text("code_verifier");
+  if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(codeVerifier))
+    throw new FakeTurnkeyError(3, "invalid OAuth PKCE verifier");
+  return {
+    authCode: text("auth_code"),
+    codeVerifier,
+    redirectUri: text("redirect_uri"),
+    nonce,
+    bearerTokenTargetPublicKey: text("bearer_token_target_public_key"),
+  };
+}
+
 const fakeApi = {
+  /** An X login's first step: a new key, signed for Bench's organization and no user, good for 5 minutes. */
+  async initOauth2Authenticate(input: Input<"initOauth2Authenticate">) {
+    assertFake();
+    checkXCredential(input);
+    if (
+      input.encryptionSuite !== "TRANSPORT_ENCRYPTION_SUITE_ENCLAVE_ENCRYPT_V2"
+    )
+      throw new FakeTurnkeyError(3, "Unsupported encryption suite");
+    const key = generateP256KeyPair();
+    state.exchangeKeys.set(key.publicKeyUncompressed, {
+      privateKey: key.privateKey,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+    const data = Buffer.from(
+      JSON.stringify({
+        targetPublic: key.publicKeyUncompressed,
+        organizationId: input.organizationId,
+        userId: "",
+      })
+    );
+    return {
+      enclaveTargetMessage: JSON.stringify({
+        version: "v1.0.0",
+        data: data.toString("hex"),
+        dataSignature: nodeSign("sha256", data, tlsFetcher.key).toString("hex"),
+        enclaveQuorumPublic: tlsFetcher.publicKeyHex,
+      }),
+    } as unknown as Output<"initOauth2Authenticate">;
+  },
+
+  /** An X login's second step: what X would answer, for a login encrypted to a key of the first one's. */
   async oauth2Authenticate(input: Input<"oauth2Authenticate">) {
     assertFake();
-    if (
-      input.organizationId !== FAKE_TURNKEY_ORGANIZATION_ID ||
-      input.oauth2CredentialId !== FAKE_X_CREDENTIAL_ID
-    ) {
-      throw new FakeTurnkeyError(
-        5,
-        "Unknown organization or OAuth 2.0 credential"
-      );
-    }
-    const code = open("code", input.authCode);
-    if (state.usedCodes.has(input.authCode))
+    checkXCredential(input);
+    const login = openXLogin(input);
+    const code = open("code", login.authCode);
+    if (state.usedCodes.has(login.authCode))
       throw new FakeTurnkeyError(16, "The authorization code was already used");
-    state.usedCodes.add(input.authCode);
-    if (code.r !== input.redirectUri)
+    state.usedCodes.add(login.authCode);
+    if (code.r !== login.redirectUri)
       throw new FakeTurnkeyError(
         3,
         "The redirect URI doesn't match the authorization"
       );
-    const challenge = base64url(sha256(input.codeVerifier));
+    const challenge = base64url(sha256(login.codeVerifier));
     if (challenge !== code.c)
       throw new FakeTurnkeyError(
         3,
         "The PKCE verifier doesn't match the challenge"
       );
-    if (!input.nonce) throw new FakeTurnkeyError(3, "A nonce is required");
     const handle = String(code.h);
     const bearerToken = seal("bearer", {
       h: handle,
@@ -558,14 +669,14 @@ const fakeApi = {
     });
     const encrypted = hpkeEncrypt({
       plainTextBuf: new TextEncoder().encode(bearerToken),
-      targetKeyBuf: hexToBytes(input.bearerTokenTargetPublicKey ?? ""),
+      targetKeyBuf: hexToBytes(login.bearerTokenTargetPublicKey),
     });
     const now = Math.floor(Date.now() / 1000);
     const oidcToken = issueOidcToken({
       iss: FAKE_ISSUER,
       aud: FAKE_X_CLIENT_ID,
       sub: fakeXUserId(handle),
-      nonce: input.nonce,
+      nonce: login.nonce,
       iat: now,
       exp: now + 10 * 60,
       encrypted_bearer_token: base58check(encrypted),
@@ -794,6 +905,12 @@ export function fakeTurnkeyServer(): TurnkeyServer {
   assertFake();
   return {
     api: fakeApi as unknown as TurnkeyApi,
+    encryptXLogin: (bundle, enclaveTargetMessage) =>
+      encryptOauth2ToBundle({
+        bundle,
+        enclaveTargetMessage,
+        dangerouslyOverrideTlsFetcherPublicKey: tlsFetcher.publicKeyHex,
+      }),
     verifySessionSignature: (token) =>
       verifySessionJwtSignature(token, notarizer.publicKeyHex),
     fetchXProfile: async (bearerToken) =>

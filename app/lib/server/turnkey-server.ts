@@ -1,5 +1,9 @@
 import "server-only";
-import { verifySessionJwtSignature } from "@turnkey/crypto";
+import {
+  encryptOauth2ToBundle,
+  verifySessionJwtSignature,
+  type Oauth2AuthenticationBundle,
+} from "@turnkey/crypto";
 import { Turnkey, type TurnkeyApiClient } from "@turnkey/sdk-server";
 import { z } from "zod";
 import { serverEnv } from "./env";
@@ -19,6 +23,7 @@ import { serverTurnkeyThrottle, type TurnkeyLane } from "./turnkey-throttle";
 /** The Turnkey API calls the server makes, with the parent organization's API key. */
 export type TurnkeyApi = Pick<
   TurnkeyApiClient,
+  | "initOauth2Authenticate"
   | "oauth2Authenticate"
   | "oauthLogin"
   | "getSubOrgIds"
@@ -42,8 +47,20 @@ export type XProfile = {
   profile_image_url?: string;
 };
 
+/** An X login as Turnkey's enclave takes it: what X and Bench's settings say, encrypted as one. */
+export type XLoginBundle = Oauth2AuthenticationBundle;
+
 export type TurnkeyServer = {
   api: TurnkeyApi;
+  /**
+   * Encrypts an X login to the key `initOauth2Authenticate` handed out, once
+   * that key proved to be the enclave's own (signed by Turnkey's TLS fetcher,
+   * or the fake organization's) and made for Bench's organization.
+   */
+  encryptXLogin(
+    login: XLoginBundle,
+    enclaveTargetMessage: string
+  ): Promise<{ encryptedMessage: string; targetPublicKey: string }>;
   /** Checks a session token's signature: Turnkey's notarizer key, or the fake organization's. */
   verifySessionSignature(token: string): Promise<boolean>;
   /** Reads the signed-in X account with the bearer token Turnkey's X login passed on. */
@@ -75,6 +92,12 @@ async function fetchXProfileFromX(bearerToken: string): Promise<XProfile> {
   return xMeSchema.parse(await response.json()).data;
 }
 
+/** An X login encrypted for the real Turnkey: to a key signed with the one built into Turnkey's library, no other. */
+export const encryptXLogin: TurnkeyServer["encryptXLogin"] = (
+  bundle,
+  enclaveTargetMessage
+) => encryptOauth2ToBundle({ bundle, enclaveTargetMessage });
+
 let real: Promise<TurnkeyServer> | undefined;
 
 function realTurnkeyServer(): Promise<TurnkeyServer> {
@@ -86,6 +109,7 @@ function realTurnkeyServer(): Promise<TurnkeyServer> {
         apiPublicKey: key.publicKey,
         apiPrivateKey: key.privateKey,
       }).apiClient(),
+      encryptXLogin,
       verifySessionSignature: (token: string) =>
         verifySessionJwtSignature(token),
       fetchXProfile: fetchXProfileFromX,

@@ -36,9 +36,10 @@ import {
  * - **a new way in**: authenticators, OAuth providers, an email or phone,
  *   recovery, the root quorum, policies;
  * - **anything else Bench never does** in a member's organization, and, in
- *   the parent organization, anything but its sign-ins' OAuth exchange and
- *   its sign-ups' sub-organizations (the Auth Proxy switched on, a webhook
- *   deleted, a key made, a policy changed);
+ *   the parent organization, anything but its sign-ins' X exchange and its
+ *   sign-ups' sub-organizations (the Auth Proxy switched on, a webhook
+ *   deleted, a key made, a policy changed; and since 2026-12 the X exchange's
+ *   first version, which Bench no longer uses);
  * - **a member signing far more than Bench's pages do**
  *   (`SIGNING_FLOOD_COUNT` in `SIGNING_FLOOD_MS`): a loop that spends the
  *   organization's signing quota (N-01), named, so Bench knows whom to report.
@@ -46,8 +47,8 @@ import {
  * Done ones as such, refused ones as attempts (a copied session trying to
  * export is refused by Bench's profile, and still worth knowing). Bench's
  * own activities pass quietly: OAUTH_LOGIN under Bench's profile and
- * SIGN_TRANSACTION in members' organizations, OAUTH2_AUTHENTICATE and
- * CREATE_SUB_ORGANIZATION in the parent.
+ * SIGN_TRANSACTION in members' organizations, INIT_OAUTH2_AUTHENTICATE,
+ * OAUTH2_AUTHENTICATE_V2 and CREATE_SUB_ORGANIZATION in the parent.
  *
  * What a delivery carries is the whole activity, results included: an X
  * identity token, a signed order secret (N-03), an export bundle. None of it

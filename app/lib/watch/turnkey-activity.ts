@@ -85,11 +85,18 @@ const NEW_WAYS_IN = new Set([
   "IMPORT_WALLET",
   "IMPORT_PRIVATE_KEY",
 ]);
-/** What Bench's own server does in the parent organization: sign-ins' X exchange, sign-ups' sub-organizations. */
+/** What Bench's own server does in the parent organization: the two steps of sign-ins' X exchange, sign-ups' sub-organizations. */
 const PARENT_QUIET = new Set([
+  "INIT_OAUTH2_AUTHENTICATE",
   "OAUTH2_AUTHENTICATE",
   "CREATE_SUB_ORGANIZATION",
 ]);
+/**
+ * The X exchange's first version, which Turnkey ends on 2027-01-23 and Bench's
+ * server no longer uses: whatever still does would stop working that day, or
+ * isn't Bench's.
+ */
+const OLD_X_EXCHANGE = "ACTIVITY_TYPE_OAUTH2_AUTHENTICATE";
 
 /**
  * What the watcher makes of `activity` (see the top of this file):
@@ -112,10 +119,13 @@ export function classifyActivity(
     outcome: done ? "done" : "refused",
     type: kind,
   });
-  if (parent)
+  if (parent) {
+    if (activity.type === OLD_X_EXCHANGE)
+      return alert("the old X exchange, which ends on 2027-01-23");
     return PARENT_QUIET.has(kind)
       ? { kind: "quiet" }
       : alert("parent organization");
+  }
   if (kind === "SIGN_TRANSACTION")
     return done
       ? { kind: "signature", organizationId: activity.organizationId }
