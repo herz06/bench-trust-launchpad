@@ -300,10 +300,10 @@ describe("the closed pool's target", () => {
 
 describe("the launch's guard", () => {
   test("for every template of the vectors: the liquidity its tokens make, and the launch's once the guard has been in the pool and out again", () => {
-    // The program keeps 1,000 tokens in the pool between a launch's two
-    // steps (LAUNCH_GUARD_TOKENS), then takes them out and puts in what the
-    // vault holds. The SDK worked out each step's liquidity and tokens.
-    expect(LAUNCH_GUARD_TOKENS).toBe(1_000_000_000n);
+    // The program keeps 10 tokens in the pool between a launch's two steps
+    // (LAUNCH_GUARD_TOKENS), then takes them out and puts in what the vault
+    // holds. The SDK worked out each step's liquidity and tokens.
+    expect(LAUNCH_GUARD_TOKENS).toBe(10_000_000n);
     let oneLess = 0;
     for (const vector of VECTORS.templates) {
       const { note } = vector;
@@ -366,20 +366,18 @@ describe("the launch's guard", () => {
     expect(oneLess).toBe(3);
   });
 
-  test("the planned template's: 69,012,589 of liquidity, a 21,000th of the launch's, and nothing lost on its way in and out", () => {
+  test("the planned template's: 690,125 of liquidity, a 2,100,000th of the launch's, and nothing lost on its way in and out", () => {
     const template = dlmmLaunchTemplate(100n * SOL, 32);
-    expect(dlmmTokensLiquidity(template, LAUNCH_GUARD_TOKENS)).toBe(
-      69_012_589n
-    );
-    expect(TOTAL_SUPPLY / LAUNCH_GUARD_TOKENS).toBe(21_000n);
+    expect(dlmmTokensLiquidity(template, LAUNCH_GUARD_TOKENS)).toBe(690_125n);
+    expect(TOTAL_SUPPLY / LAUNCH_GUARD_TOKENS).toBe(2_100_000n);
     // One base unit less in the vault makes the same liquidity here.
     expect(dlmmTokensLiquidity(template, TOTAL_SUPPLY - 1n)).toBe(
       template.launchLiquidity
     );
-    // The least a launch of it can leave: 1,449,195,375,042.
+    // The least a launch of it can leave: 1,449,263,697,506.
     expect(
       dlmmTokensLiquidity(template, TOTAL_SUPPLY - LAUNCH_GUARD_TOKENS)
-    ).toBe(template.launchLiquidity - 69_012_589n);
+    ).toBe(template.launchLiquidity - 690_125n);
   });
 
   test("more tokens never make less liquidity, and no tokens make none", () => {

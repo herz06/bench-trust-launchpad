@@ -275,10 +275,10 @@ fn the_two_steps_launch_in_two_transactions() {
     assert_eq!(pad.state().phase, SalePhase::Closed);
     assert!(pad.record().is_none());
     assert!(!pad.exists(&a.payout_vault));
-    // The guard left the vault: what DLMM Pro took of the 1,000 tokens the
-    // step offered, and nothing else. No SOL moved: the wrapped-SOL account,
-    // which DLMM Pro's add names, holds its rent and is the program's.
-    assert_eq!(GUARD_TOKENS, 1_000 * 1_000_000);
+    // The guard left the vault: what DLMM Pro took of the 10 tokens the step
+    // offered, and nothing else. No SOL moved: the wrapped-SOL account, which
+    // DLMM Pro's add names, holds its rent and is the program's.
+    assert_eq!(GUARD_TOKENS, 10 * 1_000_000);
     assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY - GUARD_TOKENS_IN);
     assert_eq!((pad.token_amount(&a.launch_wsol), pad.env.balance(&a.launch_wsol)), (0, wsol_rent));
     assert_eq!(pad.token_owner(&a.launch_wsol), a.launch_payer);

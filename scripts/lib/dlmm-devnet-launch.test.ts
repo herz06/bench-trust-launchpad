@@ -962,13 +962,13 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
   });
 
   test("a launch after someone bought of the guard between the two steps: less liquidity, the sale's tokens along its curve, the buyer's tokens accounted for", async () => {
-    // About half the guard for 0.005 SOL, nearly all of it for 0.47 SOL,
-    // all but five thousandths of a token for 1,000 SOL
+    // About half the guard for 0.00005 SOL, nearly all of it for 0.0047 SOL,
+    // all but 49 base units for 10 SOL
     // (anchor/programs/bench/tests/dlmm_outsiders.rs), and the whole of it.
     for (const held of [
-      508_374_626n,
-      989_816_947n,
-      999_995_151n,
+      5_083_742n,
+      9_898_156n,
+      9_999_938n,
       LAUNCH_GUARD_TOKENS - 1n,
     ]) {
       const input = await afterAGuardBuy(5, held);
@@ -991,7 +991,7 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
     }
     // Tokens gone elsewhere as well: a hundred base units more than the
     // liquidity says someone bought.
-    const input = await afterAGuardBuy(5, 508_374_626n);
+    const input = await afterAGuardBuy(5, 5_083_742n);
     expect(
       failedNames(
         dlmmLaunchChecks({
@@ -1269,7 +1269,7 @@ describe("what the first step did with Bench's vault", () => {
     ran(TOKEN_PROGRAM_ADDRESS, [SHOWN, OTHER, OTHER], [9]),
   ];
   /** What DLMM Pro takes of the vault for the launch's guard at the recorded template (tests/common/dlmm.rs: GUARD_TOKENS_IN). */
-  const GUARD_IN = 999_999_988n;
+  const GUARD_IN = 9_999_987n;
   /** Today's first step: DLMM Pro's calls, the guard's tokens out of the vault into the pool's reserve among them. */
   const created = [
     ran(DLMM_PRO_PROGRAM_ADDRESS, [OTHER, MINT, OTHER], [149, 82, 72]),
@@ -1341,7 +1341,7 @@ describe("what the first step did with Bench's vault", () => {
     expect(checks.map(({ name }) => name)).toEqual([BEFORE, UNIT]);
     expect(failedNames(checks)).toEqual([]);
     expect(checks[1].detail).toBe(
-      `999999988 base unit(s) out to ${RESERVE}, 0 back`
+      `9999987 base unit(s) out to ${RESERVE}, 0 back`
     );
     const failed = (
       input: Omit<Parameters<typeof dlmmFirstStepChecks>[0], "reserveX">
@@ -1403,7 +1403,7 @@ describe("what the first step did with Bench's vault", () => {
     expect(checks.map(({ name }) => name)).toEqual([LEFT, WSOL]);
     expect(failedNames(checks)).toEqual([]);
     expect(checks[0].detail).toBe(
-      `${TOTAL_SUPPLY - GUARD_IN} base units, 999999988 in the pool`
+      `${TOTAL_SUPPLY - GUARD_IN} base units, 9999987 in the pool`
     );
     expect(checks[1].detail).toBe("");
     // Lamports someone sent to its address before the first step are

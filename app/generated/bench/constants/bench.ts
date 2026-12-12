@@ -75,7 +75,7 @@ export const KEY_CHANGE_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   49,
 ]);
 
-export const LAUNCH_GUARD_TOKENS: bigint = 1000000000n;
+export const LAUNCH_GUARD_TOKENS: bigint = 10000000n;
 
 export const LAUNCH_PAYER_SEED: ReadonlyUint8Array = new Uint8Array([
   108, 97, 117, 110, 99, 104, 95, 112, 97, 121, 101, 114,

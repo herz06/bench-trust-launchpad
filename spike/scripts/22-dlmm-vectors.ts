@@ -302,9 +302,9 @@ const CLOCK = {
 const SUPPLY = 21_000_000_000_000n;
 /**
  * What the launch's first step leaves in the position until the second takes
- * it out again: 1,000 tokens (the program's LAUNCH_GUARD_TOKENS).
+ * it out again: 10 tokens (the program's LAUNCH_GUARD_TOKENS).
  */
-const LAUNCH_GUARD_TOKENS = 1_000_000_000n;
+const LAUNCH_GUARD_TOKENS = 10_000_000n;
 /** docs/fee-schedule.md: the fee reaches its floor at 98,240 SOL of market cap. */
 const FEE_FLOOR_MARKET_CAP = 98_240n * SOL;
 /** Bench's fee schedule: 1.5% falling by 0.06% in each of 19 steps, for good. */

@@ -1613,11 +1613,11 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       const a = await launchAddresses(owner);
       const guardIn = (await world.tokenAccount(a.reserveX))!.amount;
 
-      // A buy from the guard, as any wallet sends one: 0.005 SOL buys about
-      // half of its 1,000 tokens (the program's tests). The pool held no
-      // SOL: what it holds now is what the buyer paid.
+      // A buy from the guard, as any wallet sends one: 0.00005 SOL buys about
+      // half of its 10 tokens (the program's tests). The pool held no SOL:
+      // what it holds now is what the buyer paid.
       const buyer = await stranger();
-      const paid = SOL / 200n;
+      const paid = SOL / 20_000n;
       await world.buy(buyer, mint, paid);
       const buyersTokens = await world.associatedAccount(buyer.address, mint);
       const bought = (await world.tokenAccount(buyersTokens))!.amount;

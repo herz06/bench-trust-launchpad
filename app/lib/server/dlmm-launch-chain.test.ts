@@ -1099,9 +1099,9 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
     // between the two steps: the sale then bought fewer tokens for its SOL.
     expect(await launchedWith(most - 1n)).toEqual(ok);
     expect(await launchedWith(least)).toEqual(ok);
-    // About 109 tokens fewer for 50 SOL, beside the stranger's 1,000.
+    // About 1.09 tokens fewer for 50 SOL, beside the stranger's 10.
     expect(wholeSupplys - dlmmPresaleTokens(curve(least), presale)).toBe(
-      108_866_903n
+      1_088_634n
     );
 
     // Less than the supply without the guard makes, or more than the whole

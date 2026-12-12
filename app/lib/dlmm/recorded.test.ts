@@ -577,7 +577,7 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
 
   test("between a launch's two steps the pool holds the launch's guard, and reads as a Bench pool: who asks knows from the launch record whether the token is live", () => {
     // The first step leaves the guard in the position (the program's
-    // LAUNCH_GUARD_TOKENS: 1,000 tokens), so the pool is a Bench pool in
+    // LAUNCH_GUARD_TOKENS: 10 tokens), so the pool is a Bench pool in
     // every field this folder reads, with the guard's liquidity alone. It
     // isn't a live token's: the trade page and the market take a token's
     // pool from its launch record, which the second step writes

@@ -988,11 +988,11 @@ fn a_buy_from_the_guard_goes_to_the_owner_and_the_launch_lands() {
     pad.set_owner_balance(SOL);
     let twin_claim = pad.dlmm_claim();
 
-    // The guard is 1,000 tokens over the whole range, so its price climbs
-    // steeply: 0.005 SOL buys about half of it and leaves the price at four
-    // times the floor's, 0.47 SOL buys 99%, and 1,000 SOL leave five
-    // thousandths of a token. What each act leaves the stranger holding, in
-    // base units; `sold` where they also sold.
+    // The guard is 10 tokens over the whole range, so its price climbs
+    // steeply: 0.00005 SOL buys about half of it and leaves the price at four
+    // times the floor's, 0.0047 SOL buys 99%, and 10 SOL leave 49 base units
+    // of it. What each act leaves the stranger holding, in base units; `sold`
+    // where they also sold.
     let acts: [(&str, Act, u64, bool); 7] = [
         (
             "one lamport, offered up to the top's tick",
@@ -1005,41 +1005,41 @@ fn a_buy_from_the_guard_goes_to_the_owner_and_the_launch_lands() {
             false,
         ),
         (
-            "a buy for 0.005 SOL",
+            "a buy for 0.00005 SOL",
             |pad, stranger| {
-                pad.dlmm_buy(stranger, SOL / 200);
+                pad.dlmm_buy(stranger, SOL / 20_000);
                 let price = pool_at(pad).0;
                 assert!(price > 2 * FLOOR_SQRT_PRICE && price < 21 * FLOOR_SQRT_PRICE / 10, "four times the floor's price");
             },
-            508_374_626,
+            5_083_742,
             false,
         ),
         (
-            "a buy for 0.47 SOL",
+            "a buy for 0.0047 SOL",
             |pad, stranger| {
-                pad.dlmm_buy(stranger, 47 * SOL / 100);
+                pad.dlmm_buy(stranger, 47 * SOL / 10_000);
             },
-            989_816_947,
+            9_898_156,
             false,
         ),
         (
-            "1,000 SOL, offered up to the top's tick",
+            "10 SOL, offered up to the top's tick",
             |pad, stranger| {
                 let a = pad.dlmm_addresses();
-                pad.fund_wsol(stranger, 1_000 * SOL);
+                pad.fund_wsol(stranger, 10 * SOL);
                 let arrays = [a.tick_array_lower, a.tick_array_upper];
-                ok(partial_fill(pad, stranger, true, 1_000 * SOL, Some(TOP_TICK), &arrays));
+                ok(partial_fill(pad, stranger, true, 10 * SOL, Some(TOP_TICK), &arrays));
                 // All of it was taken, and the price is far below the top.
                 assert_eq!(pad.token_amount(&stranger.wsol), 0);
                 assert!(pool_at(pad).1 < TOP_TICK / 2);
             },
-            999_995_151,
+            9_999_938,
             false,
         ),
         (
-            "a buy for 0.47 SOL, all of it sold back",
+            "a buy for 0.0047 SOL, all of it sold back",
             |pad, stranger| {
-                let tokens = pad.dlmm_buy(stranger, 47 * SOL / 100);
+                let tokens = pad.dlmm_buy(stranger, 47 * SOL / 10_000);
                 pad.dlmm_sell(stranger, tokens);
                 // The pool keeps the rounding of both: a hair above the
                 // floor, in the floor's tick.
@@ -1051,19 +1051,19 @@ fn a_buy_from_the_guard_goes_to_the_owner_and_the_launch_lands() {
             true,
         ),
         (
-            "pushed to the lowest tick first, then a buy for 0.005 SOL",
+            "pushed to the lowest tick first, then a buy for 0.00005 SOL",
             |pad, stranger| {
                 let a = pad.dlmm_addresses();
                 ok(partial_fill(pad, stranger, false, 1, Some(LOWEST_TICK), &[a.tick_array_lower]));
                 // The way back up to the floor is free too, and the guard
                 // sells from the floor as before: no token is any cheaper.
-                pad.dlmm_buy(stranger, SOL / 200);
+                pad.dlmm_buy(stranger, SOL / 20_000);
             },
-            508_374_626,
+            5_083_742,
             false,
         ),
         (
-            "a bitmap extension, tick arrays, room in the oracle, lamports sent ahead, then a buy for 0.47 SOL",
+            "a bitmap extension, tick arrays, room in the oracle, lamports sent ahead, then a buy for 0.0047 SOL",
             |pad, stranger| {
                 let a = pad.dlmm_addresses();
                 let wallet = stranger.wallet.insecure_clone();
@@ -1077,9 +1077,9 @@ fn a_buy_from_the_guard_goes_to_the_owner_and_the_launch_lands() {
                     pad.env.send_lamports(&address, rent);
                 }
                 pad.env.send_lamports(&a.launch_wsol, 12_345);
-                pad.dlmm_buy(stranger, 47 * SOL / 100);
+                pad.dlmm_buy(stranger, 47 * SOL / 10_000);
             },
-            989_816_947,
+            9_898_156,
             false,
         ),
     ];
@@ -1173,35 +1173,35 @@ fn only_buying_the_whole_guard_opens_a_pool_before_its_launch() {
     // the top of Bench's range, and the second step refuses an opened pool.
     // With the guard in the range, the price gets there only by buying every
     // token of it: the guard's liquidity times the way from the floor to the
-    // top (prices as square roots with 64 fractional bits), 296 million SOL
-    // for 1,000 tokens, and DLMM Pro's fee on top.
+    // top (prices as square roots with 64 fractional bits), 3 million SOL
+    // for 10 tokens, and DLMM Pro's fee on top.
     let (mut pad, payer) = between_the_steps(1_000 * SOL);
     let a = pad.dlmm_addresses();
     let both = [a.tick_array_lower, a.tick_array_upper];
     let to_the_top = u64::try_from((GUARD_LIQUIDITY * (TOP_SQRT_PRICE - FLOOR_SQRT_PRICE)).div_ceil(1 << 64)).unwrap();
-    assert_eq!(to_the_top / SOL, 296_105_003);
+    assert_eq!(to_the_top / SOL, 2_961_046);
 
-    // A hundred million SOL don't get there: the pool stays closed, the
-    // launch lands, and the SOL is the owner's.
+    // A million SOL don't get there: the pool stays closed, the launch
+    // lands, and the SOL is the owner's.
     let world = pad.env.svm.clone();
     let stranger = pad.trader();
-    pad.fund_wsol(&stranger, 100_000_000 * SOL);
-    ok(partial_fill(&mut pad, &stranger, true, 100_000_000 * SOL, Some(TOP_TICK), &both));
+    pad.fund_wsol(&stranger, 1_000_000 * SOL);
+    ok(partial_fill(&mut pad, &stranger, true, 1_000_000 * SOL, Some(TOP_TICK), &both));
     assert_eq!(pad.token_amount(&stranger.wsol), 0);
     assert!(!target_reached(&pad));
     send_dlmm_second_step(&mut pad, &payer);
-    let net = 100_000_000 * SOL - dlmm_presale_fee(100_000_000 * SOL);
+    let net = 1_000_000 * SOL - dlmm_presale_fee(1_000_000 * SOL);
     assert!(pad.waiting() <= net && pad.waiting() + 1 >= net);
 
-    // The whole of it does: 300.6 million SOL with the fee.
+    // The whole of it does: 3.006 million SOL with the fee.
     pad.env.svm = world;
     let stranger = pad.trader();
-    let offered = 400_000_000 * SOL;
+    let offered = 4_000_000 * SOL;
     pad.fund_wsol(&stranger, offered);
     ok(partial_fill(&mut pad, &stranger, true, offered, Some(TOP_TICK), &both));
     let paid = offered - pad.token_amount(&stranger.wsol);
     assert_eq!(paid, to_the_top + dlmm_presale_fee(paid));
-    assert_eq!(paid / SOL, 300_614_217);
+    assert_eq!(paid / SOL, 3_006_138);
     assert_eq!(pool_at(&pad), (TOP_SQRT_PRICE, TOP_TICK, 0));
     assert_eq!(pad.token_amount(&stranger.tokens), GUARD_TOKENS_OUT);
     assert!(target_reached(&pad));
@@ -1209,9 +1209,9 @@ fn only_buying_the_whole_guard_opens_a_pool_before_its_launch() {
 
     // Selling it all back at once returns most of it, and the pool stays
     // opened: what it costs to stop one launch is what DLMM Pro's fees keep
-    // of 300 million SOL, 5.5 million.
+    // of 3 million SOL, 55,751 SOL.
     let returned = pad.dlmm_sell(&stranger, GUARD_TOKENS_OUT);
-    assert_eq!((paid - returned) / SOL, 5_575_191);
+    assert_eq!((paid - returned) / SOL, 55_751);
     assert!(target_reached(&pad));
     fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
 }

@@ -58,9 +58,9 @@ pub const DLMM_LIQUIDITY: u128 = 1_449_264_387_631;
 /// between the two stays in the pool, and the supply less that unit makes
 /// the same liquidity as the whole supply (`launchLiquidityAfterGuard`).
 pub const GUARD_TOKENS: u64 = bench::LAUNCH_GUARD_TOKENS;
-pub const GUARD_LIQUIDITY: u128 = 69_012_589;
-pub const GUARD_TOKENS_IN: u64 = 999_999_988;
-pub const GUARD_TOKENS_OUT: u64 = 999_999_987;
+pub const GUARD_LIQUIDITY: u128 = 690_125;
+pub const GUARD_TOKENS_IN: u64 = 9_999_987;
+pub const GUARD_TOKENS_OUT: u64 = 9_999_986;
 /// What the guard's way in and out leaves in the pool's token account.
 pub const GUARD_LEFT_IN_POOL: u64 = GUARD_TOKENS_IN - GUARD_TOKENS_OUT;
 /// What the launch's add of `DLMM_LIQUIDITY` takes of the supply, by the SDK

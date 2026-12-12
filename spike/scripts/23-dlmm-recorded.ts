@@ -325,10 +325,10 @@ const BENCH_CONFIG_ADDRESS = new PublicKey(
 const SUPPLY = 21_000_000_000_000n;
 /**
  * What a launch's first step puts into the pool from the vault and its
- * second takes out again, since step 58: 1,000 tokens (the program's
+ * second takes out again, since step 58: 10 tokens (the program's
  * LAUNCH_GUARD_TOKENS; script 22 holds it too).
  */
-const LAUNCH_GUARD_TOKENS = 1_000_000_000n;
+const LAUNCH_GUARD_TOKENS = 10_000_000n;
 /** Bench's fee schedule (docs/fee-schedule.md): 1.5% falling by 0.06% in each of 19 steps, for good. */
 const FEE = {
   baseFeeMode: 3,
