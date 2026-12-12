@@ -2149,6 +2149,29 @@ Details and exact values live in the files above.
     - **On the dev server** the fake X accounts' searches wait 700 ms (`x-directory.dev.ts`: `FAKE_SEARCH_WAIT_MS`), so the row shows as members see it on the live site. Their lookup of a handle doesn't wait, so the typed handle's account comes at once there. Tests build the fake without the wait.
     - **Not changed:** the server's search, its 15 minutes' memory and its one retry after a 429.
     - **Checked:** the tests of the changed files (177): the new helpers' (what a search is kept under, which accounts still fit, the typed handle's account first and once, the page's memory), the route's `exact=1` (an account without its id, nothing for what isn't a handle or for a handle nobody holds, a failed lookup), the browser's request for it, the fake's wait, and the search limit of 240; the type check, the linter and the format check of the changed files; one production build and its check for dev code. In Edge, the list's markup in the real stylesheet, at 1,280 and 390 px wide in both themes: the loading sign in the pictures' column, its words in line with the handles, a line above it under accounts, no page wider than its window. The field itself was not used in a browser: it needs a signed-in member.
+60. **X's login code reaches Turnkey encrypted, in two steps** (2026-12-12). Turnkey ends the exchange Bench used on 2027-01-23 (its mail of 2026-12-07): from that day nobody could sign in or up. The user: "I think it can go live with the december update", and yes to building it on a branch of its own with the encryption on Bench's server; the user approved the plan the same day. The branch `turnkey-oauth2-v2`: the app only.
+    - **The exchange** (`x-oauth.ts`: `exchangeXCode`; `connections-and-approvals.md`, §7, Wallet authority, item 1): Turnkey hands out a signed key for this one sign-in, Bench's server encrypts X's code to it, and Turnkey answers with the identity token as before. Everything after the token is as it was. A refused step ends the sign-in and is logged by its name and Turnkey's error number; the code never falls back to the first version, as Turnkey asks.
+    - **At most 15 X sign-ins at once** (`passkey-runtime.ts`: `xSignInsAtOnce`). X's code lives 30 seconds, and it now waits for two turns among Turnkey's requests, not one. The 16th is told at once, its code unused: "Too many sign-ins right now. Wait a minute, then sign in with X again." Simulated with the real throttle, 60 sign-ins within one minute:
+
+        | Who gets in | Before | Two steps, no limit | Two steps, 15 at once |
+        | --- | --- | --- | --- |
+        | Returning members | 50 | 22 | 31 |
+        | New members | 3 | 11 | 18 |
+        | Codes that ran out | 0 | 27 (returning), 34 (new) | 0 |
+
+        At a steady 17 returning or 10 new members a minute the limit doesn't come into play. It follows `TURNKEY_SERVER_REQUESTS_PER_SECOND`: more of them let more in.
+    - **The alerts** (`turnkey-activity.ts`): the new first step passes quietly; the first version of the exchange now raises one, which shows whether anything still uses it.
+    - **The fake Turnkey** hands out signed keys too (one exchange each, 5 minutes), decrypts the login and refuses it in the words the real one used on the test organization.
+    - **Packages:** `@turnkey/crypto` 2.15.0 and `@turnkey/sdk-server` 8.12.0, both on the server. The browser's `@turnkey/core` stays at 2.13.2: its files hold the same 173 packages in the same versions, and Bench's own browser files are the same. npm now keeps a second copy of `@turnkey/crypto` 2.13.3 for it, 19 KB more to load once with the sign-in (compressed), until `@turnkey/core` moves up too. Upgrade `@turnkey/sdk-server` only with the sign-in's tests and one real X login: a version of it can change how the login is sent.
+    - **A build's type check may use 4 GB** (`next.config.ts`). The new package brings type files of 20 MB, so the check needs about 2.5 GB, and Node stops a process at about 2 on a machine with 8 (CI's). Before, it needed just under that limit. Run by hand, it wants the same: `NODE_OPTIONS=--max-old-space-size=4096 npx tsc --noEmit`.
+    - **Not changed:** the browser's part of the sign-in, the X app, Turnkey's credential and every setting. No migration.
+    - **Checked:**
+        - **On the test organization, with made-up codes:** both steps answer; a key older than 5 minutes, a credential id in capitals, a nonce that is no hash and another provider's name are each refused by name. A made-up code gets Turnkey's general error (13), with a used key as with a new one, so that a key works only once rests on Turnkey's documentation.
+        - **With the tests:** a whole sign-in and sign-up; a key used twice, expired, signed by somebody else or made for another organization; a wrong client ID, nonce or verifier; a refused first step that never reaches the second or the old exchange; nothing secret in the log; the 16th sign-in, and places freed after a success, a failure and a request nobody answers; the alerts. 14 mistakes made on purpose in the new code were each caught by a test.
+        - **In Edge, on a dev server with the fake Turnkey:** a new member signs up, signs out and comes back with the passkey. 18 made-up logins at once: 15 went through the exchange, the last after 14.6 s, and 3 were told to wait within 0.1 s.
+        - **The builds of `main` and of this branch, module by module,** for the browser's part; the production build, its check for dev code, the advisories, the linter and the format.
+    - **To confirm with real X logins ([VERIFY]):** X's answer to a real code through the two steps, for a returning and a new member on the test organization, then once on bench.markets after the deploy.
+    - **Going back:** the previous build on Railway, until 2027-01-23. After that day no older build signs anyone in.
 
 ## Questions for Meteora
 
