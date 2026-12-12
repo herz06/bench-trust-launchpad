@@ -15,6 +15,10 @@ import {
   type FillBook,
 } from "../../generated/bench";
 import { RetiredTokenError, venueOf } from "../amm/venue";
+import {
+  BENCH_LOADED_DATA_LIMIT,
+  MOST_LOADED_DATA,
+} from "../chain/loaded-data";
 import { isPlainWallet } from "../chain/plain-wallet";
 import { refundWaits, tokensWaitingIn } from "../chain/ticket-seal";
 import { decodeTokenAccount } from "../chain/token-account";
@@ -281,7 +285,7 @@ export const REVEAL_CONCURRENCY = 16;
  * R-H015-V2): a depositor's wallet given megabytes of data would otherwise
  * stall that ticket, and through the claims the whole run.
  */
-export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 64 * 1024 * 1024;
+export const MAX_LOADED_ACCOUNTS_DATA_SIZE = MOST_LOADED_DATA;
 
 /**
  * The most a close's follow-up may spend (the verification round's N-15),
@@ -293,12 +297,12 @@ export const CLOSE_FOLLOW_UP_MAX_LAMPORTS = 10n * 1_000_000_000n;
 
 /**
  * The fill's transactions load Bench's program and a few small accounts
- * (2 MiB, as for a deposit), and the close's orders account, which grows
+ * (../chain/loaded-data.ts), and the close's orders account, which grows
  * with the sale: 92 bytes an order (fill-chain.ts: ordersSize). So does each
  * transaction that names the orders account: the launch's with the fill in
  * it, and each payout's.
  */
-export const FILL_LOADED_ACCOUNTS_DATA_SIZE_BASE = 2 * 1024 * 1024;
+export const FILL_LOADED_ACCOUNTS_DATA_SIZE_BASE = BENCH_LOADED_DATA_LIMIT;
 
 /**
  * The most accounts a transaction may name (a version 1 message's static
@@ -358,12 +362,12 @@ export function payoutBatchSize(senderIsSettingsPayer: boolean): number {
 export const PAYOUT_COMPUTE_UNITS_BASE = 40_000;
 export const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 35_000;
 /**
- * Bench's program (1,371,728 bytes in devnet's program account), SPL Token
- * and a batch's small accounts; the close's orders account comes on top
+ * Bench's program, SPL Token and a batch's small accounts
+ * (../chain/loaded-data.ts); the close's orders account comes on top
  * (`ordersSize`). The associated token program isn't loaded any more:
  * nothing calls it.
  */
-export const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+export const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 
 /**
  * Payout transactions of one token in flight at once. Every batch is sent at

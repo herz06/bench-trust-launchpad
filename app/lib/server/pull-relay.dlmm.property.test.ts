@@ -103,7 +103,7 @@ import {
  */
 
 const CU_CAP = 600_000;
-const LOADED_CAP = 8 * 1024 * 1024;
+const LOADED_CAP = 32 * 1024 * 1024;
 const PRIORITY_CAP = 20_000n;
 const MIN_TIP = MIN_TIP_LAMPORTS;
 const MAX_TIP = MAX_TIP_LAMPORTS;

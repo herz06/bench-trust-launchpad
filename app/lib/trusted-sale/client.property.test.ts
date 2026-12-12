@@ -175,7 +175,7 @@ beforeAll(async () => {
     member: wallet,
     caps: {
       computeUnitLimit: 100_000,
-      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      loadedAccountsDataSizeLimit: 12 * 1024 * 1024,
       priorityFee: 20_000,
       heapSize: 256 * 1024,
     },
@@ -398,7 +398,7 @@ async function prepare(input: PreparedOne) {
         {
           // The budgets Bench's prepare sets (../trusted-sale/budget.ts).
           computeUnitLimit: input.action === "deposit" ? 100_000 : 40_000,
-          loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+          loadedAccountsDataSizeLimit: 12 * 1024 * 1024,
         },
         m
       )

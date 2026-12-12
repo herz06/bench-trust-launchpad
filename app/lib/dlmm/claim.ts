@@ -19,6 +19,7 @@ import {
   getDlmmClaimFeesInstructionAsync,
   getDlmmCollectFeesInstructionAsync,
 } from "../../generated/bench";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
@@ -32,8 +33,9 @@ import {
  */
 export const DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT = 150_000;
 export const DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT = 150_000;
-/** Both load DLMM Pro, Bench's program and the token programs. */
-export const DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
+/** Both load DLMM Pro, Bench's program and the token programs (../chain/loaded-data.ts). */
+export const DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  SEVERAL_PROGRAMS_LOADED_DATA_LIMIT;
 
 /** `dlmm_claim_fees` of `owner`'s token `mint`, paid by `payer` (Bench's payer in every claim Bench prepares). */
 export async function buildDlmmClaimFeesInstruction(

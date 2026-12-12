@@ -93,7 +93,7 @@ import {
 
 const MAX_SIZE = 4096;
 const CU_CAP = 200_000;
-const LOADED_CAP = 2 * 1024 * 1024;
+const LOADED_CAP = 12 * 1024 * 1024;
 /** The cap the relays had until 2026-11-13: still a value worth trying. */
 const PRIORITY_CAP = 20_000n;
 const SYSVAR_INSTRUCTIONS = address(

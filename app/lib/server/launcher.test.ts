@@ -6376,7 +6376,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
     expect(sent.signers).toEqual([w.payer.address]);
     expect(sent.config).toEqual({
       computeUnitLimit: SWEEP_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      loadedAccountsDataSizeLimit: 12 * 1024 * 1024,
     });
     expect(sent.instructions.map((instruction) => instruction.kind)).toEqual([
       "sweep-treasury",

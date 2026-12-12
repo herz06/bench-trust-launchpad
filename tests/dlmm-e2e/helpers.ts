@@ -92,6 +92,7 @@ import {
   getSetDlmmTemplateInstructionAsync,
   getSetTreasuryInstructionAsync,
 } from "@/app/generated/bench";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "@/app/lib/chain/loaded-data";
 import {
   toWatchTransaction,
   type RpcTransaction,
@@ -100,7 +101,10 @@ import {
 import { dlmmTemplateArguments } from "@/app/lib/dlmm/bench-settings";
 import { benchPoolOf } from "@/app/lib/dlmm/pool";
 import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
-import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
+import {
+  TOKEN_2022_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
+} from "@/app/lib/launch-addresses";
 import {
   approvalExpiry,
   KEY_APPROVAL_LIFETIME,
@@ -165,6 +169,8 @@ import {
   secretTransaction,
 } from "@/app/lib/trusted-sale/seal";
 import {
+  DLMM_PRO_PROGRAM,
+  enlargeProgram,
   writeAccount,
   writeDlmmFixtures,
   writeProgram,
@@ -302,7 +308,7 @@ export async function createDlmmWorld(name: string) {
       setTransactionMessageConfig(
         {
           computeUnitLimit: 400_000,
-          loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+          loadedAccountsDataSizeLimit: SEVERAL_PROGRAMS_LOADED_DATA_LIMIT,
         },
         pipe(
           createTransactionMessage({ version: 1 }),
@@ -459,6 +465,7 @@ export async function createDlmmWorld(name: string) {
       readFileSync(path),
       authority.address
     );
+    await enlargeProgram(rpcUrl, programId, authority.address);
     return true;
   }
 
@@ -931,6 +938,12 @@ export async function createDlmmWorld(name: string) {
     );
     await ensureProgram(TOKEN_METADATA_PROGRAM_ADDRESS, METAPLEX_SO, authority);
     const dlmm = await writeDlmmFixtures(rpcUrl, authority.address);
+    // The other two programs of a launch that anybody can enlarge. A surfnet
+    // that forks a cluster has DLMM Pro already: there both stay as the
+    // cluster's own (.github/workflows/live-programs.yml).
+    if (dlmm.program)
+      for (const program of [DLMM_PRO_PROGRAM, TOKEN_2022_PROGRAM_ADDRESS])
+        await enlargeProgram(rpcUrl, program, authority.address);
     if (!dlmm.memo)
       throw new Error(
         "SPL Memo isn't on this surfnet: DLMM Pro's instructions as Bench sends them name it"

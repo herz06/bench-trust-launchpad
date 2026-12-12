@@ -158,6 +158,10 @@ import {
   type Global,
 } from "../app/generated/bench";
 import {
+  BENCH_LOADED_DATA_LIMIT,
+  SEVERAL_PROGRAMS_LOADED_DATA_LIMIT,
+} from "../app/lib/chain/loaded-data";
+import {
   toWatchTransaction,
   type RpcTransaction,
 } from "../app/lib/chain/transactions";
@@ -301,10 +305,10 @@ const USAGE =
 /**
  * For the simulated close of `--expect-refusal`: `close_sale` used 9,006
  * compute units in the program's tests; the program itself is what the
- * transaction loads (0.65 MB).
+ * transaction loads.
  */
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
-const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -1624,7 +1628,7 @@ async function simulateAs(
     setTransactionMessageConfig(
       {
         computeUnitLimit: 400_000,
-        loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+        loadedAccountsDataSizeLimit: SEVERAL_PROGRAMS_LOADED_DATA_LIMIT,
       },
       pipe(
         createTransactionMessage({ version: 1 }),

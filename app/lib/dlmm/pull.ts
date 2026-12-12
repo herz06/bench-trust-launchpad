@@ -20,6 +20,7 @@ import {
   getDlmmWithdrawAllInstructionAsync,
   type PasskeyApprovalArgs,
 } from "../../generated/bench";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import {
   findDlmmOrderAddresses,
   findDlmmTokenAccounts,
@@ -35,8 +36,9 @@ import {
  * (3,000 to 20,000). Decided 2026-11-20: 450,000.
  */
 export const DLMM_PULL_COMPUTE_UNIT_LIMIT = 450_000;
-/** The pull loads DLMM Pro (1.55 MB), Bench's program (1.35 MB) and the token programs. */
-export const DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
+/** The pull loads DLMM Pro, Bench's program and the token programs (../chain/loaded-data.ts). */
+export const DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  SEVERAL_PROGRAMS_LOADED_DATA_LIMIT;
 
 /**
  * `dlmm_withdraw_all` of `owner`'s token `mint`, its rent lent by `payer`

@@ -20,6 +20,7 @@ import {
   type KeyPairSigner,
   type ReadonlyUint8Array,
 } from "@solana/kit";
+import { LARGEST_ACCOUNT_DATA_SIZE } from "../../app/lib/chain/loaded-data";
 import { sendAdminInstruction } from "./admin-transaction";
 
 /** Rent per byte of account data, plus 128 bytes of overhead per account. */
@@ -67,6 +68,30 @@ export async function writeProgram(
       upgradeAuthority,
     ]);
   }
+}
+
+/** The loader's own bytes in front of a program's code, in the account that holds it. */
+const PROGRAM_DATA_HEADER = 45;
+
+/**
+ * Makes the account a program's code lives in the largest an account can be,
+ * as any wallet can on a real cluster (app/lib/chain/loaded-data.ts): one
+ * zero written at its last byte, and the surfnet fills what lies between
+ * with zeros. The code in it stays as it is. The end-to-end tests load the
+ * programs so, and every transaction then meets the most it may ever have
+ * to load.
+ */
+export async function enlargeProgram(
+  rpcUrl: string,
+  programId: Address,
+  upgradeAuthority: Address
+): Promise<void> {
+  await surfnetCall(rpcUrl, "surfnet_writeProgram", [
+    programId,
+    "00",
+    LARGEST_ACCOUNT_DATA_SIZE - PROGRAM_DATA_HEADER - 1,
+    upgradeAuthority,
+  ]);
 }
 
 /** Writes an account's lamports, owner and data with `surfnet_setAccount`. */
