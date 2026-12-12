@@ -94,6 +94,7 @@ import { findDlmmPoolAddress } from "@/app/lib/dlmm/addresses";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
+  findDlmmTokenAccounts,
   type DlmmLaunchAddresses,
 } from "@/app/lib/dlmm/bench-addresses";
 import { dlmmConfigOf } from "@/app/lib/dlmm/bench-settings";
@@ -102,6 +103,7 @@ import {
   dlmmPresaleTokens,
 } from "@/app/lib/dlmm/launch-template";
 import {
+  DLMM_POOL_AUTHORITY_ADDRESS,
   DLMM_PRO_PROGRAM_ADDRESS,
   POOL_TYPE_DYNAMIC,
 } from "@/app/lib/dlmm/program";
@@ -1539,12 +1541,14 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         const a = await launchAddresses(owner);
         return [a.bitmapExtension];
       })();
-      // Its accounts and their roles as the interface file names them.
+      // Its accounts and their roles as the interface file names them
+      // (DLMM Pro 0.2.0 added its pool authority, read-only).
       const initialize = DLMM_INTERFACE.instructions.find(
         ({ name }) => name === "initialize_tick_bitmap_extension"
       )!;
       const named: Record<string, Address> = {
         pool: dlmm!.pool,
+        pool_authority: DLMM_POOL_AUTHORITY_ADDRESS,
         tick_array_bitmap_extension: bitmap,
         funder: someone.address,
         system_program: SYSTEM_PROGRAM,
@@ -1594,6 +1598,133 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(sentSince(before).length).toBeGreaterThanOrEqual(2);
       await expectLaunchedOnDlmm(owner, presale);
       expect(await listUnpaidTickets(RPC!, mint)).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a stranger buys from the guard between the two steps: the settle job's second step takes the guard out, moves the price back onto the floor for nothing and launches; the buyer keeps what they bought, and what they paid waits for the owner",
+    async () => {
+      const presale = SOL / 2n;
+      const { owner } = await world.ownerWithSale("guard-buyer", [presale]);
+      await world.close(owner);
+      await strangersFirstStep(owner, await stranger());
+      const mint = world.mints.get(owner)!;
+      const a = await launchAddresses(owner);
+      const guardIn = (await world.tokenAccount(a.reserveX))!.amount;
+
+      // A buy from the guard, as any wallet sends one: 0.005 SOL buys about
+      // half of its 1,000 tokens (the program's tests). The pool held no
+      // SOL: what it holds now is what the buyer paid.
+      const buyer = await stranger();
+      const paid = SOL / 200n;
+      await world.buy(buyer, mint, paid);
+      const buyersTokens = await world.associatedAccount(buyer.address, mint);
+      const bought = (await world.tokenAccount(buyersTokens))!.amount;
+      expect(bought).toBeGreaterThan(0n);
+      expect(bought).toBeLessThan(guardIn);
+      expect((await world.tokenAccount(a.reserveX))!.amount).toBe(
+        guardIn - bought
+      );
+      expect((await world.tokenAccount(a.reserveY))!.amount).toBe(paid);
+
+      // The settle job, as `npm run settle-sales -- --run` runs it.
+      const lines: string[] = [];
+      const before = new Set(world.seen);
+      const report = await settleSales(
+        {
+          ...(await createSettleDependencies({
+            benchPayer: world.payer,
+            rpcUrl: RPC!,
+            trustLevels: world.levels,
+            print: (line) => lines.push(line),
+          })),
+          sender: world.sender(),
+          now: () => world.clock,
+        },
+        { mode: "run", maxLamports: SOL }
+      );
+      console.log(lines.map((line) => `[dlmm-e2e] ${line}`).join("\n"));
+      expect(report.stopped).toBeUndefined();
+      expect(report.launched).toBeGreaterThanOrEqual(1);
+
+      // The second step alone, and in it DLMM Pro's calls: the guard out,
+      // the price down to the floor and up into the floor's own tick for
+      // nothing (DLMM Pro 0.2.0's swap_partial_fill), the supply in, the
+      // sale's buy. Six calls more than an untouched pool's at the most
+      // (the program's tests).
+      const seconds = (
+        await Promise.all(
+          sentSince(before).map(async (signature) => {
+            const landed = await landedTransaction(signature);
+            const step = dlmmStepOf(landed.own, mint, "launch");
+            return step ? { step, computeUnits: landed.computeUnits } : null;
+          })
+        )
+      ).filter((found) => found !== null);
+      expect(seconds).toHaveLength(1);
+      const [{ step, computeUnits }] = seconds;
+      const nameOf = (data: Uint8Array) =>
+        DLMM_INTERFACE.instructions.find(({ discriminator }) =>
+          discriminator.every((byte, at) => data[at] === byte)
+        )?.name ?? "unknown";
+      expect(
+        step.called
+          .filter(
+            ({ programAddress, data }) =>
+              programAddress === DLMM_PRO_PROGRAM_ADDRESS &&
+              !EVENT_TAG.every((byte, at) => data[at] === byte)
+          )
+          .map(({ data }) => nameOf(data))
+      ).toEqual([
+        "remove_liquidity_by_bps",
+        "swap_partial_fill",
+        "swap_partial_fill",
+        "add_liquidity_imbalance",
+        "swap",
+      ]);
+      expect(callsOf(step)).toBeGreaterThan(SECOND_STEP_CALLS);
+      expect(callsOf(step)).toBeLessThanOrEqual(SECOND_STEP_CALLS + 6);
+      console.log(
+        `[dlmm-e2e] the second step after a buy from the guard: ${callsOf(step)} calls, compute units ${computeUnits}`
+      );
+
+      // Launched, and the app's read-back holds it. The launch bought less
+      // than an untouched pool's: the buyer's tokens make no liquidity.
+      const ref = world.tokenRef(owner);
+      expect(await verifyLaunch(world.reader(), ref)).toEqual({ ok: true });
+      const record = (await readLaunchRecord(world.reader(), mint))!;
+      expect(record.filledTotal).toBe(presale);
+      expect(record.tokensBought).toBeGreaterThan(0n);
+      expect(record.tokensBought).toBeLessThan(
+        dlmmPresaleTokens(TEMPLATE, presale)
+      );
+      // Every token is in the pool, with the sale's buyers, with the buyer
+      // from the guard, or dust in the vault; the buyer keeps theirs.
+      const inPool = (await world.tokenAccount(a.reserveX))!.amount;
+      const dust = (await world.tokenAccount(a.tokenVault))?.amount ?? 0n;
+      expect(inPool + record.tokensBought + bought + dust).toBe(TOTAL_SUPPLY);
+      expect((await world.tokenAccount(buyersTokens))!.amount).toBe(bought);
+      expect(await world.balance(a.launchPayer)).toBe(0n);
+      expect(await world.account(a.launchWsol)).toBeNull();
+
+      // What the buyer paid waits in the sale's vault for the owner's first
+      // claim: all of it but the pool's fee (1.5%), less a lamport of
+      // rounding at the most.
+      const { saleVault } = await findDlmmTokenAccounts({
+        owner: world.walletOf(owner),
+        mint,
+      });
+      const vaultAccount = (await world.account(saleVault))!;
+      const waiting =
+        (await world.balance(saleVault)) -
+        (await world.reader().minimumBalance(vaultAccount.data.length));
+      const net = paid - presaleFee(paid);
+      expect(waiting).toBeLessThanOrEqual(net);
+      expect(waiting).toBeGreaterThanOrEqual(net - 1n);
+      console.log(
+        `[dlmm-e2e] a buy from the guard: paid ${paid} lamports for ${bought} base units; ${waiting} lamports wait for the owner`
+      );
     },
     TIMEOUT_MS
   );
