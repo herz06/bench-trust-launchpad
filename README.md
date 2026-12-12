@@ -51,7 +51,7 @@ Bench started in January 2026 as a protocol for opportunity markets. Its people-
 3. **Connect.** Invite people by their X handle, up to 20 invitations a day. They don't need to be on Bench yet. Invitations and connections are permanent: nothing can be withdrawn or removed, so broken trust can't be washed away later.
 4. **Your trusted sale opens.** At your first connection your token is created on-chain and your trusted sale opens. This is automatic: you sign nothing. It launches nothing either: that step stays yours (step 6).
 5. **The trusted sale.** Your connections deposit SOL as orders, each with a hidden trust level. They can withdraw in full until you close the sale. You can't touch their money. There is no time limit.
-6. **Close and launch.** When you choose, you close the sale with one signature. Within seconds the orders fill, your token's pool is created and the sale's money buys the first tokens. Depositors' tokens, and any SOL their orders didn't use, are paid out right after.
+6. **Close and launch.** When you choose, you close the sale with one signature. Within seconds the orders fill, your token's pool is created and the sale's money buys at the curve's starting price. Depositors' tokens, and any SOL their orders didn't use, are paid out right after.
 7. **Live trading.** Anyone can buy and sell your token. Every trade pays a fee, and your share builds up in SOL for you to claim.
 8. **The pull.** From launch on, you can take all the SOL in your token's pool at once, at any time. It exists only to connect the trust placed in you with your token's price, and it is likely never used: a pull betrays that trust, the price falls back to where it started, and your profile becomes public for good.
 
@@ -207,7 +207,7 @@ Who is behind a token is hidden by default.
 - **Your signature.** Every transaction from your wallet is signed in your browser by your own session. Bench's server never signs for you.
 - **Trusted-sale deposits** are held by Bench's program, not by the owner. They can be withdrawn in full until the close, and the owner's only way to the money is the pull, after launch.
 - **A fixed token.** The supply is minted once, nobody can mint more, and the token's name and image can't be changed.
-- **A fair launch.** Before launch, no token exists outside Bench's program, so nobody can trade early. Only Bench's program can create a token's pool, and the trusted sale's buy goes in before anyone can trade. The first public buyers pay the opening price, with no edge over the trusted sale.
+- **A fair launch.** Before launch, no token exists outside Bench's program. Only Bench's program can create a token's pool, and the trusted sale buys at the curve's starting price. If the launch's two steps land apart, the pool holds a guard of 10 tokens between them that anyone can buy; what they pay goes to the token's owner. After the launch, the first public buyers pay the opening price, with no edge over the trusted sale.
 - **Advice for owners:** turn on two-factor authentication for your X account.
 
 ## The app's pages
