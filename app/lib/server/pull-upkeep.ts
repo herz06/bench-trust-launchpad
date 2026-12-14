@@ -6,6 +6,7 @@ import {
   findBenchFeesPda,
   getSweepTreasuryInstructionAsync,
 } from "../../generated/bench";
+import { BENCH_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import {
   buildDlmmCollectFeesInstruction,
@@ -62,10 +63,11 @@ export const COLLECT_MIN_LAMPORTS = 10_000_000n;
 
 /**
  * `sweep_treasury`'s v1 budget. Measured in LiteSVM on 2026-11-10: 7,978
- * compute units; loaded data is Bench's program and three small accounts.
+ * compute units; loaded data is Bench's program and three small accounts
+ * (../chain/loaded-data.ts).
  */
 export const SWEEP_COMPUTE_UNIT_LIMIT = 20_000;
-export const SWEEP_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+export const SWEEP_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 /**
  * The job forwards the fees once this much has collected (1 SOL): a sweep
  * costs a 5,000-lamport fee, and the treasury is a multisig nobody wants a

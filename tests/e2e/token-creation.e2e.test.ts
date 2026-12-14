@@ -91,7 +91,11 @@ import {
   type OpeningMember,
 } from "@/app/lib/server/token-opening";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
-import { surfnetCall, writeProgram } from "../../scripts/lib/surfnet";
+import {
+  enlargeProgram,
+  surfnetCall,
+  writeProgram,
+} from "../../scripts/lib/surfnet";
 
 const RPC = process.env.TOKEN_E2E_RPC;
 const PROGRAM_SO = process.env.TOKEN_E2E_PROGRAM_SO;
@@ -207,6 +211,7 @@ suite("token creation end to end (version 1, fake Turnkey and storage)", () => {
         `${programId} isn't on this surfnet: on a fresh one, set TOKEN_E2E_PROGRAM_SO`
       );
     await writeProgram(RPC!, programId, readFileSync(path), authority.address);
+    await enlargeProgram(RPC!, programId, authority.address);
     return true;
   }
 

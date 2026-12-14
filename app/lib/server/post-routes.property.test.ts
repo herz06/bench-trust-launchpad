@@ -811,6 +811,7 @@ describe("POST /api/my-token/closing-soon/announce", () => {
           touches.sent += 1;
         },
         now: () => 1_794_140_800_000,
+        closesPaused: () => false,
       };
       await fc.assert(
         fc.asyncProperty(bodies({}), (sent) =>
@@ -1216,6 +1217,7 @@ describe("POST /api/close-sale/prepare and /relay", () => {
     isNetworkMember: async () => true,
     acceptedTerms: async () => true,
     allow: () => true,
+    closesPaused: () => false,
     dependencies: async () => relayDeps,
   });
   const read = () => ({

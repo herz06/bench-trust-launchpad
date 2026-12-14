@@ -2,7 +2,8 @@
  * My Token's two "closing soon" requests, from the owner's browser
  * (app/lib/server/closing-soon-handlers.ts):
  *
- *   fetchClosingSoon()     → until when the owner's signal shows, or null
+ *   fetchClosingSoon()     → until when the owner's signal shows, or null,
+ *                            and whether closing is paused for everyone
  *   announceClosingSoon()  → the press: until when it shows, and how many
  *                            mails go out
  *
@@ -94,8 +95,12 @@ export async function fetchClosingSoon(
     method: "GET",
     cache: "no-store",
   });
-  if (body.until === null) return { until: null };
-  if (isSeconds(body.until)) return { until: body.until };
+  // Paused only where Bench says so in as many words: an answer without it
+  // (a server a deploy behind) pauses nothing, and Bench's routes refuse
+  // a paused close whatever the page shows.
+  const allClosesPaused = body.allClosesPaused === true;
+  if (body.until === null) return { until: null, allClosesPaused };
+  if (isSeconds(body.until)) return { until: body.until, allClosesPaused };
   throw unreadable();
 }
 

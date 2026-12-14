@@ -346,12 +346,15 @@ run("closing soon, against Postgres", () => {
     const WALLET = "C5xBzwzBf4borMcPaChggaLCQZSmh2zGTqL8h5nZHJom" as Address;
     let clock: number;
     let sale: OwnSaleState;
+    /** Whether Bench has paused closing for everyone (CLOSES_PAUSED). */
+    let paused: boolean;
     let tasks: (() => Promise<void>)[];
     let sent: (readonly Mail[])[];
 
     beforeEach(() => {
       clock = T0.getTime();
       sale = { kind: "open", launchesOpen: true };
+      paused = false;
       tasks = [];
       sent = [];
     });
@@ -395,6 +398,7 @@ run("closing soon, against Postgres", () => {
         },
         mailer: async () => mailer,
         now: () => clock,
+        closesPaused: () => paused,
       });
       // The wallet's decryption is wallets.ts's own, tested there.
       return { ...deps, memberWallet: async () => WALLET };
@@ -482,11 +486,30 @@ run("closing soon, against Postgres", () => {
         expect(response.headers.get("cache-control")).toBe("private, no-store");
         return response.json();
       };
-      expect(await read()).toEqual({ until: null });
+      expect(await read()).toEqual({ until: null, allClosesPaused: false });
       await handleAnnounceClosingSoon(press(), routeDeps(lena));
-      expect(await read()).toEqual({ until: seconds(after(WINDOW_MS)) });
+      const until = seconds(after(WINDOW_MS));
+      expect(await read()).toEqual({ until, allClosesPaused: false });
+      // A pause is said with it, and takes back no signal that shows.
+      paused = true;
+      expect(await read()).toEqual({ until, allClosesPaused: true });
+      paused = false;
       clock = after(WINDOW_MS).getTime();
-      expect(await read()).toEqual({ until: null });
+      expect(await read()).toEqual({ until: null, allClosesPaused: false });
+    });
+
+    test("while Bench has paused closing for everyone: a press is refused, nothing stored or mailed", async () => {
+      const lena = await ownerWhoMayPress("lena_paused");
+      await connect(lena, await addMember("mira_paused"));
+      paused = true;
+      const response = await handleAnnounceClosingSoon(
+        press(),
+        routeDeps(lena)
+      );
+      expect(response.status).toBe(409);
+      expect((await response.json()).error.code).toBe("all_closes_paused");
+      expect(tasks).toEqual([]);
+      expect(await activatedMs(lena.id)).toBeNull();
     });
 
     test("a sale that isn't open, or launches that aren't: refused, nothing stored or mailed", async () => {

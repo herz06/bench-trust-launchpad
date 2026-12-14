@@ -20,8 +20,16 @@
 /** How long a signal shows: 3 days from the press (decided 2026-11-27), in seconds. */
 export const CLOSING_SOON_SECONDS = 3 * 24 * 60 * 60;
 
-/** The owner's own signal: until when it shows, in Unix seconds; null where none is active. */
-export type ClosingSoonPayload = { until: number | null };
+/**
+ * The owner's own signal: until when it shows, in Unix seconds; null where
+ * none is active. And whether Bench has paused closing for everyone
+ * (close-sale/paused.ts): My Token then offers neither the close nor a new
+ * signal.
+ */
+export type ClosingSoonPayload = {
+  until: number | null;
+  allClosesPaused: boolean;
+};
 
 /** What a press that started a signal answers. */
 export type AnnouncedPayload = {
@@ -45,6 +53,8 @@ export type AnnouncedPayload = {
  *   the token is live;
  * - `launches_not_open` (409): Bench hasn't opened launches yet, so nobody
  *   can close;
+ * - `all_closes_paused` (409): Bench has paused closing for everyone
+ *   (close-sale/paused.ts), so nobody can close for now;
  * - `already_active` (409): the connections were told less than 3 days
  *   ago; `until` says when that signal ends;
  * - `unavailable` (503): the chain or Bench's database can't be read.
@@ -59,6 +69,7 @@ export type ClosingSoonErrorCode =
   | "no_token"
   | "sale_not_open"
   | "launches_not_open"
+  | "all_closes_paused"
   | "already_active"
   | "unavailable";
 

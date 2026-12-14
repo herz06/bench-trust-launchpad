@@ -26,6 +26,7 @@ import {
   CloseSaleRequestError,
   type CloseSaleOutcome,
 } from "@/app/lib/close-sale/client";
+import { ALL_CLOSES_PAUSED_TEXT } from "@/app/lib/close-sale/paused";
 import { useDepositorsSeen } from "@/app/lib/hooks/use-badges";
 import { useClosingSoon } from "@/app/lib/hooks/use-closing-soon";
 import { useMarketToken } from "@/app/lib/hooks/use-market";
@@ -423,6 +424,7 @@ function MyTokenSection({
     view,
     launchesOpen: read.launchesOpen,
     hasPasskey: read.hasPasskey,
+    allClosesPaused: closingSoon.allClosesPaused,
     nowSeconds: Math.floor(now / 1000),
   });
   const claim = claimBoxOf(view, claimable, lamports);
@@ -442,6 +444,7 @@ function MyTokenSection({
     view,
     launchesOpen: read.launchesOpen,
     until: closingSoon.until,
+    allClosesPaused: closingSoon.allClosesPaused,
     nowSeconds: Math.floor(now / 1000),
   });
   /** A moment of the signal's, as the close box writes one: in the reader's own time zone. */
@@ -744,10 +747,12 @@ function MyTokenSection({
                     ? `Your sale opened again because the launch didn't come within 7 days. Depositors get a day to take their SOL back: you can close it again from ${closableTime(close.from)}.`
                     : close.kind === "launches_closed"
                       ? "Bench hasn't opened launches yet."
-                      : close.kind === "empty"
-                        ? "Nothing is committed yet: a sale closes once something is in it."
-                        : // The user's words, 2026-12-02.
-                          "Launching your token requires you to fully set up your passkey first."}
+                      : close.kind === "paused"
+                        ? ALL_CLOSES_PAUSED_TEXT
+                        : close.kind === "empty"
+                          ? "Nothing is committed yet: a sale closes once something is in it."
+                          : // The user's words, 2026-12-02.
+                            "Launching your token requires you to fully set up your passkey first."}
             </p>
             {close.kind === "no_passkey" ? (
               <Link className="btn primary" href="/settings#pulls">
@@ -804,18 +809,19 @@ function MyTokenSection({
           <div className="ctl">
             <b>{CLOSING_SOON_TITLE}</b>
             <p>{closingSoonBoxText(soon, soonTime)}</p>
-            {soon.kind !== "launches_closed" && (
-              <button
-                type="button"
-                className={`btn ${soon.kind === "active" ? "done" : "primary"}`}
-                disabled={busy || soon.kind !== "offer"}
-                onClick={() => setAsking("closing_soon")}
-              >
-                {soon.kind === "active"
-                  ? CLOSING_SOON_DONE
-                  : CLOSING_SOON_BUTTON}
-              </button>
-            )}
+            {soon.kind !== "launches_closed" &&
+              soon.kind !== "closes_paused" && (
+                <button
+                  type="button"
+                  className={`btn ${soon.kind === "active" ? "done" : "primary"}`}
+                  disabled={busy || soon.kind !== "offer"}
+                  onClick={() => setAsking("closing_soon")}
+                >
+                  {soon.kind === "active"
+                    ? CLOSING_SOON_DONE
+                    : CLOSING_SOON_BUTTON}
+                </button>
+              )}
           </div>
         )}
         {pull && (

@@ -33,6 +33,8 @@ export type ClosingSoonBox =
   | { kind: "active"; until: number }
   /** Bench hasn't opened launches: nobody can close yet, so nothing is offered. */
   | { kind: "launches_closed" }
+  /** Bench has paused closing for everyone (close-sale/paused.ts): nobody can close for now, so nothing is offered. */
+  | { kind: "closes_paused" }
   /** Not read yet: the button waits. */
   | { kind: "loading" };
 
@@ -48,6 +50,8 @@ export function closingSoonBoxOf(input: {
   launchesOpen: boolean | null;
   /** The owner's signal as Bench said it: until when, null for none; undefined while not read. */
   until: number | null | undefined;
+  /** Whether Bench has paused closing for everyone, as Bench said it with the signal; null while not read. */
+  allClosesPaused: boolean | null;
   /** Unix time now. */
   nowSeconds: number;
 }): ClosingSoonBox | null {
@@ -56,14 +60,20 @@ export function closingSoonBoxOf(input: {
   if (input.launchesOpen === false) return { kind: "launches_closed" };
   if (input.launchesOpen === null || input.until === undefined)
     return { kind: "loading" };
+  // A signal that shows already runs its 3 days, paused or not.
   if (input.until !== null && input.until > input.nowSeconds)
     return { kind: "active", until: input.until };
+  if (input.allClosesPaused === true) return { kind: "closes_paused" };
   return { kind: "offer" };
 }
 
 /** The user's words, 2026-12-02. Each connection still gets an email. */
 const OFFER_TEXT =
   "Let your connections know you want to close your Trusted Sale soon. They see a green circle around your profile for the next three days.";
+
+/** While Bench has paused closing for everyone: no button, as before launches open. */
+const CLOSES_PAUSED_TEXT =
+  "Closing is paused right now, so a close can't be announced.";
 
 /** What the box says; `when` writes a moment (Unix seconds) in the reader's own time zone. */
 export function closingSoonBoxText(
@@ -80,6 +90,8 @@ export function closingSoonBoxText(
       return `Your connections see a green circle around your profile until ${when(box.until)}.`;
     case "launches_closed":
       return "Bench hasn't opened launches yet.";
+    case "closes_paused":
+      return CLOSES_PAUSED_TEXT;
   }
 }
 

@@ -41,6 +41,7 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
   TOTAL_SUPPLY,
 } from "../../generated/bench";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import { sortsBeforeWsol } from "./mint-grinding";
 import {
   isPermanentMetadataUri,
@@ -169,13 +170,14 @@ const UNSET_ADDRESS = SYSTEM_PROGRAM_ADDRESS;
  *   owners and mints (the PDA bumps' searches vary). LiteSVM: 84,452.
  * - loaded account data: 1,278,130 bytes (Kit's estimator), mostly the two
  *   programs' data: Bench's 382,589 and Metaplex's 794,036 bytes.
- * Devnet's Metaplex is a different, larger build (1,295,389-byte program
- * data), about 0.5 MB more. So both limits keep twice the room: on v1 a limit
- * set high costs nothing (no priority fee is set), one set too low fails the
- * transaction.
+ * So the compute limit keeps twice the room, and the loaded data's fits both
+ * programs at the largest anybody can make their accounts
+ * (../chain/loaded-data.ts): on v1 a limit set high costs nothing (no
+ * priority fee is set), one set too low fails the transaction.
  */
 export const CREATE_TOKEN_COMPUTE_UNIT_LIMIT = 200_000;
-export const CREATE_TOKEN_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+export const CREATE_TOKEN_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  SEVERAL_PROGRAMS_LOADED_DATA_LIMIT;
 
 /** Metaplex's protocol fee for CreateMetadataAccountV3: 0.01 SOL. */
 export const METAPLEX_CREATE_FEE_LAMPORTS = 10_000_000n;

@@ -37,9 +37,10 @@ const UNTIL = 1_795_036_800;
 
 describe("the owner's signal", () => {
   test("one GET, never from a copy: until when it shows, or null", async () => {
-    const server = bench(() => json({ until: UNTIL }));
+    const server = bench(() => json({ until: UNTIL, allClosesPaused: false }));
     expect(await fetchClosingSoon({ fetch: server.fetch })).toEqual({
       until: UNTIL,
+      allClosesPaused: false,
     });
     expect(server.calls).toEqual([
       {
@@ -47,10 +48,36 @@ describe("the owner's signal", () => {
         init: { method: "GET", cache: "no-store" },
       },
     ]);
-    const none = bench(() => json({ until: null }));
+    const none = bench(() => json({ until: null, allClosesPaused: false }));
     expect(await fetchClosingSoon({ fetch: none.fetch })).toEqual({
       until: null,
+      allClosesPaused: false,
     });
+  });
+
+  test("closing paused for everyone: only where Bench says so in as many words", async () => {
+    for (const until of [UNTIL, null]) {
+      const paused = bench(() => json({ until, allClosesPaused: true }));
+      expect(await fetchClosingSoon({ fetch: paused.fetch })).toEqual({
+        until,
+        allClosesPaused: true,
+      });
+    }
+    // An answer without it, or with anything but `true`, pauses nothing:
+    // Bench's routes refuse a paused close whatever the page shows.
+    for (const said of [undefined, false, null, 1, "true", "1", {}]) {
+      const server = bench(() =>
+        json(
+          said === undefined
+            ? { until: null }
+            : { until: null, allClosesPaused: said }
+        )
+      );
+      expect(await fetchClosingSoon({ fetch: server.fetch })).toEqual({
+        until: null,
+        allClosesPaused: false,
+      });
+    }
   });
 
   test("an answer that isn't one: request_failed", async () => {

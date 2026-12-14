@@ -1,6 +1,10 @@
 import "server-only";
 import { z } from "zod";
 import {
+  ALL_CLOSES_PAUSED_CODE,
+  ALL_CLOSES_PAUSED_TEXT,
+} from "../close-sale/paused";
+import {
   CloseSaleError,
   prepareCloseSale,
   relayCloseSale,
@@ -25,6 +29,12 @@ import { readJsonBody } from "./read-body";
  *   network and the sign-up come before the body, which is read with a cap
  *   (read-body.ts; the second review's H-14). Every request counts, the
  *   relay's "close pending" answers too: each of them is a request read.
+ * - While Bench has paused closing for everyone (`closesPaused`; the
+ *   server's CLOSES_PAUSED, close-sale/paused.ts), both routes refuse with
+ *   `all_closes_paused` (503) right after the member's limit: no close is
+ *   prepared, and none is signed or sent, one prepared before the pause
+ *   among them. A close that landed before the pause is launched by the
+ *   settle job, as any close whose relay didn't finish.
  * - prepare: `{}`. The sale is the member's own, so the request names
  *   nothing. Answers `{ transaction }`, the unsigned v1 transaction for the
  *   member to sign with their Turnkey wallet.
@@ -54,6 +64,8 @@ export type CloseSaleHandlerDependencies = {
   acceptedTerms(memberId: string): Promise<boolean>;
   /** The route's limit per member (close-sale-runtime.ts), asked before the body. Asking counts. */
   allow(memberId: string): boolean;
+  /** Whether Bench has paused closing for everyone (env.ts: CLOSES_PAUSED). */
+  closesPaused(): boolean;
   /** prepare's or relay's dependencies; a limit among them isn't asked again. */
   dependencies(): Promise<CloseSaleDependencies>;
 };
@@ -109,6 +121,10 @@ async function handle(
         "rate_limited",
         "Too many requests; try again in a few minutes"
       );
+    }
+    if (deps.closesPaused()) {
+      console.error(`[close-sale] ${what} refused: ${ALL_CLOSES_PAUSED_CODE}`);
+      return errorResponse(503, ALL_CLOSES_PAUSED_CODE, ALL_CLOSES_PAUSED_TEXT);
     }
     if (!(await deps.isNetworkMember(member)))
       return errorResponse(

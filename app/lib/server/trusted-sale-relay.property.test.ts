@@ -119,7 +119,7 @@ const MIN_DEPOSIT = 1_000_000n;
 /** Since the second review's H-11 a deposit opens the member's token account too: about 43,500 at the most, and a wide margin. */
 const DEPOSIT_CU_CAP = 100_000;
 const WITHDRAW_CU_CAP = 40_000;
-const LOADED_CAP = 2 * 1024 * 1024;
+const LOADED_CAP = 12 * 1024 * 1024;
 /** The cap the relays had until 2026-11-13: still a value worth trying. */
 const PRIORITY_CAP = 20_000n;
 const MAX_LIFETIME = 900n;

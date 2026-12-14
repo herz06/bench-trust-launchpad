@@ -95,12 +95,12 @@ const INSTRUCTIONS_SYSVAR = address(
   "Sysvar1nstructions1111111111111111111111111"
 );
 /**
- * The budget every close states: 30,000 compute units, 2 MiB of account
+ * The budget every close states: 30,000 compute units, 12 MiB of account
  * data, and since 2026-11-30 the close's fixed priority fee, 100,000
  * lamports in all, which Bench pays.
  */
 const CLOSE_CU = 30_000;
-const CLOSE_LOADED = 2 * 1024 * 1024;
+const CLOSE_LOADED = 12 * 1024 * 1024;
 const CLOSE_PRIORITY_FEE = 100_000n;
 
 type Name = "owner" | "other";

@@ -27,6 +27,7 @@ import {
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
 } from "../../generated/bench";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import {
   decodeDlmmPool,
   decodeDlmmPositionArray,
@@ -143,10 +144,11 @@ export const DLMM_LAUNCH_COMPUTE_UNIT_LIMIT = 500_000;
 export const DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT = 400_000;
 export const DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT = 300_000;
 /**
- * Either step loads DLMM Pro (1.5 MB of program data on mainnet), Bench's
- * program, Token-2022, SPL Token and the Memo program.
+ * Either step loads DLMM Pro, Bench's program, Token-2022, SPL Token and the
+ * Memo program (../chain/loaded-data.ts).
  */
-export const DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
+export const DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  SEVERAL_PROGRAMS_LOADED_DATA_LIMIT;
 /**
  * What the payer lends the first step for DLMM Pro's nine new accounts:
  * about 0.026 SOL of rent, a byte's rent more or less with the length of the
