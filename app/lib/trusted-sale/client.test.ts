@@ -127,7 +127,7 @@ function wire(
   version: 0 | 1 = 1,
   config: V1TransactionConfig = {
     computeUnitLimit: 40_000,
-    loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    loadedAccountsDataSizeLimit: 12 * 1024 * 1024,
   }
 ): string {
   const lifetime = {
@@ -1584,7 +1584,7 @@ describe("the browser holds what Bench prepared to what the relay holds it to (t
     ];
     const limits = {
       computeUnitLimit: 100_000,
-      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+      loadedAccountsDataSizeLimit: 12 * 1024 * 1024,
     };
     // Bench's own deposit budget passes.
     expect(
@@ -1594,10 +1594,10 @@ describe("the browser holds what Bench prepared to what the relay holds it to (t
       )
     ).toBe(MEMBER);
     for (const config of [
-      { loadedAccountsDataSizeLimit: 2 * 1024 * 1024 },
+      { loadedAccountsDataSizeLimit: 12 * 1024 * 1024 },
       { computeUnitLimit: 100_000 },
       { ...limits, computeUnitLimit: 100_001 },
-      { ...limits, loadedAccountsDataSizeLimit: 2 * 1024 * 1024 + 1 },
+      { ...limits, loadedAccountsDataSizeLimit: 12 * 1024 * 1024 + 1 },
       { ...limits, priorityFeeLamports: 1n },
       { ...limits, priorityFeeLamports: 0n },
       { ...limits, heapSize: 256 * 1024 },

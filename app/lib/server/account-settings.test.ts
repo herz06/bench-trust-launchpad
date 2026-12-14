@@ -2185,7 +2185,12 @@ run(
           until: at(2 * MINUTE + 7 * DAY),
         });
         // A session of the member's, and a change waiting for its code.
-        const token = await insertSession(member.id, at(30 * DAY), appDb);
+        // It ends by the real clock, as the cleanup of ended sessions reads it.
+        const token = await insertSession(
+          member.id,
+          new Date(Date.now() + 30 * DAY),
+          appDb
+        );
         const [before] = await ownerDb
           .select()
           .from(sessions)

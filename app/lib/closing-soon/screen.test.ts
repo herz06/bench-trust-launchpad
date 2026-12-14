@@ -39,12 +39,18 @@ const when = (seconds: number) => `at ${seconds}`;
 describe("My Token's box", () => {
   const box = (
     view: MyTokenView,
-    over: { launchesOpen?: boolean | null; until?: number | null } = {}
+    over: {
+      launchesOpen?: boolean | null;
+      until?: number | null;
+      allClosesPaused?: boolean | null;
+    } = {}
   ) =>
     closingSoonBoxOf({
       view,
       launchesOpen: "launchesOpen" in over ? over.launchesOpen! : true,
       until: "until" in over ? over.until : null,
+      allClosesPaused:
+        "allClosesPaused" in over ? over.allClosesPaused! : false,
       nowSeconds: NOW,
     });
 
@@ -95,6 +101,29 @@ describe("My Token's box", () => {
     ).toEqual({ kind: "launches_closed" });
   });
 
+  test("while Bench has paused closing for everyone: nothing offered, and a signal that shows runs on", () => {
+    const paused = { allClosesPaused: true };
+    expect(box(saleView("open"), paused)).toEqual({ kind: "closes_paused" });
+    expect(box(saleView("lapsed"), paused)).toEqual({ kind: "closes_paused" });
+    // Announced before the pause: it shows until it ends, then nothing is offered.
+    expect(box(saleView("open"), { ...paused, until: NOW + 60 })).toEqual({
+      kind: "active",
+      until: NOW + 60,
+    });
+    expect(box(saleView("open"), { ...paused, until: NOW })).toEqual({
+      kind: "closes_paused",
+    });
+    // Before launches open, that is the reason; and no box where there is none.
+    expect(box(saleView("open"), { ...paused, launchesOpen: false })).toEqual({
+      kind: "launches_closed",
+    });
+    expect(box(saleView("closed"), paused)).toBeNull();
+    // Not read yet (it comes with the signal): the button waits, as without it.
+    expect(
+      box(saleView("open"), { until: undefined, allClosesPaused: null })
+    ).toEqual({ kind: "loading" });
+  });
+
   test("while the signal or the launch switch isn't read: the button waits", () => {
     expect(box(saleView("open"), { until: undefined })).toEqual({
       kind: "loading",
@@ -117,6 +146,9 @@ describe("My Token's box", () => {
     );
     expect(closingSoonBoxText({ kind: "launches_closed" }, when)).toBe(
       "Bench hasn't opened launches yet."
+    );
+    expect(closingSoonBoxText({ kind: "closes_paused" }, when)).toBe(
+      "Closing is paused right now, so a close can't be announced."
     );
   });
 

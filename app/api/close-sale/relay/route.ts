@@ -6,6 +6,7 @@ import {
   createCloseSaleDependencies,
 } from "@/app/lib/server/close-sale-runtime";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
 import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
@@ -37,6 +38,7 @@ export async function POST(request: Request) {
     isNetworkMember: (member) => isNetworkMember(member),
     acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     allow: allowCloseSaleRelay,
+    closesPaused: () => serverEnv.CLOSES_PAUSED,
     dependencies: () =>
       createCloseSaleDependencies(
         allowCloseSaleRelay,

@@ -13,7 +13,9 @@
  *   SOL back) and holds SOL, once launches are open on Bench, and only with a
  *   passkey set up: the program refuses `close_sale` without a pull key, so
  *   the page sends the owner to Settings instead and sends nothing. Closing
- *   itself never asks for the passkey.
+ *   itself never asks for the passkey. While Bench has paused closing for
+ *   everyone (the server's CLOSES_PAUSED), the page says so in place of the
+ *   offer (close-sale/paused.ts: `ALL_CLOSES_PAUSED_TEXT`).
  * - **Claim fees**: on a live token, with the backend's own reason where no
  *   claim is offered (claim-fees/preview.ts: claimRefusal). A pool that was
  *   opened to everyone earns no more fees: what already waited for the
@@ -144,6 +146,8 @@ export function myTokenOf(
 /** What the close's control offers. */
 export type CloseBox =
   | { kind: "offer"; committed: bigint }
+  /** The sale could close, but Bench has paused closing for everyone for now (close-sale/paused.ts). */
+  | { kind: "paused" }
   /** Closed: the launch is on its way, nothing moves. */
   | { kind: "closed" }
   /** Open again after a lapse, and closable only from `from` (unix time): depositors get a day first. */
@@ -161,6 +165,8 @@ export function closeBoxOf(input: {
   launchesOpen: boolean | null;
   /** Whether the owner has a passkey (a pull key) set up; null while not known. */
   hasPasskey: boolean | null;
+  /** Whether Bench has paused closing for everyone, as Bench said it; null while not known. */
+  allClosesPaused: boolean | null;
   /** Unix time now. */
   nowSeconds: number;
 }): CloseBox | null {
@@ -172,6 +178,9 @@ export function closeBoxOf(input: {
   if (input.launchesOpen === false) return { kind: "launches_closed" };
   if (view.sale.presaleTotal === 0n) return { kind: "empty" };
   if (input.hasPasskey === false) return { kind: "no_passkey" };
+  // In place of the offer only: a sale that couldn't close anyway keeps its
+  // own reason, which is the one its owner can do something about.
+  if (input.allClosesPaused === true) return { kind: "paused" };
   return { kind: "offer", committed: view.sale.presaleTotal };
 }
 

@@ -145,6 +145,7 @@ import {
 } from "../app/generated/bench";
 import { getTradeInstructionsFor } from "../app/lib/amm/trade-instructions";
 import { RetiredTokenError, venueOf } from "../app/lib/amm/venue";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "../app/lib/chain/loaded-data";
 import {
   toWatchTransaction,
   type RpcTransaction,
@@ -1356,7 +1357,7 @@ async function simulateAs(
     setTransactionMessageConfig(
       {
         computeUnitLimit: 400_000,
-        loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+        loadedAccountsDataSizeLimit: SEVERAL_PROGRAMS_LOADED_DATA_LIMIT,
       },
       pipe(
         createTransactionMessage({ version: 1 }),

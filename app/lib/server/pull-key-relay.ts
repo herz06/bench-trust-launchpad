@@ -34,6 +34,7 @@ import {
   readKeyApprovalMessage,
   sameKey,
 } from "../pull-keys/encoding";
+import { BENCH_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import {
   decodeV1Message,
   decodeWireTransaction as decodeWire,
@@ -93,14 +94,12 @@ export { MAX_TRANSACTION_SIZE };
  */
 export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
 /**
- * Loaded account data: Bench's program and a few small accounts. 2 MiB since
- * the program passed 1 MiB (1,145,576 bytes with the DLMM Pro launch, part 2
- * of that build: a 1 MiB limit then fails every one of these transactions
- * when the node loads the program). The 2 MiB limits of deposits and ticket
- * closes are the same cap: the three rise together if the program ever
- * nears it.
+ * Loaded account data: Bench's program and a few small accounts
+ * (../chain/loaded-data.ts). The member's browser states what its simulation
+ * loaded, so what it asks for grows with the program's account: the cap
+ * takes that account at its largest.
  */
-export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 2 * 1024 * 1024;
+export const MAX_LOADED_ACCOUNTS_DATA_SIZE = BENCH_LOADED_DATA_LIMIT;
 
 /**
  * How long a change's passkey approvals, and Bench's approval of a key,

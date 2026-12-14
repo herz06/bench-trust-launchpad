@@ -196,7 +196,7 @@ describe("what a DLMM Pro launch may use and costs", () => {
     expect(DLMM_LAUNCH_COMPUTE_UNIT_LIMIT).toBe(600_000);
     expect(DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT).toBe(400_000);
     expect(DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT).toBe(300_000);
-    expect(DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(8 * 1024 * 1024);
+    expect(DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(32 * 1024 * 1024);
     // The most measured for each (2026-11-24, over 50 tokens): both steps
     // together; the pool's creation alone, with every address the launch
     // creates funded below its rent; the launch alone.

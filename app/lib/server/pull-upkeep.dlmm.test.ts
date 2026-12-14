@@ -406,7 +406,7 @@ describe("collecting from a DLMM Pro token", () => {
     expect(w.payer.signed).toHaveLength(1);
     expect(tx.config).toEqual({
       computeUnitLimit: 150_000,
-      loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+      loadedAccountsDataSizeLimit: 32 * 1024 * 1024,
       priorityFee: COLLECT_PRIORITY_FEE.startLamports,
     });
     expect(tx.instructions).toHaveLength(1);

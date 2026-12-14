@@ -22,21 +22,16 @@
  * transaction's fee doesn't grow with its limit, and Bench sets no priority
  * fee on these. A withdrawal is unchanged.
  *
- * Loaded account data: 2 MiB, kept. Each account counts its data and 64
- * bytes; an upgradeable program counts its program data account too. A
- * deposit loads Bench's program (1,180,496 bytes built; devnet's program
- * account holds 1,371,728, the largest build it was ever extended for, and
- * an account never shrinks), SPL Token (134,080 bytes, mainnet's build as
- * LiteSVM ships it), the associated token program (105,032), the System and
- * Ed25519 programs and eight small accounts (about 2 KB in all with the
- * builtins and loaders; the instructions sysvar counts nothing). On devnet
- * that is about 1,613,000 bytes, 484,000 below the limit; with mainnet's
- * program account at the build's own size about 1,422,000. A withdrawal
- * loads neither token program. The limit is the same as for passkey
- * changes and ticket closes (`MAX_LOADED_ACCOUNTS_DATA_SIZE` in
- * `pull-key-relay.ts`): it has to rise here first if Bench's program data
- * passes about 1.85 MB.
+ * Loaded account data: Bench's program, at the largest anybody can make its
+ * account (../chain/loaded-data.ts), and little beside it. A deposit also
+ * loads SPL Token (108,645 bytes on mainnet), the associated token program
+ * (105,032), the System and Ed25519 programs and eight small accounts
+ * (about 2 KB in all with the builtins and loaders; the instructions sysvar
+ * counts nothing). A withdrawal loads neither token program.
  */
+import { BENCH_LOADED_DATA_LIMIT } from "../chain/loaded-data";
+
 export const DEPOSIT_COMPUTE_UNIT_LIMIT = 100_000;
 export const WITHDRAW_COMPUTE_UNIT_LIMIT = 40_000;
-export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  BENCH_LOADED_DATA_LIMIT;

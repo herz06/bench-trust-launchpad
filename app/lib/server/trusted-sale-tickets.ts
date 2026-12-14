@@ -5,6 +5,7 @@ import {
   findGlobalPda,
   getCloseTicketInstruction,
 } from "../../generated/bench";
+import { BENCH_LOADED_DATA_LIMIT } from "../chain/loaded-data";
 import {
   sendBenchTransaction,
   type SendDependencies,
@@ -26,12 +27,12 @@ import { findTicketAddress, readTicket } from "./trusted-sale-relay";
 
 /**
  * close_ticket's v1 budget. Measured in LiteSVM on 2026-11-09: 6,119 compute
- * units; loaded data is Bench's program and two small accounts (2 MiB since
- * the program passed 1 MiB, see `MAX_LOADED_ACCOUNTS_DATA_SIZE` in
- * `pull-key-relay.ts`).
+ * units; loaded data is Bench's program and two small accounts
+ * (../chain/loaded-data.ts).
  */
 export const CLOSE_TICKET_COMPUTE_UNIT_LIMIT = 20_000;
-export const CLOSE_TICKET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+export const CLOSE_TICKET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT =
+  BENCH_LOADED_DATA_LIMIT;
 
 /**
  * Sends close_ticket for an empty ticket whose last approval expired

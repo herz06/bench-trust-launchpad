@@ -108,7 +108,7 @@ beforeAll(async () => {
     caps: {
       // DLMM Pro's claim states 150,000 compute units (app/lib/dlmm/claim.ts).
       computeUnitLimit: 150_000,
-      loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+      loadedAccountsDataSizeLimit: 32 * 1024 * 1024,
       priorityFee: 20_000,
       heapSize: 256 * 1024,
     },

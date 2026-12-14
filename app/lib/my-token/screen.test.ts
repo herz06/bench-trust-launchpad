@@ -164,6 +164,7 @@ describe("the owner's token as the page shows it", () => {
         view,
         launchesOpen: true,
         hasPasskey: true,
+        allClosesPaused: false,
         nowSeconds: NOW,
       })
     ).toBeNull();
@@ -254,6 +255,7 @@ describe("the close's control", () => {
       view: v,
       launchesOpen: true,
       hasPasskey: true,
+      allClosesPaused: false,
       nowSeconds: NOW,
       ...over,
     });
@@ -316,10 +318,50 @@ describe("the close's control", () => {
       kind: "empty",
     });
     // What isn't known yet doesn't stop the offer: Bench's prepare checks again.
-    expect(box(view(), { hasPasskey: null, launchesOpen: null })).toEqual({
+    expect(
+      box(view(), {
+        hasPasskey: null,
+        launchesOpen: null,
+        allClosesPaused: null,
+      })
+    ).toEqual({
       kind: "offer",
       committed: 30_000_000n,
     });
+  });
+
+  test("while Bench has paused closing for everyone: said in place of the offer, and only there", () => {
+    const paused = { allClosesPaused: true };
+    expect(box(view(), paused)).toEqual({ kind: "paused" });
+    // A sale whose close lapsed is open again, and paused like any other.
+    expect(
+      box(
+        view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - 8 * DAY) }),
+        paused
+      )
+    ).toEqual({ kind: "paused" });
+    // A sale that couldn't close anyway keeps its own reason.
+    expect(
+      box(
+        view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - DAY) }),
+        paused
+      )
+    ).toEqual({ kind: "closed" });
+    expect(box(view({ reopenedAt: BigInt(NOW - DAY / 2) }), paused)).toEqual({
+      kind: "reopened",
+      from: BigInt(NOW + DAY / 2),
+    });
+    expect(box(view(), { ...paused, launchesOpen: false })).toEqual({
+      kind: "launches_closed",
+    });
+    expect(box(view({ presaleTotal: 0n, depositors: 0 }), paused)).toEqual({
+      kind: "empty",
+    });
+    expect(box(view(), { ...paused, hasPasskey: false })).toEqual({
+      kind: "no_passkey",
+    });
+    // None where there is no close to offer at all.
+    expect(box(myTokenOf(ready, NOW), paused)).toBeNull();
   });
 
   test("none for a live token, a launch landing, or no token", () => {

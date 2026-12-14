@@ -75,6 +75,7 @@ import {
   getSetBenchPayerInstruction,
   TICKET_SEED,
 } from "@/app/generated/bench";
+import { BENCH_LOADED_DATA_LIMIT } from "@/app/lib/chain/loaded-data";
 import {
   approvalInstruction,
   signApproval,
@@ -122,7 +123,11 @@ import { closeExpiredTicket } from "@/app/lib/server/trusted-sale-tickets";
 import { createMemoryTrustLevels } from "@/app/lib/server/trust-levels";
 import { fromHex, NO_LIMIT, sealOf } from "@/app/lib/trusted-sale/seal";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
-import { surfnetCall, writeProgram } from "../../scripts/lib/surfnet";
+import {
+  enlargeProgram,
+  surfnetCall,
+  writeProgram,
+} from "../../scripts/lib/surfnet";
 
 const RPC = process.env.TRUSTED_SALE_E2E_RPC;
 const PROGRAM_SO = process.env.TRUSTED_SALE_E2E_PROGRAM_SO;
@@ -143,7 +148,7 @@ const SHORT_APPROVAL_SECONDS = 30n;
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 /** Budget for the direct deposits and withdrawals (measured ~21k and ~14k CU). */
 const DIRECT_COMPUTE_UNIT_LIMIT = 100_000;
-const DIRECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+const DIRECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 
 const suite = RPC ? describe : describe.skip;
 
@@ -259,6 +264,7 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
         `${programId} isn't on this surfnet: on a fresh one, set TRUSTED_SALE_E2E_PROGRAM_SO`
       );
     await writeProgram(RPC!, programId, readFileSync(path), authority.address);
+    await enlargeProgram(RPC!, programId, authority.address);
     return true;
   }
 

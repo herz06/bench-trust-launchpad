@@ -108,6 +108,7 @@ import {
   type TradeQuote,
 } from "@/app/lib/amm/trade";
 import type { TokenVenue } from "@/app/lib/amm/venue";
+import { SEVERAL_PROGRAMS_LOADED_DATA_LIMIT } from "@/app/lib/chain/loaded-data";
 import { tradesOf } from "@/app/lib/chain/pool-swaps";
 import {
   toWatchTransaction,
@@ -178,7 +179,7 @@ const TOKEN_ACCOUNT_SIZE = 165n;
  */
 const UNMEASURED_LIMITS = {
   computeUnitLimit: 400_000,
-  loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+  loadedAccountsDataSizeLimit: SEVERAL_PROGRAMS_LOADED_DATA_LIMIT,
 };
 
 /** DLMM Pro's errors a trade can meet (anchor/idls/dlmm_pro.json). */

@@ -348,6 +348,7 @@ describe("the routes under /api/profile/ and /api/my-token/", () => {
       recipients: async () => never(),
       mail: never,
       now: () => 0,
+      closesPaused: never,
     };
   };
 

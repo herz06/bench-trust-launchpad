@@ -332,7 +332,7 @@ describe("the DLMM Pro pull's transaction", () => {
       computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
-    expect(DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(8 * 1024 * 1024);
+    expect(DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(32 * 1024 * 1024);
     expect(decoded.compiled.staticAccounts[0]).toBe(owner);
     expect(decoded.message.feePayer.address).toBe(owner);
     expect(decoded.compiled.lifetimeToken).toBe(lifetime.blockhash);
@@ -533,7 +533,7 @@ describe("the DLMM Pro claim's transaction", () => {
       computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
-    expect(DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(8 * 1024 * 1024);
+    expect(DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT).toBe(32 * 1024 * 1024);
     expect(decoded.compiled.staticAccounts[0]).toBe(benchPayer);
     expect(decoded.message.feePayer.address).toBe(benchPayer);
     expect(decoded.compiled.lifetimeToken).toBe(lifetime.blockhash);

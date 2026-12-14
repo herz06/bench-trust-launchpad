@@ -1,6 +1,7 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import { z } from "zod";
+import { ALL_CLOSES_PAUSED_CODE } from "../close-sale/paused";
 import type {
   AnnouncedPayload,
   ClosingSoonErrorCode,
@@ -33,7 +34,11 @@ import { bodyTooLarge, readJsonBody } from "./read-body";
  *   now: the token exists (`no_token`), its sale is open, or open again
  *   because a close lapsed (`sale_not_open` for a sale that is closed or a
  *   token that is live), and Bench has opened launches (`launches_not_open`:
- *   before that nobody can close, so "closing soon" would mislead).
+ *   before that nobody can close, so "closing soon" would mislead). For the
+ *   same reason no press is taken while Bench has paused closing for
+ *   everyone (`all_closes_paused`; close-sale/paused.ts), asked before the
+ *   chain is read; a signal that shows already runs its 3 days. The read
+ *   says whether closing is paused, which is how My Token knows.
  * - **Then the press** (closing-soon.ts), which starts a signal unless one
  *   of the owner's is active (`already_active`, with when it ends). Its
  *   mails go to the owner's connections with a confirmed address, once the
@@ -93,6 +98,8 @@ export type ClosingSoonHandlerDependencies = {
   mail(addresses: readonly string[], stillOpen: () => Promise<boolean>): void;
   /** The server's clock, in milliseconds. */
   now(): number;
+  /** Whether Bench has paused closing for everyone (env.ts: CLOSES_PAUSED). */
+  closesPaused(): boolean;
 };
 
 const PRIVATE = { "cache-control": "private, no-store" };
@@ -141,6 +148,7 @@ export async function handleClosingSoon(
     const until = await deps.until(member.id, new Date(deps.now()));
     const body: ClosingSoonPayload = {
       until: until ? endSeconds(until) : null,
+      allClosesPaused: deps.closesPaused(),
     };
     return Response.json(body, { headers: PRIVATE });
   } catch {
@@ -177,6 +185,12 @@ export async function handleAnnounceClosingSoon(
     if (requestBody.tooLarge) return bodyTooLarge();
     if (!pressSchema.safeParse(requestBody.value).success)
       return errorResponse(400, "bad_request", "Send an empty object");
+    if (deps.closesPaused())
+      return errorResponse(
+        409,
+        ALL_CLOSES_PAUSED_CODE,
+        "Closing is paused right now, so a close can't be announced"
+      );
 
     const wallet = await deps.memberWallet(member.id);
     if (!wallet) return noToken();

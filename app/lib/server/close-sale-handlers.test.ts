@@ -165,6 +165,7 @@ function handlerDeps(
       return accepted;
     },
     allow: () => true,
+    closesPaused: () => false,
     dependencies,
     ...overrides,
   };
@@ -324,6 +325,81 @@ describe("POST /api/close-sale/prepare", () => {
     // None of them got as far as Bench's payer or the chain.
     expect(created).toBe(0);
     expect(chain.reads).toEqual([]);
+  });
+
+  test("while Bench has paused closing for everyone, neither route goes on: nothing is prepared, signed or sent, a close prepared before the pause among them", async () => {
+    const deps = await closeDeps();
+    // Prepared and signed while closing was open.
+    const signed = await signedClose(deps);
+    const reads = chain.reads.length;
+    const terms = termsAsked.length;
+    let created = 0;
+    let launched = 0;
+    launch = async () => {
+      launched += 1;
+      return "launched";
+    };
+    const paused = handlerDeps(
+      async () => {
+        created += 1;
+        return deps;
+      },
+      { closesPaused: () => true }
+    );
+    for (const [what, response] of [
+      ["prepare", await handleCloseSalePrepare(post({}), paused)],
+      [
+        "relay",
+        await handleCloseSaleRelay(
+          post({ transaction: signed, lastValidBlockHeight: "1000" }),
+          paused
+        ),
+      ],
+    ] as const) {
+      expect([what, response.status]).toEqual([what, 503]);
+      expect(((await response.json()) as { error: unknown }).error).toEqual({
+        code: "all_closes_paused",
+        message:
+          "Closing is paused for a few days while Bench updates for a change at Meteora. Your sale stays open and nothing is lost.",
+      });
+    }
+    // Neither got as far as Bench's payer, the chain, a send or a launch.
+    expect(created).toBe(0);
+    expect(chain.reads.length).toBe(reads);
+    expect(sends).toEqual([]);
+    expect(launched).toBe(0);
+    // Nor as far as the member's rows: their terms weren't asked for again.
+    expect(termsAsked.length).toBe(terms);
+    expect(errors).toEqual([
+      "[close-sale] prepare refused: all_closes_paused",
+      "[close-sale] relay refused: all_closes_paused",
+    ]);
+  });
+
+  test("a pause is said to a signed-in member within their limit only: another origin, no session and the limit come first", async () => {
+    const paused = (overrides: Partial<CloseSaleHandlerDependencies> = {}) =>
+      handlerDeps(() => closeDeps(), {
+        closesPaused: () => true,
+        ...overrides,
+      });
+    let response = await handleCloseSalePrepare(
+      post({}, "https://evil.example"),
+      paused()
+    );
+    expect(await errorOf(response)).toBe("forbidden");
+    member = null;
+    response = await handleCloseSalePrepare(post({}), paused());
+    expect(await errorOf(response)).toBe("signed_out");
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
+    response = await handleCloseSalePrepare(
+      post({}),
+      paused({ allow: () => false })
+    );
+    expect(await errorOf(response)).toBe("rate_limited");
+    // And it comes before the network: a member outside it hears the pause.
+    inNetwork = false;
+    response = await handleCloseSalePrepare(post({}), paused());
+    expect(await errorOf(response)).toBe("all_closes_paused");
   });
 
   test("asks for both steps of the sign-up, on the server too: before prepare and before the relay", async () => {

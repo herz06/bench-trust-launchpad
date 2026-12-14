@@ -85,6 +85,7 @@ import {
   SalePhase,
 } from "@/app/generated/bench";
 import { closeTrustedSale } from "@/app/lib/close-sale/client";
+import { BENCH_LOADED_DATA_LIMIT } from "@/app/lib/chain/loaded-data";
 import {
   toWatchTransaction,
   type RpcTransaction,
@@ -254,9 +255,9 @@ const EVENT_TAG = Uint8Array.from([
 const MIN_DEPOSIT = 1_000_000n;
 /** The limits of a `close_sale` and of a `payout` sent straight to the program, past Bench's relay and launcher. */
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
-const SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+const SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 const PAYOUT_COMPUTE_UNIT_LIMIT = 200_000;
-const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = BENCH_LOADED_DATA_LIMIT;
 
 /** This file's world on the surfnet (helpers.ts); none without one. */
 const world: DlmmWorld = RPC
@@ -398,6 +399,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         isNetworkMember: async () => true,
         acceptedTerms: async () => true,
         allow: () => true,
+        closesPaused: () => false,
         dependencies: async () => depsFor(path),
       };
       return path.endsWith("/prepare")

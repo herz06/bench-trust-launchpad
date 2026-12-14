@@ -326,6 +326,31 @@ describe("what the owner is told", () => {
     ).toEqual({ kind: "maybe_sent" });
   });
 
+  test("closing paused for everyone: said plainly at either stage, nothing sent, and not offered again", () => {
+    const text =
+      "Closing is paused for a few days while Bench updates for a change at Meteora. Your sale stays open. Nothing was sent.";
+    // Prepare refuses it, and so does the relay for a close prepared before the pause.
+    for (const stage of ["preparing", "confirming"] as const) {
+      const error = failed("close", stage, close("all_closes_paused", 503));
+      expect(myTokenFailureOf(error)).toEqual({
+        kind: "refused",
+        code: "all_closes_paused",
+      });
+      expect(myTokenErrorMessage(error)).toBe(text);
+      // Another press would be refused the same way until the pause ends.
+      expect(myTokenMayBeRetried(error)).toBe(false);
+    }
+    // It is the close's alone.
+    expect(
+      myTokenFailureOf(
+        failed("claim", "confirming", claim("all_closes_paused"))
+      )
+    ).toEqual({ kind: "maybe_sent" });
+    expect(
+      myTokenFailureOf(failed("pull", "confirming", pull("all_closes_paused")))
+    ).toEqual({ kind: "maybe_sent" });
+  });
+
   test("a claim whose payer couldn't be checked, or isn't Bench's: said so (H-37)", () => {
     expect(
       myTokenErrorMessage(failed("claim", null, claim("settings_unread")))

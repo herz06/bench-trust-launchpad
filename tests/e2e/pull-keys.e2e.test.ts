@@ -119,7 +119,11 @@ import {
   signTurnkeySolanaTransaction,
   type TurnkeySigningClient,
 } from "@/app/lib/turnkey/signer";
-import { surfnetCall, writeProgram } from "../../scripts/lib/surfnet";
+import {
+  enlargeProgram,
+  surfnetCall,
+  writeProgram,
+} from "../../scripts/lib/surfnet";
 
 /** The Clock sysvar, whose `unix_timestamp` is at byte 32. */
 const CLOCK_SYSVAR = address("SysvarC1ock11111111111111111111111111111111");
@@ -212,6 +216,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
         readFileSync(PROGRAM_SO),
         authority.address
       );
+      await enlargeProgram(RPC!, BENCH_PROGRAM_ADDRESS, authority.address);
       await airdrop(authority.address);
     }
 

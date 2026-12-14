@@ -98,7 +98,7 @@ import {
 const SOL = 1_000_000_000n;
 const SYSTEM = address("11111111111111111111111111111111");
 const CLAIM_CU = 150_000;
-const CLAIM_LOADED = 8 * 1024 * 1024;
+const CLAIM_LOADED = 32 * 1024 * 1024;
 const bytes = (base64: string) =>
   new Uint8Array(getBase64Encoder().encode(base64));
 
