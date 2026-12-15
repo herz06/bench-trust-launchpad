@@ -25,8 +25,15 @@
  * (app/lib/hooks/use-market.ts). No server-only code.
  */
 
-/** Where a cluster's token charts come from: Birdeye's embedded widget (birdeye-chart.ts), or nowhere. */
-export type ChartSource = "none" | "birdeye";
+/**
+ * Where a token's chart comes from: GeckoTerminal's embedded chart
+ * (geckoterminal-chart.ts), Birdeye's (birdeye-chart.ts) where the server's
+ * MARKET_DATA_SOURCE says so, or nowhere, on a cluster neither follows.
+ * `"soon"` is GeckoTerminal's for a token launched moments ago, whose first
+ * candle it doesn't have yet (app/lib/server/first-candles.ts): only that
+ * token's own answer says it, and the next ones tell when the chart is there.
+ */
+export type ChartSource = "none" | "soon" | "geckoterminal" | "birdeye";
 
 /** The SOL/USD rate the dollar figures of an answer were worked out with. */
 export type SolUsdRate = {

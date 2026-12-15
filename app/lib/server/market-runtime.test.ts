@@ -22,7 +22,7 @@ import type {
   MarketSaleTokenPayload,
   MarketTokensPayload,
 } from "../market/types";
-import { CLUSTERS } from "./env";
+import { CLUSTERS, MARKET_DATA_SOURCES } from "./env";
 import type { HoldersRead } from "./holders-book";
 import { forgetRetiredMints, type SaleSummary } from "./launch-chain";
 import {
@@ -34,7 +34,8 @@ import {
   type MarketParticipantsDependencies,
 } from "./market-participants-handlers";
 import {
-  CHART_SOURCES,
+  CHARTS_FOLLOW,
+  chartSourceFor,
   HOLDERS_STEP_MS,
   HOLDERS_WAIT_MS,
   holdersMark,
@@ -142,11 +143,13 @@ afterEach(() => {
 });
 
 describe("where each cluster's charts come from", () => {
-  test("every cluster has a source; Birdeye follows neither a local chain nor devnet, and follows mainnet", () => {
-    expect(Object.keys(CHART_SOURCES).sort()).toEqual([...CLUSTERS].sort());
-    expect(CHART_SOURCES.localnet).toBe("none");
-    expect(CHART_SOURCES.devnet).toBe("none");
-    expect(CHART_SOURCES.mainnet).toBe("birdeye");
+  test("every cluster is answered for: on mainnet from the source the server's setting names, on devnet and a local chain from nowhere", () => {
+    expect(Object.keys(CHARTS_FOLLOW).sort()).toEqual([...CLUSTERS].sort());
+    for (const source of MARKET_DATA_SOURCES) {
+      expect(chartSourceFor("localnet", source)).toBe("none");
+      expect(chartSourceFor("devnet", source)).toBe("none");
+      expect(chartSourceFor("mainnet", source)).toBe(source);
+    }
   });
 });
 
@@ -3631,6 +3634,10 @@ describe("Birdeye and CoinGecko on this server", () => {
     const wiring = source.slice(start, source.indexOf(" }; ", start));
     expect(wiring).toContain(
       "trends: async (mints) => sharedTrends().trends(mints),"
+    );
+    // The chart's source is the cluster's and the setting's.
+    expect(wiring).toContain(
+      "chart: () => chartSourceFor(serverEnv.SOLANA_CLUSTER, serverEnv.MARKET_DATA_SOURCE),"
     );
     expect(source).toContain(
       "return { ...marketDependencies, ...tokenPulls, holders: holdersCount,"

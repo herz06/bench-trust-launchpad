@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import ts from "typescript";
-import { CHART_BACKGROUND } from "../../lib/market/birdeye-chart";
+import { CHART_BACKGROUND } from "../../lib/market/chart-theme";
 
 /**
  * The site's two themes (dark mode since 2026-11-23): every color is a
@@ -556,8 +556,8 @@ describe("the site's two themes", () => {
     ]).toEqual([]);
   });
 
-  test("Birdeye's chart is drawn on the cards' colour, --bg, in each theme", () => {
-    // The chart's address names its colours (birdeye-chart.ts): they are
+  test("the embedded charts are drawn on the cards' colour, --bg, in each theme", () => {
+    // The charts' addresses name their colours (chart-theme.ts): they are
     // the token page's cards' (the user, 2026-12-03: "card's background so
     // the chart blends into the page").
     const css = read(BENCH_CSS);

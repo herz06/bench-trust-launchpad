@@ -1014,7 +1014,7 @@ a.bal:hover small{color:var(--ink)}
 @media (max-width:640px){.top-right .btn.dep-btn{display:none}.pmenu-row.pmenu-deposit{display:flex}}
 
 /* UI round 1 (2026-11-14). */
-/* A live token's page (UI round 5, 2026-11-18; was one height of 600 px with the side column level with it): the chart in Birdeye's own shape, 917 × 399 as in the user's picture, never under 300 px tall; the trades and top holders right under it; beside them the trade box and the connections, each as tall as its content, so typing an amount moves nothing on the left. The extra height of a long side column goes to the trades' row, never between the chart and the trades. On a narrow screen: the chart, the trade box, the connections, then the trades (token-view.tsx). */
+/* A live token's page (UI round 5, 2026-11-18; was one height of 600 px with the side column level with it): the chart in the shape of Birdeye's, 917 × 399 as in the user's picture (GeckoTerminal's has kept it since 2026-12-14), never under 300 px tall; the trades and top holders right under it; beside them the trade box and the connections, each as tall as its content, so typing an amount moves nothing on the left. The extra height of a long side column goes to the trades' row, never between the chart and the trades. On a narrow screen: the chart, the trade box, the connections, then the trades (token-view.tsx). */
 .tp-grid.tp-live{grid-template-areas:"chart side" "act side";grid-template-rows:auto 1fr}
 .tp-live>.tp-chart{grid-area:chart;display:flex;flex-direction:column;width:100%;aspect-ratio:917/399;min-height:300px}
 .tp-live>.tp-chart>*{flex:1;height:100%!important;min-height:0!important}
@@ -1165,7 +1165,7 @@ a.bal:hover small{color:var(--ink)}
 @media (max-width:1120px){.top-right .btn.how-btn.with-wallet{display:none}.pmenu-row.pmenu-how.with-wallet{display:flex}}
 /* A dialog's other buttons (Cancel, Close) take the dialog's own surface: dialogs open outside the pages' containers, where the soft style of .btn doesn't reach, and the page's color would look like a hole in a dark dialog. In light both are white. */
 .modal .btn:not(.primary){background:var(--raised)}
-/* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of Birdeye's page, so the browser paints no white backdrop behind it while it loads in dark. */
+/* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of the chart's own page (GeckoTerminal's or Birdeye's), so the browser paints no white backdrop behind it while it loads in dark. */
 .tp-chart>*{border-color:var(--chart-edge)}
 .tp-chart>iframe{color-scheme:normal}
 

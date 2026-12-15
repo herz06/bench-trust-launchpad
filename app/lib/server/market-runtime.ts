@@ -25,7 +25,7 @@ import {
   type HoldersBook,
   type HoldersRead,
 } from "./holders-book";
-import { serverEnv, type Cluster } from "./env";
+import { serverEnv, type Cluster, type MarketDataSource } from "./env";
 import { listDeposits, listSales, type SaleSummary } from "./launch-chain";
 import type { LeaderboardDependencies } from "./leaderboard-handlers";
 import {
@@ -122,17 +122,28 @@ import { within } from "./within";
  */
 
 /**
- * Where each cluster's token charts come from (app/lib/market/types.ts):
- * Birdeye's embedded widget where Birdeye follows the cluster, nowhere where
- * it doesn't. Birdeye knows neither a local chain nor devnet; it follows
- * mainnet. A cluster added to `CLUSTERS` has to be given its source here,
- * or this doesn't compile.
+ * Whether a cluster's tokens have a chart to embed. GeckoTerminal and
+ * Birdeye both follow mainnet, and know neither a local chain nor devnet. A
+ * cluster added to `CLUSTERS` has to be answered for here, or this doesn't
+ * compile.
  */
-export const CHART_SOURCES: Record<Cluster, ChartSource> = {
-  localnet: "none",
-  devnet: "none",
-  mainnet: "birdeye",
+export const CHARTS_FOLLOW: Record<Cluster, boolean> = {
+  localnet: false,
+  devnet: false,
+  mainnet: true,
 };
+
+/**
+ * Where a cluster's token charts come from (app/lib/market/types.ts):
+ * GeckoTerminal's or Birdeye's, as the server's MARKET_DATA_SOURCE says,
+ * and nowhere on a cluster they don't follow.
+ */
+export function chartSourceFor(
+  cluster: Cluster,
+  source: MarketDataSource
+): ChartSource {
+  return CHARTS_FOLLOW[cluster] ? source : "none";
+}
 
 /** The least time between two reads of the list of every token, which says which are live. */
 export const LIVE_TOKENS_REFRESH_MS = 60_000;
@@ -568,7 +579,8 @@ function serverMarket() {
 export const marketDependencies: MarketHandlerDependencies = {
   snapshot: () => serverMarket().snapshot(),
   solUsd: () => serverMarket().solUsd.rate(),
-  chart: () => CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
+  chart: () =>
+    chartSourceFor(serverEnv.SOLANA_CLUSTER, serverEnv.MARKET_DATA_SOURCE),
   connections: () => serverMarket().directory.connections(),
   async confirmedOwners() {
     const owners = await serverMarket().directory.owners();
