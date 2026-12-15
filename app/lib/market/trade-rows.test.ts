@@ -68,7 +68,7 @@ const base = {
 const numbers = (rows: { token: MarketToken }[]) =>
   rows.map((row) => row.token.number);
 
-/** A token's Birdeye figures, as the routes give them. */
+/** A token's GeckoTerminal figures, as the routes give them. */
 const trend = (
   volume24hUsd: number | null,
   change24hPct: number | null = 1

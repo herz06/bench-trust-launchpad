@@ -34,7 +34,7 @@ export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
-      updated="3 December 2026"
+      updated="14 December 2026"
       intro={
         <>
           This policy explains how Opportunity Markets Inc. (&ldquo;we&rdquo;,
@@ -224,9 +224,10 @@ export default function PrivacyPage() {
             transactions you send;
           </li>
           <li>
-            <Strong>Birdeye</Strong>, whose price chart is shown in a frame on a
-            token&apos;s page, so your browser shares your IP address and the
-            token you are looking at with Birdeye;
+            <Strong>GeckoTerminal</Strong> or <Strong>Birdeye</Strong>,
+            whichever draws the price chart on a token&apos;s page. The chart is
+            a page of theirs in a frame: it sees your IP address and the token
+            you are looking at, and may use cookies and analytics of its own;
           </li>
           <li>
             <Strong>Jito</Strong>, through whose block engines large trades and

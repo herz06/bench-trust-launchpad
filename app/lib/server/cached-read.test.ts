@@ -297,6 +297,77 @@ describe("createCachedRead", () => {
     expect(await cache.get()).toBeNull();
   });
 
+  test("a value said to be out of date is read again with the next get, however lately it was read, and kept as usual from then on", async () => {
+    const s = source();
+    const cache = createCachedRead({
+      read: s.read,
+      refreshMs: 60_000,
+      staleMs: 120_000,
+      now: s.now,
+    });
+    await cache.get();
+    s.state.answer = "second";
+    s.state.time = 1_000;
+    cache.expire();
+    // Nothing is read by itself: the next one who asks sets it off.
+    expect(s.state.reads).toBe(1);
+    expect(await cache.get()).toEqual({ value: "second", stale: false });
+    expect(s.state.reads).toBe(2);
+    // Once: the next read is a minute after this one.
+    s.state.time = 60_999;
+    await cache.get();
+    expect(s.state.reads).toBe(2);
+    s.state.time = 61_000;
+    await cache.get();
+    expect(s.state.reads).toBe(3);
+  });
+
+  test("out of date while a read is in flight: that read began before, so the next get reads once more", async () => {
+    const reads: ReturnType<typeof held<string>>[] = [];
+    const cache = createCachedRead({
+      read: () => {
+        const read = held<string>();
+        reads.push(read);
+        return read.promise;
+      },
+      refreshMs: 60_000,
+      staleMs: 120_000,
+      now: () => 0,
+    });
+    const first = cache.get();
+    cache.expire();
+    // Whoever asks meanwhile still waits for the one read in flight.
+    const meanwhile = cache.get();
+    expect(reads).toHaveLength(1);
+    reads[0].finish("old");
+    expect((await first)?.value).toBe("old");
+    expect((await meanwhile)?.value).toBe("old");
+    const next = cache.get();
+    expect(reads).toHaveLength(2);
+    reads[1].finish("new");
+    expect((await next)?.value).toBe("new");
+    expect((await cache.get())?.value).toBe("new");
+    expect(reads).toHaveLength(2);
+  });
+
+  test("out of date and then unreadable: the last value stands in, and the source isn't asked again before its time", async () => {
+    const s = source();
+    const cache = createCachedRead({
+      read: s.read,
+      refreshMs: 60_000,
+      staleMs: 120_000,
+      now: s.now,
+    });
+    await cache.get();
+    cache.expire();
+    s.state.answer = new Error("down");
+    s.state.time = 1_000;
+    expect(await cache.get()).toEqual({ value: "first", stale: true });
+    s.state.time = 60_999;
+    expect(await cache.get()).toEqual({ value: "first", stale: true });
+    expect(s.state.reads).toBe(2);
+  });
+
   test("the wall clock by default", async () => {
     let reads = 0;
     const cache = createCachedRead({

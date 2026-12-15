@@ -424,7 +424,7 @@ function solUsdHoursOf(
 
 /**
  * SOL's price in dollars over each of `hours` (their starts, in unix
- * seconds, oldest first, each once) that Bench's server has from Birdeye
+ * seconds, oldest first, each once) that Bench's server keeps
  * (app/lib/server/sol-usd-hours.ts), oldest first, and whether that is all
  * it will have of them for now (`complete`): while it isn't, the server is
  * fetching the rest, or an hour isn't over yet, and a page asks again

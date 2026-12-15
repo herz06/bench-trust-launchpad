@@ -16,7 +16,8 @@ import { createCachedRead } from "./cached-read";
  *   to coingecko". Asked once a minute, the rate alone would have used up
  *   Birdeye's free allowance (30,000 units a month, 3 a request) in under a
  *   week; at CoinGecko it is a credit a request, about 43,000 of the plan's
- *   500,000 a month. SOL's past hours stay Birdeye's (sol-usd-hours.ts).
+ *   500,000 a month. SOL's past hours are asked for apart from it
+ *   (sol-usd-hours.ts, coingecko-hours.ts).
  * - **One request per `refreshMs` at the most**, once a minute (decided
  *   2026-11-14), shared by everyone who asks meanwhile, and none unless
  *   somebody asks (cached-read.ts): CoinGecko is asked as often with a
@@ -67,6 +68,10 @@ export type SolUsdSource = {
  */
 export const SOL_USD_MIN = 0.01;
 export const SOL_USD_MAX = 1_000_000;
+
+/** Whether `value` is a price of SOL: a number of dollars within the bounds above. */
+export const isSolUsd = (value: unknown): value is number =>
+  typeof value === "number" && value >= SOL_USD_MIN && value <= SOL_USD_MAX;
 
 /** A good answer: `{ solana: { usd, last_updated_at } }` with a price within the bounds above. */
 const answerSchema = z.object({

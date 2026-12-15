@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { birdeyeChartUrl, chartThemeForSite } from "./birdeye-chart";
+import { birdeyeChartUrl } from "./birdeye-chart";
+import { chartThemeForSite } from "./chart-theme";
 
 /** TT 10 on devnet, and an address standing in for its pool. */
 const MINT = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy";
@@ -121,18 +122,8 @@ describe("birdeyeChartUrl", () => {
   });
 });
 
-describe("chartThemeForSite", () => {
-  test("light where the site is light, dark where it is dark", () => {
-    expect(chartThemeForSite("light")).toBe("light");
-    expect(chartThemeForSite("dark")).toBe("dark");
-  });
-
-  test("dark, the site's default, for anything else: before the browser knows, or a theme the widget hasn't", () => {
-    for (const siteTheme of [undefined, "", "system", "LIGHT", "sepia"])
-      expect(chartThemeForSite(siteTheme)).toBe("dark");
-  });
-
-  test("what it gives is a theme the address takes", () => {
+describe("the site's theme", () => {
+  test("is a theme the address takes", () => {
     for (const siteTheme of ["light", "dark", undefined])
       expect(
         new URL(

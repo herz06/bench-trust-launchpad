@@ -25,8 +25,15 @@
  * (app/lib/hooks/use-market.ts). No server-only code.
  */
 
-/** Where a cluster's token charts come from: Birdeye's embedded widget (birdeye-chart.ts), or nowhere. */
-export type ChartSource = "none" | "birdeye";
+/**
+ * Where a token's chart comes from: GeckoTerminal's embedded chart
+ * (geckoterminal-chart.ts), Birdeye's (birdeye-chart.ts) where the server's
+ * MARKET_DATA_SOURCE says so, or nowhere, on a cluster neither follows.
+ * `"soon"` is GeckoTerminal's for a token launched moments ago, whose first
+ * candle it doesn't have yet (app/lib/server/first-candles.ts): only that
+ * token's own answer says it, and the next ones tell when the chart is there.
+ */
+export type ChartSource = "none" | "soon" | "geckoterminal" | "birdeye";
 
 /** The SOL/USD rate the dollar figures of an answer were worked out with. */
 export type SolUsdRate = {
@@ -40,13 +47,14 @@ export type SolUsdRate = {
 
 /**
  * SOL's price in dollars over one whole hour, as Bench's server keeps it
- * from Birdeye (app/lib/server/sol-usd-hours.ts): what a trade of that hour
- * is shown in dollars at (decided 2026-11-18; hour-rates.ts).
+ * from CoinGecko, or from Birdeye where its MARKET_DATA_SOURCE says so
+ * (app/lib/server/sol-usd-hours.ts): what a trade of that hour is shown in
+ * dollars at (decided 2026-11-18; hour-rates.ts).
  */
 export type SolUsdHour = {
   /** Unix time, in seconds, of the hour's start: a whole hour of UTC. */
   at: number;
-  /** Dollars per SOL in that hour, as Birdeye gives it. */
+  /** Dollars per SOL in that hour, as its source gives it. */
   usd: number;
 };
 
@@ -60,9 +68,9 @@ export type SolUsdHoursPayload = {
   /**
    * Asking again won't bring more for now: every hour named that is over
    * is here, or has no price to be had (older than the year the server
-   * keeps, or Birdeye had none within the last hour). False while the
+   * keeps, or its source had none within the last hour). False while the
    * server fetches the rest, and while an hour named isn't over yet, or
-   * has been over for less than 5 minutes: a page asks again then.
+   * ended so lately that its price may still come: a page asks again then.
    */
   complete: boolean;
 };

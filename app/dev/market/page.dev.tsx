@@ -5,8 +5,8 @@ import { MarketDev } from "./market-dev";
 /**
  * Dev page for the market's numbers (docs/docs-index.md, step 8): every live
  * token's price, market cap and "trusted with" as Bench's routes give them,
- * a token's pulls, fees and checks as Bench has stored them, and Birdeye's
- * embedded chart for any mainnet token. `*.dev.tsx` files are routes only in
+ * a token's pulls, fees and checks as Bench has stored them, and
+ * GeckoTerminal's and Birdeye's embedded charts for any mainnet token. `*.dev.tsx` files are routes only in
  * dev builds (next.config.ts, pageExtensions), so this page doesn't exist in
  * production; the check below is a second guard. The real token pages come
  * with step 9.

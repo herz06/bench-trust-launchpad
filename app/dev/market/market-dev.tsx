@@ -3,7 +3,7 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { TokenChart } from "../../components/token-chart";
-import type { BirdeyeChartTheme } from "../../lib/market/birdeye-chart";
+import type { ChartTheme } from "../../lib/market/chart-theme";
 import { useMarketToken, useMarketTokens } from "../../lib/hooks/use-market";
 import type {
   MarketAmount,
@@ -23,9 +23,9 @@ import type {
  *   (`GET /api/market/tokens/<n>`), and everything Bench has stored of it:
  *   fee claims, collections and each pull's check with its verdict
  *   (`GET /api/dev/market`, dev builds only);
- * - the chart: Birdeye's embedded widget where Birdeye follows the cluster,
- *   a note where it doesn't. Birdeye knows mainnet only, so the last section
- *   embeds the widget for any mainnet token, to see what it offers.
+ * - the chart: GeckoTerminal's or Birdeye's, embedded, where they follow
+ *   the cluster, a note where they don't. Both know mainnet only, so the last
+ *   section embeds either for any mainnet token, as a token's page does.
  *
  * Read-only: nothing here signs or sends anything.
  */
@@ -332,12 +332,19 @@ function TokenDetail({ number }: { number: number }) {
 export function MarketDev() {
   const { market, error } = useMarketTokens();
   const [selected, setSelected] = useState<number | null>(null);
-  const [preview, setPreview] = useState({ mint: "", pool: "" });
+  /** Bench's own test token on mainnet, TT 99000002: any other can be named. */
+  const [preview, setPreview] = useState({
+    mint: "QxsVnU33C7DJFAngmcJMVWhemibd4Y1mZQtJhVM3mbX",
+    pool: "D7GPri4QrFaaDzE6hkC7yXYoukGK1jTmTJiZzrmGZquq",
+  });
   const [shown, setShown] = useState<{ mint: string; pool: string } | null>(
     null
   );
   /** null: as the site is shown, which is what a token's page does. */
-  const [chartTheme, setChartTheme] = useState<BirdeyeChartTheme | null>(null);
+  const [chartTheme, setChartTheme] = useState<ChartTheme | null>(null);
+  const [chartSource, setChartSource] = useState<"geckoterminal" | "birdeye">(
+    "geckoterminal"
+  );
 
   return (
     <main className="mx-auto w-full max-w-4xl space-y-6 px-4 py-10 text-foreground">
@@ -348,8 +355,9 @@ export function MarketDev() {
         <h1 className="text-2xl font-semibold">Market</h1>
         <p className="text-sm text-muted">
           Every live token&apos;s numbers as Bench&apos;s routes give them: read
-          from the chain, in dollars first. The chart is Birdeye&apos;s; a pull
-          is listed, not drawn on it. This page exists only in dev builds.
+          from the chain, in dollars first. The chart is GeckoTerminal&apos;s or
+          Birdeye&apos;s; a pull is listed, not drawn on it. This page exists
+          only in dev builds.
         </p>
       </header>
 
@@ -431,13 +439,13 @@ export function MarketDev() {
 
       <section className="space-y-3 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold">
-          Birdeye&apos;s widget, with a mainnet token
+          Either chart, with a mainnet token
         </h2>
         <p className="text-sm text-muted">
-          Birdeye follows mainnet only, so Bench&apos;s own tokens have no chart
-          here. Name any mainnet token and its pool to see the widget as a token
-          page will embed it: does it offer market cap and SOL prices, and does
-          it stay on the pool named?
+          GeckoTerminal and Birdeye follow mainnet only, so this server&apos;s
+          tokens have no chart here. Name any mainnet token and its pool to see
+          the chart as a token&apos;s page embeds it: the fields name
+          Bench&apos;s own test token TT 99000002.
         </p>
         <div className="grid gap-2 text-sm sm:grid-cols-2">
           <input
@@ -465,6 +473,21 @@ export function MarketDev() {
           >
             Show the chart
           </button>
+          <span className="text-sm text-muted">From</span>
+          {(["geckoterminal", "birdeye"] as const).map((source) => (
+            <button
+              key={source}
+              aria-pressed={chartSource === source}
+              className={`rounded-lg border px-3 py-2 text-sm ${
+                chartSource === source
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border"
+              }`}
+              onClick={() => setChartSource(source)}
+            >
+              {source === "geckoterminal" ? "GeckoTerminal" : "Birdeye"}
+            </button>
+          ))}
           <span className="text-sm text-muted">Chart colours</span>
           {([null, "dark", "light"] as const).map((theme) => (
             <button
@@ -488,7 +511,7 @@ export function MarketDev() {
         {shown && (
           <TokenChart
             key={`${shown.mint}:${shown.pool}`}
-            source="birdeye"
+            source={chartSource}
             mint={shown.mint}
             pool={shown.pool}
             theme={chartTheme ?? undefined}

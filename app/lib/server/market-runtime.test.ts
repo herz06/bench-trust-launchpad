@@ -22,7 +22,7 @@ import type {
   MarketSaleTokenPayload,
   MarketTokensPayload,
 } from "../market/types";
-import { CLUSTERS } from "./env";
+import { CLUSTERS, MARKET_DATA_SOURCES } from "./env";
 import type { HoldersRead } from "./holders-book";
 import { forgetRetiredMints, type SaleSummary } from "./launch-chain";
 import {
@@ -34,7 +34,8 @@ import {
   type MarketParticipantsDependencies,
 } from "./market-participants-handlers";
 import {
-  CHART_SOURCES,
+  CHARTS_FOLLOW,
+  chartSourceFor,
   HOLDERS_STEP_MS,
   HOLDERS_WAIT_MS,
   holdersMark,
@@ -142,11 +143,13 @@ afterEach(() => {
 });
 
 describe("where each cluster's charts come from", () => {
-  test("every cluster has a source; Birdeye follows neither a local chain nor devnet, and follows mainnet", () => {
-    expect(Object.keys(CHART_SOURCES).sort()).toEqual([...CLUSTERS].sort());
-    expect(CHART_SOURCES.localnet).toBe("none");
-    expect(CHART_SOURCES.devnet).toBe("none");
-    expect(CHART_SOURCES.mainnet).toBe("birdeye");
+  test("every cluster is answered for: on mainnet from the source the server's setting names, on devnet and a local chain from nowhere", () => {
+    expect(Object.keys(CHARTS_FOLLOW).sort()).toEqual([...CLUSTERS].sort());
+    for (const source of MARKET_DATA_SOURCES) {
+      expect(chartSourceFor("localnet", source)).toBe("none");
+      expect(chartSourceFor("devnet", source)).toBe("none");
+      expect(chartSourceFor("mainnet", source)).toBe(source);
+    }
   });
 });
 
@@ -2442,6 +2445,73 @@ describe("the sales' figures, for the server alone", () => {
     expect(errors).toHaveLength(2);
   });
 
+  test("a launch: the first read of the figures that shows it has the list and the numbers read again with the next snapshot, not a minute later", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31), selling(32)];
+    await writeSale(w.chain, { number: 31, presaleTotal: 2n * SOL });
+    await writeSale(w.chain, { number: 32 });
+    expect(await w.numbers()).toEqual([7]);
+    expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Open);
+
+    // TT 31 launches a second later: its state says so, and its pool is there.
+    await writeSale(w.chain, {
+      number: 31,
+      phase: SalePhase.Live,
+      presaleTotal: 2n * SOL,
+    });
+    w.state.live.push(await writeToken(w.chain, { number: 31 }));
+    w.state.selling = [selling(32)];
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    expect(await w.numbers()).toEqual([7]);
+    expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Live);
+    expect(w.state.lists).toBe(1);
+
+    // The very next snapshot has it, though neither the list nor the
+    // numbers were due.
+    expect(await w.numbers()).toEqual([7, 31]);
+    expect(w.state.lists).toBe(2);
+    expect(await w.sale("31")).toBeNull();
+
+    // Once: from then on the list is read every minute again.
+    for (let at = 2; at <= 12; at++) {
+      w.state.time = start + at * SALE_FIGURES_REFRESH_MS;
+      await w.numbers();
+      await w.saleFigures("32");
+    }
+    expect(w.state.lists).toBe(2);
+    w.state.time = start + SALE_FIGURES_REFRESH_MS + LIVE_TOKENS_REFRESH_MS;
+    await w.numbers();
+    expect(w.state.lists).toBe(3);
+    expect(errors).toEqual([]);
+  });
+
+  test("a node whose list still has the launched token as not live: read again with every new read of the figures, every five seconds at the most, until it is live", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31, phase: SalePhase.Live });
+    const token = await writeToken(w.chain, { number: 31 });
+    await w.saleFigures("31");
+    expect(w.state.lists).toBe(1);
+    for (let at = 1; at <= 3; at++) {
+      // However many ask within the five seconds.
+      for (let i = 0; i < 20; i++) {
+        expect(await w.numbers()).toEqual([]);
+        expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Live);
+      }
+      expect(w.state.lists).toBe(1 + at);
+      w.state.time = start + at * SALE_FIGURES_REFRESH_MS;
+      await w.saleFigures("31");
+    }
+    w.state.live = [token];
+    w.state.selling = [];
+    expect(await w.numbers()).toEqual([31]);
+    expect(w.state.lists).toBe(5);
+    expect(errors).toEqual([]);
+  });
+
   test("a token the list finds between two reads of the figures has none until the next read, five seconds at the most", async () => {
     const w = world();
     const start = w.state.time;
@@ -2636,6 +2706,7 @@ describe("a token's trusted sale, for its routes", () => {
       storedPulls: async () => ({ pulls: [], stored: 0 }),
       readBehind: () => {},
       holders: async () => null,
+      chartReady: () => true,
       listedSale: sale.listedSale,
       saleFigures: sale.saleFigures,
       template: sale.template,
@@ -3579,11 +3650,11 @@ describe("Birdeye and CoinGecko on this server", () => {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\s+/g, " ");
 
-  test("one gate for every request to Birdeye in the process, kept on globalThis, and SOL's hours' source waits in it; the rate and the trends ask CoinGecko, outside it", () => {
+  test("one source of each in the process, kept on globalThis: all ask CoinGecko, and SOL's hours Birdeye through the one gate where the setting says so", () => {
     // Made on first use in market-runtime.ts, which no unit test runs with
     // a key: what is held here is that there is one gate, kept for the
-    // process as the sources are, and that every Birdeye source is given
-    // it. Since 2026-12-02 that is SOL's hours' alone.
+    // process as the sources are, and that the one Birdeye source left,
+    // SOL's hours', is given it.
     const source = runtime();
     expect(source).toContain(
       "const processSources = globalThis as typeof globalThis & {"
@@ -3605,14 +3676,17 @@ describe("Birdeye and CoinGecko on this server", () => {
       "function sharedTrends(): MarketTrends { return (processSources.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.COINGECKO_API_KEY, cluster: serverEnv.SOLANA_CLUSTER, })); }"
     );
     expect(source.match(/\bcreateSolUsdHours\(/g)).toHaveLength(1);
-    // SOL's price is the same on every cluster: fetched wherever there is a key.
+    // SOL's price is the same on every cluster: fetched wherever there is a
+    // key. From CoinGecko, unless MARKET_DATA_SOURCE is birdeye.
     expect(source).toContain(
-      "function sharedSolUsdHours(): SolUsdHours { return (processSources.benchSolUsdHours ??= createSolUsdHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+      'function sharedSolUsdHours(): SolUsdHours { return (processSources.benchSolUsdHours ??= createSolUsdHours({ source: serverEnv.MARKET_DATA_SOURCE === "birdeye" ? createBirdeyeHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), }) : createCoinGeckoHours({ apiKey: serverEnv.COINGECKO_API_KEY }), })); }'
     );
+    expect(source.match(/\bcreateBirdeyeHours\(/g)).toHaveLength(1);
+    expect(source.match(/\bcreateCoinGeckoHours\(/g)).toHaveLength(1);
     expect(source).toContain(
       "export const solUsdHoursDependencies: SolUsdHoursDependencies = { prices: (hours) => sharedSolUsdHours().prices(hours), now: () => Date.now(), };"
     );
-    // Made once, given to SOL's hours' source: nothing else waits in it.
+    // Made once, given to Birdeye's hours: nothing else waits in it.
     expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(2);
     // Nothing here asks Birdeye or CoinGecko itself.
     expect(source).not.toContain("birdeye.so");
@@ -3627,10 +3701,20 @@ describe("Birdeye and CoinGecko on this server", () => {
     expect(start).toBeGreaterThanOrEqual(0);
     const wiring = source.slice(start, source.indexOf(" }; ", start));
     expect(wiring).toContain(
-      "trends: async (mints) => sharedTrends().trends(mints),"
+      "trends: async (mints, launches) => sharedTrends().trends(mints, launches),"
     );
+    // The chart's source is the cluster's and the setting's.
+    expect(wiring).toContain(
+      "chart: () => chartSourceFor(serverEnv.SOLANA_CLUSTER, serverEnv.MARKET_DATA_SOURCE),"
+    );
+    // Whether a new token's chart is there, from the process's one source,
+    // with CoinGecko's key.
     expect(source).toContain(
-      "return { ...marketDependencies, ...tokenPulls, holders: holdersCount,"
+      "return { ...marketDependencies, ...tokenPulls, holders: holdersCount, chartReady: ({ pool, launchedAt }) => sharedFirstCandles().ready(pool, launchedAt),"
+    );
+    expect(source.match(/\bcreateFirstCandles\(/g)).toHaveLength(1);
+    expect(source).toContain(
+      "function sharedFirstCandles(): FirstCandles { return (processSources.benchFirstCandles ??= createFirstCandles({ apiKey: serverEnv.COINGECKO_API_KEY, })); }"
     );
   });
 
@@ -3641,7 +3725,9 @@ describe("Birdeye and CoinGecko on this server", () => {
     try {
       const mints = [addressOf(1, 7), addressOf(1, 12)];
       for (let i = 0; i < 3; i++)
-        expect((await marketDependencies.trends(mints)).size).toBe(0);
+        expect((await marketDependencies.trends(mints, new Map())).size).toBe(
+          0
+        );
       expect(await marketDependencies.solUsd()).toBeNull();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -3653,7 +3739,7 @@ describe("Birdeye and CoinGecko on this server", () => {
       expect(rate).toBeDefined();
       expect(trends).toBeDefined();
       // Asked again: the same ones, not new ones.
-      await marketDependencies.trends(mints);
+      await marketDependencies.trends(mints, new Map());
       await marketDependencies.solUsd();
       expect(kept.benchSolUsd).toBe(rate);
       expect(kept.benchMarketTrends).toBe(trends);

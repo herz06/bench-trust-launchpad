@@ -15,7 +15,7 @@ import { MARKET_MAX_AGE_SECONDS } from "./market-handlers";
 /**
  * GET /api/market/sol-usd/hours?at=<hour>,<hour>,… (the route file passes
  * the real dependencies; tests pass their own): SOL's price in dollars over
- * each hour named, as this server keeps it from Birdeye
+ * each hour named, as this server keeps it from CoinGecko, or from Birdeye
  * (sol-usd-hours.ts), for a token's page to show each trade in the
  * dollars of its own hour (decided 2026-11-18; app/lib/market/hour-rates.ts).
  *
@@ -33,9 +33,9 @@ import { MARKET_MAX_AGE_SECONDS } from "./market-handlers";
  *   them for now (app/lib/market/types.ts: SolUsdHoursPayload). An hour
  *   before the year the server keeps is answered without a price, and
  *   isn't fetched.
- * - The answer never waits for Birdeye: what is missing is fetched behind
- *   it, and the page asks again while the answer isn't complete. Without a
- *   Birdeye key there are no prices, and every answer is complete.
+ * - The answer never waits for either: what is missing is fetched behind
+ *   it, and the page asks again while the answer isn't complete. Without
+ *   the source's key there are no prices, and every answer is complete.
  * - Should the server's prices throw all the same: 503 `unavailable`,
  *   logged as a fixed line.
  *

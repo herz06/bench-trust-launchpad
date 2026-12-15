@@ -6,6 +6,7 @@ import { getScriptNonceFromHeader } from "next/dist/server/app-render/get-script
 import { avatarSources } from "../avatar";
 import { JITO_MAINNET_ENDPOINTS } from "../jito/block-engine";
 import { BIRDEYE_CHART_BASE_URL } from "../market/birdeye-chart";
+import { GECKOTERMINAL_POOL_URL } from "../market/geckoterminal-chart";
 import {
   connectOrigins,
   contentSecurityPolicy,
@@ -41,7 +42,7 @@ describe("the policy", () => {
         "img-src 'self' https://pbs.twimg.com https://abs.twimg.com",
         "font-src 'self'",
         "connect-src 'self' https://api.turnkey.com https://rpc.example.org",
-        "frame-src https://embed.birdeye.so",
+        "frame-src https://www.geckoterminal.com https://embed.birdeye.so",
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'self'",
@@ -79,8 +80,11 @@ describe("the policy", () => {
     }
   });
 
-  test("its hosts are the app's own: X's pictures and Birdeye's chart (Turnstile's challenge no more since 2026-12-03)", () => {
-    expect(FRAME_ORIGINS).toEqual([new URL(BIRDEYE_CHART_BASE_URL).origin]);
+  test("its hosts are the app's own: X's pictures and the two embedded charts (Turnstile's challenge no more since 2026-12-03)", () => {
+    expect(FRAME_ORIGINS).toEqual([
+      new URL(GECKOTERMINAL_POOL_URL).origin,
+      new URL(BIRDEYE_CHART_BASE_URL).origin,
+    ]);
     for (const host of IMAGE_ORIGINS) {
       const picture = `${host}/profile_images/1/a_normal.jpg`;
       // avatar.ts knows the host as X's: it asks for the larger picture.

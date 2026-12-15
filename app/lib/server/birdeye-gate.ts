@@ -2,10 +2,11 @@ import "server-only";
 
 /**
  * The one way to Birdeye's API in this server process: every request to it
- * waits its turn here, which since 2026-12-02 means SOL's past hours'
- * (sol-usd-hours.ts). The SOL/USD rate (sol-usd.ts) and the live tokens'
- * trends (market-trends.ts) waited here too until they went to CoinGecko
- * that day. market-runtime.ts keeps one on `globalThis` and gives it to
+ * waits its turn here, which means SOL's past hours' (birdeye-hours.ts)
+ * where MARKET_DATA_SOURCE is `birdeye`, and none anywhere else (since
+ * 2026-12-14). The SOL/USD rate (sol-usd.ts) and the live tokens' trends
+ * (market-trends.ts) waited here too until they went to CoinGecko on
+ * 2026-12-02. market-runtime.ts keeps one on `globalThis` and gives it to
  * every source of Birdeye's, so that however the server loads its routes,
  * Birdeye is asked no faster than this.
  *

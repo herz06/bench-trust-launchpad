@@ -52,6 +52,9 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   is read for it. Which numbers there are is what the server's list of
  *   every token says, which is read once a minute whoever asks: a token
  *   opened since is not found until then.
+ * - `chart` is where the cluster's charts come from; for a token launched
+ *   moments ago it is "soon" until GeckoTerminal has its first candle
+ *   (first-candles.ts).
  * - `holders` is how many wallets hold the token, read from the chain when
  *   a page asks and kept for everyone (holders-book.ts); null while it
  *   can't be told soon enough. The numbers never wait long for it.
@@ -106,10 +109,12 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - While the sale's figures, or the program's settings, can't be read at
  *   all: 503 `unavailable`.
  * - A token that launched since the server last read its list isn't among
- *   the live tokens yet, for up to a minute. Its state says that it is
- *   live, and its sale is still answered, as "closed" with `launched`: the
- *   launch has happened, its numbers are on their way, and nothing moves in
- *   the sale.
+ *   the live tokens yet. Its state says that it is live, and its sale is
+ *   still answered, as "closed" with `launched`: the launch has happened,
+ *   its numbers are on their way, and nothing moves in the sale. The first
+ *   read of the sales' figures that shows the launch has the list read
+ *   again with the next answer (market-runtime.ts); without one, it is read
+ *   within a minute.
  *
  * Errors answer `{ error: { code, message } }`. A request that is answered
  * or refused isn't logged: these routes are open to everyone, and a chain or
@@ -145,9 +150,13 @@ export type MarketHandlerDependencies = {
    * 7-day line from GeckoTerminal, as the server keeps them
    * (market-trends.ts); a mint without any is missing. Answered from what is
    * kept, so it never waits for GeckoTerminal. It may reject: no token has a
-   * trend then.
+   * trend then. `launches` says when each of them launched, by mint, in
+   * unix seconds: a new token's figures are asked for more often.
    */
-  trends(mints: readonly string[]): Promise<ReadonlyMap<string, MarketTrend>>;
+  trends(
+    mints: readonly string[],
+    launches: ReadonlyMap<string, number>
+  ): Promise<ReadonlyMap<string, MarketTrend>>;
 };
 
 /**
@@ -273,7 +282,7 @@ function tokenOf(
  * The snapshot, the rate, what the token directory knows and the live
  * tokens' trends, then `answer`'s response. The rate and the directory are
  * asked while the snapshot is read, the trends once it names the live
- * tokens: they are what the server keeps, and nothing waits for Birdeye. A
+ * tokens: they are what the server keeps, and nothing waits for CoinGecko. A
  * rate that can't be had only takes the dollars away, a directory that
  * can't be asked only the counts and the confirmations, and trends that
  * can't be had only the trends, never the answer.
@@ -301,7 +310,14 @@ async function respond(
     ]);
     if (snapshot) {
       const trends = await Promise.resolve()
-        .then(() => deps.trends(snapshot.tokens.map((token) => token.mint)))
+        .then(() =>
+          deps.trends(
+            snapshot.tokens.map((token) => token.mint),
+            new Map(
+              snapshot.tokens.map((token) => [token.mint, token.launchedAt])
+            )
+          )
+        )
         .catch(() => null);
       return await answer(snapshot, {
         solUsd: rateOf(solUsd),
@@ -392,6 +408,13 @@ export type MarketTokenDependencies = MarketHandlerDependencies &
      * answered without the count then.
      */
     holders(token: TokenMarket): Promise<number | null>;
+    /**
+     * Whether GeckoTerminal has a new token's first candle, or the token is
+     * older than that takes (first-candles.ts). Asked only where the charts
+     * are GeckoTerminal's. It answers from what is known, so nothing waits
+     * for it; should it throw, the chart counts as there.
+     */
+    chartReady(token: Pick<TokenMarket, "pool" | "launchedAt">): boolean;
     /**
      * The launch template as Bench's DLMM Pro settings have it
      * (sale-book.ts): its starting market cap, null while they hold no
@@ -552,6 +575,24 @@ async function saleResponse(
 }
 
 /**
+ * Where a live token's chart comes from: as the cluster's, but `"soon"`
+ * while the charts are GeckoTerminal's and it has no candle of the token
+ * yet, right after its launch.
+ */
+function chartOf(
+  token: TokenMarket,
+  chart: ChartSource,
+  deps: Pick<MarketTokenDependencies, "chartReady">
+): ChartSource {
+  if (chart !== "geckoterminal") return chart;
+  try {
+    return deps.chartReady(token) ? chart : "soon";
+  } catch {
+    return chart;
+  }
+}
+
+/**
  * GET /api/market/tokens/<number> (see above). `number` is the path's last
  * segment as it came.
  */
@@ -589,7 +630,7 @@ export async function handleMarketToken(
     const body: MarketLiveTokenPayload = {
       readAt: snapshot.readAt,
       solUsd,
-      chart,
+      chart: chartOf(token, chart, deps),
       token: tokenOf(token, extras),
       sale: null,
       holders: countOf(await holding),

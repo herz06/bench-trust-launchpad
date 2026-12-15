@@ -1461,8 +1461,8 @@ function chartPrice(value: number): string {
 
 /**
  * The token page's chart (UI round 9; the user: "draw a tentative price
- * chart in the token page design"): where the page shows Birdeye's chart,
- * a drawing of one, in candles of an hour with their volume, the price
+ * chart in the token page design"): where the page shows GeckoTerminal's
+ * chart, a drawing of one, in candles of an hour with their volume, the price
  * axis on the right and the last price marked. Under the pointer a candle
  * shows its open, high, low and close above the chart.
  */
@@ -1619,7 +1619,8 @@ function PriceChart() {
 
 /**
  * 8.4 Token pages: a live token's page (token-view.tsx), TT 12 of @lena:
- * its head, figures, its price chart (drawn: the page shows Birdeye's), the
+ * its head, figures, its price chart (drawn: the page shows
+ * GeckoTerminal's), the
  * trade box and the connections beside it, and its trades and top holders
  * under it.
  */
