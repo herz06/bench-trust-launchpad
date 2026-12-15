@@ -20,12 +20,21 @@ import "server-only";
  * - **`get` never rejects.** What a failed read threw is dropped here: its
  *   text could name a URL or carry a key. A read that wants its failure
  *   noted logs a code itself before it throws.
+ * - **`expire`** says that the value is out of date: the next `get` reads
+ *   again, however lately it was read.
  *
  * In memory, so per server instance, like the rate limits.
  */
 export type CachedRead<T> = {
   /** The value and whether it is an earlier read's (see above); null if there is none to serve. */
   get(): Promise<{ value: T; stale: boolean } | null>;
+  /**
+   * The next `get` reads again, whatever `refreshMs` says; a read in flight
+   * began before this, so it isn't that one. For a caller who has just seen
+   * something newer: whatever makes them call it again and again does away
+   * with the least time between two reads, so it has to be rare.
+   */
+  expire(): void;
 };
 
 export function createCachedRead<T>(options: {
@@ -52,6 +61,8 @@ export function createCachedRead<T>(options: {
   let attemptedAt: number | undefined;
   /** Whether the last read failed. */
   let failed = false;
+  /** Whether the value was said to be out of date since the last read began. */
+  let expired = false;
   let inFlight: Promise<void> | undefined;
 
   /** The last value, if the last read failed and it is young enough to stand in. */
@@ -65,7 +76,7 @@ export function createCachedRead<T>(options: {
   }
 
   function due(): boolean {
-    if (attemptedAt === undefined) return true;
+    if (attemptedAt === undefined || expired) return true;
     const since = now() - attemptedAt;
     const wait = failed && !standIn() ? retryMs : refreshMs;
     // A clock that was set back mustn't keep an old value alive.
@@ -75,6 +86,7 @@ export function createCachedRead<T>(options: {
   async function refresh(): Promise<void> {
     const startedAt = now();
     attemptedAt = startedAt;
+    expired = false;
     try {
       last = { value: await read(), readAt: startedAt };
       failed = false;
@@ -92,6 +104,9 @@ export function createCachedRead<T>(options: {
       if (inFlight) await inFlight;
       if (!last) return null;
       return failed ? standIn() : { value: last.value, stale: false };
+    },
+    expire() {
+      expired = true;
     },
   };
 }

@@ -1,6 +1,12 @@
 import "server-only";
 import { isAddress } from "@solana/kit";
 import type { MarketTrend } from "../market/types";
+import {
+  askCoinGecko,
+  COINGECKO_ONCHAIN_URL,
+  failsEveryRequest,
+  type CoinGeckoFailure,
+} from "./coingecko";
 import type { Cluster } from "./env";
 
 /**
@@ -14,8 +20,12 @@ import type { Cluster } from "./env";
  * - **The 24-hour figures** (`change24hPct`, `volume24hUsd`), once an hour
  *   per token: `GET /onchain/simple/networks/solana/token_price/<mint>`
  *   with the 24-hour change and volume. Where GeckoTerminal has neither
- *   for the token (one launched minutes ago, whose pool it hasn't seen
- *   yet), they are asked for again 5 minutes later rather than an hour.
+ *   for the token, they are asked for again 5 minutes later rather than an
+ *   hour.
+ * - **In a token's first hour** they are asked for every minute, so that
+ *   they follow its opening trades, and 15 seconds later where
+ *   GeckoTerminal had neither: it lists a new pool within a minute (decided
+ *   2026-12-14; docs/docs-index.md, step 61).
  * - **The 7-day line** (`spark7d`): the closing prices of the token's
  *   4-hour candles of the last 7 days, in dollars, oldest first, at most
  *   42; once every 4 hours per token: `GET /onchain/networks/solana/
@@ -66,14 +76,16 @@ import type { Cluster } from "./env";
  * `globalThis`.
  */
 
-/** CoinGecko's on-chain API, where the keys of its paid plans reach GeckoTerminal's figures. */
-export const COINGECKO_ONCHAIN_URL =
-  "https://pro-api.coingecko.com/api/v3/onchain";
-
 /** How often a token's 24-hour figures are asked for: every hour. */
 export const TRENDS_DAY_REFRESH_MS = 60 * 60_000;
 /** How soon they are asked for again where GeckoTerminal had neither for the token: 5 minutes. */
 export const TRENDS_DAY_EMPTY_REFRESH_MS = 5 * 60_000;
+/** How long after its launch a token counts as new: an hour. */
+export const TRENDS_NEW_TOKEN_MS = 60 * 60_000;
+/** How often a new token's 24-hour figures are asked for: every minute. */
+export const TRENDS_NEW_DAY_REFRESH_MS = 60_000;
+/** How soon they are asked for again where GeckoTerminal had neither: 15 seconds. */
+export const TRENDS_NEW_DAY_EMPTY_REFRESH_MS = 15_000;
 /** How often a token's 7-day line is asked for: every 4 hours, as often as it gains a point. */
 export const TRENDS_LINE_REFRESH_MS = 4 * 60 * 60_000;
 /** How old a token's 24-hour figures may be served when their refreshes fail: 3 hours. */
@@ -84,15 +96,13 @@ export const TRENDS_LINE_STALE_MS = 12 * 60 * 60_000;
 export const TRENDS_RETRY_MS = 60_000;
 /** How long answers may go on without a mint before it is forgotten. */
 export const TRENDS_FORGET_MS = 10 * 60_000;
-/** How long CoinGecko gets to answer one request. */
-export const TRENDS_TIMEOUT_MS = 10_000;
 /** The most points a 7-day line has: one every 4 hours. */
 export const SPARK_7D_POINTS = 42;
 /** The time a 7-day line spans, in seconds. */
 export const SPARK_7D_SECONDS = 7 * 24 * 3_600;
 
 /** The request for a token's 24-hour figures, from a pool no longer active too where no other has them. */
-const dayUrl = (mint: string) =>
+export const dayFiguresUrl = (mint: string) =>
   `${COINGECKO_ONCHAIN_URL}/simple/networks/solana/token_price/${encodeURIComponent(mint)}?include_24hr_price_change=true&include_24hr_vol=true&include_inactive_source=true`;
 
 /** The request for a token's 7-day line: its newest 42 candles of 4 hours, in dollars, the gaps between trades filled. */
@@ -105,8 +115,14 @@ export type MarketTrends = {
    * last read them from GeckoTerminal (see above). Reads what is kept and
    * nothing else, so it never waits; where a figure is missing or due, it
    * starts a refresh pass behind the answer. Never throws.
+   *
+   * `launches` says when each launched, by mint, in unix seconds: a token
+   * without one counts as launched long ago.
    */
-  trends(mints: readonly string[]): ReadonlyMap<string, MarketTrend>;
+  trends(
+    mints: readonly string[],
+    launches?: ReadonlyMap<string, number>
+  ): ReadonlyMap<string, MarketTrend>;
 };
 
 /** A token's two kinds of figures: its 24-hour ones, and its 7-day line. */
@@ -142,28 +158,11 @@ type Figure<T> = {
 type Kept = {
   /** When an answer last named it. */
   askedAt: number;
+  /** When it launched, as the last answer that named it had it, where it did. */
+  launchedAt?: number;
   day: Figure<DayFigures>;
   line: Figure<number[] | null>;
 };
-
-/** Why a request brought no figures. Fixed words and a status: nothing of the request or the answer. */
-type Failure = "timeout" | "unreachable" | `http_${number}` | "bad_answer";
-
-/**
- * Whether a failure is CoinGecko's own or the way there's, rather than the
- * token's: the pass stops at it. A refused key (401), refused access (403,
- * CoinGecko's firewall), a request CoinGecko found too slow (408) and too
- * many requests (429) fail every request alike, and so most likely do a
- * status from 500, no answer in time, and no connection.
- */
-const stopsThePass = (failure: Failure): boolean =>
-  failure === "timeout" ||
-  failure === "unreachable" ||
-  failure === "http_401" ||
-  failure === "http_403" ||
-  failure === "http_408" ||
-  failure === "http_429" ||
-  /^http_5[0-9]{2}$/.test(failure);
 
 /** Whether the last request for a token's 24-hour figures was answered, with neither of them. */
 const answeredWithNone = (day: Figure<DayFigures>): boolean =>
@@ -172,21 +171,32 @@ const answeredWithNone = (day: Figure<DayFigures>): boolean =>
   day.value.change24hPct === null &&
   day.value.volume24hUsd === null;
 
+/** Whether a token launched within the last hour at `at`. */
+const isNew = ({ launchedAt }: Kept, at: number): boolean =>
+  // The chain's clock and this server's are a little apart: a launch may
+  // look later than now. One from far "later" is of no known age.
+  launchedAt !== undefined && Math.abs(at - launchedAt) < TRENDS_NEW_TOKEN_MS;
+
 /**
- * Whether a token's figure is due: never asked for, or last asked for its
- * interval ago or longer. The 24-hour figures' interval is 5 minutes while
- * the last answer for them had neither.
+ * How long after it was last asked for a token's figure is asked for again.
+ * The 24-hour figures' interval is shorter while the last answer for them
+ * had neither, and in the token's first hour.
  */
+function intervalOf(one: Kept, kind: Kind, at: number): number {
+  if (kind !== "day") return REFRESH_MS[kind];
+  const none = answeredWithNone(one.day);
+  if (isNew(one, at))
+    return none ? TRENDS_NEW_DAY_EMPTY_REFRESH_MS : TRENDS_NEW_DAY_REFRESH_MS;
+  return none ? TRENDS_DAY_EMPTY_REFRESH_MS : REFRESH_MS.day;
+}
+
+/** Whether a token's figure is due: never asked for, or last asked for its interval ago or longer. */
 function isDue(one: Kept, kind: Kind, at: number): boolean {
-  const figure = one[kind];
-  if (figure.triedAt === undefined) return true;
-  const since = at - figure.triedAt;
-  const interval =
-    kind === "day" && answeredWithNone(one.day)
-      ? TRENDS_DAY_EMPTY_REFRESH_MS
-      : REFRESH_MS[kind];
+  const { triedAt } = one[kind];
+  if (triedAt === undefined) return true;
+  const since = at - triedAt;
   // A clock that was set back mustn't keep a figure from being asked for.
-  return since >= interval || since < 0;
+  return since >= intervalOf(one, kind, at) || since < 0;
 }
 
 /** Whether a figure has a good answer young enough to be served. */
@@ -227,7 +237,10 @@ const byMint = (list: unknown, mint: string): unknown =>
  * neither: GeckoTerminal doesn't know its token (yet). A figure that isn't
  * one is null.
  */
-function dayOf(body: unknown, mint: string): DayFigures | "bad_answer" {
+export function dayFiguresOf(
+  body: unknown,
+  mint: string
+): DayFigures | "bad_answer" {
   if (
     !isRecord(body) ||
     !isRecord(body.data) ||
@@ -279,40 +292,6 @@ function lineOf(
     .slice(-SPARK_7D_POINTS)
     .map((point) => point.price);
   return { line: line.length >= 2 ? line : null };
-}
-
-/** Whether `error` is the request's own time limit running out. */
-const timedOut = (error: unknown) =>
-  (error as { name?: unknown } | null)?.name === "TimeoutError";
-
-/** One request to CoinGecko: its answer's body, or why there is none. Never throws. */
-async function askCoinGecko(
-  url: string,
-  apiKey: string,
-  fetchImpl: typeof fetch
-): Promise<{ body: unknown } | Failure> {
-  try {
-    const response = await fetchImpl(url, {
-      headers: {
-        "x-cg-pro-api-key": apiKey,
-        accept: "application/json",
-      },
-      signal: AbortSignal.timeout(TRENDS_TIMEOUT_MS),
-      cache: "no-store",
-      // A redirect would carry the key to wherever it points.
-      redirect: "error",
-    });
-    if (!response.ok) {
-      // Unread, the answer would keep its connection busy.
-      void response.body?.cancel().catch(() => {});
-      return `http_${response.status}`;
-    }
-    return { body: await response.json() };
-  } catch (error) {
-    if (timedOut(error)) return "timeout";
-    // No answer at all, or one that isn't JSON.
-    return error instanceof SyntaxError ? "bad_answer" : "unreachable";
-  }
 }
 
 /** A figure the pass may ask for, and where it stands in the order. */
@@ -407,12 +386,12 @@ export function createMarketTrends(options: {
   ): Promise<
     | { kind: "day"; value: DayFigures }
     | { kind: "line"; value: number[] | null }
-    | Failure
+    | CoinGeckoFailure
   > {
     if (kind === "day") {
-      const answer = await askCoinGecko(dayUrl(mint), apiKey, fetchImpl);
+      const answer = await askCoinGecko(dayFiguresUrl(mint), apiKey, fetchImpl);
       if (typeof answer === "string") return answer;
-      const day = dayOf(answer.body, mint);
+      const day = dayFiguresOf(answer.body, mint);
       return day === "bad_answer" ? day : { kind, value: day };
     }
     const answer = await askCoinGecko(lineUrl(mint), apiKey, fetchImpl);
@@ -426,7 +405,7 @@ export function createMarketTrends(options: {
     /** The figures asked for in this pass. */
     const asked = new Set<string>();
     /** The failures logged in this pass. */
-    const logged = new Set<Failure>();
+    const logged = new Set<CoinGeckoFailure>();
     for (;;) {
       const next = nextDue(now(), asked);
       if (!next) return;
@@ -440,7 +419,7 @@ export function createMarketTrends(options: {
       }
       // Forgotten while it was asked for: nothing is kept for it.
       const still = kept.get(mint) === one;
-      if (typeof answer === "string" && stopsThePass(answer)) {
+      if (typeof answer === "string" && failsEveryRequest(answer)) {
         if (still) one[kind].stalledAt = startedAt;
         stoppedAt = now();
         return;
@@ -494,18 +473,22 @@ export function createMarketTrends(options: {
   }
 
   return {
-    trends(mints) {
+    trends(mints, launches) {
       const at = now();
       /** The mints this answer names, once each. */
       const named = new Set<string>();
       for (const mint of Array.isArray(mints) ? mints : []) {
         if (typeof mint !== "string" || named.has(mint)) continue;
-        const one = kept.get(mint);
-        if (one) one.askedAt = at;
-        // What isn't a mint is never asked for.
-        else if (isAddress(mint))
-          kept.set(mint, { askedAt: at, day: {}, line: {} });
-        else continue;
+        let one = kept.get(mint);
+        if (!one) {
+          // What isn't a mint is never asked for.
+          if (!isAddress(mint)) continue;
+          one = { askedAt: at, day: {}, line: {} };
+          kept.set(mint, one);
+        }
+        one.askedAt = at;
+        const launched = launches?.get(mint);
+        one.launchedAt = launched === undefined ? undefined : launched * 1000;
         named.add(mint);
       }
       for (const [mint, one] of kept)

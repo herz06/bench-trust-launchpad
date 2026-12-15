@@ -1,9 +1,9 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { MarketTrend } from "../market/types";
+import { COINGECKO_ONCHAIN_URL, COINGECKO_TIMEOUT_MS } from "./coingecko";
 import type { Cluster } from "./env";
 import {
-  COINGECKO_ONCHAIN_URL,
   createMarketTrends,
   SPARK_7D_POINTS,
   SPARK_7D_SECONDS,
@@ -13,8 +13,10 @@ import {
   TRENDS_FORGET_MS,
   TRENDS_LINE_REFRESH_MS,
   TRENDS_LINE_STALE_MS,
+  TRENDS_NEW_DAY_EMPTY_REFRESH_MS,
+  TRENDS_NEW_DAY_REFRESH_MS,
+  TRENDS_NEW_TOKEN_MS,
   TRENDS_RETRY_MS,
-  TRENDS_TIMEOUT_MS,
 } from "./market-trends";
 import { addressOf } from "./test-market";
 
@@ -199,6 +201,13 @@ function world(options: { apiKey?: string; cluster?: Cluster } = {}) {
       passes.push(pass);
     },
   });
+  /** Asks for `mint`, launched at `launched` (unix milliseconds), and runs the pass that starts: what is asked of CoinGecko then. */
+  async function launched(mint: string, launched: number) {
+    const before = api.calls.length;
+    source.trends([mint], new Map([[mint, launched / 1000]]));
+    await run();
+    return api.asked().slice(before);
+  }
   /** The trends for `mints`, by the names of the tokens. */
   const trends = (...mints: string[]) =>
     Object.fromEntries(
@@ -215,7 +224,7 @@ function world(options: { apiKey?: string; cluster?: Cluster } = {}) {
     await run();
     return api.asked().slice(before);
   }
-  return { api, state, source, passes, trends, run, pass };
+  return { api, state, source, passes, trends, run, pass, launched };
 }
 
 /** Lets what can happen now happen, up to a hundred times over, until `done`. */
@@ -287,7 +296,7 @@ describe("the requests to CoinGecko", () => {
         // The key is in the header and nowhere in the address.
         expect(url).not.toContain(KEY);
       }
-      expect(TRENDS_TIMEOUT_MS).toBe(10_000);
+      expect(COINGECKO_TIMEOUT_MS).toBe(10_000);
       expect(timeout.mock.calls).toEqual([[10_000], [10_000]]);
       expect(w.trends(A)).toEqual({ A: FULL });
       expect(errors).toEqual([]);
@@ -532,6 +541,89 @@ describe("how often each figure is asked for", () => {
       "[market] trends: bad_answer",
       "[market] trends: bad_answer",
     ]);
+  });
+});
+
+describe("in a token's first hour", () => {
+  test("the 24-hour figures are asked for every minute, then every hour; the line every 4 hours all along", async () => {
+    expect(TRENDS_NEW_TOKEN_MS).toBe(3_600_000);
+    expect(TRENDS_NEW_DAY_REFRESH_MS).toBe(60_000);
+    const w = world();
+    const launch = START - 10_000;
+    expect(await w.launched(A, launch)).toEqual(["day A", "line A"]);
+    for (let minute = 1; minute < 60; minute++) {
+      w.state.time = START + minute * MINUTE - 1;
+      expect(await w.launched(A, launch)).toEqual([]);
+      w.state.time += 1;
+      expect(await w.launched(A, launch)).toEqual(["day A"]);
+    }
+    // An hour after the launch: an hour from when they were last asked for.
+    const last = START + 59 * MINUTE;
+    w.state.time = last + HOUR - 1;
+    expect(await w.launched(A, launch)).toEqual([]);
+    w.state.time += 1;
+    expect(await w.launched(A, launch)).toEqual(["day A"]);
+    expect(errors).toEqual([]);
+  });
+
+  test("where GeckoTerminal has neither yet, 15 seconds later; from the second hour on, 5 minutes", async () => {
+    expect(TRENDS_NEW_DAY_EMPTY_REFRESH_MS).toBe(15_000);
+    const w = world();
+    let listed = false;
+    w.api.state.answer = (call) =>
+      call.kind === "line"
+        ? lineAnswer([])
+        : listed
+          ? dayAnswer(call.mint)
+          : noneAnswer();
+    expect(await w.launched(A, START)).toEqual(["day A", "line A"]);
+    w.state.time = START + 14_999;
+    expect(await w.launched(A, START)).toEqual([]);
+    w.state.time = START + 15_000;
+    expect(await w.launched(A, START)).toEqual(["day A"]);
+    expect(w.source.trends([A]).size).toBe(0);
+    listed = true;
+    w.state.time = START + 30_000;
+    expect(await w.launched(A, START)).toEqual(["day A"]);
+    expect(w.trends(A)).toEqual({ A: { ...DAY, spark7d: null } });
+    // Never listed: 5 minutes between the requests once the hour is over.
+    const v = world();
+    v.api.state.answer = (call) =>
+      call.kind === "line" ? lineAnswer([]) : noneAnswer();
+    await v.launched(A, START - HOUR);
+    v.state.time = START + TRENDS_DAY_EMPTY_REFRESH_MS - 1;
+    expect(await v.launched(A, START - HOUR)).toEqual([]);
+    v.state.time += 1;
+    expect(await v.launched(A, START - HOUR)).toEqual(["day A"]);
+  });
+
+  test("a launch a little later than this server's clock is a new token's; one from far off, or none that is a time, isn't", async () => {
+    // The chain's clock a few seconds ahead.
+    const ahead = world();
+    await ahead.launched(A, START + 5_000);
+    ahead.state.time = START + MINUTE;
+    expect(await ahead.launched(A, START + 5_000)).toEqual(["day A"]);
+    for (const launch of [START + 30 * 24 * HOUR, -1, NaN, Infinity]) {
+      const w = world();
+      await w.launched(A, launch);
+      w.state.time = START + MINUTE;
+      expect(await w.launched(A, launch)).toEqual([]);
+    }
+  });
+
+  test("each token goes by its own launch, and one whose launch isn't said counts as an old one", async () => {
+    const w = world();
+    const launches = new Map([[A, START / 1000]]);
+    w.source.trends([A, B], launches);
+    await w.run();
+    w.state.time = START + MINUTE;
+    const before = w.api.calls.length;
+    w.source.trends([A, B], launches);
+    await w.run();
+    expect(w.api.asked().slice(before)).toEqual(["day A"]);
+    // Asked without any launch: A too is asked for every hour.
+    w.state.time = START + 2 * MINUTE;
+    expect(await w.pass(A, B)).toEqual([]);
   });
 });
 

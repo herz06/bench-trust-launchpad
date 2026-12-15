@@ -2445,6 +2445,73 @@ describe("the sales' figures, for the server alone", () => {
     expect(errors).toHaveLength(2);
   });
 
+  test("a launch: the first read of the figures that shows it has the list and the numbers read again with the next snapshot, not a minute later", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31), selling(32)];
+    await writeSale(w.chain, { number: 31, presaleTotal: 2n * SOL });
+    await writeSale(w.chain, { number: 32 });
+    expect(await w.numbers()).toEqual([7]);
+    expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Open);
+
+    // TT 31 launches a second later: its state says so, and its pool is there.
+    await writeSale(w.chain, {
+      number: 31,
+      phase: SalePhase.Live,
+      presaleTotal: 2n * SOL,
+    });
+    w.state.live.push(await writeToken(w.chain, { number: 31 }));
+    w.state.selling = [selling(32)];
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    expect(await w.numbers()).toEqual([7]);
+    expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Live);
+    expect(w.state.lists).toBe(1);
+
+    // The very next snapshot has it, though neither the list nor the
+    // numbers were due.
+    expect(await w.numbers()).toEqual([7, 31]);
+    expect(w.state.lists).toBe(2);
+    expect(await w.sale("31")).toBeNull();
+
+    // Once: from then on the list is read every minute again.
+    for (let at = 2; at <= 12; at++) {
+      w.state.time = start + at * SALE_FIGURES_REFRESH_MS;
+      await w.numbers();
+      await w.saleFigures("32");
+    }
+    expect(w.state.lists).toBe(2);
+    w.state.time = start + SALE_FIGURES_REFRESH_MS + LIVE_TOKENS_REFRESH_MS;
+    await w.numbers();
+    expect(w.state.lists).toBe(3);
+    expect(errors).toEqual([]);
+  });
+
+  test("a node whose list still has the launched token as not live: read again with every new read of the figures, every five seconds at the most, until it is live", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31, phase: SalePhase.Live });
+    const token = await writeToken(w.chain, { number: 31 });
+    await w.saleFigures("31");
+    expect(w.state.lists).toBe(1);
+    for (let at = 1; at <= 3; at++) {
+      // However many ask within the five seconds.
+      for (let i = 0; i < 20; i++) {
+        expect(await w.numbers()).toEqual([]);
+        expect((await w.saleFigures("31"))?.phase).toBe(SalePhase.Live);
+      }
+      expect(w.state.lists).toBe(1 + at);
+      w.state.time = start + at * SALE_FIGURES_REFRESH_MS;
+      await w.saleFigures("31");
+    }
+    w.state.live = [token];
+    w.state.selling = [];
+    expect(await w.numbers()).toEqual([31]);
+    expect(w.state.lists).toBe(5);
+    expect(errors).toEqual([]);
+  });
+
   test("a token the list finds between two reads of the figures has none until the next read, five seconds at the most", async () => {
     const w = world();
     const start = w.state.time;
@@ -2639,6 +2706,7 @@ describe("a token's trusted sale, for its routes", () => {
       storedPulls: async () => ({ pulls: [], stored: 0 }),
       readBehind: () => {},
       holders: async () => null,
+      chartReady: () => true,
       listedSale: sale.listedSale,
       saleFigures: sale.saleFigures,
       template: sale.template,
@@ -3633,14 +3701,20 @@ describe("Birdeye and CoinGecko on this server", () => {
     expect(start).toBeGreaterThanOrEqual(0);
     const wiring = source.slice(start, source.indexOf(" }; ", start));
     expect(wiring).toContain(
-      "trends: async (mints) => sharedTrends().trends(mints),"
+      "trends: async (mints, launches) => sharedTrends().trends(mints, launches),"
     );
     // The chart's source is the cluster's and the setting's.
     expect(wiring).toContain(
       "chart: () => chartSourceFor(serverEnv.SOLANA_CLUSTER, serverEnv.MARKET_DATA_SOURCE),"
     );
+    // Whether a new token's chart is there, from the process's one source,
+    // with CoinGecko's key.
     expect(source).toContain(
-      "return { ...marketDependencies, ...tokenPulls, holders: holdersCount,"
+      "return { ...marketDependencies, ...tokenPulls, holders: holdersCount, chartReady: ({ pool, launchedAt }) => sharedFirstCandles().ready(pool, launchedAt),"
+    );
+    expect(source.match(/\bcreateFirstCandles\(/g)).toHaveLength(1);
+    expect(source).toContain(
+      "function sharedFirstCandles(): FirstCandles { return (processSources.benchFirstCandles ??= createFirstCandles({ apiKey: serverEnv.COINGECKO_API_KEY, })); }"
     );
   });
 
@@ -3651,7 +3725,9 @@ describe("Birdeye and CoinGecko on this server", () => {
     try {
       const mints = [addressOf(1, 7), addressOf(1, 12)];
       for (let i = 0; i < 3; i++)
-        expect((await marketDependencies.trends(mints)).size).toBe(0);
+        expect((await marketDependencies.trends(mints, new Map())).size).toBe(
+          0
+        );
       expect(await marketDependencies.solUsd()).toBeNull();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -3663,7 +3739,7 @@ describe("Birdeye and CoinGecko on this server", () => {
       expect(rate).toBeDefined();
       expect(trends).toBeDefined();
       // Asked again: the same ones, not new ones.
-      await marketDependencies.trends(mints);
+      await marketDependencies.trends(mints, new Map());
       await marketDependencies.solUsd();
       expect(kept.benchSolUsd).toBe(rate);
       expect(kept.benchMarketTrends).toBe(trends);
