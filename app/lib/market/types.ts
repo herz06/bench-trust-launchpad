@@ -40,13 +40,14 @@ export type SolUsdRate = {
 
 /**
  * SOL's price in dollars over one whole hour, as Bench's server keeps it
- * from Birdeye (app/lib/server/sol-usd-hours.ts): what a trade of that hour
- * is shown in dollars at (decided 2026-11-18; hour-rates.ts).
+ * from CoinGecko, or from Birdeye where its MARKET_DATA_SOURCE says so
+ * (app/lib/server/sol-usd-hours.ts): what a trade of that hour is shown in
+ * dollars at (decided 2026-11-18; hour-rates.ts).
  */
 export type SolUsdHour = {
   /** Unix time, in seconds, of the hour's start: a whole hour of UTC. */
   at: number;
-  /** Dollars per SOL in that hour, as Birdeye gives it. */
+  /** Dollars per SOL in that hour, as its source gives it. */
   usd: number;
 };
 
@@ -60,9 +61,9 @@ export type SolUsdHoursPayload = {
   /**
    * Asking again won't bring more for now: every hour named that is over
    * is here, or has no price to be had (older than the year the server
-   * keeps, or Birdeye had none within the last hour). False while the
+   * keeps, or its source had none within the last hour). False while the
    * server fetches the rest, and while an hour named isn't over yet, or
-   * has been over for less than 5 minutes: a page asks again then.
+   * ended so lately that its price may still come: a page asks again then.
    */
   complete: boolean;
 };

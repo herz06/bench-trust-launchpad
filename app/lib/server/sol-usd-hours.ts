@@ -1,39 +1,36 @@
 import "server-only";
 import { HOUR_SECONDS, hourOf } from "../market/hour-rates";
 import type { SolUsdHour, SolUsdHoursPayload } from "../market/types";
-import type { BirdeyeGate } from "./birdeye-gate";
-import { SOL_USD_MAX, SOL_USD_MIN } from "./sol-usd";
 
 /**
- * SOL's price in dollars by the hour, from Birdeye's API: a trade's amount
- * is shown in the dollars of its own hour (decided 2026-11-18;
- * app/lib/market/hour-rates.ts). Bench keeps no record of SOL's past
- * prices of its own, so the server asks Birdeye for the hours its pages
- * show trades of, and keeps them:
+ * SOL's price in dollars by the hour: a trade's amount is shown in the
+ * dollars of its own hour (decided 2026-11-18;
+ * app/lib/market/hour-rates.ts). Bench keeps no record of SOL's past prices
+ * of its own, so the server asks for the hours its pages show trades of,
+ * and keeps them:
  *
- * - **The request:** `GET /defi/history_price?address=<wrapped SOL>&
- *   address_type=token&type=1H&time_from=<s>&time_to=<s>`, Birdeye's price
- *   of SOL every hour. An hour is named by its start, in unix seconds. A
- *   point counts for the hour its time falls in, and an hour has one price:
- *   that of its earliest point. Birdeye's points were seen on whole hours
- *   for `type=4H` (market-trends.ts), and for `type=1H` on 2026-11-18:
- *   each stamped at its hour's start, all 720 for a 30-day request.
+ * - **From CoinGecko** (coingecko-hours.ts), or from Birdeye
+ *   (birdeye-hours.ts) where the server's MARKET_DATA_SOURCE says so
+ *   (decided 2026-12-14; Birdeye's alone until then). Either way an hour is
+ *   named by its start, in unix seconds, and its price is SOL's at the
+ *   hour's end: the two were 0.03% apart on average over 48 hours, and
+ *   0.13% at most. Which one is asked is the server's setting, so a store
+ *   keeps one source's hours only.
  * - **On every cluster.** SOL's price is the same whichever cluster the app
  *   runs on, so unlike the trends (market-trends.ts) this is fetched on
  *   devnet too. Without a key nothing is fetched, and there are no prices.
- * - **An answer never waits for Birdeye.** `prices` reads what is kept and
- *   nothing else. Where an hour it is asked for is missing, it starts a pass
- *   behind the answer, one at a time per process, and says the answer isn't
- *   complete, so the page asks again.
+ * - **An answer never waits for the source.** `prices` reads what is kept
+ *   and nothing else. Where an hour it is asked for is missing, it starts a
+ *   pass behind the answer, one at a time per process, and says the answer
+ *   isn't complete, so the page asks again.
  * - **An hour is asked for once it has been over for 5 minutes,** time for
- *   Birdeye to take in its last trades. Until then it has no price here,
- *   and the page shows a trade of the current or the previous hour at the
- *   rate it has for now.
+ *   the source to have its price. Until then it has no price here, and the
+ *   page shows a trade of the current or the previous hour at the rate it
+ *   has for now.
  * - **A kept price is final:** an hour's price doesn't change once the hour
  *   is over, so it is never asked for again.
  * - **A pass** asks for the missing hours, the newest first, in spans of at
- *   most 30 days (720 hours), each through the server's one way to Birdeye
- *   (birdeye-gate.ts), so 1.1 seconds a span at the least. A span is built
+ *   most 30 days (720 hours), one request after the other. A span is built
  *   around the newest hour asked for that is still missing: back over the
  *   missing hours before it first (a page's older trades, when it loads
  *   them), then on over those after it, up to the newest hour that is over,
@@ -42,46 +39,68 @@ import { SOL_USD_MAX, SOL_USD_MIN } from "./sol-usd";
  *   an hour that is kept, and however the hours are asked for, a year of
  *   them takes a few dozen requests at the most, not one an hour. A pass
  *   asks for each hour once at the most.
- * - **An hour Birdeye answers without a price** (no point in it, none that
- *   is a price, or an answer that isn't one) has none for an hour: it isn't
- *   asked for again before, and an answer that names it is complete
- *   meanwhile.
- * - **Where Birdeye or the way there fails** (429, a refused key, a status
- *   from 500, no answer within 10 seconds, no connection), the pass stops,
- *   and the next starts a minute later at the earliest.
- * - **What isn't a price is none:** a point without a whole time above 0,
- *   or with a price outside $0.01 to $1,000,000 a SOL (sol-usd.ts), or in
- *   an hour the request didn't ask for, is left out.
+ * - **An hour answered without a price** (none for it, none that is a price,
+ *   or an answer that isn't one) has none for an hour: it isn't asked for
+ *   again before, and an answer that names it is complete meanwhile.
+ * - **Unless it may only be late:** CoinGecko has an hour's price some
+ *   minutes after the hour's end (`lateForMs`). Until then an hour without
+ *   one is asked for again every 5 minutes, and an answer that names it
+ *   isn't complete, so the page goes on asking. It shows the hour's trades
+ *   at the rate of now meanwhile, as it does those of the current hour.
+ * - **Where the source or the way there fails** (429, a refused key, a
+ *   status from 500, no answer within 10 seconds, no connection), the pass
+ *   stops, and the next starts a minute later at the earliest.
  * - **A year of hours is kept,** counted back from the current hour. Older
  *   ones are dropped, never asked for, and answered without a price.
- * - **The key goes into the requests' header and nowhere else.** A failure
- *   is logged as a code (`[market] sol-usd-hours: http_429`), each code once
- *   per pass; what Birdeye or the network said about it is dropped, since it
- *   could repeat the key.
+ * - **A failure is logged as a code** (`[market] sol-usd-hours: http_429`),
+ *   each code once per pass; what the source or the network said about it is
+ *   dropped there, since it could repeat the key.
  *
  * In memory, so per server process: market-runtime.ts keeps one on
  * `globalThis`.
  */
 
-/** Wrapped SOL's mint: Birdeye prices SOL under it. */
-const SOL_MINT = "So11111111111111111111111111111111111111112";
-
-/** Birdeye's price history of one token, here SOL. */
-export const BIRDEYE_HISTORY_PRICE_URL =
-  "https://public-api.birdeye.so/defi/history_price";
-
 /** How many hours are kept: a year's, counted back from the current hour. */
 export const SOL_USD_HOURS_KEPT = 365 * 24;
-/** The most hours one request to Birdeye asks for: 30 days'. */
+/** The most hours one request asks for: 30 days'. */
 export const SOL_USD_HOURS_PER_REQUEST = 30 * 24;
 /** How long an hour has to have been over before it is asked for. */
 export const SOL_USD_HOURS_SETTLE_MS = 5 * 60_000;
-/** How long an hour Birdeye answered without a price counts as having none. */
+/** How long an hour answered without a price counts as having none. */
 export const SOL_USD_HOURS_EMPTY_MS = 60 * 60_000;
+/** The same for an hour whose price may only be late (HoursSource: `lateForMs`): 5 minutes. */
+export const SOL_USD_HOURS_LATE_MS = 5 * 60_000;
 /** The least time from a pass that stopped on a failure to the next. */
 export const SOL_USD_HOURS_RETRY_MS = 60_000;
-/** How long Birdeye gets to answer one request. */
-export const SOL_USD_HOURS_TIMEOUT_MS = 10_000;
+
+/** Why a request brought no prices. Fixed words and a status: nothing of the request or the answer. */
+export type HoursFailure =
+  "timeout" | "unreachable" | `http_${number}` | "bad_answer";
+
+/** Where SOL's hourly prices come from: coingecko-hours.ts or birdeye-hours.ts. */
+export type HoursSource = {
+  /**
+   * SOL's price at the end of each hour from `from` to `to` (their starts,
+   * in unix seconds, 720 hours at the most), by the hour's start, or why
+   * there are none. An hour without a price isn't among them, and neither
+   * is one that wasn't asked for.
+   */
+  ask(
+    from: number,
+    to: number
+  ): Promise<ReadonlyMap<number, number> | HoursFailure>;
+  /**
+   * Whether a failure is the source's own or the way there's, so that the
+   * next request would fail as well: a pass stops at it.
+   */
+  failsEveryRequest(failure: HoursFailure): boolean;
+  /**
+   * Until how long after an hour's end its price may only be late where the
+   * source has none, in milliseconds. Left out: an hour over for
+   * SOL_USD_HOURS_SETTLE_MS has its price, or none.
+   */
+  lateForMs?: number;
+};
 
 export type SolUsdHours = {
   /**
@@ -99,25 +118,6 @@ export type SolUsdHours = {
   kept(): number;
 };
 
-/** Why a request brought no prices. Fixed words and a status: nothing of the request or the answer. */
-type Failure = "timeout" | "unreachable" | `http_${number}` | "bad_answer";
-
-/**
- * Whether a failure is Birdeye's own or the way there's: the pass stops at
- * it. A refused key (401) or too many requests (429) fail every request
- * alike, and so most likely do a status from 500, no answer in time, and
- * no connection.
- */
-const stopsThePass = (failure: Failure): boolean =>
-  failure === "timeout" ||
-  failure === "unreachable" ||
-  failure === "http_401" ||
-  failure === "http_429" ||
-  /^http_5[0-9]{2}$/.test(failure);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** Whether `value` names an hour: its start, in unix seconds, above 0. */
 const isHour = (value: unknown): value is number =>
   typeof value === "number" &&
@@ -131,101 +131,18 @@ function hoursOf(list: readonly number[]): number[] {
   return [...new Set(list.filter(isHour))].sort((a, b) => a - b);
 }
 
-/**
- * The prices of a good answer, by hour, for the hours `from` to `to`:
- * `{ success: true, data: { items: [{ unixTime, value }, …] } }`. A point
- * counts for the hour its time falls in, and the earliest point of an hour
- * is its price; what isn't a price is left out.
- */
-function pricesOf(
-  body: unknown,
-  from: number,
-  to: number
-): Map<number, number> | "bad_answer" {
-  if (
-    !isRecord(body) ||
-    body.success !== true ||
-    !isRecord(body.data) ||
-    !Array.isArray(body.data.items)
-  )
-    return "bad_answer";
-  /** By hour: its earliest point so far. */
-  const earliest = new Map<number, { time: number; usd: number }>();
-  for (const item of body.data.items) {
-    if (!isRecord(item)) continue;
-    const time = item.unixTime;
-    const usd = item.value;
-    if (typeof time !== "number" || !Number.isSafeInteger(time) || time <= 0)
-      continue;
-    if (
-      typeof usd !== "number" ||
-      !Number.isFinite(usd) ||
-      usd < SOL_USD_MIN ||
-      usd > SOL_USD_MAX
-    )
-      continue;
-    const hour = hourOf(time);
-    if (hour < from || hour > to) continue;
-    const before = earliest.get(hour);
-    if (!before || time < before.time) earliest.set(hour, { time, usd });
-  }
-  return new Map([...earliest].map(([hour, point]) => [hour, point.usd]));
-}
-
-/** Whether `error` is the request's own time limit running out. */
-const timedOut = (error: unknown) =>
-  (error as { name?: unknown } | null)?.name === "TimeoutError";
-
-/** One request to Birdeye: its answer's body, or why there is none. Never throws. */
-async function askBirdeye(
-  url: string,
-  apiKey: string,
-  fetchImpl: typeof fetch
-): Promise<{ body: unknown } | Failure> {
-  try {
-    const response = await fetchImpl(url, {
-      headers: {
-        "X-API-KEY": apiKey,
-        "x-chain": "solana",
-        accept: "application/json",
-      },
-      signal: AbortSignal.timeout(SOL_USD_HOURS_TIMEOUT_MS),
-      cache: "no-store",
-      // A redirect would carry the key to wherever it points.
-      redirect: "error",
-    });
-    if (!response.ok) {
-      // Unread, the answer would keep its connection busy.
-      void response.body?.cancel().catch(() => {});
-      return `http_${response.status}`;
-    }
-    return { body: await response.json() };
-  } catch (error) {
-    if (timedOut(error)) return "timeout";
-    // No answer at all, or one that isn't JSON.
-    return error instanceof SyntaxError ? "bad_answer" : "unreachable";
-  }
-}
-
-/**
- * SOL's hourly prices for this server (see above). `apiKey` is Birdeye's
- * (BIRDEYE_API_KEY); empty, there are no prices and nobody is asked.
- */
+/** SOL's hourly prices for this server (see above). */
 export function createSolUsdHours(options: {
-  apiKey: string;
-  /** The server's one way to Birdeye (birdeye-gate.ts). */
-  gate: BirdeyeGate;
-  /** Default: the global `fetch`. */
-  fetchImpl?: typeof fetch;
+  /** Null where its key isn't set: there are no prices then, and nobody is asked. */
+  source: HoursSource | null;
   /** Default: the wall clock. */
   now?: () => number;
   /** Runs a pass with nobody waiting for it. Default: at once. */
   inBackground?: (pass: () => Promise<void>) => void;
 }): SolUsdHours {
-  const { apiKey, gate } = options;
-  if (!apiKey)
+  if (!options.source)
     return { prices: () => ({ hours: [], complete: true }), kept: () => 0 };
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const source = options.source;
   const now = options.now ?? Date.now;
   const inBackground =
     options.inBackground ??
@@ -234,7 +151,7 @@ export function createSolUsdHours(options: {
     });
   /** By hour: SOL's price in dollars. */
   const known = new Map<number, number>();
-  /** By hour: when Birdeye last answered it without a price (in milliseconds, as the clock gives it). */
+  /** By hour: when the source last answered it without a price (in milliseconds, as the clock gives it). */
   const empty = new Map<number, number>();
   /** Whether a pass runs. */
   let passing = false;
@@ -259,13 +176,20 @@ export function createSolUsdHours(options: {
     for (const hour of empty.keys()) if (hour < oldest) empty.delete(hour);
   }
 
-  /** Whether Birdeye answered `hour` without a price within the last hour. */
+  /** Whether `hour` had ended so lately at `at` that its price may still come. */
+  const mayBeLate = (hour: number, at: number) =>
+    at - (hour + HOUR_SECONDS) * 1000 < (source.lateForMs ?? 0);
+
+  /** Whether the source answered `hour` without a price lately: it isn't asked for again yet. */
   function isEmpty(hour: number, at: number): boolean {
     const answeredAt = empty.get(hour);
     if (answeredAt === undefined) return false;
+    const wait = mayBeLate(hour, answeredAt)
+      ? SOL_USD_HOURS_LATE_MS
+      : SOL_USD_HOURS_EMPTY_MS;
     const age = at - answeredAt;
     // An answer from "later" than now is of no known age.
-    return age >= 0 && age < SOL_USD_HOURS_EMPTY_MS;
+    return age >= 0 && age < wait;
   }
 
   /** Whether `hour` is to be asked for: over long enough, within the year, neither kept nor answered without a price lately. */
@@ -275,19 +199,7 @@ export function createSolUsdHours(options: {
     hour <= newestOver(at) &&
     !isEmpty(hour, at);
 
-  /** The prices of the hours `from` to `to` from Birdeye, by hour, or why there are none. Never throws. */
-  async function ask(
-    from: number,
-    to: number
-  ): Promise<Map<number, number> | Failure> {
-    // To the last second of the last hour: its point and no later one.
-    const url = `${BIRDEYE_HISTORY_PRICE_URL}?address=${SOL_MINT}&address_type=token&type=1H&time_from=${from}&time_to=${to + HOUR_SECONDS - 1}`;
-    const answer = await askBirdeye(url, apiKey, fetchImpl);
-    if (typeof answer === "string") return answer;
-    return pricesOf(answer.body, from, to);
-  }
-
-  /** Keeps what Birdeye answered for the hours `from` to `to`: the hours without a price have none for a while. */
+  /** Keeps what the source answered for the hours `from` to `to`: the hours without a price have none for a while. */
   function keep(
     from: number,
     to: number,
@@ -314,7 +226,7 @@ export function createSolUsdHours(options: {
     /** The hours of `wanted` asked for in this pass. */
     const asked = new Set<number>();
     /** The failures logged in this pass. */
-    const logged = new Set<Failure>();
+    const logged = new Set<HoursFailure>();
     for (;;) {
       const at = now();
       let newest: number | undefined;
@@ -337,31 +249,21 @@ export function createSolUsdHours(options: {
         from -= HOUR_SECONDS;
       while (until - from < most && isMissing(until + HOUR_SECONDS, at))
         until += HOUR_SECONDS;
-      const start = from;
-      const to = until;
       for (const hour of wanted)
-        if (hour >= start && hour <= to) asked.add(hour);
-      const { answeredAt, answer } = await gate.run(async () => {
-        const answeredAt = now();
-        return { answeredAt, answer: await ask(start, to) };
-      });
+        if (hour >= from && hour <= until) asked.add(hour);
+      const answer = await source.ask(from, until);
       if (typeof answer === "string") {
         if (!logged.has(answer)) {
           logged.add(answer);
           console.error(`[market] sol-usd-hours: ${answer}`);
         }
-        if (stopsThePass(answer)) {
+        if (source.failsEveryRequest(answer)) {
           stoppedAt = now();
           return;
         }
       }
       // A bad answer has no price for any of its hours.
-      keep(
-        start,
-        to,
-        typeof answer === "string" ? new Map() : answer,
-        answeredAt
-      );
+      keep(from, until, typeof answer === "string" ? new Map() : answer, at);
     }
   }
 
@@ -405,10 +307,13 @@ export function createSolUsdHours(options: {
       for (const hour of hoursOf(hours)) {
         const usd = known.get(hour);
         if (usd !== undefined) found.push({ at: hour, usd });
-        // Older than the year, or answered without a price lately: there
-        // is none to be had for now.
-        else if (hour < oldest || isEmpty(hour, at)) continue;
-        else {
+        // Older than the year: there is none to be had.
+        else if (hour < oldest) continue;
+        // Answered without a price lately: there is none to be had for now,
+        // unless it may only have been late then.
+        else if (isEmpty(hour, at)) {
+          if (mayBeLate(hour, empty.get(hour)!)) complete = false;
+        } else {
           // Missing, or not over long enough yet: it comes later.
           complete = false;
           if (hour <= over) missing.push(hour);

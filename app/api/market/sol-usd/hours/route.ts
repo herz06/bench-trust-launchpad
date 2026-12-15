@@ -8,8 +8,9 @@ export const dynamic = "force-dynamic";
 /**
  * SOL's price in dollars over each of the hours `?at=` names (their starts,
  * in unix seconds, oldest first, comma-separated, 200 at the most), as the
- * server keeps it from Birdeye: what a token's page shows each trade in
- * the dollars of its own hour with. Public and read-only, the same for
+ * server keeps it from CoinGecko (from Birdeye with MARKET_DATA_SOURCE set
+ * to it): what a token's page shows each trade in the dollars of its own
+ * hour with. Public and read-only, the same for
  * everyone. The hours are all that is taken from the request
  * (sol-usd-hours-handlers.ts, market-runtime.ts).
  */

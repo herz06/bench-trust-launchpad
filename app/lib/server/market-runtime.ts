@@ -4,6 +4,7 @@ import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
+import { createBirdeyeHours } from "./birdeye-hours";
 import { createCachedRead, type CachedRead } from "./cached-read";
 import {
   asOneReader,
@@ -11,6 +12,7 @@ import {
   sharedPacedSender,
   type PacedSender,
 } from "./chain-history";
+import { createCoinGeckoHours } from "./coingecko-hours";
 import {
   connectionCounts,
   connectionGraph,
@@ -91,9 +93,9 @@ import { within } from "./within";
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
  * SOL/USD rate from CoinGecko with COINGECKO_API_KEY (a secret too), which
  * on mainnet brings the live tokens' trends from GeckoTerminal as well,
- * SOL's past prices by the hour from Birdeye with BIRDEYE_API_KEY (one more
- * secret), and the one snapshot of every live token that both routes
- * answer from.
+ * SOL's past prices by the hour from CoinGecko too, or from Birdeye with
+ * BIRDEYE_API_KEY (one more secret) where MARKET_DATA_SOURCE says so, and the
+ * one snapshot of every live token that both routes answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
@@ -457,8 +459,8 @@ export function createMarketSnapshots(deps: {
  * with 429, so a page got no rate and showed SOL until the next answer (seen
  * 2026-11-14). Kept on `globalThis`, as db.ts keeps its pool.
  * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
- *   there, one at a time and 1.1 seconds apart: SOL's past hours', the only
- *   ones since the rate went to CoinGecko on 2026-12-02.
+ *   there, one at a time and 1.1 seconds apart: SOL's past hours', where
+ *   MARKET_DATA_SOURCE is `birdeye`, and none otherwise (since 2026-12-14).
  * - The SOL/USD rate (sol-usd.ts), from CoinGecko with its key (Birdeye's
  *   until 2026-12-02): every route that answers in dollars asks the same
  *   cache, so CoinGecko is asked for it once a minute at most in all,
@@ -468,9 +470,10 @@ export function createMarketSnapshots(deps: {
  *   token's 24-hour figures every hour and its 7-day line every 4 hours,
  *   asked for behind the answers one request at a time, outside the gate,
  *   and only on mainnet: on devnet and a local chain nothing is fetched.
- * - SOL's price by the hour (sol-usd-hours.ts): the hours a page shows
- *   trades of, each asked for once and kept for a year, behind the answers;
- *   on every cluster, SOL's price being the same on all of them.
+ * - SOL's price by the hour (sol-usd-hours.ts), from CoinGecko or from
+ *   Birdeye, as MARKET_DATA_SOURCE says: the hours a page shows trades of,
+ *   each asked for once and kept for a year, behind the answers; on every
+ *   cluster, SOL's price being the same on all of them.
  */
 const processSources = globalThis as typeof globalThis & {
   benchBirdeyeGate?: BirdeyeGate;
@@ -494,8 +497,13 @@ function sharedTrends(): MarketTrends {
 }
 function sharedSolUsdHours(): SolUsdHours {
   return (processSources.benchSolUsdHours ??= createSolUsdHours({
-    apiKey: serverEnv.BIRDEYE_API_KEY,
-    gate: sharedBirdeyeGate(),
+    source:
+      serverEnv.MARKET_DATA_SOURCE === "birdeye"
+        ? createBirdeyeHours({
+            apiKey: serverEnv.BIRDEYE_API_KEY,
+            gate: sharedBirdeyeGate(),
+          })
+        : createCoinGeckoHours({ apiKey: serverEnv.COINGECKO_API_KEY }),
   }));
 }
 

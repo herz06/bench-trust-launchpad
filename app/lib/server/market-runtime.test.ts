@@ -3579,11 +3579,11 @@ describe("Birdeye and CoinGecko on this server", () => {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\s+/g, " ");
 
-  test("one gate for every request to Birdeye in the process, kept on globalThis, and SOL's hours' source waits in it; the rate and the trends ask CoinGecko, outside it", () => {
+  test("one source of each in the process, kept on globalThis: all ask CoinGecko, and SOL's hours Birdeye through the one gate where the setting says so", () => {
     // Made on first use in market-runtime.ts, which no unit test runs with
     // a key: what is held here is that there is one gate, kept for the
-    // process as the sources are, and that every Birdeye source is given
-    // it. Since 2026-12-02 that is SOL's hours' alone.
+    // process as the sources are, and that the one Birdeye source left,
+    // SOL's hours', is given it.
     const source = runtime();
     expect(source).toContain(
       "const processSources = globalThis as typeof globalThis & {"
@@ -3605,14 +3605,17 @@ describe("Birdeye and CoinGecko on this server", () => {
       "function sharedTrends(): MarketTrends { return (processSources.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.COINGECKO_API_KEY, cluster: serverEnv.SOLANA_CLUSTER, })); }"
     );
     expect(source.match(/\bcreateSolUsdHours\(/g)).toHaveLength(1);
-    // SOL's price is the same on every cluster: fetched wherever there is a key.
+    // SOL's price is the same on every cluster: fetched wherever there is a
+    // key. From CoinGecko, unless MARKET_DATA_SOURCE is birdeye.
     expect(source).toContain(
-      "function sharedSolUsdHours(): SolUsdHours { return (processSources.benchSolUsdHours ??= createSolUsdHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+      'function sharedSolUsdHours(): SolUsdHours { return (processSources.benchSolUsdHours ??= createSolUsdHours({ source: serverEnv.MARKET_DATA_SOURCE === "birdeye" ? createBirdeyeHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), }) : createCoinGeckoHours({ apiKey: serverEnv.COINGECKO_API_KEY }), })); }'
     );
+    expect(source.match(/\bcreateBirdeyeHours\(/g)).toHaveLength(1);
+    expect(source.match(/\bcreateCoinGeckoHours\(/g)).toHaveLength(1);
     expect(source).toContain(
       "export const solUsdHoursDependencies: SolUsdHoursDependencies = { prices: (hours) => sharedSolUsdHours().prices(hours), now: () => Date.now(), };"
     );
-    // Made once, given to SOL's hours' source: nothing else waits in it.
+    // Made once, given to Birdeye's hours: nothing else waits in it.
     expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(2);
     // Nothing here asks Birdeye or CoinGecko itself.
     expect(source).not.toContain("birdeye.so");
