@@ -1165,9 +1165,10 @@ a.bal:hover small{color:var(--ink)}
 @media (max-width:1120px){.top-right .btn.how-btn.with-wallet{display:none}.pmenu-row.pmenu-how.with-wallet{display:flex}}
 /* A dialog's other buttons (Cancel, Close) take the dialog's own surface: dialogs open outside the pages' containers, where the soft style of .btn doesn't reach, and the page's color would look like a hole in a dark dialog. In light both are white. */
 .modal .btn:not(.primary){background:var(--raised)}
-/* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of the chart's own page (GeckoTerminal's or Birdeye's), so the browser paints no white backdrop behind it while it loads in dark. */
+/* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of the chart's own page (GeckoTerminal's or Birdeye's), so the browser paints no white backdrop behind it while it loads in dark: until the chart's page draws, the box shows through, and in its middle the site's loading sign, as large as beside a page head's figures (since 2026-12-16; the frame sits in a box of its own for that, so it is no longer .tp-chart's child). */
 .tp-chart>*{border-color:var(--chart-edge)}
-.tp-chart>iframe{color-scheme:normal}
+.tp-chart iframe{color-scheme:normal}
+.tp-chart .ldr{width:22px;height:22px;border-width:3px}
 
 /* The Docs page (UI round 6, 2026-11-23; docs-view.tsx): the user's concept paper. Its contents in a column on the left that stays in view under the header and marks the part being read; on a phone (up to 900 px) the contents fold into a "Contents" list under the title. Headings stop clear of the sticky header when a link jumps to them. */
 /* Since UI round 9 (2026-11-30; the user: "make the full text bigger, adjusted to the width of the page") the text grows with the window, from 17 px to 20.5 px (--docs-fs, at 1,280 and 1,980 px wide), and its column with it, 46 times the text's size (about 90 characters a line): 782 px at 17 px, 943 px at 20.5. The page's column is wider than the other pages' 1,180 px to make room. */
