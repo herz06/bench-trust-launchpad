@@ -1,8 +1,14 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { birdeyeChartUrl } from "../lib/market/birdeye-chart";
+import {
+  chartKeptApart,
+  chartMemoryTheme,
+  keepChartMemory,
+  subscribeToChartMemory,
+} from "../lib/market/chart-memory";
 import { chartThemeForSite, type ChartTheme } from "../lib/market/chart-theme";
 import {
   geckoterminalChartUrl,
@@ -13,18 +19,28 @@ import type { ChartSource } from "../lib/market/types";
 const subscribe = () => () => {};
 
 /**
- * GeckoTerminal's page remembers a visitor's chart once they change its
- * candles or its currency, the colour of its text with it, and draws it so
- * in the other theme too: prices chosen in light were black on the dark page
- * (seen 2026-12-14). So the two themes' charts don't share what it remembers:
- * the dark one's frame is a `credentialless` one, which the browser gives a
+ * What keeps a frame's memory apart from the other theme's chart
+ * (chart-memory.ts): a `credentialless` frame, which the browser gives a
  * memory of its own that lasts for the visit. Chrome, Edge and the other
- * Chromium browsers do that; elsewhere the attribute means nothing.
+ * Chromium browsers do that; elsewhere the attribute means nothing. Such a
+ * frame gets none of the browser's saved files either, so it is the frame
+ * of one theme only: the one this browser didn't show the chart in first.
  */
 const KEPT_APART = { credentialless: true };
 
 /**
- * A token's price chart (docs/docs-index.md, steps 8 and 61;
+ * The site's loading sign (bench.css: .ldr; bench-ui.tsx: LoadingSign), in
+ * the middle of the chart's place. The dev pages have a stylesheet of their
+ * own, without the sign: there the place is empty until the chart comes.
+ */
+const waiting = (
+  <span className="absolute inset-0 flex items-center justify-center">
+    <span className="ldr" role="status" aria-label="Loading the chart" />
+  </span>
+);
+
+/**
+ * A token's price chart (docs/docs-index.md, steps 8, 61 and 62;
  * docs/decisions/charts-and-market-data.md): GeckoTerminal's embedded
  * chart, or Birdeye's, pinned to the token's own pool. Bench keeps no
  * candles of its own.
@@ -44,9 +60,14 @@ const KEPT_APART = { credentialless: true };
  *   chain.
  * - **It follows the site's light/dark switch** unless a theme is given:
  *   the chart's light theme where the site is light, its dark one
- *   otherwise. The site's theme is known in the browser only, so the frame
- *   is drawn there, once: it never loads in one theme and again in the
- *   other.
+ *   otherwise. The site's theme is known in the browser only, and so is
+ *   which theme's chart the browser keeps, so the frame is drawn there,
+ *   once: it never loads in one theme and again in the other.
+ * - **One theme's chart keeps its memory apart** (chart-memory.ts): the
+ *   theme this browser didn't show GeckoTerminal's chart in first. A
+ *   visitor who stays in one theme has the ordinary frame.
+ * - **The site's loading sign turns in its place** until the chart's page
+ *   has loaded. That page draws over the sign as soon as it draws at all.
  */
 export function TokenChart({
   source,
@@ -69,12 +90,19 @@ export function TokenChart({
 }) {
   const { resolvedTheme } = useTheme();
   // False on the server and for the browser's first render, which must
-  // match it: the site's theme isn't known until after that.
+  // match it: neither the site's theme nor what the browser keeps is known
+  // until after that.
   const inBrowser = useSyncExternalStore(
     subscribe,
     () => true,
     () => false
   );
+  const kept = useSyncExternalStore(
+    subscribeToChartMemory,
+    chartMemoryTheme,
+    () => null
+  );
+  const box = `relative overflow-hidden rounded-xl border border-border bg-card ${className}`;
   const note = (text: string) => (
     <div
       className={`flex items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 text-center text-sm text-muted ${className}`}
@@ -90,12 +118,9 @@ export function TokenChart({
       "Charts are shown on mainnet: the service that draws them doesn't follow this cluster."
     );
 
-  // Without a theme of its own the frame waits for the site's, in a box of
-  // the frame's own look, so nothing changes shape when it comes.
-  if (!theme && !inBrowser)
-    return (
-      <div className={`rounded-xl border border-border bg-card ${className}`} />
-    );
+  // The frame waits for the browser, in a box of the frame's own look, so
+  // nothing changes shape when it comes.
+  if (!inBrowser) return <div className={box}>{waiting}</div>;
 
   const shownTheme = theme ?? chartThemeForSite(resolvedTheme);
   let url: string;
@@ -109,24 +134,70 @@ export function TokenChart({
     return note("This token's chart can't be shown.");
   }
 
+  const apart = source === "geckoterminal" && chartKeptApart(kept, shownTheme);
   return (
-    <iframe
-      // A frame of its own for each address: switching the theme draws a
-      // new one, and leaves no step behind for the browser's back button.
-      key={url}
-      src={url}
+    <ChartFrame
+      // A frame of its own for each address, and for each kind of memory:
+      // switching the theme draws a new one, and leaves no step behind for
+      // the browser's back button.
+      key={apart ? `${url} apart` : url}
+      url={url}
       title={
         source === "geckoterminal"
           ? "Price chart, by GeckoTerminal"
           : "Price chart, by Birdeye"
       }
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      {...(source === "geckoterminal" && shownTheme === "dark"
-        ? KEPT_APART
-        : {})}
-      className={`rounded-xl border border-border bg-card ${className}`}
+      apart={apart}
+      // Only GeckoTerminal's chart remembers, and only the first one shown
+      // settles which theme keeps that.
+      keeps={source === "geckoterminal" && kept === null ? shownTheme : null}
+      className={box}
     />
+  );
+}
+
+/**
+ * The frame in its box, over the loading sign, which is gone once the
+ * frame's page has loaded.
+ *
+ * Where `keeps` names a theme, this is the first of GeckoTerminal's charts
+ * the browser shows. It notes the theme as the frame is drawn, before the
+ * visitor can do anything in it (chart-memory.ts): what they do there, the
+ * page can't see.
+ */
+function ChartFrame({
+  url,
+  title,
+  apart,
+  keeps,
+  className,
+}: {
+  url: string;
+  title: string;
+  /** Whether the frame keeps its memory apart (KEPT_APART). */
+  apart: boolean;
+  keeps: ChartTheme | null;
+  className: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    if (keeps) keepChartMemory(keeps);
+  }, [keeps]);
+
+  return (
+    <div className={className}>
+      {!loaded && waiting}
+      <iframe
+        src={url}
+        title={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        {...(apart ? KEPT_APART : {})}
+        onLoad={() => setLoaded(true)}
+        className="absolute inset-0 h-full w-full"
+      />
+    </div>
   );
 }
