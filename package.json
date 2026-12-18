@@ -8,6 +8,7 @@
     "deploy:docs-site": "npm run build:docs-site && npx --yes wrangler@4.159.0 deploy --config deploy/docs-site/wrangler.jsonc",
     "deploy:watcher": "npx --yes wrangler@4.159.0 deploy --config deploy/watcher/wrangler.jsonc",
     "check:audit": "node scripts/check-audit.mjs",
+    "check:geckoterminal": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/checks/geckoterminal-launch.ts",
     "check:production-build": "node scripts/check-production-build.mjs",
     "ci": "npm test && npm run build && npm run check:production-build && npm run check:audit && npm run lint && npm run format:check",
     "close-and-launch:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/close-and-launch-devnet.ts",

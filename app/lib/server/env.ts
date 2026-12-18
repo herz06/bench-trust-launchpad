@@ -76,6 +76,13 @@ export const CLUSTERS = ["localnet", "devnet", "mainnet"] as const;
 export type Cluster = (typeof CLUSTERS)[number];
 
 /**
+ * Where a token's chart and SOL's price by the hour come from, the first
+ * being the default (MARKET_DATA_SOURCE, below; decided 2026-12-14).
+ */
+export const MARKET_DATA_SOURCES = ["geckoterminal", "birdeye"] as const;
+export type MarketDataSource = (typeof MARKET_DATA_SOURCES)[number];
+
+/**
  * Each cluster's public RPC endpoint: what the browser gets without
  * PUBLIC_SOLANA_RPC_URL, and the server without SOLANA_RPC_URL. Production
  * names both (below), so mainnet's public endpoint, which limits requests
@@ -397,21 +404,25 @@ const runtimeEnvSchema = z
      */
     APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
     /**
-     * Birdeye's API key: SOL's price by the hour, so that a trade shows in
-     * the dollars of its own hour (sol-usd-hours.ts). The SOL/USD rate was
-     * Birdeye's too until 2026-12-02 (now COINGECKO_API_KEY's). A secret: it
-     * goes into the request to Birdeye and never into a response or a log.
-     * Without it a trade older than the previous hour is shown in SOL alone.
+     * Birdeye's API key, used only where MARKET_DATA_SOURCE is `birdeye`:
+     * SOL's price by the hour (birdeye-hours.ts), which is CoinGecko's
+     * otherwise (since 2026-12-14). A secret: it goes into the request to
+     * Birdeye and never into a response or a log. With that setting it is
+     * required in production where the site runs; without it, it may stay
+     * set, so that the setting alone brings Birdeye back.
      */
     BIRDEYE_API_KEY: optionalString,
     /**
      * CoinGecko's API key, of a paid plan (Analyst): the SOL/USD rate behind
-     * every figure in dollars (sol-usd.ts; since 2026-12-02), and on mainnet
-     * GeckoTerminal's 24-hour figures and 7-day line of each live token
-     * (market-trends.ts). A secret: it goes into the requests to CoinGecko
-     * and never into a response or a log. Required in production where the
-     * site runs (`web`); the jobs never ask CoinGecko and need none. Without
-     * it the market data is in SOL alone, and no token has those figures.
+     * every figure in dollars (sol-usd.ts; since 2026-12-02); SOL's price by
+     * the hour, so that a trade shows in the dollars of its own hour
+     * (coingecko-hours.ts; since 2026-12-14); and on mainnet GeckoTerminal's
+     * 24-hour figures and 7-day line of each live token (market-trends.ts)
+     * and whether it has a new token's first candle (first-candles.ts). A
+     * secret: it goes into the requests to CoinGecko and never into a
+     * response or a log. Required in production where the site runs (`web`);
+     * the jobs never ask CoinGecko and need none. Without it the market data
+     * is in SOL alone, and no token has those figures.
      */
     COINGECKO_API_KEY: optionalString,
     /**
@@ -520,6 +531,21 @@ const runtimeEnvSchema = z
      * else, or unset, pauses nothing. Read once, at start.
      */
     CLOSES_PAUSED: optionalString.transform((value) => value === "1"),
+    /**
+     * Where a token's chart and SOL's price by the hour come from:
+     * `geckoterminal`, the default, is GeckoTerminal's chart and CoinGecko's
+     * hours; `birdeye` is Birdeye's of both, as it was until 2026-12-14, and
+     * needs BIRDEYE_API_KEY. The SOL/USD rate and the 24-hour figures are
+     * CoinGecko's either way. Any other word is refused. Read once, at start.
+     */
+    MARKET_DATA_SOURCE: optionalString.pipe(
+      z
+        .enum(
+          MARKET_DATA_SOURCES,
+          `must be ${MARKET_DATA_SOURCES.join(" or ")}, or left out for ${MARKET_DATA_SOURCES[0]}`
+        )
+        .default(MARKET_DATA_SOURCES[0])
+    ),
   })
   .transform((env, context) => {
     const built = builtNodeEnvFor.current;
@@ -752,9 +778,12 @@ const runtimeEnvSchema = z
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
         TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
-        BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
-        // The SOL/USD rate's: the site asks CoinGecko, the jobs never do.
+        // The market data's: the site asks CoinGecko, and Birdeye where
+        // MARKET_DATA_SOURCE says so; the jobs ask neither.
         ...(inServer ? { COINGECKO_API_KEY: env.COINGECKO_API_KEY } : {}),
+        ...(inServer && env.MARKET_DATA_SOURCE === "birdeye"
+          ? { BIRDEYE_API_KEY: env.BIRDEYE_API_KEY }
+          : {}),
         RESEND_API_KEY: env.RESEND_API_KEY,
         RESEND_SECURITY_API_KEY: env.RESEND_SECURITY_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
@@ -871,6 +900,7 @@ const runtimeEnvSchema = z
       TRIAL_X_USER_IDS: env.TRIAL_X_USER_IDS,
       TRIAL_TOKENS_SHOWN: env.TRIAL_TOKENS_SHOWN,
       CLOSES_PAUSED: env.CLOSES_PAUSED,
+      MARKET_DATA_SOURCE: env.MARKET_DATA_SOURCE,
       /** Null where it isn't set: production then doesn't start (client-address.ts). */
       CLIENT_ADDRESS: clientAddress === "invalid" ? null : clientAddress,
       NODE_ENV: env.NODE_ENV,

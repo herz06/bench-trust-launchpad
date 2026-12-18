@@ -27,10 +27,17 @@ describe("forgetMemberNotes (the verification round's N-28)", () => {
       [`bench:portfolio-costs:v2:devnet:Prog:${wallet}`]: "{}",
       [`bench:portfolio-costs:v2:mainnet:Prog:${wallet}`]: "{}",
       "bench-slippage-bps": "250",
+      // Which theme's chart the browser keeps (app/lib/market/chart-memory.ts):
+      // GeckoTerminal's own memory of the chart stays too, so the note must.
+      "bench-chart-memory": "light",
       theme: "dark",
     });
     forgetMemberNotes(storage);
-    expect(storage.names()).toEqual(["bench-slippage-bps", "theme"]);
+    expect(storage.names()).toEqual([
+      "bench-chart-memory",
+      "bench-slippage-bps",
+      "theme",
+    ]);
   });
 
   test("no storage, or storage that throws, is no failure", () => {

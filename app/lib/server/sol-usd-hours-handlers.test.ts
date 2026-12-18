@@ -234,7 +234,7 @@ describe("GET /api/market/sol-usd/hours", () => {
 });
 
 describe("GET /api/market/sol-usd/hours, on this server's settings", () => {
-  test("no Birdeye key in the tests: no prices, every answer complete, and nobody asked; the hours are the first `at`", async () => {
+  test("no CoinGecko key in the tests: no prices, every answer complete, and nobody asked; the hours are the first `at`", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
       throw new Error("The route fetched something");
     }) as unknown as typeof fetch);

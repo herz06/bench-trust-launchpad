@@ -71,6 +71,7 @@ function deps(
     storedPulls: async () => ({ pulls: [], stored: 0 }),
     readBehind: () => {},
     holders: async () => null,
+    chartReady: () => true,
     listedSale: async (number) =>
       number === "31" ? { number: 31, mint: saleMint(31) } : null,
     saleFigures: async (number) =>

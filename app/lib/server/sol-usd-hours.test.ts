@@ -3,20 +3,25 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
 import {
   BIRDEYE_HISTORY_PRICE_URL,
+  BIRDEYE_TIMEOUT_MS,
+  createBirdeyeHours,
+} from "./birdeye-hours";
+import {
   createSolUsdHours,
   SOL_USD_HOURS_EMPTY_MS,
   SOL_USD_HOURS_KEPT,
   SOL_USD_HOURS_PER_REQUEST,
   SOL_USD_HOURS_RETRY_MS,
   SOL_USD_HOURS_SETTLE_MS,
-  SOL_USD_HOURS_TIMEOUT_MS,
 } from "./sol-usd-hours";
 
 /**
- * SOL's price by the hour from Birdeye, with a fake Birdeye behind `fetch`,
- * a clock that only moves when a test moves it, and passes that run when a
- * test says so: which hours are asked for and when, what an answer gives,
- * how long it is kept, and what is logged.
+ * SOL's price by the hour, the store of them and Birdeye's as its source
+ * (birdeye-hours.ts), with a fake Birdeye behind `fetch`, a clock that only
+ * moves when a test moves it, and passes that run when a test says so: which
+ * hours are asked for and when, what an answer gives, how long it is kept,
+ * and what is logged. CoinGecko's as the source is in
+ * coingecko-hours.test.ts.
  */
 
 /** Stands for Birdeye's API key: it must never show up anywhere but the requests' header. */
@@ -108,9 +113,11 @@ function world(options: { apiKey?: string; gate?: BirdeyeGate } = {}) {
   /** The passes started and not yet run. */
   const passes: Array<() => Promise<void>> = [];
   const source = createSolUsdHours({
-    apiKey: options.apiKey ?? KEY,
-    gate: options.gate ?? atOnce,
-    fetchImpl: b.impl,
+    source: createBirdeyeHours({
+      apiKey: options.apiKey ?? KEY,
+      gate: options.gate ?? atOnce,
+      fetchImpl: b.impl,
+    }),
     now: () => state.time,
     inBackground: (pass) => {
       passes.push(pass);
@@ -210,7 +217,7 @@ describe("the request to Birdeye", () => {
       expect(init.signal).toBeInstanceOf(AbortSignal);
       // The key is in the header and nowhere in the address.
       expect(url).not.toContain(KEY);
-      expect(SOL_USD_HOURS_TIMEOUT_MS).toBe(10_000);
+      expect(BIRDEYE_TIMEOUT_MS).toBe(10_000);
       expect(timeout.mock.calls).toEqual([[10_000]]);
       expect(w.prices(ago(3))).toEqual({
         hours: { 3: usdOf(ago(3)) },
@@ -298,9 +305,11 @@ describe("an answer never waits for Birdeye", () => {
         waiting.push(() => resolve(answer(pointsFor(call.from, call.to))));
       });
     const source = createSolUsdHours({
-      apiKey: KEY,
-      gate: atOnce,
-      fetchImpl: b.impl,
+      source: createBirdeyeHours({
+        apiKey: KEY,
+        gate: atOnce,
+        fetchImpl: b.impl,
+      }),
       now: () => START,
     });
     expect(source.prices([ago(2)])).toEqual({ hours: [], complete: false });
@@ -660,9 +669,11 @@ describe("when Birdeye fails", () => {
     const b = birdeye();
     let refuse = true;
     const source = createSolUsdHours({
-      apiKey: KEY,
-      gate: atOnce,
-      fetchImpl: b.impl,
+      source: createBirdeyeHours({
+        apiKey: KEY,
+        gate: atOnce,
+        fetchImpl: b.impl,
+      }),
       now: () => START,
       inBackground: (pass) => {
         if (refuse) throw new Error("no room");
@@ -862,7 +873,9 @@ describe("through the server's one way to Birdeye", () => {
         )
       );
     }) as typeof fetch;
-    const hours = createSolUsdHours({ apiKey: KEY, fetchImpl: impl, gate });
+    const hours = createSolUsdHours({
+      source: createBirdeyeHours({ apiKey: KEY, fetchImpl: impl, gate }),
+    });
     const hourNow = Math.floor(Date.now() / HOUR_MS) * H;
     // Two spans of 30 days apart: two requests.
     const asked = [hourNow - 800 * H, hourNow - 2 * H];
@@ -941,13 +954,15 @@ describe("the key", () => {
     const broken = `${KEY}\nx-injected: 1`;
     const passes: Array<() => Promise<void>> = [];
     const source = createSolUsdHours({
-      apiKey: broken,
-      gate: atOnce,
-      // The real fetch refuses such a header and says why.
-      fetchImpl: (async (_url, init) => {
-        new Headers(init?.headers);
-        return answer([]);
-      }) as typeof fetch,
+      source: createBirdeyeHours({
+        apiKey: broken,
+        gate: atOnce,
+        // The real fetch refuses such a header and says why.
+        fetchImpl: (async (_url, init) => {
+          new Headers(init?.headers);
+          return answer([]);
+        }) as typeof fetch,
+      }),
       now: () => START,
       inBackground: (pass) => {
         passes.push(pass);

@@ -12,6 +12,7 @@ import {
 import { usePeople } from "@/app/lib/hooks/use-people";
 import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
+import { geckoterminalIntervalFor } from "@/app/lib/market/geckoterminal-chart";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeAmountLabel, tradeUsdRate } from "@/app/lib/market/hour-rates";
 import { pullTakenOut, rowsWithPulls } from "@/app/lib/market/trades-list";
@@ -500,15 +501,16 @@ function LivePage({
           </b>
         </div>
       </div>
-      {/* The chart in Birdeye's own shape, the trades right under it, the
-          trade box and the connections beside them (bench.css: .tp-live;
-          decided 2026-11-18). */}
+      {/* The chart, the trades right under it, the trade box and the
+          connections beside them (bench.css: .tp-live; decided
+          2026-11-18). */}
       <div className="tp-grid tp-live">
         <div className="tp-chart">
           <TokenChart
             source={market.chart}
             mint={token.mint}
             pool={token.pool}
+            interval={geckoterminalIntervalFor(token.launchedAt, market.readAt)}
             className="h-full w-full"
           />
         </div>

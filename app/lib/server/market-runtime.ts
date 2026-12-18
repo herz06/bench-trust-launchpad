@@ -4,6 +4,7 @@ import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
+import { createBirdeyeHours } from "./birdeye-hours";
 import { createCachedRead, type CachedRead } from "./cached-read";
 import {
   asOneReader,
@@ -11,6 +12,7 @@ import {
   sharedPacedSender,
   type PacedSender,
 } from "./chain-history";
+import { createCoinGeckoHours } from "./coingecko-hours";
 import {
   connectionCounts,
   connectionGraph,
@@ -23,7 +25,8 @@ import {
   type HoldersBook,
   type HoldersRead,
 } from "./holders-book";
-import { serverEnv, type Cluster } from "./env";
+import { serverEnv, type Cluster, type MarketDataSource } from "./env";
+import { createFirstCandles, type FirstCandles } from "./first-candles";
 import { listDeposits, listSales, type SaleSummary } from "./launch-chain";
 import type { LeaderboardDependencies } from "./leaderboard-handlers";
 import {
@@ -91,16 +94,17 @@ import { within } from "./within";
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
  * SOL/USD rate from CoinGecko with COINGECKO_API_KEY (a secret too), which
  * on mainnet brings the live tokens' trends from GeckoTerminal as well,
- * SOL's past prices by the hour from Birdeye with BIRDEYE_API_KEY (one more
- * secret), and the one snapshot of every live token that both routes
- * answer from.
+ * SOL's past prices by the hour from CoinGecko too, or from Birdeye with
+ * BIRDEYE_API_KEY (one more secret) where MARKET_DATA_SOURCE says so, and the
+ * one snapshot of every live token that both routes answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
  * - the list of every token, with the phase its trusted sale is in, is read
  *   again at most every 60 seconds (a search through the program's
- *   accounts, the costly part). The live tokens are the ones it has as
- *   live; it changes when a token is opened and when one launches;
+ *   accounts, the costly part), and once more as soon as a sale's figures
+ *   show that its token has launched. The live tokens are the ones it has
+ *   as live; it changes when a token is opened and when one launches;
  * - the live tokens' numbers at most every 5 seconds (a few requests per
  *   hundred tokens);
  * - the figures of the tokens whose sale runs at most every 5 seconds, all
@@ -120,17 +124,28 @@ import { within } from "./within";
  */
 
 /**
- * Where each cluster's token charts come from (app/lib/market/types.ts):
- * Birdeye's embedded widget where Birdeye follows the cluster, nowhere where
- * it doesn't. Birdeye knows neither a local chain nor devnet; it follows
- * mainnet. A cluster added to `CLUSTERS` has to be given its source here,
- * or this doesn't compile.
+ * Whether a cluster's tokens have a chart to embed. GeckoTerminal and
+ * Birdeye both follow mainnet, and know neither a local chain nor devnet. A
+ * cluster added to `CLUSTERS` has to be answered for here, or this doesn't
+ * compile.
  */
-export const CHART_SOURCES: Record<Cluster, ChartSource> = {
-  localnet: "none",
-  devnet: "none",
-  mainnet: "birdeye",
+export const CHARTS_FOLLOW: Record<Cluster, boolean> = {
+  localnet: false,
+  devnet: false,
+  mainnet: true,
 };
+
+/**
+ * Where a cluster's token charts come from (app/lib/market/types.ts):
+ * GeckoTerminal's or Birdeye's, as the server's MARKET_DATA_SOURCE says,
+ * and nowhere on a cluster they don't follow.
+ */
+export function chartSourceFor(
+  cluster: Cluster,
+  source: MarketDataSource
+): ChartSource {
+  return CHARTS_FOLLOW[cluster] ? source : "none";
+}
 
 /** The least time between two reads of the list of every token, which says which are live. */
 export const LIVE_TOKENS_REFRESH_MS = 60_000;
@@ -301,6 +316,13 @@ function listed(sales: readonly SaleOnChain[]): Listed {
  * - A token the list has as not live may have launched since, the sooner
  *   the older the list is. So nothing but its number, its mint and its
  *   owner's wallet is taken from the list: none of them ever changes.
+ * - **A launch is seen in the figures first:** they are read every 5 seconds
+ *   while somebody looks at a sale, the list only every 60. A read of them
+ *   that finds a token live has the list and the numbers read again with
+ *   the next snapshot, so a token's page turns live some 5 seconds after
+ *   that rather than up to a minute (decided 2026-12-14). Both are read at
+ *   "confirmed", so the list has the token as live too; should a node's
+ *   search lag behind, the list is read again every 5 seconds until it has.
  * - The figures of the tokens the list has as not live come from their
  *   token states, every one of the list's in one read, through the same
  *   reader as the snapshot: a request per hundred
@@ -403,6 +425,12 @@ export function createMarketSnapshots(deps: {
         console.error("[market] sales: unreadable");
         throw error;
       }
+      // Launched since the list was read, which has these as not live: the
+      // next snapshot, which every route asks for first, reads both again.
+      if ([...figures.values()].some((one) => one?.phase === SalePhase.Live)) {
+        list.expire();
+        snapshots.expire();
+      }
       const leftOut = [...figures.values()].filter(
         (one) => one === null
       ).length;
@@ -457,8 +485,8 @@ export function createMarketSnapshots(deps: {
  * with 429, so a page got no rate and showed SOL until the next answer (seen
  * 2026-11-14). Kept on `globalThis`, as db.ts keeps its pool.
  * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
- *   there, one at a time and 1.1 seconds apart: SOL's past hours', the only
- *   ones since the rate went to CoinGecko on 2026-12-02.
+ *   there, one at a time and 1.1 seconds apart: SOL's past hours', where
+ *   MARKET_DATA_SOURCE is `birdeye`, and none otherwise (since 2026-12-14).
  * - The SOL/USD rate (sol-usd.ts), from CoinGecko with its key (Birdeye's
  *   until 2026-12-02): every route that answers in dollars asks the same
  *   cache, so CoinGecko is asked for it once a minute at most in all,
@@ -468,14 +496,21 @@ export function createMarketSnapshots(deps: {
  *   token's 24-hour figures every hour and its 7-day line every 4 hours,
  *   asked for behind the answers one request at a time, outside the gate,
  *   and only on mainnet: on devnet and a local chain nothing is fetched.
- * - SOL's price by the hour (sol-usd-hours.ts): the hours a page shows
- *   trades of, each asked for once and kept for a year, behind the answers;
- *   on every cluster, SOL's price being the same on all of them.
+ * - Whether GeckoTerminal has a new token's first candle (first-candles.ts),
+ *   with the same key: every 10 seconds at the most for a token launched
+ *   within the last 10 minutes whose page somebody looks at, behind the
+ *   answers, until it is there. Asked only where the chart is
+ *   GeckoTerminal's (market-handlers.ts), so only on mainnet.
+ * - SOL's price by the hour (sol-usd-hours.ts), from CoinGecko or from
+ *   Birdeye, as MARKET_DATA_SOURCE says: the hours a page shows trades of,
+ *   each asked for once and kept for a year, behind the answers; on every
+ *   cluster, SOL's price being the same on all of them.
  */
 const processSources = globalThis as typeof globalThis & {
   benchBirdeyeGate?: BirdeyeGate;
   benchSolUsd?: SolUsdSource;
   benchMarketTrends?: MarketTrends;
+  benchFirstCandles?: FirstCandles;
   benchSolUsdHours?: SolUsdHours;
 };
 function sharedBirdeyeGate(): BirdeyeGate {
@@ -492,10 +527,20 @@ function sharedTrends(): MarketTrends {
     cluster: serverEnv.SOLANA_CLUSTER,
   }));
 }
+function sharedFirstCandles(): FirstCandles {
+  return (processSources.benchFirstCandles ??= createFirstCandles({
+    apiKey: serverEnv.COINGECKO_API_KEY,
+  }));
+}
 function sharedSolUsdHours(): SolUsdHours {
   return (processSources.benchSolUsdHours ??= createSolUsdHours({
-    apiKey: serverEnv.BIRDEYE_API_KEY,
-    gate: sharedBirdeyeGate(),
+    source:
+      serverEnv.MARKET_DATA_SOURCE === "birdeye"
+        ? createBirdeyeHours({
+            apiKey: serverEnv.BIRDEYE_API_KEY,
+            gate: sharedBirdeyeGate(),
+          })
+        : createCoinGeckoHours({ apiKey: serverEnv.COINGECKO_API_KEY }),
   }));
 }
 
@@ -560,13 +605,14 @@ function serverMarket() {
 export const marketDependencies: MarketHandlerDependencies = {
   snapshot: () => serverMarket().snapshot(),
   solUsd: () => serverMarket().solUsd.rate(),
-  chart: () => CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
+  chart: () =>
+    chartSourceFor(serverEnv.SOLANA_CLUSTER, serverEnv.MARKET_DATA_SOURCE),
   connections: () => serverMarket().directory.connections(),
   async confirmedOwners() {
     const owners = await serverMarket().directory.owners();
     return owners ? new Set(owners.members.keys()) : null;
   },
-  trends: async (mints) => sharedTrends().trends(mints),
+  trends: async (mints, launches) => sharedTrends().trends(mints, launches),
 };
 
 /**
@@ -1134,6 +1180,8 @@ export function marketTokenDependencies(
     ...marketDependencies,
     ...tokenPulls,
     holders: holdersCount,
+    chartReady: ({ pool, launchedAt }) =>
+      sharedFirstCandles().ready(pool, launchedAt),
     listedSale: sale.listedSale,
     saleFigures: sale.saleFigures,
     template: sale.template,

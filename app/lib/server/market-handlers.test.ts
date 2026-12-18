@@ -70,6 +70,10 @@ let holdersAsked: number[];
 let stored: Map<string, StoredTokenEvent[]>;
 /** The tokens whose new events the route had read after its answer. */
 let readBehind: string[];
+/** Whether GeckoTerminal has a new token's first candle. */
+let chartIsReady: boolean;
+/** The tokens it was asked for, each as its pool and when it launched. */
+let chartAsked: Array<[string, number]>;
 /** How often each dependency was asked. */
 let asked: { snapshot: number; solUsd: number };
 /** The tokens the server's list has as not live, by their number as text. */
@@ -82,10 +86,12 @@ let template: SaleTemplate | null;
 let confirmedSales: Set<string>;
 /** What was asked about a sale, in order. */
 let saleAsked: string[];
-/** Birdeye's figures as the server keeps them, by mint. */
+/** GeckoTerminal's figures as the server keeps them, by mint. */
 let trends: ReadonlyMap<string, MarketTrend>;
 /** The mints the trends were asked for, one list per answer. */
 let trendsAsked: string[][];
+/** When each of them launched, as the last answer's request said it. */
+let launchesAsked: ReadonlyMap<string, number>;
 /** The handlers' clock, in milliseconds. */
 let clock: number;
 /** What the handlers wrote to the error log. */
@@ -122,6 +128,10 @@ function deps(
       holdersAsked.push(token.number);
       return holders.get(token.number) ?? null;
     },
+    chartReady: ({ pool, launchedAt }) => {
+      chartAsked.push([pool, launchedAt]);
+      return chartIsReady;
+    },
     listedSale: async (number) => {
       saleAsked.push(`listed ${number}`);
       return listed.get(number) ?? null;
@@ -138,8 +148,9 @@ function deps(
       saleAsked.push(`owner ${number}`);
       return confirmedSales.has(number);
     },
-    trends: async (mints) => {
+    trends: async (mints, launches) => {
       trendsAsked.push([...mints]);
+      launchesAsked = launches;
       return trends;
     },
     now: () => clock,
@@ -227,6 +238,8 @@ beforeEach(async () => {
   // TT 7's one pull is stored; nothing of TT 12.
   stored = new Map([[trusted.mint, [storedPull(trusted.mint, 1)]]]);
   readBehind = [];
+  chartIsReady = true;
+  chartAsked = [];
   asked = { snapshot: 0, solUsd: 0 };
   // No token's sale runs, unless a test opens one.
   listed = new Map();
@@ -236,9 +249,10 @@ beforeEach(async () => {
   template = { startingMarketCap: RECORDED_M0, dlmmTickSpacing: 32 };
   confirmedSales = new Set();
   saleAsked = [];
-  // Birdeye has no figures for either token, unless a test gives some.
+  // GeckoTerminal has no figures for either token, unless a test gives some.
   trends = new Map();
   trendsAsked = [];
+  launchesAsked = new Map();
   clock = READ_AT * 1000;
   errors = [];
   spies = [
@@ -770,6 +784,58 @@ describe("GET /api/market/tokens/<number>", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a token launched moments ago: its chart is on its way until GeckoTerminal has its first candle, then it is there", async () => {
+    const chartOf = async (number: string) =>
+      (
+        (await (
+          await handleMarketToken(number, deps())
+        ).json()) as MarketTokenPayload
+      ).chart;
+    chart = "geckoterminal";
+    chartIsReady = false;
+    expect(await chartOf("12")).toBe("soon");
+    chartIsReady = true;
+    expect(await chartOf("12")).toBe("geckoterminal");
+    // Asked about that token alone: its pool, and when it launched.
+    const { pool, launchedAt } = snapshot!.tokens.find(
+      (token) => token.number === 12
+    )!;
+    expect(chartAsked).toEqual([
+      [pool, launchedAt],
+      [pool, launchedAt],
+    ]);
+    // Should that fail, the chart is shown.
+    const broken = await handleMarketToken(
+      "12",
+      deps({
+        chartReady: () => {
+          throw new Error("coingecko-secret");
+        },
+      })
+    );
+    expect(((await broken.json()) as MarketTokenPayload).chart).toBe(
+      "geckoterminal"
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("only GeckoTerminal's chart waits: nothing is asked for Birdeye's, for a cluster without charts, or for the list of tokens", async () => {
+    chartIsReady = false;
+    for (const source of ["none", "birdeye"] as const) {
+      chart = source;
+      const body = (await (
+        await handleMarketToken("12", deps())
+      ).json()) as MarketTokenPayload;
+      expect(body.chart).toBe(source);
+    }
+    chart = "geckoterminal";
+    const list = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(list.chart).toBe("geckoterminal");
+    expect(chartAsked).toEqual([]);
+  });
+
   test("how many wallets hold the token; nothing where that can't be told, and the numbers come all the same", async () => {
     const one = async (overrides: Partial<MarketTokenDependencies> = {}) => {
       const response = await handleMarketToken("7", deps(overrides));
@@ -983,7 +1049,7 @@ describe("GET /api/market/tokens/<number>", () => {
   });
 });
 
-describe("a live token's trend, from Birdeye", () => {
+describe("a live token's trend, from GeckoTerminal", () => {
   /** TT 7's figures as the server keeps them: all three. */
   const SPARK = [0.2421, 0.2445, 0.247, 0.2499, 0.2512, 0.2638];
   const TRUSTED_TREND: MarketTrend = {
@@ -991,7 +1057,7 @@ describe("a live token's trend, from Birdeye", () => {
     volume24hUsd: 6_907_567.98,
     spark7d: SPARK,
   };
-  /** TT 12's: a line, and no 24-hour figure Birdeye could give. */
+  /** TT 12's: a line, and no 24-hour figure GeckoTerminal could give. */
   const FRESH_TREND: MarketTrend = {
     change24hPct: null,
     volume24hUsd: null,
@@ -1033,10 +1099,16 @@ describe("a live token's trend, from Birdeye", () => {
       [trusted.mint, fresh.mint],
       [trusted.mint, fresh.mint],
     ]);
+    // With when each launched: a new token's are asked for more often.
+    expect(launchesAsked).toEqual(
+      new Map(
+        snapshot!.tokens.map((token) => [token.mint, token.launchedAt] as const)
+      )
+    );
     expect(errors).toEqual([]);
   });
 
-  test("a token Birdeye has no figures of has no trend", async () => {
+  test("a token GeckoTerminal has no figures of has no trend", async () => {
     trends = new Map([[trusted.mint, TRUSTED_TREND]]);
     const { list, seven, twelve } = await both();
     expect(list.map((token) => token.trend)).toEqual([TRUSTED_TREND, null]);
@@ -1538,15 +1610,17 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect(errors).toEqual([]);
   });
 
-  test("without a rate there are no dollars; the chart's source is the cluster's", async () => {
+  test("without a rate there are no dollars; the chart's source is the cluster's, and no candle is asked for", async () => {
     sell();
     solUsd = null;
-    chart = "birdeye";
+    chart = "geckoterminal";
+    chartIsReady = false;
     const body = (await (
       await handleMarketToken("31", deps())
     ).json()) as MarketSaleTokenPayload;
     expect(body.solUsd).toBeNull();
-    expect(body.chart).toBe("birdeye");
+    expect(body.chart).toBe("geckoterminal");
+    expect(chartAsked).toEqual([]);
     const open = openAnswer();
     expect(body.sale).toEqual({
       ...open,

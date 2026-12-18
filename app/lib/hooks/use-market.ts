@@ -164,8 +164,8 @@ export function useMarketTrades(number: number) {
 /**
  * SOL's price in dollars by the hour, for the hours of `trades` (those a
  * page shows: `useMarketTrades`'s `trades`), as Bench's server keeps it
- * from Birdeye (GET /api/market/sol-usd/hours): what a page shows each
- * trade in the dollars of its own hour with (app/lib/market/hour-rates.ts:
+ * (GET /api/market/sol-usd/hours): what a page shows each trade in the
+ * dollars of its own hour with (app/lib/market/hour-rates.ts:
  * tradeUsdRate, tradeAmountLabel).
  *
  * Asked again every five seconds while the answer isn't complete (the

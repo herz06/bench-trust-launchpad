@@ -1,4 +1,4 @@
-> **Decision record, not a build instruction.** Kept to show why Bench shows Birdeye's chart and keeps no candles of its own. Build from `docs-index.md` (step 8) and `creator-withdrawal-model.md`.
+> **Decision record, not a build instruction.** Kept to show why Bench embeds another site's chart (Birdeye's until 2026-12-14, GeckoTerminal's since) and keeps no candles of its own. Build from `docs-index.md` (steps 8 and 61) and `creator-withdrawal-model.md`.
 
 # Charts and market data
 
@@ -7,6 +7,8 @@
 > **Changed 2026-11-11:** a token's row and the head of its page show a pull as a red circle around the owner's image, with no number and no time beside it. The token's history still lists each pull. The prototype UI's 7-day line, 24h change, 24h volume and Trending filter are left out for now, since Bench follows no swaps; that is to be decided before mainnet, with Birdeye's answers (section 7).
 >
 > **Changed 2026-12-02:** the 24h change, 24h volume and 7-day line (built 2026-11-14 from Birdeye's API) come from GeckoTerminal through CoinGecko's API, on CoinGecko's Analyst plan: Birdeye's API has no figures for a token whose pool is DLMM Pro's. The chart stays Birdeye's widget (`docs-index.md`, step 9, "Changed 2026-12-02"). The same day the SOL/USD rate moved to CoinGecko's API as well, on the same plan: asked once a minute, it would have used up Birdeye's free allowance within the week. SOL's price by the hour, for the trades' dollars, stays Birdeye's (`docs-index.md`, step 41).
+>
+> **Changed 2026-12-14:** the chart is GeckoTerminal's, embedded as Birdeye's was, and SOL's price by the hour comes from CoinGecko's API. Birdeye's chart and its hourly prices stay as one server setting, `MARKET_DATA_SOURCE=birdeye` (`docs-index.md`, step 61). Offered beside it, and not taken: candles drawn on Bench's own page from GeckoTerminal's API (section 6), which would mark the pulls. Of section 4, a pull still can't be marked, GeckoTerminal learns what Birdeye did, and it too can change or withdraw its chart; a new token's chart is there within a minute, not minutes. Birdeye's API, which had nothing for DLMM Pro pools on 2 December, has their candles since the 3rd (seen 2026-12-14).
 
 ---
 
@@ -66,11 +68,13 @@ Why the embed: it is the least work and costs nothing, and the figures that matt
 
 ## 6. If the widget falls short
 
-The next step is TradingView's Lightweight Charts on our own page, with Birdeye's candle API behind Bench's backend and markers from the pull records, and Meteora's data API for devnet. Nothing built in step 8 has to be redone for it: the numbers, the pull records and the routes stay as they are.
+The next step is TradingView's Lightweight Charts on our own page, with Birdeye's candle API (since 2026-12-14 GeckoTerminal's, on the plan Bench has) behind Bench's backend and markers from the pull records, and Meteora's data API for devnet. Nothing built in step 8 has to be redone for it: the numbers, the pull records and the routes stay as they are.
 
 ---
 
 ## 7. Open, for Birdeye
+
+(Moot since 2026-12-14, while the chart is GeckoTerminal's. Seen that day: Birdeye's chart does draw DLMM Pro pools, a Bench test token's and one created half an hour before, and offers market cap and SOL prices.)
 
 1. Are DAMM v2 pools created through Bench's own config indexed from their first swap, whatever their size, and how soon after creation?
 2. Which parameters does the chart widget take today? In particular `pairAddress`, market cap and SOL prices.

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { SECRET_RPC_URL } from "./test-env";
-import { CLUSTERS, parseServerEnv, PUBLIC_RPC_URLS } from "./env";
+import {
+  CLUSTERS,
+  MARKET_DATA_SOURCES,
+  parseServerEnv,
+  PUBLIC_RPC_URLS,
+} from "./env";
 
 const base = {
   NODE_ENV: "development",
@@ -284,7 +289,7 @@ describe("server settings", () => {
     expect(parseServerEnv(production).DEV_MOCKS).toBe(false);
   });
 
-  test("production names its RPC, passkey, app, Turnkey, Birdeye, CoinGecko, mail and X lookup settings, and needs the encryption key", () => {
+  test("production names its RPC, passkey, app, Turnkey, CoinGecko, mail and X lookup settings, and needs the encryption key", () => {
     for (const key of [
       "SOLANA_RPC_URL",
       "PASSKEY_RP_ID",
@@ -297,7 +302,6 @@ describe("server settings", () => {
       "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
       "TURNKEY_X_CLIENT_ID",
       "TURNKEY_SESSION_PROFILE_ID",
-      "BIRDEYE_API_KEY",
       "COINGECKO_API_KEY",
       "RESEND_API_KEY",
       "RESEND_SECURITY_API_KEY",
@@ -612,7 +616,7 @@ describe("server settings", () => {
     expect(Object.values(left)).not.toContain("turnstile-secret-key");
   });
 
-  test("the Birdeye key: optional locally (no hours, so older trades in SOL alone), required in production, never in an error", () => {
+  test("the Birdeye key: required in production where the site runs with MARKET_DATA_SOURCE=birdeye, and nowhere else; never in an error", () => {
     expect(parseServerEnv(base).BIRDEYE_API_KEY).toBe("");
     expect(
       parseServerEnv({ ...base, BIRDEYE_API_KEY: "  " }).BIRDEYE_API_KEY
@@ -625,11 +629,22 @@ describe("server settings", () => {
       "birdeye-secret-key"
     );
 
+    // SOL's hours are CoinGecko's without the setting: production starts
+    // without Birdeye's key.
     const settings: Record<string, string> = { ...production };
     delete settings.BIRDEYE_API_KEY;
-    expect(() => parseServerEnv(settings)).toThrow(
-      /BIRDEYE_API_KEY: is required/
-    );
+    expect(parseServerEnv(settings).BIRDEYE_API_KEY).toBe("");
+    const asked = { ...settings, MARKET_DATA_SOURCE: "birdeye" };
+    expect(() => parseServerEnv(asked)).toThrow(/BIRDEYE_API_KEY: is required/);
+    expect(
+      parseServerEnv({ ...asked, BIRDEYE_API_KEY: "birdeye-secret-key" })
+        .MARKET_DATA_SOURCE
+    ).toBe("birdeye");
+    // A job asks neither, whatever the setting: it starts without the key.
+    const job: Record<string, string> = { ...asked };
+    delete job.NEXT_RUNTIME;
+    delete job.TURNKEY_API_PRIVATE_KEY_PATH;
+    expect(parseServerEnv(job).PROCESS_KIND).toBe("script");
     // Another setting's problem doesn't show the key either.
     let message = "";
     try {
@@ -641,7 +656,7 @@ describe("server settings", () => {
     expect(message).not.toContain("birdeye-secret-key");
   });
 
-  test("the CoinGecko key: optional locally (no rate, so no dollars), required where the site runs in production, not in a job, never in an error", () => {
+  test("the CoinGecko key: optional locally (no rate and no hours, so no dollars), required where the site runs in production, not in a job, never in an error", () => {
     expect(parseServerEnv(base).COINGECKO_API_KEY).toBe("");
     expect(
       parseServerEnv({ ...base, COINGECKO_API_KEY: "  " }).COINGECKO_API_KEY
@@ -654,7 +669,7 @@ describe("server settings", () => {
       "coingecko-secret-key"
     );
     // The site's own process (Next's) asks CoinGecko for the SOL/USD rate:
-    // without the key it doesn't start, as without Birdeye's.
+    // without the key it doesn't start.
     const site: Record<string, string> = { ...production };
     delete site.COINGECKO_API_KEY;
     expect(() => parseServerEnv(site)).toThrow(
@@ -951,6 +966,30 @@ describe("the trial's two settings (docs/docs-index.md, steps 19 and 26)", () =>
     expect(
       parseServerEnv({ ...production, CLOSES_PAUSED: "1" }).CLOSES_PAUSED
     ).toBe(true);
+  });
+
+  test("MARKET_DATA_SOURCE: GeckoTerminal where it isn't said, Birdeye where it is, and no other word", () => {
+    expect(MARKET_DATA_SOURCES).toEqual(["geckoterminal", "birdeye"]);
+    for (const settings of [base, production]) {
+      for (const unset of [undefined, "", "  "])
+        expect(
+          parseServerEnv({ ...settings, MARKET_DATA_SOURCE: unset })
+            .MARKET_DATA_SOURCE
+        ).toBe("geckoterminal");
+      for (const source of MARKET_DATA_SOURCES)
+        expect(
+          parseServerEnv({ ...settings, MARKET_DATA_SOURCE: ` ${source} ` })
+            .MARKET_DATA_SOURCE
+        ).toBe(source);
+      // A word that names neither stops the server: charts from the wrong
+      // place would look like nobody's mistake.
+      for (const other of ["Birdeye", "coingecko", "none", "1"])
+        expect(() =>
+          parseServerEnv({ ...settings, MARKET_DATA_SOURCE: other })
+        ).toThrow(
+          /MARKET_DATA_SOURCE: must be geckoterminal or birdeye, or left out for geckoterminal/
+        );
+    }
   });
 });
 

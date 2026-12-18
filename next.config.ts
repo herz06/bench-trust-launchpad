@@ -9,7 +9,7 @@ import { agentDocsRewrites } from "./app/lib/docs/agent-request";
  * press it wasn't meant for. `frame-ancestors 'none'` says it to browsers
  * that read Content-Security-Policy, `X-Frame-Options: DENY` to older ones;
  * both refuse Bench's own pages too. They say only who may frame Bench: the
- * frame Bench shows (Birdeye's chart) is the page's own policy's to allow.
+ * frame Bench shows (a token's chart) is the page's own policy's to allow.
  * On a page, proxy.ts's strict policy (content-security-policy.ts), which
  * says frame-ancestors 'none' too, takes this header's place: Next sets the
  * proxy's headers after these. Everything the proxy doesn't run for (the
@@ -28,8 +28,8 @@ const FRAMING_HEADERS = [
  *   type it says it is.
  * - `Referrer-Policy: strict-origin-when-cross-origin`: another site learns
  *   Bench's origin and never a page's path or query (a stop link's), as the
- *   Docs page says too (deploy/docs-site/_headers). Birdeye's chart still
- *   sees which site shows it.
+ *   Docs page says too (deploy/docs-site/_headers). The frame of a token's
+ *   chart is sent no referrer at all (token-chart.tsx).
  * - `Cross-Origin-Opener-Policy: same-origin`: a page that opened Bench, or
  *   one Bench opened, keeps no handle on the tab that holds the member's
  *   signing session. Bench opens no window and its X sign-in is a redirect,

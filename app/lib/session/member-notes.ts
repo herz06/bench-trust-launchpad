@@ -19,7 +19,10 @@
  * The slippage setting stays: it names nobody
  * (docs/creator-withdrawal-model.md, Trading). So does the note of which
  * terms this browser accepted before signing in
- * (app/lib/onboarding/visitor-terms.ts).
+ * (app/lib/onboarding/visitor-terms.ts), and the note of which theme's
+ * chart this browser keeps (`bench-chart-memory`,
+ * app/lib/market/chart-memory.ts): one word, and what it tells of,
+ * GeckoTerminal's own memory of the chart, stays as well.
  */
 
 /** Items whose name starts with one of these. */

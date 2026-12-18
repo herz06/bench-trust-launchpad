@@ -25,12 +25,14 @@ import { TRADE_PATHS } from "./trade-paths";
  *   RPC (PUBLIC_SOLANA_RPC_URL, or the cluster's public one), and Jito's
  *   block engines where large trades go to them from the browser
  *   (trade-paths.ts: mainnet); in development the dev
- *   server's websocket too. Birdeye and CoinGecko aren't among them: their
- *   APIs are asked by Bench's server only, and the page shows Birdeye's
- *   chart in a frame.
- * - **frame-src** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts)
- *   alone. Cloudflare Turnstile's challenge, the bot check on X's sign-in
- *   (the verification round's R-H-01), was the other until it was removed on
+ *   server's websocket too. CoinGecko and Birdeye aren't among them: their
+ *   APIs are asked by Bench's server only, and the page shows the chart in
+ *   a frame.
+ * - **frame-src** the two embedded charts a token's page can show
+ *   (app/lib/market/geckoterminal-chart.ts, birdeye-chart.ts) and nothing
+ *   else: both are named whichever the server's MARKET_DATA_SOURCE picks.
+ *   Cloudflare Turnstile's challenge, the bot check on X's sign-in (the
+ *   verification round's R-H-01), was here too until it was removed on
  *   2026-12-03.
  * - **object-src** `'none'`, **base-uri** `'none'`, **form-action**
  *   `'self'`, **frame-ancestors** `'none'` (no site may frame Bench; the
@@ -43,8 +45,11 @@ import { TRADE_PATHS } from "./trade-paths";
 /** X's picture hosts: the avatars (app/lib/avatar.ts). */
 export const IMAGE_ORIGINS = ["https://pbs.twimg.com", "https://abs.twimg.com"];
 
-/** Birdeye's embedded chart (app/lib/market/birdeye-chart.ts: BIRDEYE_CHART_BASE_URL). */
-export const FRAME_ORIGINS = ["https://embed.birdeye.so"];
+/** The embedded charts: GeckoTerminal's (app/lib/market/geckoterminal-chart.ts: GECKOTERMINAL_POOL_URL) and Birdeye's (birdeye-chart.ts: BIRDEYE_CHART_BASE_URL). */
+export const FRAME_ORIGINS = [
+  "https://www.geckoterminal.com",
+  "https://embed.birdeye.so",
+];
 
 /** A new nonce: 16 random bytes in base64, as Next reads it from the header. */
 export function newNonce(): string {

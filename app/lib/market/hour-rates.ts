@@ -8,9 +8,9 @@ import type {
 
 /**
  * A trade's amount in the dollars of its own hour (decided 2026-11-18):
- * SOL's price over each whole hour, as Bench's server keeps it from
- * Birdeye (app/lib/server/sol-usd-hours.ts, GET /api/market/sol-usd/hours),
- * and how a page puts a trade's SOL into dollars with it. Pure, so a page
+ * SOL's price over each whole hour, as Bench's server keeps it
+ * (app/lib/server/sol-usd-hours.ts, GET /api/market/sol-usd/hours), and how
+ * a page puts a trade's SOL into dollars with it. Pure, so a page
  * only draws it; no server-only code, so the server's route and the
  * browser read the same hours.
  *
