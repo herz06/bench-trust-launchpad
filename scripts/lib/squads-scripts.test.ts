@@ -1531,7 +1531,7 @@ describe("upgrade-program.ts: the loader's upgrade for the vault", () => {
       );
       expectRefused(
         long,
-        `the build needs the program's account 10241 bytes longer, and through a multisig an upgrade can add 10240 at most: extend the program by 1 bytes or more first, which any wallet can do and the multisig can't (solana program extend ${BENCH_PROGRAM_ADDRESS} <bytes>; the loader takes no less than 10240)`
+        `the build needs the program's account 10241 bytes longer, and through a multisig an upgrade can add 10240 at most: extend the program first, which any wallet can do and the multisig can't (solana program extend ${BENCH_PROGRAM_ADDRESS} 10240), then run this again`
       );
       expect(long.stdout).toBe("");
 

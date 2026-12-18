@@ -286,8 +286,14 @@ describe("how much the program's account can grow through a multisig", () => {
     expect(fits(account, 644)).toBeNull();
     expect(fits(account, 644 + 10_240)).toBeNull();
     expect(fits(account, 644 + 10_241)).toBe(
-      `the build needs the program's account 10241 bytes longer, and through a multisig an upgrade can add 10240 at most: extend the program by 1 bytes or more first, which any wallet can do and the multisig can't (solana program extend ${BENCH_PROGRAM_ADDRESS} <bytes>; the loader takes no less than 10240)`
+      `the build needs the program's account 10241 bytes longer, and through a multisig an upgrade can add 10240 at most: extend the program first, which any wallet can do and the multisig can't (solana program extend ${BENCH_PROGRAM_ADDRESS} 10240), then run this again`
     );
+    // The extension it names makes the build fit: the least the loader takes, or what is missing.
+    expect(fits(account + 10_240, 644 + 10_241)).toBeNull();
+    expect(fits(account, 644 + 40_000)).toContain(
+      `(solana program extend ${BENCH_PROGRAM_ADDRESS} 29760)`
+    );
+    expect(fits(account + 29_760, 644 + 40_000)).toBeNull();
     expect(fits(account, 1)).toBeNull();
     // An account someone extended: the build may be that much longer still.
     expect(fits(account + 10_240, 644 + 20_480)).toBeNull();

@@ -160,9 +160,14 @@ export function growthProblem(input: {
 }): string | null {
   const growth = PROGRAM_DATA_HEADER + input.buildBytes - input.accountBytes;
   if (growth <= MOST_GROWTH_THROUGH_A_PROGRAM) return null;
+  // What is missing, and no less than the loader takes in one extension.
+  const extension = Math.max(
+    MOST_GROWTH_THROUGH_A_PROGRAM,
+    growth - MOST_GROWTH_THROUGH_A_PROGRAM
+  );
   return (
     `the build needs the program's account ${growth} bytes longer, and through a multisig an upgrade can add ${MOST_GROWTH_THROUGH_A_PROGRAM} at most: ` +
-    `extend the program by ${growth - MOST_GROWTH_THROUGH_A_PROGRAM} bytes or more first, which any wallet can do and the multisig can't (solana program extend ${input.program} <bytes>; the loader takes no less than 10240)`
+    `extend the program first, which any wallet can do and the multisig can't (solana program extend ${input.program} ${extension}), then run this again`
   );
 }
 
