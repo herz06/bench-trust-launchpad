@@ -328,7 +328,7 @@ describe("what the owner is told", () => {
 
   test("closing paused for everyone: said plainly at either stage, nothing sent, and not offered again", () => {
     const text =
-      "Closing is paused for a few days while Bench updates for a change at Meteora. Your sale stays open. Nothing was sent.";
+      "Closing is paused while Bench updates how tokens launch. Your sale stays open. Nothing was sent.";
     // Prepare refuses it, and so does the relay for a close prepared before the pause.
     for (const stage of ["preparing", "confirming"] as const) {
       const error = failed("close", stage, close("all_closes_paused", 503));

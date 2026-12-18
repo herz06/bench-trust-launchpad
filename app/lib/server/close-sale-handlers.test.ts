@@ -360,7 +360,7 @@ describe("POST /api/close-sale/prepare", () => {
       expect(((await response.json()) as { error: unknown }).error).toEqual({
         code: "all_closes_paused",
         message:
-          "Closing is paused for a few days while Bench updates for a change at Meteora. Your sale stays open and nothing is lost.",
+          "Closing is paused while Bench updates how tokens launch. Your sale stays open and nothing is lost. The new terms will be shown here before closing reopens.",
       });
     }
     // Neither got as far as Bench's payer, the chain, a send or a launch.

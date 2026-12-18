@@ -302,10 +302,10 @@ function refusalText(action: MyTokenAction, code: string): string {
     // (close-sale-runtime.ts: closeSaleRefusals): none is prepared or sent.
     case "closes_paused":
       return "Several of your closes landed and were refused, so Bench has paused closing your sale for up to a day. Try again tomorrow.";
-    // Closing is paused for everyone (close-sale/paused.ts): the page's own
-    // sentence, less its last words, which the ending says here.
+    // Closing is paused for everyone (close-sale/paused.ts): the page's first
+    // two sentences, less the second's last words, which the ending says here.
     case "all_closes_paused":
-      return "Closing is paused for a few days while Bench updates for a change at Meteora. Your sale stays open.";
+      return "Closing is paused while Bench updates how tokens launch. Your sale stays open.";
     case "launches_not_open":
       return "Bench hasn't opened launches yet.";
     case "sale_not_open":
