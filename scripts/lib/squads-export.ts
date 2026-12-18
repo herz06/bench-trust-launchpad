@@ -234,7 +234,10 @@ export type SquadsRpc = Rpc<
  * The answer to `request`. A failure is passed on by its kind alone: an
  * error's own text can carry the RPC URL, and with it an API key.
  */
-async function asked<T>(what: string, request: () => Promise<T>): Promise<T> {
+export async function asked<T>(
+  what: string,
+  request: () => Promise<T>
+): Promise<T> {
   try {
     return await request();
   } catch (error) {
@@ -371,15 +374,24 @@ export async function findProgramDataAddress(
   return programData;
 }
 
+/** What only a program's upgrade authority can do, as a refusal names it: `initialize_global` unless a script says otherwise. */
+export type UpgradeAuthorityPurpose = { nobody: string; only: string };
+
+const INITIALIZE_GLOBAL_PURPOSE: UpgradeAuthorityPurpose = {
+  nobody: "nobody can create its global settings (initialize_global)",
+  only: "only that authority can create the global settings (initialize_global)",
+};
+
 /**
- * Why `vault` can't sign `initialize_global`, or null: the program takes it
- * only from its upgrade authority, which the first 45 bytes of its
- * ProgramData account (`header`; null where the account doesn't exist)
- * name.
+ * Why `vault` can't sign `initialize_global` (or what `purpose` names), or
+ * null: the program takes it only from its upgrade authority, which the
+ * first 45 bytes of its ProgramData account (`header`; null where the
+ * account doesn't exist) name.
  */
 export function upgradeAuthorityProblem(
   header: ReadonlyUint8Array | null,
-  vault: Address
+  vault: Address,
+  purpose: UpgradeAuthorityPurpose = INITIALIZE_GLOBAL_PURPOSE
 ): string | null {
   if (!header) return "the program isn't on this cluster";
   const none = header[12] === 0;
@@ -389,10 +401,9 @@ export function upgradeAuthorityProblem(
     (!none && header[12] !== 1)
   )
     return "the program's ProgramData account can't be read";
-  if (none)
-    return "the program has no upgrade authority: nobody can create its global settings (initialize_global)";
+  if (none) return `the program has no upgrade authority: ${purpose.nobody}`;
   if (getAddressDecoder().decode(header, 13) !== vault)
-    return "the vault isn't the program's upgrade authority: only that authority can create the global settings (initialize_global)";
+    return `the vault isn't the program's upgrade authority: ${purpose.only}`;
   return null;
 }
 

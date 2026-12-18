@@ -12,6 +12,7 @@
  * above all, is answered as an unknown method and shows in what was asked.
  *   bun test --conditions=react-server scripts/lib/squads-scripts.test.ts
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +57,7 @@ import {
 } from "../../app/lib/launch-addresses";
 import { TREASURY_PINS } from "../../app/lib/server/treasury-pins";
 import { findReferralAccount } from "../../app/lib/trade/referral";
+import { upgradeInstruction } from "./program-upgrade";
 import {
   exportForSquads,
   findProgramDataAddress,
@@ -1228,6 +1230,414 @@ describe("what each script refuses with --squads, before anything is printed", (
       expectRefused(
         noBalance,
         "the vault's balance couldn't be asked of the node (Error)"
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- the program's upgrade
+
+const LOADER = "BPFLoaderUpgradeab1e11111111111111111111111";
+const BUFFER = addressOf(7);
+/** A build that is no program: the script reads its bytes and never runs them. */
+const BUILD = Uint8Array.from({ length: 300 }, (_, at) => (at * 7) % 251);
+const sha256 = (bytes: Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+/** A program's ProgramData account: `bytes` of program after its head, and `authority` (null: none) as its upgrade authority. */
+async function upgradeableProgram(
+  fields: {
+    program?: Address;
+    authority?: Address | null;
+    bytes?: number;
+    lamports?: number;
+  } = {}
+): Promise<[string, FakeAccount]> {
+  const authority = fields.authority === undefined ? VAULT : fields.authority;
+  const data = new Uint8Array(45 + (fields.bytes ?? 64)).fill(0xee);
+  data.set(new Uint8Array(45));
+  data.set([3, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, authority ? 1 : 0]);
+  if (authority) data.set(getAddressEncoder().encode(authority), 13);
+  return [
+    await findProgramDataAddress(fields.program ?? BENCH_PROGRAM_ADDRESS),
+    {
+      lamports: fields.lamports ?? rent(data.length),
+      owner: LOADER,
+      data: base64(data),
+    },
+  ];
+}
+
+/** A buffer of the loader's at BUFFER: `authority` (null: none), then `build`, holding its rent. */
+function bufferAccount(
+  fields: {
+    authority?: Address | null;
+    build?: Uint8Array;
+    lamports?: number;
+  } = {}
+): [string, FakeAccount] {
+  const authority = fields.authority === undefined ? VAULT : fields.authority;
+  const build = fields.build ?? BUILD;
+  const data = new Uint8Array(37 + build.length);
+  data.set([1, 0, 0, 0, authority ? 1 : 0]);
+  if (authority) data.set(getAddressEncoder().encode(authority), 5);
+  data.set(build, 37);
+  return [
+    BUFFER,
+    {
+      lamports: fields.lamports ?? rent(data.length),
+      owner: LOADER,
+      data: base64(data),
+    },
+  ];
+}
+
+describe("upgrade-program.ts: the loader's upgrade for the vault", () => {
+  const upgrade = (...rest: string[]) =>
+    squads(BUFFER, PAYER, sha256(BUILD), ...rest);
+  const SPILL = wallet(PAYER, 1);
+
+  test(
+    "what the upgrade does is said first, then its transaction: simulated, and nothing sent",
+    async () => {
+      const programData = await findProgramDataAddress(BENCH_PROGRAM_ADDRESS);
+      const ran = run(
+        "upgrade-program.ts",
+        upgrade(),
+        chainOf([FUNDED, await upgradeableProgram(), bufferAccount(), SPILL])
+      );
+      expectPrinted(ran, "upgrade", [
+        upgradeInstruction({
+          program: BENCH_PROGRAM_ADDRESS,
+          programData,
+          buffer: BUFFER,
+          spill: PAYER,
+          authority: VAULT,
+        }),
+      ]);
+      // A program of 64 bytes takes a build of 300: the account goes from
+      // 45 + 64 bytes to 45 + 300, and what both accounts hold above the new
+      // rent minimum comes back.
+      expect(documents(ran.stdout)).toHaveLength(2);
+      expect(documents(ran.stdout)[0]).toEqual({
+        preparing: "upgrade",
+        program: BENCH_PROGRAM_ADDRESS,
+        programData,
+        buffer: BUFFER,
+        build: { bytes: 300, sha256: sha256(BUILD) },
+        programAccount: {
+          bytesNow: 109,
+          bytesAfter: 345,
+          solNow: "0.001203960",
+          solAfter: "0.002402840",
+        },
+        comesBack: { to: PAYER, sol: "0.001163320" },
+      });
+      expect(rent(109) + rent(37 + 300) - rent(345)).toBe(1_163_320);
+      // The program's own bytes are never fetched: its account's head alone.
+      expect(
+        ran.asked.find(
+          ({ method, params }) =>
+            method === "getAccountInfo" && params[0] === programData
+        )?.params[1]
+      ).toMatchObject({ dataSlice: { offset: 0, length: 45 } });
+
+      // The hash as some tools print it, in capitals.
+      expect(
+        run(
+          "upgrade-program.ts",
+          squads(BUFFER, PAYER, sha256(BUILD).toUpperCase()),
+          chainOf([FUNDED, await upgradeableProgram(), bufferAccount(), SPILL])
+        ).code
+      ).toBe(0);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "the SOL back to the vault itself, a build 10,240 bytes longer than the account, and another program by --program",
+    async () => {
+      const programData = await findProgramDataAddress(BENCH_PROGRAM_ADDRESS);
+      const longest = new Uint8Array(64 + 10_240).fill(5);
+      expectPrinted(
+        run(
+          "upgrade-program.ts",
+          squads(BUFFER, VAULT, sha256(longest)),
+          chainOf([
+            FUNDED,
+            await upgradeableProgram(),
+            bufferAccount({ build: longest }),
+          ])
+        ),
+        "upgrade",
+        [
+          upgradeInstruction({
+            program: BENCH_PROGRAM_ADDRESS,
+            programData,
+            buffer: BUFFER,
+            spill: VAULT,
+            authority: VAULT,
+          }),
+        ]
+      );
+
+      // A throwaway program, for a rehearsal: Bench's own isn't read.
+      const other = addressOf(11);
+      const rehearsal = run(
+        "upgrade-program.ts",
+        upgrade("--program", other),
+        chainOf([
+          FUNDED,
+          await upgradeableProgram({ program: other }),
+          bufferAccount(),
+          SPILL,
+        ])
+      );
+      expectPrinted(rehearsal, "upgrade", [
+        upgradeInstruction({
+          program: other,
+          programData: await findProgramDataAddress(other),
+          buffer: BUFFER,
+          spill: PAYER,
+          authority: VAULT,
+        }),
+      ]);
+      expect(
+        rehearsal.asked.some(({ params }) => params[0] === programData)
+      ).toBe(false);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "arguments it refuses before the node is asked anything",
+    async () => {
+      const nothingAsked = (args: string[], reason: string) => {
+        const ran = run("upgrade-program.ts", args, chainOf([]));
+        expectRefused(ran, reason);
+        expect(ran.methods).toEqual([]);
+      };
+      const usage = "usage: bun scripts/upgrade-program.ts <rpc-url> --squads";
+      nothingAsked([], usage);
+      nothingAsked([RPC_URL], usage);
+      nothingAsked(squads(BUFFER, PAYER), usage);
+      nothingAsked(upgrade("--program"), usage);
+      nothingAsked(upgrade("--other", STRANGER), usage);
+      nothingAsked(upgrade("--program", STRANGER, "more"), usage);
+      // A key file is never opened: the Solana CLI upgrades with one.
+      nothingAsked(
+        [RPC_URL, "deployer.json", BUFFER, PAYER, sha256(BUILD)],
+        "this script is for a multisig's vault alone"
+      );
+      nothingAsked(
+        [RPC_URL, "--squads", ZERO, BUFFER, PAYER, sha256(BUILD)],
+        "--squads takes an address"
+      );
+      const addresses =
+        "the buffer, the wallet the SOL comes back to and the program must be Solana addresses";
+      nothingAsked(squads("buffer", PAYER, sha256(BUILD)), addresses);
+      nothingAsked(squads(BUFFER, "wallet", sha256(BUILD)), addresses);
+      nothingAsked(upgrade("--program", "bench"), addresses);
+      nothingAsked(
+        squads(BUFFER, PAYER, sha256(BUILD).slice(1)),
+        "the build's SHA-256 must be 64 hex digits"
+      );
+      nothingAsked(
+        [
+          "http://rpc.example/?api-key=secret-key",
+          "--squads",
+          VAULT,
+          BUFFER,
+          PAYER,
+          sha256(BUILD),
+        ],
+        "the RPC URL must be https (http only for an RPC on this machine)"
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a program the vault can't upgrade, and a buffer it can't use",
+    async () => {
+      const refused = async (
+        accounts: [string, FakeAccount][],
+        reason: string
+      ) =>
+        expectRefused(
+          run("upgrade-program.ts", upgrade(), chainOf([FUNDED, ...accounts])),
+          reason
+        );
+      const program = await upgradeableProgram();
+      await refused(
+        [bufferAccount(), SPILL],
+        "the program isn't on this cluster"
+      );
+      await refused(
+        [
+          await upgradeableProgram({ authority: STRANGER }),
+          bufferAccount(),
+          SPILL,
+        ],
+        "the vault isn't the program's upgrade authority: only that authority can upgrade it"
+      );
+      await refused(
+        [await upgradeableProgram({ authority: null }), bufferAccount(), SPILL],
+        "the program has no upgrade authority: nobody can upgrade it"
+      );
+      await refused(
+        [program, SPILL],
+        "there is no account at the buffer's address on this cluster (an upgrade empties the buffer it used)"
+      );
+      await refused(
+        [program, wallet(BUFFER, 5_000_000), SPILL],
+        "the account at the buffer's address isn't a buffer of the upgradeable loader's"
+      );
+      await refused(
+        [program, bufferAccount({ authority: STRANGER }), SPILL],
+        `the buffer's authority is ${STRANGER}, not the vault: hand it over first`
+      );
+      await refused(
+        [program, bufferAccount({ authority: null }), SPILL],
+        "the buffer has no authority, so no upgrade can use it"
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "another build than the one named, a build too long for a multisig, and too little SOL for the program's account",
+    async () => {
+      const program = await upgradeableProgram();
+      // One byte differs from the build whose hash was given.
+      const other = Uint8Array.from(BUILD);
+      other[299] ^= 1;
+      expectRefused(
+        run(
+          "upgrade-program.ts",
+          upgrade(),
+          chainOf([FUNDED, program, bufferAccount({ build: other }), SPILL])
+        ),
+        `the buffer holds 300 bytes whose SHA-256 is ${sha256(other)}, not ${sha256(BUILD)}: it isn't that build`
+      );
+
+      // 10,241 bytes more than the account holds: the node would simulate it, a multisig can't send it.
+      const tooLong = new Uint8Array(64 + 10_241).fill(5);
+      const long = run(
+        "upgrade-program.ts",
+        squads(BUFFER, PAYER, sha256(tooLong)),
+        chainOf([FUNDED, program, bufferAccount({ build: tooLong }), SPILL])
+      );
+      expectRefused(
+        long,
+        `the build needs the program's account 10241 bytes longer, and through a multisig an upgrade can add 10240 at most: extend the program by 1 bytes or more first, which any wallet can do and the multisig can't (solana program extend ${BENCH_PROGRAM_ADDRESS} <bytes>; the loader takes no less than 10240)`
+      );
+      expect(long.stdout).toBe("");
+
+      expectRefused(
+        run(
+          "upgrade-program.ts",
+          upgrade(),
+          chainOf([
+            FUNDED,
+            await upgradeableProgram({ lamports: 1 }),
+            bufferAccount({ lamports: 1 }),
+            SPILL,
+          ])
+        ),
+        "the buffer and the program's account hold 0.000000002 SOL together, less than the 0.002402840 SOL the program's account needs at the build's size: the loader refuses the upgrade"
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "the SOL comes back to a wallet that is there already, or the upgrade isn't printed",
+    async () => {
+      const program = await upgradeableProgram();
+      const to = (spill: string, accounts: [string, FakeAccount][]) =>
+        run(
+          "upgrade-program.ts",
+          squads(BUFFER, spill, sha256(BUILD)),
+          chainOf([FUNDED, program, bufferAccount(), ...accounts])
+        );
+      expectRefused(
+        to(BUFFER, []),
+        "the SOL can't come back to the buffer itself: name a wallet"
+      );
+      for (const own of [BENCH_PROGRAM_ADDRESS, program[0]])
+        expectRefused(
+          to(own, []),
+          "the SOL can't come back to the program's own accounts: name a wallet"
+        );
+      // An address nobody holds, as a mistyped one would be.
+      expectRefused(
+        to(STRANGER, []),
+        `there is no account at ${STRANGER} on this cluster: name a wallet that holds SOL already`
+      );
+      // Bench's own settings account: on the cluster, and no wallet.
+      const settings = await globalAccount();
+      expectRefused(
+        to(settings[0], [settings]),
+        `${settings[0]} isn't a wallet (its owner is ${BENCH_PROGRAM_ADDRESS})`
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a vault that holds too little, an upgrade the node refuses, and a node that can't be asked: no transaction, and no URL left behind",
+    async () => {
+      const accounts = [await upgradeableProgram(), bufferAccount(), SPILL];
+      const poor = run(
+        "upgrade-program.ts",
+        upgrade(),
+        chainOf([wallet(VAULT, VAULT_FLOOR - 1), ...accounts])
+      );
+      expectRefused(
+        poor,
+        `the vault holds ${VAULT_FLOOR - 1} lamports and needs ${VAULT_FLOOR}`
+      );
+
+      const refused = run(
+        "upgrade-program.ts",
+        upgrade(),
+        chainOf([FUNDED, ...accounts], {
+          simulation: {
+            err: { InstructionError: [0, "InvalidAccountData"] },
+            logs: [
+              "Program BPFLoaderUpgradeab1e11111111111111111111111 failed: invalid account data for instruction",
+            ],
+          },
+        })
+      );
+      expectRefused(
+        refused,
+        'the simulation failed: {"InstructionError":[0,"InvalidAccountData"]}',
+        true
+      );
+      // What the upgrade would do was said; its transaction never is.
+      expect(documents(refused.stdout)).toHaveLength(1);
+      expect(documents(refused.stdout)[0].preparing).toBe("upgrade");
+
+      expectRefused(
+        run(
+          "upgrade-program.ts",
+          upgrade(),
+          chainOf([FUNDED, ...accounts], { fail: "getAccountInfo" })
+        ),
+        "the program's ProgramData account couldn't be asked of the node (Error)"
+      );
+      expectRefused(
+        run(
+          "upgrade-program.ts",
+          upgrade(),
+          chainOf([FUNDED, ...accounts], {
+            fail: "getMinimumBalanceForRentExemption",
+          })
+        ),
+        "the rent minimum couldn't be asked of the node (Error)"
       );
     },
     TIMEOUT_MS
