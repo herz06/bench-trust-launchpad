@@ -21,7 +21,7 @@ Release B took Meteora DAMM v2 out of the program, and four files went with it: 
 
 Meteora DLMM Pro (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), the program the `dlmm_` instructions call (`docs/dlmm-pro.md`). The LiteSVM tests (every `dlmm_*.rs` file and the `dlmm_` cases of `substitution.rs`) load it.
 
-- **Version:** DLMM Pro 0.2.0 ("Swap Partial Fill and Circuit Breaker"), the build Meteora put on devnet on 2026-12-11 and announced for mainnet for 2026-12-17, 03:00 UTC. It is built for SBPF v3; LiteSVM 0.16 loads it.
+- **Version:** DLMM Pro 0.2.0 ("Swap Partial Fill and Circuit Breaker"), the build Meteora put on devnet on 2026-12-11 and on mainnet on 2026-12-18 (03:02:43 UTC; announced for 2026-12-17 and moved by a day): mainnet's bytes, read and hashed on 2026-12-18, are this file's. It is built for SBPF v3; LiteSVM 0.16 loads it.
 - **Source:** devnet, 2026-12-11: dumped whole with `solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so` from the program-data account `2DWGYwAUkcKYKNiHcoH17ZA3VcYDrwUHd6LYeDXdTcNz`, last deployed there in slot 531,798,886 (05:31 UTC that day). The program is upgradeable on both clusters (mainnet's authority is `JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd`, the authority of DAMM v2 too; devnet's `DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX`), so this copy can go stale.
 - **Size:** 1,594,944 bytes. The dump ends where the ELF ends (the section headers' end), so this file is the dump as it is.
 - **SHA-256:** `f5772ba1320cb9aa633c2f73081d7650656443d1f3773b5ac0e7125e97153a95`
