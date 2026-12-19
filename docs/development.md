@@ -365,15 +365,16 @@ After the first sign-in a new member accepts Bench's terms, then chooses a Bench
 The Connections page (`/`, `app/components/site/connections-view.tsx`) is for network members who have finished signing up: the server checks that on every request (`app/lib/server/connections-handlers.ts`).
 
 - `app/lib/server/invites.ts` sends and accepts invites, each in one database transaction with a lock per pair of people, and lists a member's invites and connections. Routes: `GET /api/connections`, `GET /api/connections/search`, `POST /api/connections/invites` and `/accept`.
-- An invite goes to the X account that a lookup of the handle gives, by its id (`app/lib/server/x-directory.ts`, twitterapi.io). The browser sends a handle and nothing else.
+- An invite goes to the X account that a lookup of the handle gives, by its id (`app/lib/server/x-directory.ts`, TwittrAPI). The browser sends a handle and nothing else.
 - After an accept the server opens whichever of the two members' tokens isn't open yet, once the answer is out (`app/lib/server/connections-runtime.ts`), and mails an invited member that an invitation is waiting (`app/lib/server/mailer.ts`, Resend).
 
-**Settings:** `RESEND_API_KEY`, `MAIL_FROM` and `TWITTERAPI_IO_KEY`, required in production (`.env.example`).
+**Settings:** `RESEND_API_KEY`, `MAIL_FROM` and `TWITTRAPI_API_KEY`, required in production (`.env.example`). TwittrAPI's searches answer only once its account has been topped up; a test key looks handles up and no more.
 
 **Locally:**
 
 - Without `RESEND_API_KEY` a dev build keeps its mails in memory: read a sign-up's code at `http://localhost:3002/api/dev/mail` (the newest mail first).
-- With the fake X login (`TURNKEY_FAKE=1`) every handle is an X account, under the id the fake login signs it in with: invite a handle, sign in as it at `/dev/fake-x`, and the invite is waiting. Its searches wait 700 ms, twitterapi.io's average answer, so the invite field's "Searching X accounts…" shows as on the live site.
+- With the fake X login (`TURNKEY_FAKE=1`) every handle is an X account, under the id the fake login signs it in with: invite a handle, sign in as it at `/dev/fake-x`, and the invite is waiting. Its searches wait 840 ms, TwittrAPI's median answer to a search by its own count, so the invite field's "Searching X accounts…" shows as on the live site.
+- The real lookup doesn't show on such a dev server. `npm run check:x-lookup` (`scripts/checks/x-lookup.ts`) asks TwittrAPI itself, through the server's own client and with `TWITTRAPI_API_KEY` from `.env.local`: the key's balance, a handle that is held and its picture, a made-up handle, a handle of one character and four searches. Handles given as arguments are looked up besides, `--search <text>` searches for a text, and `--raw` shows each answer as it came. About ten requests at $0.0001 each.
 - Opening a token after an accept needs what token creation needs (below): `PERMANENT_STORAGE_FAKE=1`, or `METADATA_UPLOADER_KEYPAIR_PATH` for real Arweave. Without either the server logs `[connections] token not opened: not_configured`, and `npm run open-tokens` opens the token later. The same goes for the file a finished sign-up uploads ahead (`app/lib/server/token-files.ts`): without either the server logs `[onboarding] token file not prepared: not_configured`, and the opener uploads the file itself at the first connection.
 
 ## Token creation

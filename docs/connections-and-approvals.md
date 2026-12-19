@@ -10,15 +10,17 @@
 - The server MUST check membership on every connections action (listing, accepting, inviting), not only hide the page.
 - Founders are listed by X account id, not by handle, because a handle can change owners.
 - **Bench's own test accounts for the trial launch** (`docs-index.md`, steps 19 and 26; built 2026-12-01) are in the network without an invitation, so no member has to invite one, and they connect only with each other: an invite between a test account and anyone else is never sent and never accepted, so no member ever has one among their connections. A test account is a member whose token number lies in the trial range (99,000,001 and above), which it got at its first sign-in because `TRIAL_X_USER_IDS` named its X account id; an X account that hasn't signed in yet counts by that list.
-- An invite is addressed to the X account id that a lookup of the handle gives, never to an id the browser sends. The lookup goes to twitterapi.io (decided 2026-11-11).
+- An invite is addressed to the X account id that a lookup of the handle gives, never to an id the browser sends. The lookup goes to TwittrAPI (the user, 2026-12-19: "lets try twittrapi", after twitterapi.io, the service since 2026-11-11, ended that day; `docs-index.md`, step 63).
 - People outside the network can still sign up, hold a balance and trade live tokens like anyone else. Without connections they have no trusted-sale access and no on-chain token.
 - **As built (2026-11-12):**
     - An invite is sent, and accepted, in one database transaction each, with a lock per pair of people: two requests at once leave one invite and one connection.
     - A member can send 20 invites in 24 hours (decided 2026-11-23; 50 until then). Accepting has no limit.
     - Someone who has already been invited by the other person is pointed to that invite instead of sending a second one.
     - Only the invited X account can accept an invite.
-    - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from twitterapi.io too: a search for what is typed, and, if it is a handle, the account that holds it, looked up as an invite looks it up and shown first (since 2026-12-09). They say nothing about Bench: not whether an account is a member.
+    - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from TwittrAPI too: a search for what is typed, and, if it is a handle, the account that holds it, looked up as an invite looks it up and shown first (since 2026-12-09). They say nothing about Bench: not whether an account is a member.
     - A handle is looked up for every invite and the answer is never kept, since a handle can change owners.
+    - A member is told that an account doesn't exist only where the lookup says so in its own word for it; any failure of the lookup reads "Couldn't reach X to check that handle" instead, so nobody is told an account is missing because the service was out of order or its balance used up.
+    - **A handle of one character can't be invited** (since 2026-12-19): TwittrAPI looks up handles of 2 to 15 characters (its documentation; not tried yet), and such an invite ends as a lookup that failed. X has few such accounts.
 
 A connection is a mutual statement of trust, made when one person accepts the other's invite. It's permanent, and it gives both people the same three things about each other:
 

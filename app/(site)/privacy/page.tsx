@@ -16,7 +16,9 @@ export const metadata: Metadata = { title: "Privacy Policy" };
  * build"). It was phase 1's text until then, which spoke of a wallet "not in
  * use yet" and of services this build doesn't use (Sentry, Google Fonts).
  * Updated 2026-12-03: Cloudflare no longer runs a check at sign-in (the bot
- * check, Turnstile, was removed that day).
+ * check, Turnstile, was removed that day). Updated 2026-12-19: public X
+ * profiles are looked up at TwittrAPI (twitterapi.io, named until then,
+ * ended its service that day).
  *
  * What it says is what the build does: what the database holds
  * (docs/connections-and-approvals.md, Storage), who sees what
@@ -34,7 +36,7 @@ export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
-      updated="14 December 2026"
+      updated="19 December 2026"
       intro={
         <>
           This policy explains how Opportunity Markets Inc. (&ldquo;we&rdquo;,
@@ -204,7 +206,7 @@ export default function PrivacyPage() {
             members&apos; profile pictures from X&apos;s servers;
           </li>
           <li>
-            <Strong>twitterapi.io</Strong>, to look up public X profiles when
+            <Strong>TwittrAPI</Strong>, to look up public X profiles when
             members search for people to invite;
           </li>
           <li>
