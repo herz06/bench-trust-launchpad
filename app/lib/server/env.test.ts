@@ -36,7 +36,7 @@ const production = {
   RESEND_SECURITY_API_KEY: "resend-security-secret-key",
   MAIL_FROM: "Bench <hello@bench.markets>",
   ALERT_EMAILS: "first@example.com,second@example.com",
-  TWITTERAPI_IO_KEY: "twitterapi-secret-key",
+  TWITTRAPI_API_KEY: "twittrapi-secret-key",
   PUBLIC_SOLANA_RPC_URL: "https://browser-rpc.example.org",
 };
 
@@ -307,7 +307,7 @@ describe("server settings", () => {
       "RESEND_SECURITY_API_KEY",
       "MAIL_FROM",
       "ALERT_EMAILS",
-      "TWITTERAPI_IO_KEY",
+      "TWITTRAPI_API_KEY",
       "PUBLIC_SOLANA_RPC_URL",
     ] as const) {
       expect(() => parseServerEnv({ ...production, [key]: "" })).toThrow(
@@ -697,20 +697,20 @@ describe("server settings", () => {
     expect([
       local.RESEND_API_KEY,
       local.MAIL_FROM,
-      local.TWITTERAPI_IO_KEY,
+      local.TWITTRAPI_API_KEY,
     ]).toEqual(["", "", ""]);
     const set = parseServerEnv({
       ...base,
       RESEND_API_KEY: " resend-secret-key ",
       MAIL_FROM: " Bench <hello@bench.markets> ",
-      TWITTERAPI_IO_KEY: " twitterapi-secret-key ",
+      TWITTRAPI_API_KEY: " twittrapi-secret-key ",
     });
-    expect([set.RESEND_API_KEY, set.MAIL_FROM, set.TWITTERAPI_IO_KEY]).toEqual([
+    expect([set.RESEND_API_KEY, set.MAIL_FROM, set.TWITTRAPI_API_KEY]).toEqual([
       "resend-secret-key",
       "Bench <hello@bench.markets>",
-      "twitterapi-secret-key",
+      "twittrapi-secret-key",
     ]);
-    for (const key of ["RESEND_API_KEY", "MAIL_FROM", "TWITTERAPI_IO_KEY"]) {
+    for (const key of ["RESEND_API_KEY", "MAIL_FROM", "TWITTRAPI_API_KEY"]) {
       const settings: Record<string, string> = { ...production };
       delete settings[key];
       expect(() => parseServerEnv(settings)).toThrow(
@@ -726,7 +726,7 @@ describe("server settings", () => {
     }
     expect(message).toContain("APP_URL");
     expect(message).not.toContain("resend-secret-key");
-    expect(message).not.toContain("twitterapi-secret-key");
+    expect(message).not.toContain("twittrapi-secret-key");
   });
 
   test("founders by X account id", () => {

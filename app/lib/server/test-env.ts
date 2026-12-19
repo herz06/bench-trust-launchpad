@@ -37,7 +37,7 @@ Object.assign(process.env, {
   COINGECKO_API_KEY: "",
   RESEND_API_KEY: "",
   MAIL_FROM: "",
-  TWITTERAPI_IO_KEY: "",
+  TWITTRAPI_API_KEY: "",
   FOUNDER_X_USER_IDS: TEST_FOUNDER_X_USER_ID,
   TRIAL_X_USER_IDS: TEST_TRIAL_X_USER_IDS.join(","),
 });

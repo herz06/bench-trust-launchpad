@@ -30,7 +30,7 @@ export function withExactFirst(
   return (exact ? [exact, ...rest] : [...rest]).slice(0, SUGGESTIONS_SHOWN);
 }
 
-/** What was typed as the search asks for it, and as its answer is kept: lowercase, its spaces single (x-directory.ts: xSearchText). */
+/** What was typed as the page keeps its answer: lowercase, its spaces single. The server's own text for a search (x-directory.ts: xSearchText) drops the signs between words besides, so two texts here can be one search there. */
 export const searchKey = (typed: string) =>
   typed.toLowerCase().replace(/\s+/g, " ");
 

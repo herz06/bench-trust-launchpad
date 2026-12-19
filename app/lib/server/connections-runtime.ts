@@ -32,12 +32,12 @@ import {
 /**
  * What the Connections page's four routes run on, on this server
  * (connections-handlers.ts has the rules; this wires them to the session,
- * the database, twitterapi.io, Resend and the token opener).
+ * the database, TwittrAPI, Resend and the token opener).
  *
  * - **Who asks** is the session's member. They count as set up once they
  *   have accepted the terms as they stand now and finished signing up (a
  *   Bench handle and a confirmed email).
- * - **An X handle is looked up at twitterapi.io** (x-directory.ts), or
+ * - **An X handle is looked up at TwittrAPI** (x-directory.ts), or
  *   among the fake login's accounts in a dev build. A lookup that was told
  *   to wait is "busy"; any other failure is "unavailable". Neither says
  *   anything about the handle.

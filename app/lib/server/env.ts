@@ -478,13 +478,15 @@ const runtimeEnvSchema = z
      */
     SETTLE_SALES_DAILY_MAX_SOL: optionalString,
     /**
-     * twitterapi.io's API key: finding an X account by its handle, so that an
+     * TwittrAPI's API key: finding an X account by its handle, so that an
      * invite is addressed to the account's id (x-directory.ts;
      * docs/connections-and-approvals.md, section 1). A secret, like the
      * others. A dev build with the fake X login needs none: its accounts are
-     * made up.
+     * made up. (Until step 63 the lookup was twitterapi.io's, under
+     * TWITTERAPI_IO_KEY: that service ended on 2026-12-19, and its key is
+     * read by nothing any more.)
      */
-    TWITTERAPI_IO_KEY: optionalString,
+    TWITTRAPI_API_KEY: optionalString,
     /**
      * Where a browser's address comes from, for the limits per browser
      * (client-address.ts; the passkey review's finding 3):
@@ -793,7 +795,7 @@ const runtimeEnvSchema = z
           alertAddresses === null || alertAddresses.length > 0
             ? env.ALERT_EMAILS
             : "",
-        TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
+        TWITTRAPI_API_KEY: env.TWITTRAPI_API_KEY,
         // Every visitor's RPC: Bench's provider, named (N-05).
         PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL,
       };
@@ -934,7 +936,7 @@ const runtimeEnvSchema = z
           ? null
           : (settleDailyMax ?? DEFAULT_SETTLE_DAILY_MAX_LAMPORTS),
       /** Empty without a key: no X account can be looked up, except the fake login's. */
-      TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY ?? "",
+      TWITTRAPI_API_KEY: env.TWITTRAPI_API_KEY ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
       PERMANENT_STORAGE_FAKE: Boolean(env.PERMANENT_STORAGE_FAKE && devMocks),
       PASSKEY_RP_ID: env.PASSKEY_RP_ID ?? "localhost",

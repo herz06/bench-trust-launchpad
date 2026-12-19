@@ -3,10 +3,12 @@ import { z } from "zod";
 import { xHandleSchema } from "../x-handle";
 
 /**
- * X accounts by their handle, from twitterapi.io: who an invite goes to. An
- * invite is addressed to the X account id that a lookup of the handle gives,
- * never to an id the browser sends (docs/connections-and-approvals.md,
- * section 1), so what this module answers decides who is invited.
+ * X accounts by their handle, from TwittrAPI (twittrapi.com; from
+ * twitterapi.io until that service closed on 2026-12-19): who an invite
+ * goes to. An invite is addressed to the X account id that a lookup of the
+ * handle gives, never to an id the browser sends
+ * (docs/connections-and-approvals.md, section 1), so what this module
+ * answers decides who is invited.
  *
  * - **`byHandle` asks every time.** A handle can change owners, and an
  *   invite must go to whoever holds it now, so nothing of it is kept: not
@@ -22,33 +24,47 @@ import { xHandleSchema } from "../x-handle";
  *   shown beside an account may be missing: without a name it is called by
  *   its handle, and it then has no picture or no follower count. A search
  *   leaves out an account whose handle is none.
- * - **"No such account" is said only where twitterapi.io says it:** a 404,
- *   its `status: "error"` with the words "not found", or an account it
- *   marks as unavailable (suspended, say: nobody can sign in with it). Any
- *   other error it reports in an answer is `unavailable`, and logged: a
- *   member is never told that an account doesn't exist because the lookup
- *   was out of order.
+ * - **"No such account" is said only where TwittrAPI says it:** `data: null`
+ *   in an answer that succeeded and names no error, its word for a handle X
+ *   has no account for (its documentation, read 2026-12-19). Nothing else
+ *   says so: not a 404, which it also gives for an address it doesn't know,
+ *   and not a `null` beside an error (X's own errors are handed on as they
+ *   come). Those are `unavailable`, and logged: a member is never told that
+ *   an account doesn't exist because the lookup was out of order or its
+ *   balance used up.
+ * - **A search that found nobody** comes as an empty list in an answer that
+ *   names no error, or as a 502 that counts its tries (`attempts`): when
+ *   X's search answers with an empty page, TwittrAPI asks it again, nine
+ *   times at the most, and says so when it gives up. Both are "nobody", and
+ *   kept like any answer. Any other 502 is `unavailable`.
+ * - **What is searched for is a name or a handle, not a command.** TwittrAPI
+ *   reads the text as X's search box does, where ":", quotes, brackets, "#"
+ *   and a "-" before a word are commands, and refuses a command it doesn't
+ *   take. So only what names and handles are written with is asked for
+ *   (`xSearchText`).
  * - **What is kept of an account is bounded:** a name is cut at X's own
  *   50 characters, and a picture's address longer than 500 is left out. An
  *   invite keeps both for good.
- * - **After a 429 the request is tried once more**, after a wait: the free
- *   plan takes one request every 5 seconds. A second 429 is `rate_limited`.
+ * - **After a 429 the request is tried once more**, after a second: its
+ *   limits count by the second (30 requests a second once the balance has
+ *   been topped up, 3 on a test key; 10 searches a second). A second 429 is
+ *   `rate_limited`.
  * - **The key goes into the request's header and nowhere else.** A failure
  *   is logged as fixed words and a status
  *   (`[x-directory] lookup failed: unavailable 503`), and the error that
- *   leaves here says the same and no more: what twitterapi.io or the
- *   network said is dropped, since it could repeat the key or the request's
+ *   leaves here says the same and no more: what TwittrAPI or the network
+ *   said is dropped, since it could repeat the key or the request's
  *   address, and the address names the handle a member asked for.
  */
 
-const API_URL = "https://api.twitterapi.io/twitter/user";
+const API_URL = "https://api.twittrapi.com";
 
-/** How long twitterapi.io gets to answer one request. */
+/** How long TwittrAPI gets to answer one request. */
 export const X_LOOKUP_TIMEOUT_MS = 8_000;
-/** The wait after a 429 that names no usable one: a little over the free plan's 5 seconds. */
-export const X_RATE_LIMIT_WAIT_MS = 5_200;
+/** The wait after a 429 that names no usable one: TwittrAPI's limits count by the second. */
+export const X_RATE_LIMIT_WAIT_MS = 1_000;
 /** The longest wait after a 429, whatever it asks for: a member is waiting for the answer. */
-export const X_RATE_LIMIT_MAX_WAIT_MS = 6_000;
+export const X_RATE_LIMIT_MAX_WAIT_MS = 3_000;
 /** How long a search's answer is kept. */
 export const X_SEARCH_KEEP_MS = 15 * 60_000;
 /** How many searches' answers are kept at the most. */
@@ -98,18 +114,25 @@ export function normalizeXHandle(input: string): string | null {
 }
 
 /**
- * What a member typed as it is searched for: without "@" in front, its
- * spaces single, lowercase. null if there is nothing to ask about: fewer
- * than 2 characters, or more than X's longest name has.
+ * What a member typed as it is searched for: without "@" in front,
+ * lowercase, its spaces single, and only what a name or a handle is written
+ * with. Letters and digits of any language, "_", ".", "&", an apostrophe
+ * and a "-" inside a word stay; anything else becomes a space, and a "-"
+ * before a word goes. The search reads its text as X's search box does
+ * (`from:`, quotes, brackets, "#", "-word"), and a member's text is none of
+ * those. null if there is nothing to ask about: fewer than 2 characters, or
+ * more than X's longest name has.
  */
 export function xSearchText(query: string): string | null {
   if (typeof query !== "string") return null;
   const text = query
     .trim()
     .replace(/^@/, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}_.&'’-]+/gu, " ")
+    .replace(/(^| )-+/g, "$1")
     .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
+    .replace(/ +/g, " ");
   const length = Array.from(text).length;
   return length >= 2 && length <= X_SEARCH_MAX_LENGTH ? text : null;
 }
@@ -127,48 +150,80 @@ const optionalText = z.string().nullish();
 const optionalCount = z.number().int().nonnegative().nullish();
 
 /**
- * `info`'s answer (twitterapi.io's documentation, read 2026-11-12): always
- * HTTP 200 with a `status`. "success" carries the account in `data`, or,
- * for an account that can't be shown (suspended, say), `unavailable: true`
- * in its place. "error" carries the reason in `msg`: "user not found" for
- * a handle nobody holds.
+ * An account in TwittrAPI's "simple" format (its documentation and OpenAPI
+ * file, read 2026-12-19), which is asked for with `format=simple`: the same
+ * object in a lookup's `data` and in a search's list, with field names that
+ * it says stay. (Its other format is X's own answer handed on, which X
+ * reshapes as it likes.) What is only shown beside an account may be
+ * missing here, though the format says its fields are always there.
  */
-const infoSchema = z.object({
-  status: z.string(),
-  msg: z.unknown().optional(),
-  data: z.unknown().optional(),
-});
-/** An account in `info`'s `data`. */
-const infoAccountSchema = z.object({
-  id: idSchema,
-  userName: z.string(),
+const shownFields = {
   name: optionalText,
-  profilePicture: optionalText,
-  followers: optionalCount,
+  avatarUrl: optionalText,
+  counts: z.object({ followers: optionalCount }).nullish(),
+};
+/** A lookup's account: it must say whose it is. */
+const lookedUpSchema = z.object({
+  id: idSchema,
+  username: z.string(),
+  ...shownFields,
 });
-/** What stands in `data` for an account that can't be shown. */
-const infoUnavailableSchema = z.object({ unavailable: z.literal(true) });
-/** The words of an `error` that say there is no such account. */
-const NOT_FOUND = /not found|no such user|does(?:n't| not) exist/i;
-
-/** `search`'s answer, whose accounts carry X's older field names. */
+/**
+ * An error an answer may name beside what it holds: TwittrAPI's own word
+ * for one (`error`), and X's, which it hands on as they come (`errors`).
+ */
+const namedErrors = {
+  error: z.unknown().optional(),
+  errors: z.unknown().optional(),
+};
+/**
+ * A lookup's answer: always HTTP 200 where the lookup worked, with the
+ * account in `data`, or null there for a handle nobody holds.
+ */
+const lookupSchema = z.object({
+  data: z.unknown().optional(),
+  ...namedErrors,
+});
+/** A search's answer: a page of accounts in `data`. */
 const searchSchema = z.object({
-  users: z.array(
-    z.object({
-      id: idSchema,
-      username: optionalText,
-      screen_name: optionalText,
-      name: optionalText,
-      profile_image_url_https: optionalText,
-      followers_count: optionalCount,
-    })
+  data: z.array(
+    z.object({ id: idSchema, username: optionalText, ...shownFields })
   ),
+  ...namedErrors,
 });
+/**
+ * Whether an answer names an error. One that does can't say that there is
+ * nobody: what it holds besides may be empty because of the error.
+ */
+const namesAnError = (answer: { error?: unknown; errors?: unknown }) =>
+  [answer.error, answer.errors].some(
+    (named) =>
+      named !== undefined &&
+      named !== null &&
+      named !== false &&
+      named !== "" &&
+      !(Array.isArray(named) && named.length === 0)
+  );
+/** The body of the 502 that says X's search gave an empty page at every try: it counts the tries. */
+const emptyPagesSchema = z.object({ attempts: z.number().int().positive() });
+/** A search's answer that found nobody. */
+const NOBODY = { data: [] };
+
+/** X's own picture sizes, as a file's name says them ("_normal.jpg", "_400x400.png"). */
+const SIZED_PICTURE =
+  /_(?:normal|bigger|mini|reasonably_small|[0-9]+x[0-9]+)\.[a-z0-9]+$/i;
+/** Where X keeps profile pictures: an account's own, and the one of an account without. */
+const X_PICTURE_PATHS: Record<string, RegExp> = {
+  "pbs.twimg.com": /^\/profile_images\/[0-9]+\/[^/]+$/,
+  "abs.twimg.com": /^\/sticky\/default_profile_images\/[^/]+$/,
+};
 
 /**
- * The picture's address, or null if it isn't an `https://` one. X hands out
- * a 48px picture ("_normal."); its 200px version is asked for instead, as
- * the sign-in does.
+ * The picture's address, or null if it isn't an `https://` one. Its 200px
+ * version is asked for, as the sign-in does: TwittrAPI hands out the
+ * address of the picture in full size (a file of any size), and X itself
+ * that of a 48px one ("_normal."). A picture that isn't in X's place for
+ * profile pictures, or that names another size, stays as it is.
  */
 function avatarOf(picture: string | null | undefined): string | null {
   if (!picture || picture.length > X_PICTURE_MAX_LENGTH) return null;
@@ -179,8 +234,15 @@ function avatarOf(picture: string | null | undefined): string | null {
     return null;
   }
   if (url.protocol !== "https:") return null;
-  url.pathname = url.pathname.replace(/_normal(\.[a-z0-9]+)$/i, "_200x200$1");
-  return url.href;
+  if (/_normal\.[a-z0-9]+$/i.test(url.pathname))
+    url.pathname = url.pathname.replace(/_normal(\.[a-z0-9]+)$/i, "_200x200$1");
+  else if (
+    X_PICTURE_PATHS[url.hostname]?.test(url.pathname) &&
+    !SIZED_PICTURE.test(url.pathname)
+  )
+    url.pathname = url.pathname.replace(/(\.[a-z0-9]+)$/i, "_200x200$1");
+  // The size's name made it longer: the bound holds for what is kept.
+  return url.href.length > X_PICTURE_MAX_LENGTH ? null : url.href;
 }
 
 /**
@@ -232,7 +294,7 @@ const statusOf = (response: Response) =>
 const drop = (response: Response) =>
   void response.body?.cancel().catch(() => {});
 
-/** How long to wait after a 429: what it asks for if that is a time, 6 seconds at the most. */
+/** How long to wait after a 429: what it asks for if that is a time, 3 seconds at the most. */
 function retryWaitMs(response: Response): number {
   const seconds = Number(response.headers.get("retry-after"));
   return Number.isFinite(seconds) && seconds > 0
@@ -240,10 +302,22 @@ function retryWaitMs(response: Response): number {
     : X_RATE_LIMIT_WAIT_MS;
 }
 
+/**
+ * Whether a search's 502 says that X's search found nobody: its body counts
+ * the tries. A body that can't be read, or that is anything else, doesn't.
+ */
+async function onlyEmptyPages(response: Response): Promise<boolean> {
+  try {
+    return emptyPagesSchema.safeParse(await response.json()).success;
+  } catch {
+    return false;
+  }
+}
+
 /** Notes a failed lookup, in fixed words and a status, and makes its error. */
 function failed(
   reason: XDirectoryError["reason"],
-  why?: "timeout" | "unreachable" | "bad_answer" | "service_error" | number
+  why?: "timeout" | "unreachable" | "bad_answer" | number
 ): XDirectoryError {
   console.error(
     `[x-directory] lookup failed: ${why === undefined ? reason : `${reason} ${why}`}`
@@ -252,7 +326,7 @@ function failed(
 }
 
 export function createXDirectory(deps: {
-  /** twitterapi.io's key; "" for none: every call then rejects with "not_configured". */
+  /** TwittrAPI's key; "" for none: every call then rejects with "not_configured". */
   apiKey: string;
   /** Default: the global `fetch`. */
   fetch?: typeof fetch;
@@ -278,7 +352,7 @@ export function createXDirectory(deps: {
 
   const request = (url: string) =>
     fetchImpl(url, {
-      headers: { "X-API-Key": apiKey },
+      headers: { "X-API-KEY": apiKey },
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
       // A redirect would carry the key to wherever it points.
@@ -286,16 +360,12 @@ export function createXDirectory(deps: {
     });
 
   /**
-   * One lookup: twitterapi.io's answer as it parses, or null where `info`
-   * says 404, which is its word for no such account. Rejects with an
-   * XDirectoryError and nothing else.
+   * One request: TwittrAPI's answer as it parses, where it answers with a
+   * success; for a search also `NOBODY` where it says that X's search gave
+   * an empty page at every try. Rejects with an XDirectoryError and nothing
+   * else.
    */
-  async function ask(
-    endpoint: "info" | "search",
-    parameter: "userName" | "query",
-    value: string
-  ): Promise<{ body: unknown } | null> {
-    const url = `${API_URL}/${endpoint}?${new URLSearchParams({ [parameter]: value })}`;
+  async function ask(kind: "lookup" | "search", url: string): Promise<unknown> {
     try {
       let response = await request(url);
       if (response.status === 429) {
@@ -304,9 +374,14 @@ export function createXDirectory(deps: {
         await sleep(wait);
         response = await request(url);
       }
-      if (response.ok) return { body: await response.json() };
+      if (response.ok) return await response.json();
+      if (
+        kind === "search" &&
+        response.status === 502 &&
+        (await onlyEmptyPages(response))
+      )
+        return NOBODY;
       drop(response);
-      if (response.status === 404 && endpoint === "info") return null;
       throw failed(
         response.status === 429 ? "rate_limited" : "unavailable",
         statusOf(response)
@@ -325,24 +400,33 @@ export function createXDirectory(deps: {
     }
   }
 
-  /** One search asked of twitterapi.io, and its answer kept. */
+  /** One search asked of TwittrAPI, and its answer kept. */
   async function lookUp(text: string): Promise<XAccount[]> {
     const askedAt = now();
+    // X's search for people: its "People" tab.
+    const asked = new URLSearchParams({
+      searchItem: text,
+      category: "People",
+      format: "simple",
+    });
     const answer = searchSchema.safeParse(
-      (await ask("search", "query", text))?.body
+      await ask("search", `${API_URL}/search?${asked}`)
     );
     if (!answer.success) throw failed("unavailable", "bad_answer");
+    // Nobody found, and an error named: the error may be why.
+    if (answer.data.data.length === 0 && namesAnError(answer.data))
+      throw failed("unavailable", "bad_answer");
     const accounts: XAccount[] = [];
     const ids = new Set<string>();
     const handles = new Set<string>();
-    for (const user of answer.data.users) {
+    for (const user of answer.data.data) {
       if (accounts.length === X_SEARCH_MAX_ACCOUNTS) break;
       const account = accountOf({
         id: user.id,
-        handle: [user.username, user.screen_name].find((name) => name?.trim()),
+        handle: user.username,
         name: user.name,
-        picture: user.profile_image_url_https,
-        followers: user.followers_count,
+        picture: user.avatarUrl,
+        followers: user.counts?.followers,
       });
       // One whose handle is none is left out; so is one that is there already.
       if (!account || ids.has(account.id) || handles.has(account.handle))
@@ -372,31 +456,29 @@ export function createXDirectory(deps: {
       const handle = normalizeXHandle(input);
       // What can't be a handle is held by nobody: nothing to ask.
       if (!handle) return null;
-      const found = await ask("info", "userName", handle);
-      if (!found) return null;
-      const answer = infoSchema.safeParse(found.body);
+      const answer = lookupSchema.safeParse(
+        await ask(
+          "lookup",
+          `${API_URL}/user/by/username/${encodeURIComponent(handle)}?format=simple`
+        )
+      );
       if (!answer.success) throw failed("unavailable", "bad_answer");
-      if (answer.data.status === "error") {
-        // Nobody holds the handle, in the service's own words. Any other
-        // error it reports this way is the lookup's, not the handle's.
-        const { msg } = answer.data;
-        if (typeof msg === "string" && NOT_FOUND.test(msg)) return null;
-        throw failed("unavailable", "service_error");
-      }
-      if (answer.data.status !== "success")
-        throw failed("unavailable", "bad_answer");
-      // An account that can't be shown: nobody signs in with it.
-      if (infoUnavailableSchema.safeParse(answer.data.data).success)
+      if (answer.data.data === null) {
+        // Nobody holds the handle, in the service's own word for it. Beside
+        // an error it isn't that word.
+        if (namesAnError(answer.data))
+          throw failed("unavailable", "bad_answer");
         return null;
-      const parsed = infoAccountSchema.safeParse(answer.data.data);
+      }
+      const parsed = lookedUpSchema.safeParse(answer.data.data);
       if (!parsed.success) throw failed("unavailable", "bad_answer");
       const { data } = parsed;
       const account = accountOf({
         id: data.id,
-        handle: data.userName,
+        handle: data.username,
         name: data.name,
-        picture: data.profilePicture,
-        followers: data.followers,
+        picture: data.avatarUrl,
+        followers: data.counts?.followers,
       });
       // An answer about another handle isn't the account that holds this one.
       if (account?.handle !== handle) throw failed("unavailable", "bad_answer");

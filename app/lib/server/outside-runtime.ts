@@ -13,8 +13,8 @@ import { createXDirectory, type XDirectory } from "./x-directory";
 /**
  * The two outside services of signing up and the Connections page, from
  * the server's settings: Resend for Bench's mails (mailer.ts) and
- * twitterapi.io for finding an X account by its handle (x-directory.ts).
- * Their keys (RESEND_API_KEY, TWITTERAPI_IO_KEY) are secrets: they go into
+ * TwittrAPI for finding an X account by its handle (x-directory.ts).
+ * Their keys (RESEND_API_KEY, TWITTRAPI_API_KEY) are secrets: they go into
  * the two modules' requests and nowhere else.
  *
  * A dev build stands in for both where it has to: without Resend's key its
@@ -71,7 +71,7 @@ export async function createServerMailer(
 
 /** An X directory for `settings`: the server's own, or a test's. */
 export async function createServerXDirectory(
-  settings: Pick<ServerEnv, "TWITTERAPI_IO_KEY" | "DEV_MOCKS" | "TURNKEY_FAKE">
+  settings: Pick<ServerEnv, "TWITTRAPI_API_KEY" | "DEV_MOCKS" | "TURNKEY_FAKE">
 ): Promise<XDirectory> {
   if (
     process.env.NODE_ENV !== "production" &&
@@ -84,7 +84,7 @@ export async function createServerXDirectory(
     // Its searches wait as long as the real one answers on average.
     return fakeXDirectory(undefined, FAKE_SEARCH_WAIT_MS);
   }
-  return createXDirectory({ apiKey: settings.TWITTERAPI_IO_KEY });
+  return createXDirectory({ apiKey: settings.TWITTRAPI_API_KEY });
 }
 
 let mailer: Promise<BulkMailer> | undefined;
@@ -105,7 +105,7 @@ export function serverMailer(): Promise<BulkMailer> {
   return mailer;
 }
 
-/** This server's X directory: twitterapi.io with the settings' key; in a dev build with the fake X login (TURNKEY_FAKE), the fake accounts. Made once. */
+/** This server's X directory: TwittrAPI with the settings' key; in a dev build with the fake X login (TURNKEY_FAKE), the fake accounts. Made once. */
 export function serverXDirectory(): Promise<XDirectory> {
   xDirectory ??= createServerXDirectory(serverEnv);
   return xDirectory;

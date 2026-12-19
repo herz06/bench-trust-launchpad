@@ -19,7 +19,7 @@ import { XDirectoryError, type XDirectory } from "./x-directory";
 
 /**
  * The wiring from the settings. The tests' own (test-env.ts) are a dev
- * build's with the fake X login and no key of Resend's or twitterapi.io's:
+ * build's with the fake X login and no key of Resend's or TwittrAPI's:
  * the mails stay in the dev outbox, the accounts are the fake login's, and
  * nothing outside is asked. Other settings are passed in, with keys that
  * stand for real ones; what would go outside then goes to `outside`.
@@ -76,13 +76,12 @@ const mail = (): Mail => {
 
 const RESEND_KEY = "re_runtime-test-key";
 const FROM = "Bench <hello@runtime.example>";
-const X_KEY = "twitterapi-runtime-test-key";
+const X_KEY = "twittrapi-runtime-test-key";
 
 const lena = () =>
   new Response(
     JSON.stringify({
-      status: "success",
-      data: { id: "1502834523", userName: "Lena_K", name: "Lena K." },
+      data: { id: "1502834523", username: "Lena_K", name: "Lena K." },
     })
   );
 const LENA = {
@@ -99,7 +98,7 @@ describe("this server's mailer and X directory, from the tests' settings", () =>
     expect(serverEnv.TURNKEY_FAKE).toBe(true);
     expect(serverEnv.RESEND_API_KEY).toBe("");
     expect(serverEnv.MAIL_FROM).toBe("");
-    expect(serverEnv.TWITTERAPI_IO_KEY).toBe("");
+    expect(serverEnv.TWITTRAPI_API_KEY).toBe("");
   });
 
   test("the mailer keeps its mails in the dev outbox", async () => {
@@ -322,12 +321,12 @@ describe("the two keys (the verification round's N-06)", () => {
 });
 
 describe("the X directory from other settings", () => {
-  test("without the fake X login it is twitterapi.io, with exactly the settings' key", async () => {
+  test("without the fake X login it is TwittrAPI, with exactly the settings' key", async () => {
     for (const DEV_MOCKS of [false, true]) {
       outside.calls = [];
       outside.answer = lena;
       const directory = await createServerXDirectory({
-        TWITTERAPI_IO_KEY: X_KEY,
+        TWITTRAPI_API_KEY: X_KEY,
         DEV_MOCKS,
         TURNKEY_FAKE: false,
       });
@@ -335,17 +334,17 @@ describe("the X directory from other settings", () => {
       expect(outside.calls).toHaveLength(1);
       const [{ url, init }] = outside.calls;
       expect(url).toBe(
-        "https://api.twitterapi.io/twitter/user/info?userName=lena_k"
+        "https://api.twittrapi.com/user/by/username/lena_k?format=simple"
       );
-      expect(init.headers).toEqual({ "X-API-Key": X_KEY });
+      expect(init.headers).toEqual({ "X-API-KEY": X_KEY });
     }
     expect(errors).toEqual([]);
   });
 
   test("with the fake X login the accounts are the fake ones, whatever key there is", async () => {
-    for (const TWITTERAPI_IO_KEY of ["", X_KEY]) {
+    for (const TWITTRAPI_API_KEY of ["", X_KEY]) {
       const directory = await createServerXDirectory({
-        TWITTERAPI_IO_KEY,
+        TWITTRAPI_API_KEY,
         DEV_MOCKS: true,
         TURNKEY_FAKE: true,
       });
@@ -357,7 +356,7 @@ describe("the X directory from other settings", () => {
   test("the fake accounts need dev mocks too: the settings never give the fake login without them", async () => {
     outside.answer = lena;
     const directory = await createServerXDirectory({
-      TWITTERAPI_IO_KEY: X_KEY,
+      TWITTRAPI_API_KEY: X_KEY,
       DEV_MOCKS: false,
       TURNKEY_FAKE: true,
     });
@@ -367,7 +366,7 @@ describe("the X directory from other settings", () => {
 
   test("without a key and without the fake X login nothing can be looked up", async () => {
     const directory = await createServerXDirectory({
-      TWITTERAPI_IO_KEY: "",
+      TWITTRAPI_API_KEY: "",
       DEV_MOCKS: true,
       TURNKEY_FAKE: false,
     });
@@ -387,7 +386,7 @@ describe("the X directory from other settings", () => {
     try {
       Object.assign(process.env, { NODE_ENV: "production" });
       made = createServerXDirectory({
-        TWITTERAPI_IO_KEY: X_KEY,
+        TWITTRAPI_API_KEY: X_KEY,
         DEV_MOCKS: true,
         TURNKEY_FAKE: true,
       });

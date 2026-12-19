@@ -16,17 +16,22 @@ import {
   xSearchText,
 } from "./x-directory";
 
-/** Stands for twitterapi.io's key: it must never show up anywhere but the request's header. */
-const KEY = "twitterapi-secret-test-key";
+/** Stands for TwittrAPI's key: it must never show up anywhere but the request's header. */
+const KEY = "twittrapi-secret-test-key";
 /** The handle a member asks for: it must never reach a log or an error. */
 const HANDLE = "lena_k";
-const INFO_URL = "https://api.twitterapi.io/twitter/user/info?userName=lena_k";
+const LOOKUP_URL =
+  "https://api.twittrapi.com/user/by/username/lena_k?format=simple";
+/** A search's address, around what is searched for. */
+const SEARCH_URL = "https://api.twittrapi.com/search?searchItem=";
+const SEARCH_END = "&category=People&format=simple";
+const searchUrl = (asked: string) => `${SEARCH_URL}${asked}${SEARCH_END}`;
 
 type Call = { url: string; init: RequestInit };
 type Answer = (call: Call, index: number) => Response | Promise<Response>;
 
-/** twitterapi.io, as far as the directory asks it: every call is noted and answered by `answer`. */
-function twitterapi(answer: Answer = () => info()) {
+/** TwittrAPI, as far as the directory asks it: every call is noted and answered by `answer`. */
+function twittrapi(answer: Answer = () => info()) {
   const calls: Call[] = [];
   const state = { answer };
   const impl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -51,27 +56,43 @@ const json = (body: unknown, status = 200, headers?: Record<string, string>) =>
     headers: { "content-type": "application/json", ...headers },
   });
 
-/** An account as `info` describes it, with fields the directory doesn't read. */
+/** An account's counts, as the simple format lists them. */
+const counts = (followers: unknown) => ({
+  followers,
+  following: 321,
+  tweets: 2136,
+  likes: 2972,
+  media: 119,
+  listed: 0,
+});
+
+/** An account in TwittrAPI's simple format, with the fields the directory doesn't read. */
 const profile = (over: Record<string, unknown> = {}) => ({
-  type: "user",
   id: "1502834523",
-  userName: "Lena_K",
+  username: "Lena_K",
   name: "Lena K.",
-  url: "https://x.com/Lena_K",
-  isBlueVerified: false,
-  profilePicture:
-    "https://pbs.twimg.com/profile_images/1502834523/a1B2c3_normal.jpg",
   description: "Builds things.",
   location: "Berlin",
-  followers: 1234,
-  following: 321,
-  createdAt: "Tue Mar 01 10:00:00 +0000 2022",
+  url: "https://lena.example/",
+  createdAt: "2022-03-01T10:00:00Z",
+  // The picture in full size: the simple format drops X's "_normal".
+  avatarUrl: "https://pbs.twimg.com/profile_images/1502834523/a1B2c3.jpg",
+  bannerUrl: "https://pbs.twimg.com/profile_banners/1502834523/1700000000",
+  verified: false,
+  verifiedType: null,
+  protected: false,
+  counts: counts(1234),
+  pinnedTweetIds: [],
+  isAutomated: false,
   ...over,
 });
 
-/** `info`'s answer for an account. */
+/** A lookup's answer for an account. */
 const info = (over: Record<string, unknown> = {}) =>
-  json({ status: "success", msg: "success", data: profile(over) });
+  json({ data: profile(over) });
+
+/** A lookup's answer for a handle nobody holds. */
+const nobody = () => json({ data: null });
 
 /** What the directory makes of `profile()`. */
 const LENA = {
@@ -83,18 +104,16 @@ const LENA = {
   followers: 1234,
 };
 
-/** An account as `search` lists it, under X's older field names. */
-const listed = (n: number, over: Record<string, unknown> = {}) => ({
-  id: String(7000 + n),
-  name: `Lena ${n}`,
-  screen_name: `Lena_${n}`,
-  location: "",
-  description: "",
-  followers_count: 10 * n,
-  profile_image_url_https: `https://pbs.twimg.com/profile_images/${7000 + n}/p_normal.jpg`,
-  verified: false,
-  ...over,
-});
+/** An account as a search lists it: the same object as a lookup's. */
+const listed = (n: number, over: Record<string, unknown> = {}) =>
+  profile({
+    id: String(7000 + n),
+    username: `Lena_${n}`,
+    name: `Lena ${n}`,
+    avatarUrl: `https://pbs.twimg.com/profile_images/${7000 + n}/p.jpg`,
+    counts: counts(10 * n),
+    ...over,
+  });
 
 /** What the directory makes of `listed(n)`. */
 const account = (n: number) => ({
@@ -105,13 +124,22 @@ const account = (n: number) => ({
   followers: 10 * n,
 });
 
-/** `search`'s answer. */
+/** A search's answer: a page of accounts. */
 const found = (users: unknown[]) =>
-  json({ users, has_next_page: false, next_cursor: "" });
+  json({
+    data: users,
+    nextCursor: null,
+    previousCursor: null,
+    hasNextPage: false,
+  });
+
+/** The 502 that says X's search gave an empty page at every try. */
+const emptyPages = () =>
+  json({ error: "X returned an empty timeline", attempts: 9 }, 502);
 
 const tooMany = (retryAfter?: string) =>
   json(
-    { error: "Too Many Requests" },
+    { error: "Rate limit exceeded. Max 30 requests per second" },
     429,
     retryAfter === undefined ? undefined : { "retry-after": retryAfter }
   );
@@ -129,7 +157,7 @@ function waiting() {
 }
 
 /**
- * A twitterapi.io that never answers. The request ends when its own time
+ * A TwittrAPI that never answers. The request ends when its own time
  * limit does, with the limit's error, as the real fetch's would; one
  * without a limit ends after a second, with another error.
  */
@@ -188,7 +216,7 @@ function unread(status: number, headers?: Record<string, string>) {
   const state = { letGo: false };
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode('{"status":'));
+      controller.enqueue(new TextEncoder().encode('{"data":'));
     },
     cancel() {
       state.letGo = true;
@@ -222,7 +250,7 @@ afterEach(() => {
   // carries the key or a handle that was asked for.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[x-directory\] lookup failed: (not_configured|rate_limited 429|unavailable ([0-9]{1,3}|timeout|unreachable|bad_answer|service_error))$/
+      /^\[x-directory\] lookup failed: (not_configured|rate_limited 429|unavailable ([0-9]{1,3}|timeout|unreachable|bad_answer))$/
     );
     expect(line).not.toContain(KEY);
     expect(line.toLowerCase()).not.toContain("lena");
@@ -233,13 +261,13 @@ describe("the lookup of a handle", () => {
   test("one GET of the account, with the key in its header and eight seconds to answer", async () => {
     const timeout = spyOn(AbortSignal, "timeout");
     try {
-      const t = twitterapi();
+      const t = twittrapi();
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect(await directory.byHandle(HANDLE)).toEqual(LENA);
       expect(t.calls).toHaveLength(1);
       const [{ url, init }] = t.calls;
-      expect(url).toBe(INFO_URL);
-      expect(init.headers).toEqual({ "X-API-Key": KEY });
+      expect(url).toBe(LOOKUP_URL);
+      expect(init.headers).toEqual({ "X-API-KEY": KEY });
       // A GET, never cached, and never followed anywhere else with the key.
       expect(init.method).toBeUndefined();
       expect(init.body).toBeUndefined();
@@ -263,15 +291,15 @@ describe("the lookup of a handle", () => {
   });
 
   test("the handle is asked for as X writes it, however it was typed", async () => {
-    const t = twitterapi();
+    const t = twittrapi();
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     for (const typed of ["@Lena_K", "  lena_k ", "LENA_K", "@lena_k\n"])
       expect(await directory.byHandle(typed)).toEqual(LENA);
-    expect(t.calls.map(({ url }) => url)).toEqual(Array(4).fill(INFO_URL));
+    expect(t.calls.map(({ url }) => url)).toEqual(Array(4).fill(LOOKUP_URL));
   });
 
   test("what can't be a handle is held by nobody, and nobody is asked", async () => {
-    const t = twitterapi();
+    const t = twittrapi();
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     for (const typed of [
       "",
@@ -281,40 +309,28 @@ describe("the lookup of a handle", () => {
       "lena-k",
       "léna",
       "a_handle_of_16ch",
-      "lena_k?x=1&userName=other",
+      "lena_k?format=raw",
+      "lena_k/tweets",
       "../search",
+      "..%2Fsearch",
     ])
       expect(await directory.byHandle(typed)).toBeNull();
     expect(t.calls).toHaveLength(0);
     expect(errors).toEqual([]);
   });
 
-  test("no such account: a 404, an answer that says so in its own words, or an account that can't be shown", async () => {
+  test("no such account: `data: null` in an answer that succeeded and names no error", async () => {
     for (const none of [
-      () => json({ status: "error", msg: "User not found" }, 404),
-      () => new Response("Not Found", { status: 404 }),
-      // twitterapi.io's documented answer: always 200, in these words.
-      () => json({ status: "error", msg: "user not found" }),
-      () => json({ status: "error", msg: "User not found" }),
-      () => json({ status: "error", msg: "User not found", data: null }),
-      () => json({ status: "error", msg: "This user does not exist." }),
-      // Even with an account beside it: the answer says there is none.
-      () => json({ status: "error", msg: "user not found", data: profile() }),
-      // A suspended account: nobody signs in with it, so nobody is invited.
-      () =>
-        json({
-          status: "success",
-          msg: "success",
-          data: {
-            unavailable: true,
-            message: "This account is suspended",
-            unavailableReason: "Suspended",
-          },
-        }),
-      () =>
-        json({ status: "success", data: { ...profile(), unavailable: true } }),
+      nobody,
+      // Whatever else the answer holds beside it.
+      () => json({ data: null, userExists: false }),
+      () => json({ data: null, status: "ok", requestId: "a1" }),
+      // An error that is none.
+      () => json({ data: null, error: null, errors: [] }),
+      () => json({ data: null, error: "", errors: null }),
+      () => json({ data: null, error: false }),
     ]) {
-      const t = twitterapi(none);
+      const t = twittrapi(none);
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect(await directory.byHandle(HANDLE)).toBeNull();
       expect(t.calls).toHaveLength(1);
@@ -323,29 +339,77 @@ describe("the lookup of a handle", () => {
     expect(errors).toEqual([]);
   });
 
-  test("an error that doesn't say 'not found' is the lookup's own: never 'no such account'", async () => {
-    // Used-up credits or a refused key, answered with 200: the member must
-    // not read that the account doesn't exist.
-    for (const body of [
-      { status: "error" },
-      { status: "error", msg: "" },
-      { status: "error", msg: "Credits is not enough.Please recharge" },
-      { status: "error", msg: "API key is invalid" },
-      { status: "error", msg: 404 },
-      { status: "error", msg: null, data: profile() },
-      { status: "error", message: "user not found" },
-    ]) {
+  test("anything else is the lookup's own failure: never 'no such account'", async () => {
+    const cases: Array<[() => Response, string]> = [
+      // A 404 is TwittrAPI's answer for an address it doesn't know, too.
+      [() => json({ error: "Not found" }, 404), "unavailable 404"],
+      [() => new Response("Not Found", { status: 404 }), "unavailable 404"],
+      [() => json({ data: null }, 404), "unavailable 404"],
+      // A balance that is used up, a test key past its week, a key refused.
+      [
+        () =>
+          json(
+            {
+              error:
+                "No balance left. Please top up to continue using the API.",
+            },
+            402
+          ),
+        "unavailable 402",
+      ],
+      [() => json({ error: "invalid api key" }, 401), "unavailable 401"],
+      [
+        () => json({ error: "This API key is deactivated." }, 403),
+        "unavailable 403",
+      ],
+      // A handle it doesn't take: one character, where X has such handles.
+      [() => json({ error: "Invalid username" }, 422), "unavailable 422"],
+      // Its other format's word for nobody: this isn't the format asked for.
+      [() => json({ data: {}, userExists: false }), "unavailable bad_answer"],
+      [() => json({ userExists: false }), "unavailable bad_answer"],
+      // X's own errors, handed on in an answer that succeeded.
+      [
+        () => json({ errors: [{ message: "User not found", code: 50 }] }),
+        "unavailable bad_answer",
+      ],
+      // Nobody, beside an error: the error may be why there is nobody.
+      [
+        () => json({ data: null, error: "User not found" }),
+        "unavailable bad_answer",
+      ],
+      [
+        () => json({ data: null, errors: [{ message: "Timeout", code: 29 }] }),
+        "unavailable bad_answer",
+      ],
+      [
+        () => json({ data: null, errors: "Over capacity" }),
+        "unavailable bad_answer",
+      ],
+      [
+        () => json({ data: null, error: { code: 130 } }),
+        "unavailable bad_answer",
+      ],
+      // An account that isn't one: nobody is told there is none.
+      [
+        () => json({ data: { unavailable: true, reason: "Suspended" } }),
+        "unavailable bad_answer",
+      ],
+      [
+        () => json({ data: profile({ id: "", username: "" }) }),
+        "unavailable bad_answer",
+      ],
+    ];
+    for (const [answer, line] of cases) {
       errors.length = 0;
-      const t = twitterapi(() => json(body));
+      const t = twittrapi(answer);
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       const error = await failure(directory.byHandle(HANDLE));
-      expect({ body, reason: error.reason }).toEqual({
-        body,
+      expect({ line, reason: error.reason }).toEqual({
+        line,
         reason: "unavailable",
       });
-      expect(errors).toEqual([
-        "[x-directory] lookup failed: unavailable service_error",
-      ]);
+      expect(errors).toEqual([`[x-directory] lookup failed: ${line}`]);
+      expect(t.calls).toHaveLength(1);
     }
   });
 
@@ -363,35 +427,41 @@ describe("the lookup of a handle", () => {
     ];
     expect(X_NAME_MAX_LENGTH).toBe(50);
     for (const [name, kept] of cases) {
-      const t = twitterapi(() => info({ name }));
+      const t = twittrapi(() => info({ name }));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect((await directory.byHandle(HANDLE))?.name).toBe(kept);
     }
     // A name of control characters alone is none: the handle stands in.
-    const t = twitterapi(() => info({ name: "\u0000\u0007\n" }));
+    const t = twittrapi(() => info({ name: "\u0000\u0007\n" }));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     expect((await directory.byHandle(HANDLE))?.name).toBe("Lena_K");
     expect(errors).toEqual([]);
   });
 
-  test("a picture's address longer than 500 characters is left out", async () => {
+  test("a picture's address longer than 500 characters is left out, also where its size's name makes it so", async () => {
     const base = "https://pbs.twimg.com/profile_images/1/";
     const long = `${base}${"a".repeat(X_PICTURE_MAX_LENGTH - base.length + 1)}`;
     const fits = `${base}${"a".repeat(X_PICTURE_MAX_LENGTH - base.length)}`;
     expect(long).toHaveLength(X_PICTURE_MAX_LENGTH + 1);
-    for (const [profilePicture, avatarUrl] of [
+    // "_200x200" is eight characters more.
+    const name = "a".repeat(X_PICTURE_MAX_LENGTH - base.length - 12);
+    const sized = `${base}${name}.jpg`;
+    expect(sized).toHaveLength(X_PICTURE_MAX_LENGTH - 8);
+    for (const [avatarUrl, kept] of [
       [long, null],
       [fits, fits],
+      [sized, `${base}${name}_200x200.jpg`],
+      [`${base}a${name}.jpg`, null],
     ]) {
-      const t = twitterapi(() => info({ profilePicture }));
+      const t = twittrapi(() => info({ avatarUrl }));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
-      expect((await directory.byHandle(HANDLE))?.avatarUrl).toBe(avatarUrl);
+      expect((await directory.byHandle(HANDLE))?.avatarUrl).toBe(kept);
     }
   });
 
   test("never kept: two calls are two requests, and a handle's new holder is the answer", async () => {
     const c = clock();
-    const t = twitterapi();
+    const t = twittrapi();
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -408,21 +478,19 @@ describe("the lookup of a handle", () => {
       name: "Another Lena",
     });
     // And it goes: the next call says that too.
-    t.state.answer = () => json({ status: "error", msg: "User not found" });
+    t.state.answer = nobody;
     expect(await directory.byHandle(HANDLE)).toBeNull();
-    expect(await directory.byHandle(HANDLE)).toBeNull();
-    t.state.answer = () => new Response("Not Found", { status: 404 });
     expect(await directory.byHandle(HANDLE)).toBeNull();
     // That nobody held it isn't kept either: somebody takes it, and is found.
     t.state.answer = () => info({ id: "424242" });
     expect((await directory.byHandle(HANDLE))?.id).toBe("424242");
-    expect(t.calls).toHaveLength(7);
-    expect(t.calls.map(({ url }) => url)).toEqual(Array(7).fill(INFO_URL));
+    expect(t.calls).toHaveLength(6);
+    expect(t.calls.map(({ url }) => url)).toEqual(Array(6).fill(LOOKUP_URL));
   });
 
   test("two lookups at the same time are two requests", async () => {
     const answers: Array<(response: Response) => void> = [];
-    const t = twitterapi(
+    const t = twittrapi(
       () => new Promise<Response>((resolve) => answers.push(resolve))
     );
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
@@ -439,9 +507,9 @@ describe("the lookup of a handle", () => {
   });
 
   test("a search that found the account doesn't answer for the lookup", async () => {
-    const t = twitterapi(({ url }) =>
+    const t = twittrapi(({ url }) =>
       url.includes("/search?")
-        ? found([listed(1, { id: LENA.id, screen_name: "Lena_K" })])
+        ? found([listed(1, { id: LENA.id, username: "Lena_K" })])
         : info({ id: "99887766" })
     );
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
@@ -450,9 +518,9 @@ describe("the lookup of a handle", () => {
     expect((await directory.byHandle(HANDLE))?.id).toBe("99887766");
     expect((await directory.byHandle(HANDLE))?.id).toBe("99887766");
     expect(t.calls.map(({ url }) => url)).toEqual([
-      "https://api.twitterapi.io/twitter/user/search?query=lena_k",
-      INFO_URL,
-      INFO_URL,
+      searchUrl("lena_k"),
+      LOOKUP_URL,
+      LOOKUP_URL,
     ]);
   });
 
@@ -464,16 +532,20 @@ describe("the lookup of a handle", () => {
       [{ name: "   " }, { name: "Lena_K" }],
       [{ name: "  Lena K.  " }, { name: "Lena K." }],
       // By the handle alone, without "@" or spaces around it.
-      [{ name: null, userName: " @Lena_K " }, { name: "Lena_K" }],
-      [{ profilePicture: undefined }, { avatarUrl: null }],
-      [{ profilePicture: null }, { avatarUrl: null }],
-      [{ profilePicture: "" }, { avatarUrl: null }],
-      [{ followers: undefined }, { followers: null }],
-      [{ followers: null }, { followers: null }],
-      [{ followers: 0 }, { followers: 0 }],
+      [{ name: null, username: " @Lena_K " }, { name: "Lena_K" }],
+      [{ avatarUrl: undefined }, { avatarUrl: null }],
+      [{ avatarUrl: null }, { avatarUrl: null }],
+      [{ avatarUrl: "" }, { avatarUrl: null }],
+      [{ counts: undefined }, { followers: null }],
+      [{ counts: null }, { followers: null }],
+      [{ counts: {} }, { followers: null }],
+      [{ counts: counts(undefined) }, { followers: null }],
+      [{ counts: counts(null) }, { followers: null }],
+      [{ counts: counts(0) }, { followers: 0 }],
+      [{ counts: { followers: 7 } }, { followers: 7 }],
     ];
     for (const [given, expected] of cases) {
-      const t = twitterapi(() => info(given));
+      const t = twittrapi(() => info(given));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect(await directory.byHandle(HANDLE)).toEqual({
         ...LENA,
@@ -483,35 +555,77 @@ describe("the lookup of a handle", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the larger picture is asked for, and one that isn't https:// is none", async () => {
+  test("the 200px picture is asked for, and one that isn't https:// is none", async () => {
     const at = "https://pbs.twimg.com/profile_images/1502834523";
+    const none = "https://abs.twimg.com/sticky/default_profile_images";
     const cases: Array<[string, string | null]> = [
+      // The full size, as the simple format hands it out.
+      [`${at}/a1B2c3.jpg`, `${at}/a1B2c3_200x200.jpg`],
+      [`${at}/a1B2c3.png`, `${at}/a1B2c3_200x200.png`],
+      [`${at}/a1B2c3.JPG`, `${at}/a1B2c3_200x200.JPG`],
+      [`${at}/a1B2c3.jpg?v=2`, `${at}/a1B2c3_200x200.jpg?v=2`],
+      // Only before the name's ending, whatever the name says before it.
+      [`${at}/my.face.jpg`, `${at}/my.face_200x200.jpg`],
+      // The picture of an account without one.
+      [`${none}/default_profile.png`, `${none}/default_profile_200x200.png`],
+      // X's small picture, should an answer hold that one.
       [`${at}/a1B2c3_normal.jpg`, `${at}/a1B2c3_200x200.jpg`],
-      [`${at}/a1B2c3_normal.png`, `${at}/a1B2c3_200x200.png`],
       [`${at}/a1B2c3_NORMAL.JPG`, `${at}/a1B2c3_200x200.JPG`],
       [`${at}/a1B2c3_normal.jpg?v=2`, `${at}/a1B2c3_200x200.jpg?v=2`],
-      // Only the size at the name's end, whatever the name says before it.
       [`${at}/my_normal.face_normal.jpg`, `${at}/my_normal.face_200x200.jpg`],
       [
-        "https://abs.twimg.com/sticky/default_profile_images/default_profile_normal.png",
-        "https://abs.twimg.com/sticky/default_profile_images/default_profile_200x200.png",
+        `${none}/default_profile_normal.png`,
+        `${none}/default_profile_200x200.png`,
       ],
-      // Not X's small picture: as it is.
+      [
+        "https://pictures.example/a_normal.jpg",
+        "https://pictures.example/a_200x200.jpg",
+      ],
+      // Another size, by its name: as it is.
+      [`${at}/a1B2c3_200x200.jpg`, `${at}/a1B2c3_200x200.jpg`],
       [`${at}/a1B2c3_400x400.jpg`, `${at}/a1B2c3_400x400.jpg`],
-      [`${at}/a1B2c3.jpg`, `${at}/a1B2c3.jpg`],
+      [`${at}/a1B2c3_bigger.jpg`, `${at}/a1B2c3_bigger.jpg`],
+      [`${at}/a1B2c3_mini.png`, `${at}/a1B2c3_mini.png`],
+      [
+        `${at}/a1B2c3_reasonably_small.jpg`,
+        `${at}/a1B2c3_reasonably_small.jpg`,
+      ],
+      // A name without an ending: as it is.
+      [`${at}/a1B2c3`, `${at}/a1B2c3`],
+      // Not in X's place for profile pictures: as it is.
       [`${at}/_normal/a1B2c3.jpg`, `${at}/_normal/a1B2c3.jpg`],
+      [
+        "https://pbs.twimg.com/profile_images/a1B2c3.jpg",
+        "https://pbs.twimg.com/profile_images/a1B2c3.jpg",
+      ],
+      [
+        "https://pbs.twimg.com/profile_banners/1502834523/1700000000.jpg",
+        "https://pbs.twimg.com/profile_banners/1502834523/1700000000.jpg",
+      ],
+      [
+        "https://pbs.twimg.com/media/a1B2c3.jpg",
+        "https://pbs.twimg.com/media/a1B2c3.jpg",
+      ],
+      [
+        "https://abs.twimg.com/sticky/a1B2c3.png",
+        "https://abs.twimg.com/sticky/a1B2c3.png",
+      ],
+      [
+        "https://pictures.example/profile_images/1502834523/a1B2c3.jpg",
+        "https://pictures.example/profile_images/1502834523/a1B2c3.jpg",
+      ],
       // Not an https:// address: no picture.
-      ["http://pbs.twimg.com/profile_images/1/a_normal.jpg", null],
-      ["//pbs.twimg.com/profile_images/1/a_normal.jpg", null],
-      ["/profile_images/1/a_normal.jpg", null],
+      ["http://pbs.twimg.com/profile_images/1/a.jpg", null],
+      ["//pbs.twimg.com/profile_images/1/a.jpg", null],
+      ["/profile_images/1/a.jpg", null],
       ["data:image/png;base64,iVBORw0KGgo=", null],
       ["javascript:alert(1)", null],
-      ["ftp://pbs.twimg.com/a_normal.jpg", null],
+      ["ftp://pbs.twimg.com/a.jpg", null],
       ["https://", null],
       ["not an address", null],
     ];
     for (const [given, expected] of cases) {
-      const t = twitterapi(() => info({ profilePicture: given }));
+      const t = twittrapi(() => info({ avatarUrl: given }));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect({
         given,
@@ -525,7 +639,7 @@ describe("an answer that isn't an account", () => {
   /** What a directory makes of one answer to a lookup: `unavailable`, and one line. */
   async function refused(answer: () => Response | Promise<Response>) {
     errors.length = 0;
-    const t = twitterapi(answer);
+    const t = twittrapi(answer);
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     const error = await failure(directory.byHandle(HANDLE));
     expect(error.reason).toBe("unavailable");
@@ -541,33 +655,54 @@ describe("an answer that isn't an account", () => {
       "success",
       42,
       {},
-      { data: profile() },
-      { status: "ok", data: profile() },
-      { status: "SUCCESS", data: profile() },
-      { status: true, data: profile() },
-      { status: "success" },
-      { status: "success", data: null },
-      { status: "success", data: "lena_k" },
-      { status: "success", data: [profile()] },
-      { status: "success", user: profile() },
+      profile(),
+      { user: profile() },
+      { Data: profile() },
+      { data: undefined },
+      { data: "lena_k" },
+      { data: 7 },
+      { data: true },
+      { data: {} },
+      { data: [profile()] },
+      // A page of accounts, as a search answers.
+      { data: [profile()], nextCursor: null, hasNextPage: false },
+      // X's own answer, handed on: the other format.
+      {
+        data: {
+          user: {
+            result: {
+              rest_id: "1502834523",
+              core: { screen_name: "Lena_K", name: "Lena K." },
+            },
+          },
+        },
+      },
+      // twitterapi.io's shape, the service before this one.
+      {
+        status: "success",
+        data: { id: "1502834523", userName: "Lena_K", name: "Lena K." },
+      },
       // The handle: missing, not a text, not a handle.
-      { status: "success", data: profile({ userName: undefined }) },
-      { status: "success", data: profile({ userName: null }) },
-      { status: "success", data: profile({ userName: 7 }) },
-      { status: "success", data: profile({ userName: "" }) },
-      { status: "success", data: profile({ userName: "@" }) },
-      { status: "success", data: profile({ userName: "lena k" }) },
-      { status: "success", data: profile({ userName: "lena.k" }) },
-      { status: "success", data: profile({ userName: "a_handle_of_16ch" }) },
-      // What an account holds besides, in another shape than twitterapi.io's.
-      { status: "success", data: profile({ name: 7 }) },
-      { status: "success", data: profile({ name: { first: "Lena" } }) },
-      { status: "success", data: profile({ profilePicture: 7 }) },
-      { status: "success", data: profile({ profilePicture: ["a.jpg"] }) },
-      { status: "success", data: profile({ followers: "1234" }) },
-      { status: "success", data: profile({ followers: -1 }) },
-      { status: "success", data: profile({ followers: 12.5 }) },
-      { status: "success", data: profile({ followers: [1234] }) },
+      { data: profile({ username: undefined }) },
+      { data: profile({ username: null }) },
+      { data: profile({ username: 7 }) },
+      { data: profile({ username: "" }) },
+      { data: profile({ username: "@" }) },
+      { data: profile({ username: "lena k" }) },
+      { data: profile({ username: "lena.k" }) },
+      { data: profile({ username: "a_handle_of_16ch" }) },
+      // What an account holds besides, in another shape than TwittrAPI's.
+      { data: profile({ name: 7 }) },
+      { data: profile({ name: { first: "Lena" } }) },
+      { data: profile({ avatarUrl: 7 }) },
+      { data: profile({ avatarUrl: ["a.jpg"] }) },
+      { data: profile({ counts: 1234 }) },
+      { data: profile({ counts: "1234" }) },
+      { data: profile({ counts: [1234] }) },
+      { data: profile({ counts: counts("1234") }) },
+      { data: profile({ counts: counts(-1) }) },
+      { data: profile({ counts: counts(12.5) }) },
+      { data: profile({ counts: counts([1234]) }) },
     ];
     for (const body of bad)
       expect({ body, line: await refused(() => json(body)) }).toEqual({
@@ -576,7 +711,7 @@ describe("an answer that isn't an account", () => {
       });
     // A count too large to be a number, and what isn't JSON at all.
     for (const text of [
-      '{"status":"success","data":{"id":"1502834523","userName":"Lena_K","followers":1e999}}',
+      '{"data":{"id":"1502834523","username":"Lena_K","counts":{"followers":1e999}}}',
       "<html>Bad gateway</html>",
       "",
     ])
@@ -604,6 +739,8 @@ describe("an answer that isn't an account", () => {
       "01502834523",
       "１５０２８３４５２３",
       "fake_lena_k",
+      // X's other id for an account, which its own answers carry too.
+      "VXNlcjoxNTAyODM0NTIz",
       // More digits than a 64-bit number has.
       "184467440737095516150",
       ["1502834523"],
@@ -614,19 +751,19 @@ describe("an answer that isn't an account", () => {
       });
     // The ids X does give, from its first to its longest.
     for (const id of ["12", "1502834523", "1894771276219138048"]) {
-      const t = twitterapi(() => info({ id }));
+      const t = twittrapi(() => info({ id }));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect((await directory.byHandle(HANDLE))?.id).toBe(id);
     }
   });
 
   test("an answer about another handle than the one asked for is unavailable", async () => {
-    expect(await refused(() => info({ userName: "peter_k" }))).toBe(
+    expect(await refused(() => info({ username: "peter_k" }))).toBe(
       "[x-directory] lookup failed: unavailable bad_answer"
     );
     // The same handle in X's own spelling is the one asked for.
-    for (const userName of ["LENA_K", "@Lena_K", " Lena_K "]) {
-      const t = twitterapi(() => info({ userName }));
+    for (const username of ["LENA_K", "@Lena_K", " Lena_K "]) {
+      const t = twittrapi(() => info({ username }));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect((await directory.byHandle(HANDLE))?.handle).toBe("lena_k");
     }
@@ -634,10 +771,18 @@ describe("an answer that isn't an account", () => {
 
   test("a status that isn't a success, whatever comes with it", async () => {
     // Even a good account in the body doesn't count then.
-    for (const status of [400, 401, 402, 403, 405, 500, 502, 503])
-      expect(
-        await refused(() => new Response(JSON.stringify(profile()), { status }))
-      ).toBe(`[x-directory] lookup failed: unavailable ${status}`);
+    for (const status of [400, 401, 402, 403, 404, 405, 408, 409, 422, 500])
+      expect(await refused(() => json({ data: profile() }, status))).toBe(
+        `[x-directory] lookup failed: unavailable ${status}`
+      );
+    // Nor does the 502 that tells a search of X's empty pages: a lookup has none.
+    for (const answer of [
+      emptyPages,
+      () => json({ data: profile(), attempts: 9 }, 502),
+      () => json({ data: null }, 503),
+      () => json({ data: null }, 504),
+    ])
+      expect(await refused(answer)).toMatch(/unavailable 50[234]$/);
   });
 
   test("the status is logged as a number, whatever claims to be one", async () => {
@@ -658,19 +803,19 @@ describe("an answer that isn't an account", () => {
     const limited = unread(429);
     const again = createXDirectory({
       apiKey: KEY,
-      fetch: twitterapi(inTurn(() => limited.response, info)).impl,
+      fetch: twittrapi(inTurn(() => limited.response, info)).impl,
       sleep: waiting().sleep,
     });
     expect(await again.byHandle(HANDLE)).toEqual(LENA);
     expect(limited.state.letGo).toBe(true);
 
-    // A second 429, a status that isn't a success, and a 404.
-    for (const status of [429, 503, 404]) {
+    // A second 429, and a status that isn't a success.
+    for (const status of [429, 503, 404, 402]) {
       errors.length = 0;
       const [first, second] = [unread(429), unread(status)];
       const directory = createXDirectory({
         apiKey: KEY,
-        fetch: twitterapi(
+        fetch: twittrapi(
           inTurn(
             () => first.response,
             () => second.response
@@ -760,51 +905,50 @@ describe("an answer that isn't an account", () => {
 });
 
 describe("after a 429", () => {
-  test("the request is made once more, after a little over 5 seconds", async () => {
-    expect(X_RATE_LIMIT_WAIT_MS).toBe(5_200);
+  test("the request is made once more, after a second", async () => {
+    expect(X_RATE_LIMIT_WAIT_MS).toBe(1_000);
     const w = waiting();
-    const t = twitterapi(inTurn(tooMany, info));
+    const t = twittrapi(inTurn(tooMany, info));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
       sleep: w.sleep,
     });
     expect(await directory.byHandle(HANDLE)).toEqual(LENA);
-    expect(w.waits).toEqual([5_200]);
+    expect(w.waits).toEqual([1_000]);
     // The same request, with its own time limit.
-    expect(t.calls.map(({ url }) => url)).toEqual([INFO_URL, INFO_URL]);
-    expect(t.calls[1].init.headers).toEqual({ "X-API-Key": KEY });
+    expect(t.calls.map(({ url }) => url)).toEqual([LOOKUP_URL, LOOKUP_URL]);
+    expect(t.calls[1].init.headers).toEqual({ "X-API-KEY": KEY });
     expect(t.calls[1].init.signal).toBeInstanceOf(AbortSignal);
     expect(t.calls[1].init.signal).not.toBe(t.calls[0].init.signal);
     // It worked in the end: nothing failed.
     expect(errors).toEqual([]);
   });
 
-  test("the wait is the one the answer asks for, if it is a time, and 6 seconds at the most", async () => {
-    expect(X_RATE_LIMIT_MAX_WAIT_MS).toBe(6_000);
+  test("the wait is the one the answer asks for, if it is a time, and 3 seconds at the most", async () => {
+    expect(X_RATE_LIMIT_MAX_WAIT_MS).toBe(3_000);
     const cases: Array<[string | undefined, number]> = [
       ["1", 1_000],
       ["2", 2_000],
-      ["5", 5_000],
       ["0.5", 500],
       ["0.0004", 1],
-      ["6", 6_000],
-      ["7", 6_000],
-      ["30", 6_000],
-      ["86400", 6_000],
-      // No time, or none that makes sense: a little over 5 seconds.
-      [undefined, 5_200],
-      ["", 5_200],
-      ["0", 5_200],
-      ["-3", 5_200],
-      ["soon", 5_200],
-      ["Infinity", 5_200],
-      ["NaN", 5_200],
-      ["Wed, 11 Nov 2026 21:30:00 GMT", 5_200],
+      ["3", 3_000],
+      ["4", 3_000],
+      ["30", 3_000],
+      ["86400", 3_000],
+      // No time, as TwittrAPI's 429 has none, or none that makes sense: a second.
+      [undefined, 1_000],
+      ["", 1_000],
+      ["0", 1_000],
+      ["-3", 1_000],
+      ["soon", 1_000],
+      ["Infinity", 1_000],
+      ["NaN", 1_000],
+      ["Wed, 11 Nov 2026 21:30:00 GMT", 1_000],
     ];
     for (const [retryAfter, expected] of cases) {
       const w = waiting();
-      const t = twitterapi(inTurn(() => tooMany(retryAfter), info));
+      const t = twittrapi(inTurn(() => tooMany(retryAfter), info));
       const directory = createXDirectory({
         apiKey: KEY,
         fetch: t.impl,
@@ -821,7 +965,7 @@ describe("after a 429", () => {
   test("nothing is asked again before the wait is over", async () => {
     const wait = Promise.withResolvers<void>();
     const waits: number[] = [];
-    const t = twitterapi(inTurn(tooMany, info));
+    const t = twittrapi(inTurn(tooMany, info));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -834,7 +978,7 @@ describe("after a 429", () => {
     // If it fails, it fails this test below, not some other one later.
     lookup.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(waits).toEqual([5_200]);
+    expect(waits).toEqual([1_000]);
     expect(t.calls).toHaveLength(1);
     wait.resolve();
     expect(await lookup).toEqual(LENA);
@@ -842,7 +986,7 @@ describe("after a 429", () => {
   });
 
   test("without a wait of its own the directory waits by the clock", async () => {
-    const t = twitterapi(inTurn(() => tooMany("0.05"), info));
+    const t = twittrapi(inTurn(() => tooMany("0.05"), info));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     const started = Date.now();
     expect(await directory.byHandle(HANDLE)).toEqual(LENA);
@@ -854,7 +998,7 @@ describe("after a 429", () => {
 
   test("a second 429 is rate_limited: two requests, one wait, and no third", async () => {
     const w = waiting();
-    const t = twitterapi(inTurn(tooMany, tooMany));
+    const t = twittrapi(inTurn(tooMany, tooMany));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -863,24 +1007,27 @@ describe("after a 429", () => {
     const error = await failure(directory.byHandle(HANDLE));
     expect(error.reason).toBe("rate_limited");
     expect(t.calls).toHaveLength(2);
-    expect(w.waits).toEqual([5_200]);
+    expect(w.waits).toEqual([1_000]);
     expect(errors).toEqual(["[x-directory] lookup failed: rate_limited 429"]);
   });
 
   test("the second answer counts as any answer does", async () => {
     const outcomes: Array<[() => Response, unknown]> = [
-      [() => json({ status: "error", msg: "User not found" }, 404), null],
-      [() => json({ status: "error", msg: "User not found" }), null],
+      [nobody, null],
       [() => json({}, 503), "[x-directory] lookup failed: unavailable 503"],
       [
-        () => json({ status: "success" }),
+        () => json({ error: "Not found" }, 404),
+        "[x-directory] lookup failed: unavailable 404",
+      ],
+      [
+        () => json({ data: {} }),
         "[x-directory] lookup failed: unavailable bad_answer",
       ],
     ];
     for (const [second, expected] of outcomes) {
       errors.length = 0;
       const w = waiting();
-      const t = twitterapi(inTurn(tooMany, second));
+      const t = twittrapi(inTurn(tooMany, second));
       const directory = createXDirectory({
         apiKey: KEY,
         fetch: t.impl,
@@ -901,25 +1048,26 @@ describe("after a 429", () => {
   });
 
   test("only a 429 is tried again", async () => {
-    for (const status of [400, 401, 404, 500, 503]) {
+    for (const status of [400, 401, 402, 404, 408, 409, 422, 500, 502, 503]) {
       const w = waiting();
-      const t = twitterapi(() => json({}, status));
+      const t = twittrapi(() => json({}, status));
       const directory = createXDirectory({
         apiKey: KEY,
         fetch: t.impl,
         sleep: w.sleep,
       });
       await directory.byHandle(HANDLE).catch(() => {});
-      expect(t.calls).toHaveLength(1);
+      await directory.search("lena").catch(() => {});
+      expect(t.calls).toHaveLength(2);
       expect(w.waits).toEqual([]);
     }
   });
 
   test("a search is tried again the same way", async () => {
     const w = waiting();
-    const t = twitterapi(
+    const t = twittrapi(
       inTurn(
-        () => tooMany("3"),
+        () => tooMany("2"),
         () => found([listed(1)])
       )
     );
@@ -929,13 +1077,13 @@ describe("after a 429", () => {
       sleep: w.sleep,
     });
     expect(await directory.search("lena")).toEqual([account(1)]);
-    expect(w.waits).toEqual([3_000]);
+    expect(w.waits).toEqual([2_000]);
     expect(t.calls.map(({ url }) => url)).toEqual(
-      Array(2).fill("https://api.twitterapi.io/twitter/user/search?query=lena")
+      Array(2).fill(searchUrl("lena"))
     );
 
     errors.length = 0;
-    const twice = twitterapi(inTurn(tooMany, tooMany));
+    const twice = twittrapi(inTurn(tooMany, tooMany));
     const limited = createXDirectory({
       apiKey: KEY,
       fetch: twice.impl,
@@ -948,7 +1096,7 @@ describe("after a 429", () => {
 
 describe("without a key", () => {
   test("every call is not_configured, and nobody is asked", async () => {
-    const t = twitterapi();
+    const t = twittrapi();
     const directory = createXDirectory({ apiKey: "", fetch: t.impl });
     for (const lookup of [
       () => directory.byHandle(HANDLE),
@@ -967,18 +1115,19 @@ describe("without a key", () => {
 });
 
 describe("a search", () => {
-  const SEARCH_URL = "https://api.twitterapi.io/twitter/user/search?query=";
-
-  test("one GET of the accounts that match, with the key in its header", async () => {
+  test("one GET of the people that match, in the simple format, with the key in its header", async () => {
     const timeout = spyOn(AbortSignal, "timeout");
     try {
-      const t = twitterapi(() => found([listed(1), listed(2)]));
+      const t = twittrapi(() => found([listed(1), listed(2)]));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect(await directory.search("lena")).toEqual([account(1), account(2)]);
       expect(t.calls).toHaveLength(1);
       const [{ url, init }] = t.calls;
-      expect(url).toBe(`${SEARCH_URL}lena`);
-      expect(init.headers).toEqual({ "X-API-Key": KEY });
+      expect(url).toBe(
+        "https://api.twittrapi.com/search?searchItem=lena&category=People&format=simple"
+      );
+      expect(url).toBe(searchUrl("lena"));
+      expect(init.headers).toEqual({ "X-API-KEY": KEY });
       expect(init.method).toBeUndefined();
       expect(init.body).toBeUndefined();
       expect(init.cache).toBe("no-store");
@@ -1004,22 +1153,39 @@ describe("a search", () => {
       ["  Lena   K ", "lena+k"],
       ["@ lena", "lena"],
       ["LENA\tK\n", "lena+k"],
-      ["lena&userName=other", "lena%26username%3Dother"],
-      ["lena#k?", "lena%23k%3F"],
       ["léna", "l%C3%A9na"],
-      ["le/../na", "le%2F..%2Fna"],
+      ["Anne-Marie O'Neil", "anne-marie+o%27neil"],
+      ["AT&T", "at%26t"],
+      // Nothing typed becomes a parameter of its own, or another address.
+      ["lena&category=Top", "lena%26category+top"],
+      [
+        "lena&format=raw&searchItem=other",
+        "lena%26format+raw%26searchitem+other",
+      ],
+      ["lena#k?", "lena+k"],
+      ["le/../na", "le+..+na"],
+      // Nor a command of X's search.
+      ["from:lena", "from+lena"],
+      ['"lena k', "lena+k"],
+      ["(lena OR k", "lena+or+k"],
+      ["[lena]", "lena"],
+      ["lena -k", "lena+k"],
+      ["#lena $k", "lena+k"],
     ];
     for (const [typed, asked] of cases) {
-      const t = twitterapi(() => found([]));
+      const t = twittrapi(() => found([]));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect(await directory.search(typed)).toEqual([]);
-      expect(t.calls.map(({ url }) => url)).toEqual([`${SEARCH_URL}${asked}`]);
+      expect({ typed, urls: t.calls.map(({ url }) => url) }).toEqual({
+        typed,
+        urls: [searchUrl(asked)],
+      });
     }
   });
 
   test("fewer than 2 characters, or more than X's longest name, answer nothing without asking", async () => {
     expect(X_SEARCH_MAX_LENGTH).toBe(50);
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     for (const typed of [
       "",
@@ -1029,7 +1195,12 @@ describe("a search", () => {
       " l ",
       "@",
       "@@",
-      "\u{1F600}",
+      // Signs alone are nothing to search for.
+      "#",
+      "--",
+      '":"',
+      "l -",
+      "\u{1F600}\u{1F600}",
       "l".repeat(51),
       `@${"l".repeat(51)}`,
     ])
@@ -1039,52 +1210,53 @@ describe("a search", () => {
       });
     expect(t.calls).toHaveLength(0);
     // Two characters, and fifty, are asked about.
-    for (const typed of ["le", "@le", "\u{1F600}\u{1F600}", "l".repeat(50)])
+    for (const typed of ["le", "@le", "l.", "l".repeat(50)])
       expect(await directory.search(typed)).toEqual([account(1)]);
     expect(t.calls).toHaveLength(3);
     expect(errors).toEqual([]);
   });
 
-  test("an account's fields, under either name for its handle", async () => {
-    const t = twitterapi(() =>
+  test("an account's fields: its handle as X writes it, and what may be missing", async () => {
+    const t = twittrapi(() =>
       found([
         listed(1),
-        // The newer name wins over the older one.
-        listed(2, { username: "Lena_Two", screen_name: "old_name" }),
-        listed(3, { username: "", screen_name: "Lena_Three" }),
-        listed(4, { username: null, screen_name: " @Lena_Four ", name: "" }),
-        listed(5, { name: null, followers_count: null }),
-        listed(6, { name: "  ", profile_image_url_https: null }),
-        listed(7, {
+        listed(2, { username: " @Lena_Two " }),
+        listed(3, { name: "" }),
+        listed(4, { name: null, counts: null }),
+        listed(5, { name: "  ", avatarUrl: null }),
+        listed(6, {
           name: undefined,
-          followers_count: undefined,
-          profile_image_url_https: "http://pbs.twimg.com/p_normal.jpg",
+          counts: undefined,
+          avatarUrl: "http://pbs.twimg.com/profile_images/7006/p.jpg",
         }),
+        listed(7, { counts: {} }),
+        listed(8, { counts: counts(null), avatarUrl: "" }),
       ])
     );
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     expect(await directory.search("lena")).toEqual([
       account(1),
       { ...account(2), handle: "lena_two" },
-      { ...account(3), handle: "lena_three" },
-      { ...account(4), handle: "lena_four", name: "Lena_Four" },
-      { ...account(5), name: "Lena_5", followers: null },
-      { ...account(6), name: "Lena_6", avatarUrl: null },
-      { ...account(7), name: "Lena_7", followers: null, avatarUrl: null },
+      { ...account(3), name: "Lena_3" },
+      { ...account(4), name: "Lena_4", followers: null },
+      { ...account(5), name: "Lena_5", avatarUrl: null },
+      { ...account(6), name: "Lena_6", followers: null, avatarUrl: null },
+      { ...account(7), followers: null },
+      { ...account(8), followers: null, avatarUrl: null },
     ]);
   });
 
-  test("at most 8 accounts, in twitterapi.io's order", async () => {
+  test("at most 8 accounts, in TwittrAPI's order", async () => {
     expect(X_SEARCH_MAX_ACCOUNTS).toBe(8);
-    const t = twitterapi(() =>
-      found(Array.from({ length: 12 }, (_, i) => listed(i + 1)))
+    const t = twittrapi(() =>
+      found(Array.from({ length: 20 }, (_, i) => listed(i + 1)))
     );
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     expect(await directory.search("lena")).toEqual(
       Array.from({ length: 8 }, (_, i) => account(i + 1))
     );
     // Exactly 8 are all there.
-    const eight = twitterapi(() =>
+    const eight = twittrapi(() =>
       found(Array.from({ length: 8 }, (_, i) => listed(i + 1)))
     );
     expect(
@@ -1093,21 +1265,21 @@ describe("a search", () => {
   });
 
   test("none twice, by id or by handle; one whose handle is none is left out", async () => {
-    const t = twitterapi(() =>
+    const t = twittrapi(() =>
       found([
         listed(1),
         listed(1),
         // The same account under a handle it had before.
-        listed(1, { screen_name: "Lena_Before" }),
+        listed(1, { username: "Lena_Before" }),
         // Another id that claims a handle already there.
-        listed(2, { screen_name: "LENA_1" }),
-        listed(3, { screen_name: null }),
-        listed(4, { screen_name: "" }),
-        listed(5, { screen_name: "not a handle" }),
-        listed(6, { screen_name: "a_handle_of_16ch" }),
-        listed(7, { screen_name: undefined, username: undefined }),
+        listed(2, { username: "LENA_1" }),
+        listed(3, { username: null }),
+        listed(4, { username: "" }),
+        listed(5, { username: "not a handle" }),
+        listed(6, { username: "a_handle_of_16ch" }),
+        listed(7, { username: undefined }),
         // A handle of digits alone is one, and not taken for an id.
-        listed(8, { screen_name: "7001" }),
+        listed(8, { username: "7001" }),
         listed(9),
         listed(10),
         listed(11),
@@ -1139,31 +1311,40 @@ describe("a search", () => {
       [],
       [listed(1)],
       {},
-      { status: "error", msg: "Something went wrong" },
-      { users: null },
-      { users: {} },
-      { users: "lena" },
-      { accounts: [listed(1)] },
-      { users: [null] },
-      { users: ["lena_1"] },
-      { users: [[listed(1)]] },
+      { error: "Something went wrong" },
+      { data: null },
+      { data: {} },
+      { data: "lena" },
+      { data: listed(1) },
+      // twitterapi.io's shape, the service before this one.
+      { users: [listed(1)] },
+      // The other format: X's own answer, handed on.
+      { category: "People", entries: [{ type: "TimelineAddEntries" }] },
+      { data: [null] },
+      { data: ["lena_1"] },
+      { data: [[listed(1)]] },
+      // Nobody, beside an error: the error may be why there is nobody.
+      { data: [], error: "X did not answer" },
+      { data: [], errors: [{ message: "Timeout", code: 29 }] },
       // An account without an id that is one makes the whole answer none.
-      { users: [listed(1), listed(2, { id: undefined })] },
-      { users: [listed(1), listed(2, { id: 7002 })] },
-      { users: [listed(1), listed(2, { id: "" })] },
-      { users: [listed(1), listed(2, { id: "07002" })] },
-      { users: [listed(1), listed(2, { id: "fake_lena" })] },
-      // And so does one in another shape than twitterapi.io's.
-      { users: [listed(1), listed(2, { screen_name: 7 })] },
-      { users: [listed(1), listed(2, { username: ["lena"] })] },
-      { users: [listed(1), listed(2, { name: 7 })] },
-      { users: [listed(1), listed(2, { followers_count: "20" })] },
-      { users: [listed(1), listed(2, { followers_count: -20 })] },
-      { users: [listed(1), listed(2, { profile_image_url_https: 7 })] },
+      { data: [listed(1), listed(2, { id: undefined })] },
+      { data: [listed(1), listed(2, { id: 7002 })] },
+      { data: [listed(1), listed(2, { id: "" })] },
+      { data: [listed(1), listed(2, { id: "07002" })] },
+      { data: [listed(1), listed(2, { id: "fake_lena" })] },
+      { data: [listed(1), { id: "7002", unavailable: true, username: 7 }] },
+      // And so does one in another shape than TwittrAPI's.
+      { data: [listed(1), listed(2, { username: 7 })] },
+      { data: [listed(1), listed(2, { username: ["lena"] })] },
+      { data: [listed(1), listed(2, { name: 7 })] },
+      { data: [listed(1), listed(2, { counts: 20 })] },
+      { data: [listed(1), listed(2, { counts: counts("20") })] },
+      { data: [listed(1), listed(2, { counts: counts(-20) })] },
+      { data: [listed(1), listed(2, { avatarUrl: 7 })] },
     ];
     for (const body of bad) {
       errors.length = 0;
-      const t = twitterapi(() => json(body));
+      const t = twittrapi(() => json(body));
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       const error = await failure(directory.search("lena"));
       expect({ body, reason: error.reason, errors }).toEqual({
@@ -1172,15 +1353,17 @@ describe("a search", () => {
         errors: ["[x-directory] lookup failed: unavailable bad_answer"],
       });
     }
-    // What isn't JSON, and a status that isn't a success: a 404 too, which
-    // only says "no such account" where one account was asked for.
+    // What isn't JSON, and a status that isn't a success: a balance used up,
+    // a search before the first top-up, a text it refuses.
     for (const [answer, line] of [
       [() => new Response("<html>"), "unavailable bad_answer"],
-      [() => json({ users: [] }, 404), "unavailable 404"],
-      [() => json({ users: [listed(1)] }, 500), "unavailable 500"],
+      [() => json({ data: [] }, 404), "unavailable 404"],
+      [() => json({ error: "No balance left." }, 402), "unavailable 402"],
+      [() => json({ error: "Unsupported operator" }, 422), "unavailable 422"],
+      [() => json({ data: [listed(1)] }, 500), "unavailable 500"],
     ] as Array<[() => Response, string]>) {
       errors.length = 0;
-      const t = twitterapi(answer);
+      const t = twittrapi(answer);
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
       expect((await failure(directory.search("lena"))).reason).toBe(
         "unavailable"
@@ -1189,10 +1372,84 @@ describe("a search", () => {
     }
   });
 
+  test("X's search with an empty page at every try found nobody, and that is kept", async () => {
+    const t = twittrapi(emptyPages);
+    const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+    expect(await directory.search("nobody here")).toEqual([]);
+    expect(await directory.search("nobody here")).toEqual([]);
+    expect(t.calls).toHaveLength(1);
+    // However many tries it counts, and after a 429 as well.
+    const w = waiting();
+    const later = twittrapi(
+      inTurn(tooMany, () => json({ error: "Empty", attempts: 1 }, 502))
+    );
+    expect(
+      await createXDirectory({
+        apiKey: KEY,
+        fetch: later.impl,
+        sleep: w.sleep,
+      }).search("nobody here")
+    ).toEqual([]);
+    // Nothing failed: nothing is logged.
+    expect(errors).toEqual([]);
+  });
+
+  test("any other 502 is unavailable, and not kept", async () => {
+    for (const answer of [
+      () => json({ error: "Bad gateway" }, 502),
+      () => json({}, 502),
+      () => json(null, 502),
+      () => json([{ attempts: 9 }], 502),
+      // A count of tries that is none.
+      () => json({ error: "Empty", attempts: "9" }, 502),
+      () => json({ error: "Empty", attempts: 0 }, 502),
+      () => json({ error: "Empty", attempts: 1.5 }, 502),
+      () => json({ error: "Empty", attempts: null }, 502),
+      () => new Response("<html>Bad gateway</html>", { status: 502 }),
+      () => new Response("", { status: 502 }),
+      // A body that can't be read at all.
+      () =>
+        ({
+          ok: false,
+          status: 502,
+          headers: new Headers(),
+          json: () => Promise.reject(new TypeError("terminated")),
+        }) as unknown as Response,
+      () =>
+        ({
+          ok: false,
+          status: 502,
+          headers: new Headers(),
+        }) as unknown as Response,
+    ]) {
+      errors.length = 0;
+      const t = twittrapi(answer);
+      const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+      expect((await failure(directory.search("lena"))).reason).toBe(
+        "unavailable"
+      );
+      expect(errors).toEqual(["[x-directory] lookup failed: unavailable 502"]);
+      // The next one asks again.
+      t.state.answer = () => found([listed(1)]);
+      expect(await directory.search("lena")).toEqual([account(1)]);
+      expect(t.calls).toHaveLength(2);
+    }
+    // Empty pages under another status say nothing.
+    for (const status of [500, 503, 504]) {
+      errors.length = 0;
+      const t = twittrapi(() => json({ error: "Empty", attempts: 9 }, status));
+      const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+      await failure(directory.search("lena"));
+      expect(errors).toEqual([
+        `[x-directory] lookup failed: unavailable ${status}`,
+      ]);
+    }
+  });
+
   test("an answer is kept for 15 minutes, and asked for again after", async () => {
     expect(X_SEARCH_KEEP_MS).toBe(900_000);
     const c = clock();
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -1200,7 +1457,7 @@ describe("a search", () => {
     });
     const started = c.state.time;
     expect(await directory.search("lena")).toEqual([account(1)]);
-    // twitterapi.io would answer differently now; nobody asks it.
+    // TwittrAPI would answer differently now; nobody asks it.
     t.state.answer = () => found([listed(2)]);
     for (const later of [0, 1, 60_000, 899_999]) {
       c.state.time = started + later;
@@ -1222,7 +1479,7 @@ describe("a search", () => {
 
   test("an answer's age counts from when it was asked for, not from when it came", async () => {
     const c = clock();
-    const t = twitterapi(() => {
+    const t = twittrapi(() => {
       // The answer takes four seconds to come.
       c.state.time += 4_000;
       return found([listed(1)]);
@@ -1242,36 +1499,62 @@ describe("a search", () => {
     expect(t.calls).toHaveLength(2);
   });
 
-  test("what is typed in other capitals, with '@' or more spaces is the same query", async () => {
-    const t = twitterapi(() => found([listed(1)]));
+  test("what is typed in other capitals, with '@', more spaces or signs between is the same query", async () => {
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
-    for (const typed of ["lena k", "@Lena K", " LENA   k ", "lena\tk"])
+    for (const typed of [
+      "lena k",
+      "@Lena K",
+      " LENA   k ",
+      "lena\tk",
+      '"lena k"',
+      "lena: k",
+    ])
       expect(await directory.search(typed)).toEqual([account(1)]);
     expect(t.calls).toHaveLength(1);
     // Another text is another query.
     await directory.search("lenak");
     await directory.search("lena");
     expect(t.calls.map(({ url }) => url)).toEqual([
-      `${SEARCH_URL}lena+k`,
-      `${SEARCH_URL}lenak`,
-      `${SEARCH_URL}lena`,
+      searchUrl("lena+k"),
+      searchUrl("lenak"),
+      searchUrl("lena"),
     ]);
   });
 
   test("a search that found nobody is kept as well", async () => {
-    const t = twitterapi(() => found([]));
+    const t = twittrapi(() => found([]));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     expect(await directory.search("nobody here")).toEqual([]);
     expect(await directory.search("nobody here")).toEqual([]);
     expect(t.calls).toHaveLength(1);
+    // An error that is none changes nothing of it.
+    const quiet = twittrapi(() => json({ data: [], error: null, errors: [] }));
+    expect(
+      await createXDirectory({ apiKey: KEY, fetch: quiet.impl }).search("lena")
+    ).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("accounts beside an error are accounts all the same", async () => {
+    // The lookup's own, too: its id and its handle say whose it is.
+    const t = twittrapi(({ url }) =>
+      url.includes("/search?")
+        ? json({ data: [listed(1)], errors: [{ message: "Partial" }] })
+        : json({ data: profile(), errors: [{ message: "Partial" }] })
+    );
+    const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+    expect(await directory.search("lena")).toEqual([account(1)]);
+    expect(await directory.byHandle(HANDLE)).toEqual(LENA);
+    expect(errors).toEqual([]);
   });
 
   test("a failed search is not kept: the next one asks again", async () => {
     const w = waiting();
-    const t = twitterapi(
+    const t = twittrapi(
       inTurn(
         () => json({}, 503),
-        () => json({ users: "?" }),
+        () => json({ data: "?" }),
         tooMany,
         tooMany,
         () => found([listed(1)])
@@ -1297,8 +1580,8 @@ describe("a search", () => {
   });
 
   test("a failed search doesn't take away an answer of another query", async () => {
-    const t = twitterapi(({ url }) =>
-      url.endsWith("=lena") ? found([listed(1)]) : json({}, 500)
+    const t = twittrapi(({ url }) =>
+      url === searchUrl("lena") ? found([listed(1)]) : json({}, 500)
     );
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     await directory.search("lena");
@@ -1309,7 +1592,7 @@ describe("a search", () => {
 
   test("those who ask for the same at the same time share one request", async () => {
     let answer!: (response: Response) => void;
-    const t = twitterapi(
+    const t = twittrapi(
       () =>
         new Promise<Response>((resolve) => {
           answer = resolve;
@@ -1334,7 +1617,7 @@ describe("a search", () => {
 
   test("those who share a request that fails all get its failure, and the next one asks again", async () => {
     let answer!: (response: Response) => void;
-    const t = twitterapi(
+    const t = twittrapi(
       () =>
         new Promise<Response>((resolve) => {
           answer = resolve;
@@ -1358,7 +1641,7 @@ describe("a search", () => {
   });
 
   test("what a caller does to an answer changes nothing that is kept", async () => {
-    const t = twitterapi(() => found([listed(1), listed(2)]));
+    const t = twittrapi(() => found([listed(1), listed(2)]));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     const first = await directory.search("lena");
     first[0].id = "666";
@@ -1370,11 +1653,18 @@ describe("a search", () => {
     second.length = 0;
     expect(await directory.search("lena")).toEqual([account(1), account(2)]);
     expect(t.calls).toHaveLength(1);
+    // Nor does an answer that found nobody hand out what is kept of it.
+    const none = twittrapi(emptyPages);
+    const empty = createXDirectory({ apiKey: KEY, fetch: none.impl });
+    (await empty.search("lena")).push({ ...account(3) });
+    expect(await empty.search("lena")).toEqual([]);
+    expect(await empty.search("peter")).toEqual([]);
+    expect(none.calls).toHaveLength(2);
   });
 
   test("at most 500 queries are kept: the oldest goes first", async () => {
     expect(X_SEARCH_KEEP_QUERIES).toBe(500);
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
     const query = (n: number) => `query ${n}`;
     for (let n = 0; n < 500; n++) await directory.search(query(n));
@@ -1400,7 +1690,7 @@ describe("a search", () => {
 
   test("a query asked again after its 15 minutes is the newest, not the oldest", async () => {
     const c = clock();
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -1427,7 +1717,7 @@ describe("a search", () => {
 
   test("a clock that was set back doesn't keep an old answer alive", async () => {
     const c = clock();
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     const directory = createXDirectory({
       apiKey: KEY,
       fetch: t.impl,
@@ -1444,7 +1734,7 @@ describe("a search", () => {
   });
 
   test("each directory keeps its own answers", async () => {
-    const t = twitterapi(() => found([listed(1)]));
+    const t = twittrapi(() => found([listed(1)]));
     await createXDirectory({ apiKey: KEY, fetch: t.impl }).search("lena");
     await createXDirectory({ apiKey: KEY, fetch: t.impl }).search("lena");
     expect(t.calls).toHaveLength(2);
@@ -1478,7 +1768,8 @@ describe("a handle as X writes it", () => {
       ["lena-k", null],
       ["léna", null],
       ["ｌｅｎａ", null],
-      ["lena​", null],
+      // A space nobody sees.
+      ["lena\u200b", null],
       ["lena/k", null],
       ["https://x.com/lena", null],
     ];
@@ -1510,13 +1801,68 @@ describe("a handle as X writes it", () => {
     for (const other of [undefined, null, 7, {}, ["lena"]])
       expect(xSearchText(other as unknown as string)).toBeNull();
   });
+
+  test("what is searched for is what names and handles are written with, never a command of X's search", () => {
+    const cases: Array<[string, string | null]> = [
+      // Names and handles, in any language.
+      ["lena_k", "lena_k"],
+      ["Anne-Marie O'Neil", "anne-marie o'neil"],
+      ["O’Neil", "o’neil"],
+      ["AT&T", "at&t"],
+      ["Léna Müller", "léna müller"],
+      ["レナ 99", "レナ 99"],
+      ["لينا", "لينا"],
+      ["e\u0301a", "e\u0301a"],
+      ["lena.k", "lena.k"],
+      // X's search would read these as commands.
+      ["from:lena", "from lena"],
+      ["lena filter:verified", "lena filter verified"],
+      ['"lena k"', "lena k"],
+      ['"lena', "lena"],
+      ["(lena OR k)", "lena or k"],
+      ["(lena", "lena"],
+      ["[lena]", "lena"],
+      ["#lena $k", "lena k"],
+      ["-lena", "lena"],
+      ["lena -k", "lena k"],
+      ["lena --k", "lena k"],
+      ["lena @k", "lena k"],
+      ["lena@k.example", "lena k.example"],
+      // What no name is written with.
+      ["lena/k?x=1", "lena k x 1"],
+      ["lena+k", "lena k"],
+      ["lena*", "lena"],
+      ["lena, k; l!", "lena k l"],
+      ["lena\u0000k", "lena k"],
+      ["lena\u200bk", "lena k"],
+      ["lena \u{1F600} k", "lena k"],
+      // Too little is left to ask about.
+      ["--", null],
+      ["#", null],
+      ['":"', null],
+      ["l -", null],
+      ["- l", null],
+      ["(l)", null],
+      ["\u{1F600}\u{1F600}", null],
+      // The length that counts is that of what is asked for.
+      [`${"l".repeat(50)}!!`, "l".repeat(50)],
+      [`"${"l".repeat(51)}"`, null],
+    ];
+    for (const [typed, text] of cases)
+      expect({ typed, text: xSearchText(typed) }).toEqual({ typed, text });
+    // Whatever is typed: no sign of X's search is left in what is asked for.
+    for (const [typed] of cases)
+      expect(xSearchText(typed) ?? "").not.toMatch(
+        /[:"()[\]#$@*?!/\\+=<>|~^,;]|(^| )-/
+      );
+  });
 });
 
 describe("the key and the handle", () => {
   test("never appear in a log line or in the error a lookup fails with", async () => {
     // Everything that could repeat them: what the network throws, and what
-    // twitterapi.io answers.
-    const says = `${INFO_URL} with X-API-Key ${KEY}`;
+    // TwittrAPI answers.
+    const says = `${LOOKUP_URL} with X-API-KEY ${KEY}`;
     const leaks: Array<() => Response | Promise<Response>> = [
       () => {
         throw new TypeError(`fetch failed: ${says}`);
@@ -1528,11 +1874,12 @@ describe("the key and the handle", () => {
       () => {
         throw says;
       },
-      () => json({ status: "error", msg: `Invalid API key: ${says}` }, 401),
-      () => json({ message: says }, 500),
+      () => json({ error: `invalid api key: ${says}` }, 401),
+      () => json({ error: says, errorInfo: { key: KEY } }, 500),
+      () => json({ error: says }, 502),
       () => new Response(`<html>${says}</html>`, { status: 200 }),
       () => new Response(`<html>${says}</html>`, { status: 502 }),
-      () => json({ status: "success", msg: says, data: { key: KEY } }),
+      () => json({ error: says, data: { key: KEY, username: HANDLE } }),
       () => tooMany(),
       () =>
         ({
@@ -1546,7 +1893,7 @@ describe("the key and the handle", () => {
     for (const leak of leaks) {
       const directory = createXDirectory({
         apiKey: KEY,
-        fetch: twitterapi(leak).impl,
+        fetch: twittrapi(leak).impl,
         sleep: waiting().sleep,
       });
       failures.push(await failure(directory.byHandle(HANDLE)));
@@ -1568,18 +1915,17 @@ describe("the key and the handle", () => {
       ].join("\n");
       expect(all).not.toContain(KEY);
       expect(all).not.toContain(HANDLE);
-      expect(all).not.toContain("twitterapi.io");
+      expect(all).not.toContain("api.twittrapi.com");
     }
     const logged = errors.join("\n");
     expect(logged).not.toContain(KEY);
     expect(logged).not.toContain(HANDLE);
-    expect(logged).not.toContain("twitterapi.io");
+    expect(logged).not.toContain("twittrapi");
   });
 
   test("a good answer that repeats the key gives exactly an account", async () => {
-    const t = twitterapi(() =>
+    const t = twittrapi(() =>
       json({
-        status: "success",
         apiKey: KEY,
         data: { ...profile(), key: KEY, token: KEY },
       })
@@ -1594,7 +1940,7 @@ describe("the key and the handle", () => {
       "id",
       "name",
     ]);
-    const searched = twitterapi(() =>
+    const searched = twittrapi(() =>
       found([{ ...listed(1), key: KEY, email: "lena@member.example" }])
     );
     const [first] = await createXDirectory({

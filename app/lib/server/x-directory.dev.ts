@@ -15,10 +15,10 @@ import {
 
 /**
  * The fake X login's accounts (dev builds with TURNKEY_FAKE=1 only; this
- * file is `*.dev.ts`). It stands in for twitterapi.io (x-directory.ts) where
+ * file is `*.dev.ts`). It stands in for TwittrAPI (x-directory.ts) where
  * X itself is the fake login's page: there every handle is an account, with
  * the id the fake login signs it in under (`fake_<handle>`), so an invite
- * sent to a handle reaches whoever signs in with it. twitterapi.io would
+ * sent to a handle reaches whoever signs in with it. TwittrAPI would
  * answer with X's real accounts, whose ids no fake login ever has.
  *
  * Nothing is asked of anyone outside: a search reads the handles of the
@@ -48,12 +48,13 @@ const fakeAccount = (handle: string): XAccount => ({
 });
 
 /**
- * How long the dev server's searches wait before they answer:
- * twitterapi.io's average answer (its documentation, read 2026-12-09:
- * "Average response time of 700ms"). The Connections page then shows its
- * "Searching X accounts…" row as members see it on the live site.
+ * How long the dev server's searches wait before they answer: TwittrAPI's
+ * median answer to a search by its own count (twittrapi.com/llms.txt, read
+ * 2026-12-19: "search 840 ms"; Bench hasn't measured it). The Connections
+ * page then shows its "Searching X accounts…" row as members see it on the
+ * live site.
  */
-export const FAKE_SEARCH_WAIT_MS = 700;
+export const FAKE_SEARCH_WAIT_MS = 840;
 
 export function createFakeXDirectory(deps: {
   /** The X handles of the members who signed up with the fake login (their x_user_id starts with "fake_"), lowercase. */

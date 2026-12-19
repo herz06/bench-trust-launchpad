@@ -189,7 +189,7 @@ describe("the lookup of a handle", () => {
     for (const error of [
       new XDirectoryError("unavailable"),
       new XDirectoryError("not_configured"),
-      new Error("fetch failed: twitterapi-secret"),
+      new Error("fetch failed: twittrapi-secret"),
       "boom",
     ])
       expect(await failing(error).deps.lookUp("lena")).toEqual({
