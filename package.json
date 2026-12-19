@@ -10,6 +10,7 @@
     "check:audit": "node scripts/check-audit.mjs",
     "check:geckoterminal": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/checks/geckoterminal-launch.ts",
     "check:production-build": "node scripts/check-production-build.mjs",
+    "check:x-lookup": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/checks/x-lookup.ts",
     "ci": "npm test && npm run build && npm run check:production-build && npm run check:audit && npm run lint && npm run format:check",
     "close-and-launch:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/close-and-launch-devnet.ts",
     "codama:js": "codama run js",
